@@ -15,7 +15,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, git, type LandMethod, type Plan } from "./land";
+import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -24,6 +24,7 @@ import {
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
+	repositoryId,
 	EXCERPT,
 	excerpt,
 	installationToken,
@@ -37,26 +38,26 @@ import {
 	endPick,
 	type FixContext,
 	HELD,
-	isHeld,
-	readPull,
 	readRemoval,
 	requeuedHeads,
+	type RunnerFailure,
+	runnerFailure,
 } from "./land-watch-fix";
+import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	BUMP_PERMISSIONS,
 	type BumpConnection,
 	type BumpContext,
 	bumpPass,
+	freeSpace,
 	checkTools,
 	hostTools,
 	latestRelease,
 } from "./land-bump";
 import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/status";
+import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
-
-export { readRemoval } from "./land-watch-fix";
 
 export interface WatchOptions {
 	base?: string;
@@ -133,8 +134,13 @@ export interface Removal {
 	failure?: QueueFailure;
 	/** What the fixer step made of a `fix` verdict; unset while it waits for one. */
 	taken?: string;
-	/** For a conflict: the base the quest merge driver could not merge, retried only once the base moves. */
+	/**
+	 * The base whose merge left a conflict, or a failed build's dangling link, for the fixer: the quest merge driver
+	 * could not merge it, or merged it dropping no link. Retried only once the base moves.
+	 */
 	unmerged?: string;
+	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
+	runner?: RunnerFailure;
 }
 
 /** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */
@@ -186,7 +192,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
-				mergeQueueEntry { id }
+				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
@@ -211,6 +217,14 @@ const ENQUEUES = `query($id: ID!) {
 /** GraphQL names a bot `name` as an actor and `name[bot]` as a user, as REST does. */
 export const account = (login: string) => login.replace(/\[bot\]$/, "");
 export const login = (value: unknown) => (value == null ? "" : string(object(value).login));
+
+/** When `pull` was picked: its auto-merge's arming, else its merge queue entry's, or null when it is in neither. */
+const pickedAt = (pull: ObjectValue) =>
+	pull.autoMergeRequest != null
+		? string(object(pull.autoMergeRequest).enabledAt)
+		: pull.mergeQueueEntry != null
+			? string(object(pull.mergeQueueEntry).enqueuedAt)
+			: null;
 
 /** Every removal on `pull` since `since`, oldest first: its first page, then the rest by node. */
 async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Promise<ObjectValue[]> {
@@ -373,12 +387,7 @@ async function dequeueSignaled(
 		if (!found || found.head !== head || found.signals.length === 0) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
+		const pick = pickedAt(now);
 		if (pick === null) continue;
 		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
 		// asked, so a crash after it cannot keep the pick.
@@ -461,12 +470,7 @@ async function sayUnsaid(
 			saveProgress();
 		};
 		const now = await readPull(github, entry.id);
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
+		const pick = pickedAt(now);
 		if (now.state !== "OPEN" || string(now.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
 			drop();
 			continue;
@@ -650,11 +654,13 @@ export function jobsSection(blocks: string[], room: number): string {
 }
 
 /** What the watcher does about it, if anything it needs to say; `fixing` when a land fixer is configured. */
-export const AFTER: Record<Verdict, (current: string, fixing: boolean) => string> = {
-	fix: (_, fixing) =>
-		fixing
-			? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
-			: "",
+export const AFTER: Record<Verdict, (current: string, fixing: boolean, runner?: RunnerFailure) => string> = {
+	fix: (_, fixing, runner) =>
+		fixing && runner
+			? `\n\nIts runner failed before any of its code ran (${fixerText(runner.failure)}), so the watcher re-enqueues it unchanged without the land fixer, once per pick, and hands it back if the runner fails it again.`
+			: fixing
+				? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
+				: "",
 	pushed: (current) =>
 		`\n\nIts head has moved to ${current} since, and a push by anyone but the land fixer ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
 	removed: () =>
@@ -743,6 +749,7 @@ async function handle(
 		build.jobs,
 	);
 	const blocks = jobBlocks(build.jobs);
+	const runner = verdict === "fix" ? runnerFailure(build.jobs) : undefined;
 	const missing =
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
@@ -772,6 +779,7 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
+		...(runner ? { runner } : {}),
 		...(verdict === "fix"
 			? {
 					failure: {
@@ -792,7 +800,7 @@ async function handle(
 		github,
 		{ repository },
 		{ number, enabledAt: pick.at },
-		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing)}${missing}`,
+		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing, runner)}${missing}`,
 		`removed ${string(event.id)}`,
 		"quest land watch",
 		undefined,
@@ -818,6 +826,7 @@ export async function watchPass(
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
 	fix?: FixContext,
+	observe?: (pulls: ObjectValue[], github: GitHub) => void,
 ): Promise<string[]> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
@@ -853,6 +862,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>();
 	for (const pull of pulls) {
@@ -899,7 +909,58 @@ export async function watchPass(
 	return output;
 }
 
-/** The repository's default branch. */
+/**
+ * Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. A removal in the timeline
+ * drops its candidate first, so one requeued between two polls still reports its drop and reason.
+ */
+export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+	const active = new Map<number, { id: string; head: string; enqueued: number }>();
+	const removed = new Map<number, Set<string>>();
+	return (pulls: ObjectValue[], github: GitHub) => {
+		const current = new Set<number>();
+		const open = new Set<number>();
+		for (const pull of pulls) {
+			const number = Number(pull.number);
+			open.add(number);
+			const seen = removed.get(number) ?? new Set<string>();
+			removed.set(number, seen);
+			const removals = pull.removals ? object(pull.removals).nodes : undefined;
+			for (const event of Array.isArray(removals) ? removals : []) {
+				const { id, reason, createdAt } = object(event);
+				if (typeof id !== "string" || seen.has(id)) continue;
+				seen.add(id);
+				const previous = active.get(number);
+				// GitHub can show a removal late, so only one since the observed entry was enqueued drops its head; a
+				// merge leaves the queue as a landing, which the entry's disappearance resolves.
+				if (!previous || typeof reason !== "string" || reason.toLowerCase() === "merged") continue;
+				if (typeof createdAt !== "string" || Date.parse(createdAt) < previous.enqueued) continue;
+				active.delete(number);
+				report(number, previous.head, "dropped", reason);
+			}
+			if (!pull.mergeQueueEntry) continue;
+			const head = string(pull.headRefOid);
+			current.add(number);
+			const previous = active.get(number);
+			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
+			const entry = object(pull.mergeQueueEntry);
+			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
+			const state = entry.state;
+			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+		}
+		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
+		for (const [number, { id, head }] of active) {
+			if (current.has(number)) continue;
+			active.delete(number);
+			void readPull(github, id)
+				.then((pull) => {
+					if (active.has(number)) return;
+					report(number, head, pull.state === "MERGED" && pull.headRefOid === head ? "landed" : "dropped");
+				})
+				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
+		}
+	};
+}
+
 /**
  * Whether `base` lands through the watcher's own queue, since its rules have no `merge_queue` rule.
  * Rules GitHub does not answer with fail the pass, which then does nothing.
@@ -1026,7 +1087,16 @@ export async function watch(
 					read,
 				}
 			: undefined;
+		const report = queueReporter(
+			`${repository.owner}/${repository.repo}`,
+			() => repositoryId(new GitHub(probe), repository),
+			base,
+			process.env,
+			{ ...now, warn },
+		);
+		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
+			report,
 			root: trusted,
 			state: options.state,
 			method: options.method,
@@ -1054,6 +1124,7 @@ export async function watch(
 					tools: hostTools(repository, options.state),
 					now: now.now,
 					gate: options.gate,
+					free: freeSpace,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;
 						let connection = connections.get(key);
@@ -1081,7 +1152,7 @@ export async function watch(
 				again = pass.again;
 			} else {
 				for (const line of await leaveOwnQueue(repository, base, queue, ownDeps, fixing)) warn(line);
-				for (const line of await watchPass(repository, { ...options, base }, deps, fix)) warn(line);
+				for (const line of await watchPass(repository, { ...options, base }, deps, fix, observe)) warn(line);
 			}
 			if (bump) {
 				// Before the first release there is nothing to bump to.

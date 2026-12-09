@@ -57,7 +57,7 @@ export function parseLine(
 }
 
 /** Claude Code's session logs by session ID, from each config directory Claude Code uses, once each. */
-function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
+export function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
 	const configured = deps.env.CLAUDE_CONFIG_DIR?.split(",")
 		.map((dir) => dir.trim())
 		.filter(Boolean);
@@ -124,15 +124,6 @@ export interface MessagesQuery {
 export interface Repositories {
 	/** The repository the directory `dir`, where `session` ran, belongs to, as the output names it. */
 	name(dir: string, session?: string): string;
-	/** The GitHub repository a recorded origin URL names, as `name` would, or null for none. */
-	origin(url: string): string | null;
-	/**
-	 * Whether `repository` is the one the checkout naming `dir`, where `session` ran, names by its configured origin
-	 * or by the URL git fetches that origin from, after `insteadOf` rewrites.
-	 */
-	names(dir: string, session: string | undefined, repository: string): boolean;
-	/** Whether `url` is the configured origin of the checkout naming `dir`, or the URL git fetches it from. */
-	fetches(dir: string, session: string | undefined, url: string): boolean;
 }
 
 export interface MessagesDependencies {
@@ -187,33 +178,20 @@ const folded = (name: string) => (isAbsolute(name) ? name : name.toLowerCase());
  */
 export function repositories(projects: ReadonlyMap<string, T3Project> = new Map()): Repositories {
 	// By checkout, so its subdirectories and removed worktrees share one lookup: the repository its origin names, as
-	// `remoteRepository` picks it, and the names of its configured URL and of the URL git uses, case-folded.
-	const origins = new Map<string, { name: string | null; aliases: string[]; urls: string[] }>();
-	const origin = (checkout: string) => {
-		let found = origins.get(checkout);
-		if (found === undefined) {
+	// `remoteRepository` picks it.
+	const origins = new Map<string, string | null>();
+	const origin = (checkout: string): string | null => {
+		if (!origins.has(checkout)) {
 			let remote: Remote | null = null;
-			let used: string | null = null;
 			try {
 				remote = readRemote(checkout, "origin");
-				used = remote?.used().fetch ?? null;
 			} catch {
 				// A directory git cannot read, such as a worktree whose repository moved or whose origin is removed
 				// while it is read, is named by itself: a session's recorded directory is history, not input to validate.
-				remote = null;
 			}
-			const urls = remote === null || used === null ? [] : [remote.configured.fetch, used];
-			found = {
-				urls,
-				name: remote === null ? null : forgeName(remoteRepository(remote).repository),
-				aliases: urls.flatMap((url) => {
-					const one = forgeName(githubRepository(url));
-					return one === null ? [] : [folded(one)];
-				}),
-			};
-			origins.set(checkout, found);
+			origins.set(checkout, remote === null ? null : forgeName(remoteRepository(remote).repository));
 		}
-		return found;
+		return origins.get(checkout)!;
 	};
 	// By directory, the checkout that names it, if any, and whether the directory is gone.
 	const checkouts = new Map<string, string | null>();
@@ -235,28 +213,16 @@ export function repositories(projects: ReadonlyMap<string, T3Project> = new Map(
 	// worktree, such as where a person resumed it, is not the project's.
 	const source = (dir: string, session: string | undefined): string => {
 		const own = checkout(dir);
-		if (own !== null && origin(own).name !== null) return dir;
+		if (own !== null && origin(own) !== null) return dir;
 		const project = session === undefined ? undefined : projects.get(session);
 		const inside = (root: string | null) => root !== null && (dir === root || dir.startsWith(`${root}${sep}`));
 		return project !== undefined && removed.has(dir) && inside(project.worktree) ? project.root : dir;
 	};
 	const name = (dir: string): string => {
 		const own = checkout(dir);
-		return (own === null ? null : origin(own).name) ?? dir;
+		return (own === null ? null : origin(own)) ?? dir;
 	};
-	return {
-		name: (dir, session) => name(source(dir, session)),
-		origin: (url) => forgeName(githubRepository(url)),
-		names(dir, session, repository) {
-			const own = checkout(source(dir, session));
-			return own !== null && origin(own).aliases.includes(folded(repository));
-		},
-		fetches(dir, session, url) {
-			const own = checkout(source(dir, session));
-			const bare = (each: string) => each.replace(/\/?(?:\.git)?\/?$/, "");
-			return own !== null && origin(own).urls.some((each) => bare(each) === bare(url));
-		},
-	};
+	return { name: (dir, session) => name(source(dir, session)) };
 }
 
 /**
@@ -313,15 +279,22 @@ function answer(
 	};
 }
 
-/** How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. */
-const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*\/)?([^/\n]+?)\/?[ \t]*$/m;
+/**
+ * How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. The directory
+ * keeps the separators of the host that wrote the transcript, so both `/` and `\` split it whatever host reads it.
+ */
+const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*[\\/])?([^\\/\r\n]+?)[\\/]*[ \t\r]*$/m;
+/** A Windows drive or UNC share root, which names no directory beneath it. */
+const WINDOWS_ROOT =
+	/^\s*Base directory for this skill: (?:[A-Za-z]:|[\\/]{2}[^\\/\r\n]+[\\/][^\\/\r\n]+)[\\/]*[ \t\r]*$/m;
 
 /** The skill a Claude Code record loads, if any; built-in commands such as `/compact` load none. */
 export function claudeSkill(record: Record<string, unknown>): string | null {
 	const content = (record.message as { content?: unknown } | undefined)?.content;
 	if (record.type !== "user" || record.isMeta !== true || !Array.isArray(content)) return null;
 	for (const block of content) {
-		const name = typeof block?.text === "string" ? CLAUDE_SKILL.exec(block.text)?.[1] : undefined;
+		const text = typeof block?.text === "string" && !WINDOWS_ROOT.test(block.text) ? block.text : "";
+		const name = CLAUDE_SKILL.exec(text)?.[1];
 		if (name) return name;
 	}
 	return null;
@@ -402,11 +375,31 @@ export function readClaudeMessages(
 	return entries;
 }
 
-/** Codex's tools that block on a person's answer: the first returns it, the second has it sent as a later turn. */
+/** Codex's question tools. The synchronous one blocks. The other receives answers in a later turn. */
 export const CODEX_ASK = new Set(["request_user_input", "request_user_input_async"]);
 
-/** The turn part carrying answers to `request_user_input_async`, as Codex's client sends them. */
-export const CODEX_REPLY = /^\s*<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>\s*$/;
+/** The question replies a turn part carries, as Codex's client sends them. */
+export function codexReplies(path: string, text: string): { call: string; index: number; answer: string }[] | null {
+	const reply = /^\s*<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>\s*$/.exec(text);
+	if (!reply) return null;
+	try {
+		const replies: unknown = JSON.parse(reply[1]!);
+		if (!Array.isArray(replies)) throw new Error();
+		return replies.map((one) => {
+			const ref: unknown = JSON.parse(one?.questionItemId);
+			if (
+				!Array.isArray(ref) ||
+				typeof ref[1] !== "string" ||
+				!Number.isInteger(ref[2]) ||
+				typeof one.answer !== "string"
+			)
+				throw new Error();
+			return { call: ref[1], index: ref[2], answer: one.answer };
+		});
+	} catch {
+		throw new Error(`${path} has a question reply in a shape quest does not know`);
+	}
+}
 
 /** One question Codex asked: its ID for `request_user_input`'s answers, and its options. */
 interface CodexQuestion {
@@ -437,7 +430,7 @@ function codexQuestions(path: string, args: unknown): CodexQuestion[] {
 }
 
 /**
- * A Codex rollout's typed turns, in sessions a person runs, and its answers to Codex's blocking questions, in those
+ * A Codex rollout's typed turns, in sessions a person runs, and its answers to Codex's questions, in those
  * and the sessions T3 Code drives, since T3 Code keeps no question's options. Headless (`exec`) sessions and
  * sub-agents take only machine-written prompts.
  */
@@ -461,26 +454,13 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			typed = payload.originator !== T3_CODEX;
 			unmarked = writesNoProvenance(payload.cli_version);
 			session = payload.id;
-			// The directory's origin names it as other harnesses' sessions there are named when the URL Codex recorded,
-			// from `git remote get-url origin`, is that origin or the URL git fetches it from after `insteadOf` rewrites;
-			// a recorded repository it names neither way means the directory has since held another checkout.
+			// The directory's current GitHub origin names it, as other harnesses' sessions there are named; else the
+			// GitHub repository of the URL Codex recorded from `git remote get-url origin`; else the directory.
 			const cwd = typeof payload.cwd === "string" ? payload.cwd : null;
 			const dir = cwd === null ? null : repositories.name(cwd, payload.id);
 			const url = (payload.git as Record<string, unknown> | undefined)?.repository_url;
-			const recorded = typeof url === "string" ? repositories.origin(url) : null;
-			const current = cwd !== null && dir !== null && !isAbsolute(dir);
-			// A recorded URL that names no GitHub repository and is not the checkout's own, such as a Kixel Quest one the
-			// directory held before, is another repository's, so the directory stands for it.
-			const foreign =
-				recorded === null &&
-				typeof url === "string" &&
-				url !== "" &&
-				!(cwd !== null && repositories.fetches(cwd, payload.id, url));
-			const repository = foreign
-				? (cwd ?? dir)
-				: current && (recorded === null || repositories.names(cwd, payload.id, recorded))
-					? dir
-					: (recorded ?? dir);
+			const recorded = typeof url === "string" ? forgeName(githubRepository(url)) : null;
+			const repository = dir !== null && !isAbsolute(dir) ? dir : (recorded ?? dir);
 			if (repository === null) throw new Error(`${path} names no directory`);
 			where = repository;
 			return true;
@@ -512,28 +492,15 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 		const base = { time: new Date(at).toISOString(), harness: "codex", repository: where, session: session! };
 		/** Records the answers a turn part carries, if it is a question reply. */
 		const replies = (text: string): boolean => {
-			const reply = CODEX_REPLY.exec(text);
-			if (!reply) return false;
-			let each: Record<string, unknown>[];
-			try {
-				each = JSON.parse(reply[1]!);
-				if (!Array.isArray(each)) throw new Error();
-			} catch {
-				throw new Error(`${path} has a question reply in a shape quest does not know`);
-			}
-			for (const one of each) {
-				let ref: unknown;
-				try {
-					ref = JSON.parse(one?.questionItemId as string);
-				} catch {}
-				if (!Array.isArray(ref) || typeof one.answer !== "string")
-					throw new Error(`${path} has a question reply in a shape quest does not know`);
-				const questions = asked.get(ref[1] as string);
+			const each = codexReplies(path, text);
+			if (!each) return false;
+			for (const reply of each) {
+				const questions = asked.get(reply.call);
 				// A question before the window in a shape quest no longer knows was left unread above.
 				if (questions === null) continue;
-				const q = questions?.[ref[2] as number];
+				const q = questions?.[reply.index];
 				if (!q) throw new Error(`${path} has an answer to a question its log does not hold`);
-				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, [one.answer]));
+				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, [reply.answer]));
 			}
 			return true;
 		};
@@ -726,7 +693,7 @@ export interface T3Project {
  * can resume one outside T3 Code long after its last run there. A provider row SQLite cannot read maps nothing;
  * `readT3Messages` fails on one whose messages it reads.
  */
-export function readT3Projects(path: string): Map<string, T3Project> {
+function readT3Projects(path: string): Map<string, T3Project> {
 	const db = new DatabaseSync(path, { readOnly: true });
 	try {
 		const rows = db

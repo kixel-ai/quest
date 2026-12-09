@@ -1,5 +1,5 @@
+import { breakagesOf, causedBy, refused } from "@kixel-ai/quest-core/core";
 import { expect, test } from "vitest";
-import { causedBy, refused } from "../../src/caused";
 
 const body = (...lines: string[]) => `Fix.\n\n## Caused by\n\n${lines.join("\n")}\n\n## Validation\n\nRan.\n`;
 
@@ -66,7 +66,112 @@ test("the finder is the group that ends the line, whole, and an indented second 
 	expect(refused(body("- [a/b#1](u) - x\n\nNot part of it (found by canary)"))).not.toBeNull();
 });
 
-test("a bare reviewer names no reviewer yet passes until the guide asks for one", () => {
-	const [line] = causedBy(body("- [a/b#1](u) - x (found by reviewer)"));
+test("an unnamed reviewer still parses, but queue validation asks for the reviewer's name", () => {
+	for (const field of ["found by reviewer", "found by reviewer."]) {
+		const description = body(`- [a/b#1](u) - x (${field})`);
+		const [line] = causedBy(description);
+		expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+		const said = refused(description);
+		expect(said).toContain("line 5");
+		expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
+	}
+});
+
+test("a refusal names the lines missing a finder and the lines missing a reviewer", () => {
+	const said = refused(
+		body(
+			"- [a/b#1](u) - x (found by a Reviewer; incident 1)",
+			"- [a/b#2](u) - y (found by robot)",
+			"- [a/b#3](u) - z (found by reviewer)",
+		),
+	);
+	expect(said).toContain("line 6 of its description names a culprit with no finder");
+	expect(said).toContain("lines 5, 7");
+	expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
+});
+
+test("a line's severity, replaced fix, and incident are read in any order, a link's parentheses included", () => {
+	const [first, second, third] = causedBy(
+		body(
+			"- [a/b#1](u) - x (found by reviewer Pullfrog; severity High; replaces https://github.com/a/b/pull/8; incident 9)",
+			"- [a/b#2](u) - y (found by check; replaces [a/b#7](https://github.com/a/b/pull/7); severity low)",
+			"- [a/b#3](u) - z (found by queue; severity huge; replaces a/b#6)",
+		),
+	);
+	expect(first).toMatchObject({
+		reviewer: "Pullfrog",
+		severity: "high",
+		replaces: { repository: "a/b", number: 8 },
+		incident: "9",
+	});
+	expect(second).toMatchObject({ found: "check", severity: "low", replaces: { repository: "a/b", number: 7 } });
+	// Neither a severity outside the scale nor a replaced fix named by anything but its URL is read.
+	expect(third).toMatchObject({ found: "queue", severity: null, replaces: null });
+	expect(
+		refused(body("- [a/b#2](u) - y (found by check; replaces [a/b#7](https://github.com/a/b/pull/7))")),
+	).toBeNull();
+});
+
+test("a reviewer name longer than a name is prose, and names no reviewer", () => {
+	const [line] = causedBy(body(`- [a/b#1](u) - x (found by reviewer ${"word ".repeat(30)})`));
 	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+});
+
+test("a merged fix's breakages: one per culprit and incident in its own repository, never the fix itself", () => {
+	const fix = {
+		repository: "acme/app",
+		number: 20,
+		created: "2030-01-01T00:00:00.000Z",
+		body: body(
+			"- [acme/app#3](u) - x (found by reviewer Pullfrog; severity medium; replaces https://github.com/acme/app/pull/19)",
+			"- [acme/app#3](u) - x again (found by person)",
+			"- [Acme/App#4](u) - y (found by canary; incident INC-1; replaces https://github.com/acme/lib/pull/2)",
+			"- [acme/lib#6](u) - in another repository (found by check)",
+			"- [acme/app#20](u) - itself (found by check)",
+			"- [acme/app#5](u) - z",
+		),
+	};
+	expect(breakagesOf(fix)).toEqual([
+		{
+			repository: "acme/app",
+			culprit: { number: 3, merged: null, tier: null, size: null, writers: [], reviewers: [] },
+			fix: 20,
+			incident: null,
+			found: "reviewer",
+			at: fix.created,
+			reviewer: "Pullfrog",
+			severity: "medium",
+			replaces: 19,
+		},
+		// What a line does not say is left out, as is a replaced fix in another repository.
+		{
+			repository: "acme/app",
+			culprit: { number: 4, merged: null, tier: null, size: null, writers: [], reviewers: [] },
+			fix: 20,
+			incident: "INC-1",
+			found: "canary",
+			at: fix.created,
+		},
+		{
+			repository: "acme/app",
+			culprit: { number: 5, merged: null, tier: null, size: null, writers: [], reviewers: [] },
+			fix: 20,
+			incident: null,
+			found: null,
+			at: fix.created,
+		},
+	]);
+	expect(breakagesOf({ ...fix, body: "No culprit.\n" })).toEqual([]);
+});
+
+test("an incident runs to its field's end, a line naming no finder keeps its fields, and no PR is numbered 0", () => {
+	const [spaced, unfound] = causedBy(
+		body("- [a/b#1](u) - x (found by canary; incident deploy 42)", "- [a/b#2](u) - y (incident INC-3; severity low)"),
+	);
+	expect(spaced).toMatchObject({ found: "canary", incident: "deploy 42" });
+	expect(unfound).toMatchObject({ found: null, incident: "INC-3", severity: "low" });
+	expect(causedBy(body("- [a/b#0](u) - x (found by check; replaces https://github.com/a/b/pull/0)"))).toEqual([]);
+	expect(
+		causedBy(body("- [a/b#1](u) - x (found by check; replaces https://github.com/a/b/pull/0)"))[0]?.replaces,
+	).toBeNull();
 });

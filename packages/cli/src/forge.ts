@@ -91,6 +91,35 @@ export async function forgeFor(repository: Repository, deps: ForgeDependencies, 
 		: new GitHubForge(reading(deps.github()));
 }
 
+/**
+ * Each of `pulls`' status, in order, read on each repository's forge as {@link forgeFor} picks it, one batch per
+ * repository; with `shortUrls`, each with the short link Kixel Quest publishes for it, if any.
+ */
+export async function pullStatuses(
+	pulls: PullRequest[],
+	deps: ForgeDependencies,
+	shortUrls: boolean,
+): Promise<{ status: Status; shortUrl: string | undefined }[]> {
+	const groups = new Map<string, number[]>();
+	for (const [index, pull] of pulls.entries()) {
+		// GitHub's owner and repository names are case-insensitive.
+		const key = `${pull.owner}/${pull.repo}`.toLowerCase();
+		groups.set(key, [...(groups.get(key) ?? []), index]);
+	}
+	const found: { status: Status; shortUrl: string | undefined }[] = new Array(pulls.length);
+	for (const indexes of groups.values()) {
+		const forge = await forgeFor(pulls[indexes[0]!]!, deps);
+		const answers = await forge.statuses(indexes.map((index) => pulls[index]!));
+		for (const [at, index] of indexes.entries())
+			found[index] = {
+				status: answers[at]!.value,
+				shortUrl:
+					shortUrls && forge instanceof KixelQuestForge ? await forge.shortUrl(pulls[index]!) : undefined,
+			};
+	}
+	return found;
+}
+
 /** Kixel Quest refused the person's token, as a sender must tell from a failure that may pass. */
 export class Refused extends Error {
 	constructor(
@@ -253,8 +282,21 @@ export class KixelQuestForge implements Forge {
 		return (await this.kixel.info()).login;
 	}
 
+	/** The display link published by this Worker for a GitHub PR. */
+	async shortUrl(pull: PullRequest): Promise<string | undefined> {
+		const slug = (await this.kixel.info()).slugs?.[`${pull.owner}/${pull.repo}`.toLowerCase()];
+		return slug === undefined ? undefined : `${this.kixel.url}/${slug}/${pull.number}`;
+	}
+
 	status(pull: PullRequest): Promise<Answer<Status>> {
 		return this.kixel.call("status", { pull });
+	}
+
+	/** Each a call of its own: Kixel Quest answers a status from its index, sparing GitHub either way. */
+	async statuses(pulls: PullRequest[]): Promise<Answer<Status>[]> {
+		const answers: Answer<Status>[] = [];
+		for (const pull of pulls) answers.push(await this.status(pull));
+		return answers;
 	}
 
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>> {

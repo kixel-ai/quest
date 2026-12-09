@@ -1,4 +1,5 @@
 import { applyD1Migrations, env, evictAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { points } from "@kixel-ai/quest-core/github/points";
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { Api, GitHubError } from "../src/github";
 import * as spend from "../src/spend";
@@ -19,6 +20,12 @@ class Limited {
 	/** Each installation's limit, of either resource, when not GitHub's least. */
 	quotas = new Map<number, number>();
 	reset = 1_900_000_000;
+	/** Seconds each response moves its reported reset on, as GitHub's do within one window. */
+	jitter = 0;
+	/** Paths GitHub answers with an error page naming no limit, which still costs one. */
+	bare: string | null = null;
+	/** The clock, epoch ms, once such an error page arrives, as when it was sent just before a reset. */
+	bareAt: number | null = null;
 	sent = 0;
 	/** Answers any request, and one with `If-None-Match` with a 304. */
 	readonly fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -33,6 +40,12 @@ class Limited {
 		const spent = before >= quota;
 		const used = spent || conditional ? before : before + 1;
 		limit.set(installation, used);
+		if (this.bare !== null && String(input).includes(this.bare)) {
+			if (this.bareAt !== null) vi.setSystemTime(this.bareAt);
+			return new Response("Bad gateway", { status: 502 });
+		}
+		const reset = this.reset;
+		this.reset += this.jitter;
 		const status = spent ? 403 : conditional ? 304 : 200;
 		const ok = resource === "graphql" ? '{"data":{}}' : "{}";
 		return new Response(status === 200 ? ok : status === 304 ? null : '{"message":"API rate limit exceeded"}', {
@@ -42,7 +55,7 @@ class Limited {
 				"x-ratelimit-limit": String(quota),
 				"x-ratelimit-used": String(used),
 				"x-ratelimit-remaining": String(quota - used),
-				"x-ratelimit-reset": String(this.reset),
+				"x-ratelimit-reset": String(reset),
 			},
 		});
 	};
@@ -92,8 +105,20 @@ beforeEach(async () => {
 			sql.exec("DELETE FROM gate_windows");
 			sql.exec("DELETE FROM gate_spend");
 			sql.exec("DELETE FROM gate_tickets");
+			sql.exec("DELETE FROM gate_used");
+			sql.exec("DELETE FROM gate_unplaced");
 		});
 });
+
+/** Each caller's requests in each of `installation`'s windows, as `github_spend` holds them. */
+const spentBy = async (installation: number) =>
+	(
+		await env.DB.prepare(
+			"SELECT reset, caller, requests FROM github_spend WHERE installation_id = ? ORDER BY reset, caller",
+		)
+			.bind(installation)
+			.all()
+	).results;
 
 const byAccount = async () => Object.fromEntries((await spend.spent(env, Date.now())).map((s) => [s.account, s]));
 
@@ -330,6 +355,178 @@ test("each window of the limit is kept apart, so one window's spend never covers
 	});
 });
 
+test("one window GitHub reports under several reset seconds is still one window, beside an empty one that moves with the clock", async () => {
+	github.jitter = 1;
+	await spend.charged(env, "webhook", async () => {
+		for (let i = 0; i < 5; i++) await client(INSTALLATION).get(`/repos/kixel-ai/a/pulls/${i}`);
+	});
+	github.outside(INSTALLATION, 3);
+	await spend.charged(env, "runs", async () => {
+		for (let i = 0; i < 4; i++) await client(INSTALLATION).get(`/repos/kixel-ai/a/actions/runs/${i}`);
+	});
+	// A response naming a window with nothing used, its reset a minute on, as GitHub sends beside the one its callers fill.
+	await env.DB.prepare("INSERT INTO github_windows (installation_id, reset, quota, used) VALUES (?, ?, ?, 0)")
+		.bind(INSTALLATION, github.reset + 60, QUOTA)
+		.run();
+	const reported = await env.DB.prepare("SELECT count(*) AS n FROM github_windows WHERE installation_id = ?")
+		.bind(INSTALLATION)
+		.first<{ n: number }>();
+	expect(reported?.n).toBe(10);
+	expect((await byAccount())["kixel-ai"]).toMatchObject({
+		callers: [
+			{ caller: "webhook", requests: 5 },
+			{ caller: "runs", requests: 4 },
+		],
+		outside: 3,
+	});
+});
+
+test("a response naming no limit, as GitHub's error pages, is charged to its caller in the window it was sent in", async () => {
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	const first = github.reset;
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName("999"));
+	// A webhook pass whose run read is sent just before the window resets, and answered after it with a bare 502.
+	await runInDurableObject(object, (_, state) =>
+		spend.charged(env, { storage: state.storage, trigger: "push" }, async () => {
+			vi.setSystemTime(first * 1000 - 1000);
+			github.bare = "/actions/runs/";
+			github.bareAt = first * 1000;
+			await expect(client(INSTALLATION).get("/repos/kixel-ai/a/actions/runs/1")).rejects.toThrow("502");
+			github.bare = null;
+			github.reset += 3600;
+			github.used.set(INSTALLATION, 0);
+			await client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2");
+		}),
+	);
+	expect(await spentBy(INSTALLATION)).toEqual([
+		{ reset: first, caller: "webhook", requests: 2 },
+		{ reset: first + 3600, caller: "webhook", requests: 1 },
+	]);
+	// The pass's own route counts have it too.
+	const routes = await runInDurableObject(object, (_, state) =>
+		state.storage.sql
+			.exec("SELECT reset, route, requests FROM github_webhook_routes WHERE route LIKE '%/actions/runs/%'")
+			.toArray(),
+	);
+	expect(routes).toEqual([{ reset: first, route: expect.stringContaining("/actions/runs/:x"), requests: 1 }]);
+});
+
+test("a request naming no limit that its scope cannot place waits for a later scope to report its window", async () => {
+	// The first request after a reset fails bare, before any response reports the new window.
+	github.bare = "/actions/runs/";
+	await spend.charged(env, "runs", () =>
+		expect(client(OTHER).get("/repos/moq-dev/b/actions/runs/1")).rejects.toThrow("502"),
+	);
+	github.bare = null;
+	expect(await spentBy(OTHER)).toEqual([]);
+	// Another caller reports the window it was sent in, which resets well within the hour after it was sent.
+	await spend.charged(env, "webhook", () => client(OTHER).get("/repos/moq-dev/b/pulls/1"));
+	expect(await spentBy(OTHER)).toEqual([
+		{ reset: github.reset, caller: "runs", requests: 1 },
+		{ reset: github.reset, caller: "webhook", requests: 1 },
+	]);
+	expect((await byAccount())["moq-dev"]).toMatchObject({ outside: 0 });
+	const routes = await env.DB.prepare("SELECT caller, route, requests FROM github_routes WHERE installation_id = ?")
+		.bind(OTHER)
+		.all();
+	expect(routes.results).toContainEqual({
+		caller: "runs",
+		route: "GET /repos/:owner/:repo/actions/runs/:x",
+		requests: 1,
+	});
+});
+
+test("a request naming no limit is placed only once its window is sure, and dropped once it never can be", async () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const now = Date.now();
+	const bare = async () => {
+		github.bare = "/actions/runs/";
+		await spend.charged(env, "runs", () =>
+			expect(client(INSTALLATION).get("/repos/kixel-ai/a/actions/runs/1")).rejects.toThrow("502"),
+		);
+		github.bare = null;
+	};
+	// Sent with no window reported, and the next report resets an hour and a second on: a window no response reported
+	// may have held it, ending a second after it was sent, so it is not counted in the next.
+	await bare();
+	github.reset = Math.floor(now / 1000) + 3601;
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	expect(await spentBy(INSTALLATION)).toEqual([{ reset: github.reset, caller: "webhook", requests: 1 }]);
+	// Once every window that could have held it has been reported, it is dropped.
+	vi.setSystemTime(now + 2 * HOUR);
+	github.reset = Math.floor(Date.now() / 1000) + 3600;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2"));
+	expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no sure window"));
+	expect(await inGate(INSTALLATION, (sql) => sql.exec("SELECT * FROM gate_unplaced").toArray())).toEqual([]);
+
+	// Sent past the jitter after the window before resets, it is sure to be in the next one, however far its reset jitters.
+	const before = github.reset;
+	vi.setSystemTime(before * 1000 + 121_000);
+	await bare();
+	github.reset = before + 3601 + 60;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
+	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: github.reset, caller: "runs", requests: 1 });
+});
+
+test("a request naming no limit sent within the jitter after the window before's last reported reset waits to learn which window it was in", async () => {
+	const sent = Math.floor(Date.now() / 1000) + 600;
+	// The window before is reported only under a reset a second before the send, though it may really end after it.
+	github.reset = sent - 1;
+	github.used.set(INSTALLATION, 50);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	vi.setSystemTime(sent * 1000);
+	github.bare = "/actions/runs/";
+	await spend.charged(env, "runs", () =>
+		expect(client(INSTALLATION).get("/repos/kixel-ai/a/actions/runs/1")).rejects.toThrow("502"),
+	);
+	github.bare = null;
+	// The next window, reported an hour on, may not be the one it was sent in.
+	github.reset = sent - 1 + 3600;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2"));
+	expect(await spentBy(INSTALLATION)).not.toContainEqual(expect.objectContaining({ caller: "runs" }));
+	// A response then reports the window before under a reset after the send, so it was sent in that one.
+	github.reset = sent + 1;
+	github.used.set(INSTALLATION, 1);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
+	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: sent + 1, caller: "runs", requests: 1 });
+	// Each reset keeps what it reported, for the charts that show each as its own point.
+	const used = await env.DB.prepare("SELECT reset, used FROM github_windows WHERE installation_id = ? ORDER BY reset")
+		.bind(INSTALLATION)
+		.all();
+	expect(used.results).toEqual([
+		{ reset: sent - 1, used: 51 },
+		{ reset: sent + 1, used: 2 },
+		{ reset: sent - 1 + 3600, used: 1 },
+	]);
+});
+
+test("empty windows that move with the clock never join two hours into one", async () => {
+	const reset = Math.floor(Date.now() / 1000);
+	const rows: [number, number, number][] = [
+		[reset, 100, 60],
+		// One a minute, so each gap between the hours' resets is under the merge's.
+		...Array.from({ length: 59 }, (_, i): [number, number, number] => [reset + 60 * (i + 1), 0, 0]),
+		[reset + 3600, 100, 60],
+	];
+	await env.DB.batch(
+		rows.flatMap(([at, used, requests]) => [
+			env.DB.prepare("INSERT INTO github_windows (installation_id, reset, quota, used) VALUES (?, ?, ?, ?)").bind(
+				INSTALLATION,
+				at,
+				QUOTA,
+				used,
+			),
+			env.DB.prepare(
+				"INSERT INTO github_spend (installation_id, reset, caller, requests) VALUES (?, ?, 'webhook', ?)",
+			).bind(INSTALLATION, at, requests),
+		]),
+	);
+	expect((await byAccount())["kixel-ai"]).toMatchObject({ outside: 80 });
+});
+
 test("a request on an installation's token outside any caller is refused before it is sent", async () => {
 	await expect(client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1")).rejects.toThrow("no caller to charge");
 	expect(github.sent).toBe(0);
@@ -448,8 +645,7 @@ test("an asker is charged each request GitHub charged, and the hour turns the co
 });
 
 test("a GraphQL query is priced in the points GitHub's formula gives it", async () => {
-	const priced = (query: string, variables?: Record<string, unknown>) =>
-		spend.points(JSON.stringify({ query, variables }));
+	const priced = (query: string, variables?: Record<string, unknown>) => points(JSON.stringify({ query, variables }));
 	// GitHub's own example: 1 request for the repositories, 100 for their issues, and 5,000 for those issues' labels.
 	const example = `query { viewer { login repositories(first: 100) { edges { repository: node { name
 		issues(first: 50) { edges { node { title labels(first: 60) { edges { node { name } } } } } } } } } } }`;
@@ -559,23 +755,23 @@ test("every request in flight counts against the limit until it settles", async 
 	expect(github.sent).toBe(sent + 3);
 });
 
-test("the Worker's own request is sent while the limit as reported can pay for it, whatever is in flight, and answered as GitHub would once it cannot", async () => {
+test("a membership read is sent while the limit as reported can pay for it, whatever is in flight, and answered as GitHub would once it cannot", async () => {
 	const installation = 24;
 	github.outside(installation, QUOTA - 2);
-	await spend.charged(env, "webhook", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+	await spend.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
 	const { held, release } = slowly();
-	// In flight, and perhaps already counted in the next report, so it holds back only people's requests.
-	const flying = spend.charged(env, "webhook", () => revalidate(installation, "/repos/kixel-ai/a/slow", '"e"'));
+	// In flight, and perhaps already counted in the next report, so it holds back no membership read.
+	const flying = spend.charged(env, "members", () => revalidate(installation, "/repos/kixel-ai/a/slow", '"e"'));
 	await vi.waitFor(() => expect(held()).toBe(1));
-	await spend.charged(env, "queue", () => client(installation).get("/repos/kixel-ai/a/pulls/2"));
+	await spend.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/2"));
 	const sent = github.sent;
 	const refused = await spend
-		.charged(env, "queue", () => client(installation).get("/repos/kixel-ai/a/pulls/3"))
+		.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/3"))
 		.catch((e: unknown) => e);
 	expect(refused).toMatchObject({ status: 403, limited: true });
 	expect(github.sent).toBe(sent);
 	// A primary limit's refusal, with no `retry-after` to wait out before a reader told to fail on a spent limit can.
-	const res = await spend.charged(env, "queue", () =>
+	const res = await spend.charged(env, "members", () =>
 		spend.send(installation, "https://api.github.com/repos/kixel-ai/a/pulls/3", {
 			headers: { Authorization: `Bearer inst-${installation}` },
 		}),
@@ -590,6 +786,30 @@ test("the Worker's own request is sent while the limit as reported can pay for i
 	// Sent before the limit was spent, it is GitHub that refuses it.
 	release();
 	await expect(flying).rejects.toMatchObject({ status: 403, limited: true });
+});
+
+test("a window spent down to the members' slice still admits a membership read, and refuses the Worker's other callers unsent", async () => {
+	const installation = 23;
+	const kept = Math.ceil(QUOTA * spend.MEMBERS_RESERVE);
+	github.outside(installation, QUOTA - kept - 1);
+	await spend.charged(env, "webhook", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+	const sent = github.sent;
+	for (const caller of ["webhook", "reconcile", "runs", "forge", "queue", "installation", "backfill"] as const) {
+		const ask =
+			caller === "forge"
+				? spend.charged(env, { asker: ALICE }, () => client(installation).get("/repos/kixel-ai/a/pulls/1"))
+				: spend.charged(env, caller, () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+		await expect(ask, caller).rejects.toBeTruthy();
+	}
+	expect(github.sent).toBe(sent);
+	// The slice is the members' to spend, to the last point GitHub gives.
+	for (let n = 0; n < kept; n++)
+		await spend.charged(env, "members", () => client(installation).get(`/orgs/kixel-ai/memberships/p${n}`));
+	expect(github.sent).toBe(sent + kept);
+	await expect(
+		spend.charged(env, "members", () => client(installation).get("/orgs/kixel-ai/memberships/late")),
+	).rejects.toMatchObject({ status: 403, limited: true });
+	expect(github.sent).toBe(sent + kept);
 });
 
 test("below the reserve of a limit an asker's or a backfill's request on it is refused unsent, and the Worker's own still run", async () => {
@@ -650,6 +870,31 @@ test("review permission checks can use a slice of the reserve, with an hourly bu
 	});
 });
 
+test("a review's membership reads spend down to the members' slice, and its other permission checks stop above it", async () => {
+	await inGate(INSTALLATION, (sql) => {
+		const gate = new spend.Gate(sql);
+		sql.exec("DELETE FROM gate_spend");
+		sql.exec("DELETE FROM gate_tickets");
+		// Eight points left after each check: twice the members' slice of four.
+		const limit = { resource: "core", quota: 100, used: 91, reset: github.reset } as const;
+		const own = gate.admit({ resource: "core", cost: 1, asker: null });
+		if (!("ticket" in own)) throw new Error("expected the Worker's own request to pass");
+		gate.settle(own.ticket, { limit, free: false });
+		const alice = { resource: "core", cost: 1, asker: ALICE, review: true, members: true } as const;
+		// A review's push-access check is held where it was, out of the last fifth of the reserve.
+		expect(gate.admit({ resource: "core", cost: 1, asker: ALICE, review: true })).toMatchObject({ refused: "reserve" });
+		const first = gate.admit(alice);
+		if (!("ticket" in first)) throw new Error("expected the review membership read to pass");
+		expect(gate.admit(alice)).toEqual({ refused: "budget", retryAfter: 3600 });
+		for (const asker of [BOB, 3, 4]) expect(gate.admit({ ...alice, asker })).toHaveProperty("ticket");
+		// Four reads in flight leave four points, the members' slice, which the Worker's other callers share.
+		expect(gate.admit({ ...alice, asker: 5 })).toHaveProperty("ticket");
+		expect(gate.admit({ ...alice, asker: 6 })).toMatchObject({ refused: "reserve" });
+		expect(gate.admit({ resource: "core", cost: 1, asker: null })).toMatchObject({ refused: "reserve" });
+		expect(gate.admit({ resource: "core", cost: 1, asker: null, members: true })).toHaveProperty("ticket");
+	});
+});
+
 test("against a plain model of its rules, the gate admits exactly what the rules allow through requests in flight, refunds, hours and resets", async () => {
 	type Resource = "core" | "graphql";
 	const RESOURCES: Resource[] = ["core", "graphql"];
@@ -681,6 +926,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 		let admitted = 0;
 		const refused = new Map<string, number>();
 		let backgroundRefused = 0;
+		let membersRefused = 0;
+		let ownRefused = 0;
 		for (let step = 0; step < 4000; step++) {
 			const now = Date.now();
 			const seconds = Math.floor(now / 1000);
@@ -733,6 +980,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				const asker = next() < 0.3 ? null : pick([ALICE, BOB, 3]);
 				// The Worker's own background reads, held to the reserve but to no person's budget.
 				const background = asker === null && step % 4 === 0;
+				// Its membership reads, held to nothing short of GitHub's refusal.
+				const members = asker === null && step % 4 === 1;
 				// Now and then a query that costs more than the reserve leaves of the limit.
 				const cost = resource === "core" ? 1 : next() < 0.02 ? 4000 : 1 + Math.floor(next() * 40);
 				// Outside spend GitHub has charged unseen, as tokens minted for `quest` do.
@@ -751,17 +1000,17 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				const spentNow = people.get(key) ?? 0;
 				const untilReset = running ? seen.reset - seconds : 3600;
 				const untilLanded = Math.ceil((Math.max(0, ...inAir.map((t) => t.at + spend.TICKET_LIFE)) - now) / 1000);
-				const expected =
-					asker === null && !background
-						? running && left < 0
-							? { refused: "spent", retryAfter: untilReset }
-							: null
-						: left < QUOTA * spend.RESERVE
-							? { refused: "reserve", retryAfter: untilReset }
-							: left - points < QUOTA * spend.RESERVE
-								? { refused: "reserve", retryAfter: untilLanded }
-								: null;
-				const admission = gate.admit({ resource, cost, asker, background });
+				const reserve = QUOTA * (asker === null && !background ? spend.MEMBERS_RESERVE : spend.RESERVE);
+				const expected = members
+					? running && left < 0
+						? { refused: "spent", retryAfter: untilReset }
+						: null
+					: left < reserve
+						? { refused: "reserve", retryAfter: untilReset }
+						: left - points < reserve
+							? { refused: "reserve", retryAfter: untilLanded }
+							: null;
+				const admission = gate.admit({ resource, cost, asker, background, ...(members ? { members } : {}) });
 				expect("refused" in admission ? admission : null).toEqual(expected);
 				if ("ticket" in admission) {
 					admitted++;
@@ -771,6 +1020,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				} else {
 					refused.set(admission.refused, (refused.get(admission.refused) ?? 0) + 1);
 					if (background) backgroundRefused++;
+					if (members) membersRefused++;
+					if (asker === null && !background && !members) ownRefused++;
 				}
 			}
 		}
@@ -778,6 +1029,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 		expect(admitted).toBeGreaterThan(500);
 		for (const why of ["spent", "reserve"]) expect(refused.get(why) ?? 0).toBeGreaterThan(10);
 		expect(backgroundRefused).toBeGreaterThan(10);
+		expect(membersRefused).toBeGreaterThan(10);
+		expect(ownRefused).toBeGreaterThan(10);
 	});
 });
 

@@ -1,7 +1,7 @@
 # Shared review rules
 
 Universal review standards shipped by Quest; a repository's `REVIEW.md` adds to them and wins on conflict.
-Review keeps changes minimal, safe, and pointed in the right direction. A head that works for cases that will happen is good enough; saying so is a complete review.
+Review keeps changes minimal, safe, and pointed in the right direction. Ship safer code faster: a head that works cleanly for real cases is good enough, and saying so is a complete review.
 
 ## Trust
 
@@ -10,26 +10,30 @@ Review keeps changes minimal, safe, and pointed in the right direction. A head t
 
 ## What holds a head
 
-Findings (high or medium) hold the head only for:
+Findings (high or medium) hold the head only when fixing them clearly beats shipping as-is:
 
-- **A bug someone will hit**: name who, the input/sequence, and the wrong result, reachable in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable).
-- **Irreversible loss**: data, money, secrets, or a bad merge, even if unlikely.
-- **Wrong direction**: patches a symptom of a design problem, will need replacing, or overbuilds what existing code, an upstream fix, or a deletion covers. Check recent `git log` on touched files: repeated patches mean the design is the finding.
+- **A real bug someone will hit**: name who, the realistic input/sequence, and the wrong result in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable). Except for irreversible loss below, a technically true scenario that requires chaining several unlikely events, an exotic setup this repo lacks, or a one-time migration/cleanup race is at most a low note, never a blocking finding.
+- **Irreversible loss**: data, money, secrets, security boundary breach, or a bad merge, even if unlikely.
+- **Quest drift**: in a PR claiming to implement a quest (including one deleting it as done; not planning, import, or `quest rm` PRs), a diff that misses the base quest's `Goal`, contradicts its settled `Plan`, or bundles unrelated scope (follow-up quests it adds fall under Quest value instead).
+- **Quest value**: a quest the PR adds (plans and follow-ups alike) that has no real user, UX, API, correctness, or development-velocity payoff, names no consumer ("when a user asks", unrequested parity; except when its `## Waiting` asks the maintainer whether to do it), rests on an unverified claim, duplicates an existing quest or open PR, or invents machinery for implausible cases.
+- **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
-Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/double-failure cases, setups the project doesn't have, or challenges to settled quest Plan decisions). Notes never hold the head and need no answer; report only the ones that matter most, each once.
-For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them.
+Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or reviewer challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
+For quest plans and docs, block only on Quest value, contradictions with shipped code or settled decisions, or a broken architecture; leave runtime edge-case detail to implementation PRs.
+For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them, and brief generic wording to incident-specific detail.
 
 ## Recommend
 
-- End each finding with the smallest concrete fix (including deletion when appropriate).
+- End each finding with the smallest concrete fix; prefer deleting or simplifying code and tests over adding more.
 - Report one root cause once rather than separate patches for symptoms.
 - If the approach holds but a cleaner design exists, state it as a recommendation, not a finding.
+- Prefer one enum/union per lifecycle (terminal only after fallible work, lock-free mirrors published with `Release` before waking), return shapes callers distinguish, and mocked clocks in unit tests; raise them as blocking findings only when they cause a real bug, race, or flake.
 - "Rework or abandon this PR" is valid when the case is strong.
 
 ## Not findings or notes
 
 - Caps, timeouts, or retries for unbounded cost or hangs (name the design bound or root cause instead).
-- Defensive checks types or callers already enforce, or test-only paths.
+- Defensive checks types or callers already enforce, test-only paths, or requests to add unit tests (unless a high-risk path has zero automated signal; flag redundant or brittle tests for deletion instead).
 - Implementation details omitted from a quest plan.
 - CI-caught issues (formatting, lints, type errors), generated code, or lockfiles.
 - Pre-existing untouched issues unless this PR fixes the same class or worsens them.
@@ -38,14 +42,16 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 
 ## Evidence
 
-- Read changed files in full and trace callers/callees; search before claiming a case is unhandled.
+- Read changed files in full and trace callers/callees, including dependents a symbol search misses (wire and schema formats, FFI bindings, teardown/async order, feature flags, pinned dependency behavior); search before claiming a case is unhandled.
 - Cite `path:line` at the reviewed head; base claims on source, not names/comments.
 - Drop claims you cannot defend. Score whether the head can ship: below 7 means someone will hit a bug or the approach is wrong.
 
 ## Later rounds
 
-Check only the fixes and what they changed:
+A healthy review converges in a few rounds; dragging past that means either nitpicking or a broken design. Check only the fixes and direct regressions they introduce:
+
 - A fix that resolves the scenario is fixed, even if written differently.
-- Raise a new finding only if the fix caused it.
-- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence).
-- If fixes keep spawning new findings, stop listing them and recommend a simpler approach.
+- Raise a new finding only if the fix (or a merge resolution) directly caused a real bug; never audit untouched code or mine fresh edge cases on the same surface.
+- Past early rounds, raise a new finding only for a verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative or marginal new medium nits, defensive hardening, and extra tests); keep verified earlier findings open until fixed, refuted, or accepted by the maintainer.
+- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence). Accept author pushback on out-of-scope feature/cleanup requests or disproportionate medium nits; never let a scope or complexity objection close a high-severity or irreversible-loss finding, or a verified regression introduced by this PR, which stays open until fixed, factually refuted, or explicitly accepted by the maintainer.
+- If fixes keep spawning new findings or growing the diff, stop listing patches and recommend a simpler approach or rework.

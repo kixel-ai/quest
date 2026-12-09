@@ -3,7 +3,8 @@
 // worker process, one test at a time, so test/budget.ts's per-process CPU stays exact.
 //
 // Bun has no global setup, so this runner marks the run and sweeps what tests leak: the scopes of
-// test/scopes.ts and the land fixers of test/fixers.ts, including when it is signalled.
+// test/scopes.ts, the land fixers of test/fixers.ts, and the temporary directories of test/temp.ts, including when
+// it is signalled.
 //
 // `test/live` runs the real agent CLIs on the user's logins, so it runs only with QUEST_LIVE=1, and alone
 // (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI.
@@ -12,6 +13,7 @@ import { spawn } from "node:child_process";
 
 import fixers from "../test/fixers";
 import scopes from "../test/scopes";
+import temp from "../test/temp";
 
 const live = process.env.QUEST_LIVE === "1";
 
@@ -34,11 +36,11 @@ const args = live
 			"--timeout",
 			String(5 * 60_000),
 			"--path-ignore-patterns",
-			"{test/live,packages/web}/**",
+			"{test/live,packages/cache,packages/web,packages/server}/**",
 			...given,
 		];
 
-const teardowns = live ? [] : [await scopes(), fixers()];
+const teardowns = [...(live ? [] : [await scopes(), fixers()]), temp()];
 let code = 1;
 try {
 	const child = spawn(process.execPath, ["test", ...args], { stdio: "inherit" });
@@ -48,6 +50,14 @@ try {
 		child.once("close", (status) => resolve(status ?? 1));
 	});
 } finally {
-	for (const teardown of teardowns) await teardown?.();
+	// One teardown that fails must not skip the rest.
+	const failed: unknown[] = [];
+	for (const teardown of teardowns)
+		try {
+			await teardown?.();
+		} catch (error) {
+			failed.push(error);
+		}
+	if (failed.length) throw new AggregateError(failed, `${failed.length} test teardowns failed`);
 }
 process.exit(code);

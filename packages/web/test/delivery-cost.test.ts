@@ -5,8 +5,9 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakeRepo } from "./fake-github";
+import { issue } from "./issue";
 import { attest } from "./review";
-import { drainQueues, elapse } from "./runs";
+import { drainQueues, elapse, swept } from "./runs";
 
 // What each kind of webhook delivery costs the installation's GitHub limits, against a fake GitHub that answers every
 // GET with its body's ETag as GitHub does: a 304 is free, so only an answer that changed costs a REST request.
@@ -14,6 +15,7 @@ import { drainQueues, elapse } from "./runs";
 const REPO = 610;
 /** The repository's index, in its object. */
 const index = () => fanout.index(env, REPO);
+const object = () => env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
 const INSTALLATION = 61;
 const BASE = "main";
 /** Open pull requests on the base, which a push to it reads again. */
@@ -22,8 +24,8 @@ const TREE = {
 	"README.md": "# Example\n",
 	"quest/README.md": "# Example\n\n## Goal\n\nShip it.\n",
 	"quest/m0/README.md": "# m0\n\n## Goal\n\nFirst.\n",
-	// A class every pull request's record names but none's paths fit, so each low-risk one is compared with the base but none lands.
-	"RISK.md": "# Risk\n\n## Automatic\n\n- `docs` (`docs/`) - prose nothing builds or runs\n",
+	// A low path none's paths fit, so each low-risk one is compared with the base but none lands.
+	"RISK.md": "# Risk\n\n## Low\n\n- `docs/` - prose nothing builds or runs\n",
 };
 let github: FakeGitHub;
 let deliveries = 0;
@@ -49,7 +51,7 @@ async function deliver(event: string, payload: object): Promise<void> {
 }
 
 async function settle(): Promise<void> {
-	await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))));
+	await elapse(object());
 	await drainQueues(REPO);
 }
 
@@ -60,11 +62,11 @@ function repo(): FakeRepo {
 }
 
 /** The GraphQL queries one pull request's status read costs. */
-const STATUS = 5;
+const STATUS = 4;
 
-/** A body recording a low-risk review of `head` in class `docs`. */
+/** A body recording a low-risk review of `head`. */
 const body = (head: string) =>
-	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n- Class: \`docs\`\n`;
+	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n`;
 
 /**
  * Delivers what `act` sends once the repository's reads have settled: the REST requests GitHub charged for it, and its
@@ -89,7 +91,22 @@ beforeEach(async () => {
 	github = new FakeGitHub();
 	github.users.set("alice", 1);
 	await github.useAppKey();
-	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const response = await github.fetch(input, init);
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		const headers = new Headers(response.headers);
+		headers.set("X-RateLimit-Resource", url.pathname === "/graphql" ? "graphql" : "core");
+		headers.set("X-RateLimit-Limit", "5000");
+		headers.set("X-RateLimit-Used", "1");
+		headers.set("X-RateLimit-Reset", String(Math.floor(Date.now() / 3600_000 + 1) * 3600));
+		return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+	});
+	await object().remove(REPO, INSTALLATION);
+	await env.DB.batch(
+		["app", "installations", "repositories", "people", "sessions", "tokens"].map((table) =>
+			env.DB.prepare(`DELETE FROM ${table}`),
+		),
+	);
 	await auth.storeApp(
 		env,
 		{
@@ -149,7 +166,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(await stale()).toBe(0);
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	// One finishing reads its status alone, and its checks only when they moved.
+	// One finishing reads its status, and its checks only cost REST quota when they moved.
 	expect(await cost(() => deliver("check_run", { action: "completed", check_run: { head_sha: first } }))).toEqual([
 		0,
 		STATUS,
@@ -164,16 +181,14 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	// A start delivered after its finish leaves the row stale with nothing to read, so the sweep reads its status.
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	await runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))), (object) =>
-		object.sweep(Date.now()),
-	);
+	await swept(REPO);
 	expect(await stale()).toBe(0);
 	// The sweep also has the queue read its base again, which a delivery then does not pay for.
 	await drainQueues(REPO);
 
 	// A push to the base reads its tree, the listing of pull requests whose ETags it moved, the base's root tree for the
 	// risk file its posted runs were classified against, and each pull request's status alone, which compares its
-	// reviewed head with the base for the merge base its posted run names; a class check reads that same comparison
+	// reviewed head with the base for the merge base its posted run names; a low path check reads that same comparison
 	// unchanged.
 	const pushed = () => deliver("push", { ref: `refs/heads/${BASE}`, created: false, deleted: false });
 	await github.push(REPO, { "other.txt": "x\n" });
@@ -212,4 +227,205 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 		.bind(REPO)
 		.first<string>("head_sha");
 	expect(row).toBe(moved);
+});
+
+test("a burst probes each commit once and the sweep reads only new results", async () => {
+	const head = await github.commit(REPO, repo().commit, { "widget.txt": "one\n" }, "widget");
+	const probes = (from: number) => github.log.slice(from).filter((call) => call.path.includes(`/commits/${head}/`));
+	const opened = github.log.length;
+	for (const number of [1, 2]) {
+		github.setPull(REPO, { number, head: `widget-${number}`, sha: head });
+		await deliver("pull_request", { action: "opened", pull_request: { number } });
+	}
+	await settle();
+	expect(probes(opened)).toHaveLength(2);
+	const sweep = () => swept(REPO);
+	const rows = () =>
+		index()
+			.prepare("SELECT json_array_length(checks, '$.failing') AS n, status_at FROM pulls ORDER BY number")
+			.all<{ n: number; status_at: number }>();
+
+	await sweep();
+	const before = github.log.length;
+	github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+	await deliver("status", { sha: head, state: "success" });
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 100, head_sha: head, head_branch: "widget-1", app: { slug: "github-actions" } },
+	});
+	await settle();
+	expect(probes(before)).toHaveLength(2);
+	const indexed = (await rows()).results;
+	expect(indexed.map((row) => row.n)).toEqual([1, 1]);
+	await sweep();
+	expect((await rows()).results).toEqual(indexed);
+
+	const reset = Math.floor(Date.now() / 3600_000 + 1) * 3600;
+	const url = `https://kixel.quest/repos/${REPO}/webhook-spend?from=${reset - 3600}&to=${reset}`;
+	const token = await issue(1, "spend-measurement", Date.now());
+	const request = () => SELF.fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+	await env.DB.prepare("UPDATE people SET admin = 0 WHERE github_id = 1").run();
+	expect((await request()).status).toBe(404);
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = 1").run();
+	const measured = await request();
+	expect(measured.status).toBe(200);
+	expect(await measured.json()).toMatchObject({
+		repository: { id: REPO, owner: "moq-dev", name: "example" },
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "mixed",
+				route: "GET /repos/:owner/:repo/commits/:x/check-runs?per_page",
+				paid: 1,
+				free: 0,
+			},
+		]),
+	});
+
+	github.setChecks(REPO, head, [{ name: "ci", conclusion: "success" }]);
+	const missed = github.log.length;
+	await sweep();
+	expect(probes(missed).map((call) => call.path)).toEqual([
+		`/repos/moq-dev/example/commits/${head}/check-runs?per_page=100`,
+		`/repos/moq-dev/example/commits/${head}/status?per_page=100`,
+	]);
+	expect((await rows()).results.map((row) => row.n)).toEqual([0, 0]);
+
+	// A PR edit arrives during a status read. The completed check work belongs only to the first pass.
+	let edit: Promise<void> | undefined;
+	github.beforeRequest = (_, path) => {
+		if (!path.endsWith("/check-runs")) return false;
+		github.setPull(REPO, { number: 2, title: "Edited during a check read" });
+		edit = object().changed({ pulls: [2] });
+		return true;
+	};
+	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+	await settle();
+	expect(edit).toBeDefined();
+	await edit;
+	await settle();
+	const measuredAfterEdit = await request();
+	expect(await measuredAfterEdit.json()).toMatchObject({
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "pull_request_activity",
+				route: "GET /repos/:owner/:repo/pulls/:x",
+				paid: 3,
+				free: 0,
+			},
+		]),
+	});
+
+	// A PR edit after a ruleset pass lists its PRs needs a whole read of just that PR.
+	edit = undefined;
+	github.beforeRequest = (_, path) => {
+		if (!path.endsWith("/check-runs")) return false;
+		github.setPull(REPO, { number: 2, title: "Edited during a ruleset read" });
+		edit = object().changed({ pulls: [2] });
+		return true;
+	};
+	await deliver("repository_ruleset", { action: "edited", repository_ruleset: { id: 1 } });
+	await settle();
+	expect(edit).toBeDefined();
+	await edit;
+	const nextPass = github.log.length;
+	await settle();
+	const paths = github.log.slice(nextPass).map((call) => call.path);
+	expect(paths).toContain("/repos/moq-dev/example/pulls/2");
+	expect(paths.some((path) => /\/pulls\?.*state=open/.test(path))).toBe(false);
+	const measuredAfterRules = await request();
+	expect(await measuredAfterRules.json()).toMatchObject({
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "pull_request_activity",
+				route: "GET /repos/:owner/:repo/pulls/:x",
+				paid: 4,
+				free: 0,
+			},
+		]),
+	});
+});
+
+/** Runs `action` once, after GitHub answers the first status read, before the index sees the answer. */
+function afterStatusRead(action: () => Promise<void>): () => boolean {
+	let ran = false;
+	const fetch = github.fetch.bind(github);
+	github.fetch = async (input, init) => {
+		const response = await fetch(input, init);
+		if (!ran && String(init?.body).includes("$checks")) {
+			ran = true;
+			await action();
+		}
+		return response;
+	};
+	return () => ran;
+}
+
+/** The marks waiting for the index's next read. */
+const pendingMarks = () =>
+	runInDurableObject(object(), (_, state) =>
+		state.storage.get<{ checked?: number[]; triggers?: Record<string, Record<string, number>> }>("marks"),
+	);
+
+test.each([
+	["with a check on the old head pending", true],
+	["alone", false],
+])("a check on a new head that races the pass reading it stays due %s", async (_, pending) => {
+	const old = await github.commit(REPO, repo().commit, { "race.txt": "one\n" }, "race");
+	github.setPull(REPO, { number: 1, head: "race", sha: old });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
+	await settle();
+	const failing = () =>
+		index()
+			.prepare("SELECT json_array_length(checks, '$.failing') AS n FROM pulls WHERE number = 1")
+			.first<number>("n");
+	expect(await failing()).toBe(0);
+
+	// One pass holds the push to the new head, and maybe a check on the old one.
+	if (pending) await deliver("check_run", { action: "completed", check_run: { head_sha: old } });
+	const head = await github.commit(REPO, old, { "race.txt": "two\n" }, "race two");
+	github.setPull(REPO, { number: 1, sha: head });
+	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
+	// Once the pass has read the new head's status, a check on it fails, and it and its suite finishing arrive before
+	// the row points to that head.
+	const raced = afterStatusRead(async () => {
+		github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
+		await object().changed({ commit: head });
+		await object().changed({ commit: head, heads: [head] });
+	});
+	await settle();
+	expect(raced()).toBe(true);
+	expect(await failing()).toBe(0);
+	// The write asks for a follow-up read, charged to both deliveries that came.
+	const left = await pendingMarks();
+	expect(left?.checked).toEqual([1]);
+	expect(Object.keys(left?.triggers?.["check:1"] ?? {}).sort()).toEqual(["check_run_or_status", "check_suite"]);
+	await settle();
+	expect(await failing()).toBe(1);
+	expect(await pendingMarks()).toBeUndefined();
+});
+
+test("a review status on an older head during a read of every status stays due", async () => {
+	const old = await github.commit(REPO, repo().commit, { "review.txt": "one\n" }, "review");
+	github.setPull(REPO, { number: 1, head: "review", sha: old });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
+	await settle();
+	const head = await github.commit(REPO, old, { "review.txt": "two\n" }, "review two");
+	github.setPull(REPO, { number: 1, sha: head });
+	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
+	await settle();
+
+	// A review carried from the older head reports while a ruleset change has every status read.
+	const raced = afterStatusRead(() => object().changed({ commit: old, reviewed: true }));
+	await deliver("repository_ruleset", { action: "edited", repository_ruleset: { id: 1 } });
+	await settle();
+	expect(raced()).toBe(true);
+	const left = await pendingMarks();
+	expect(left?.checked).toEqual([1]);
+	expect(Object.keys(left?.triggers?.["check:1"] ?? {})).toEqual(["review_status"]);
+	await settle();
+	expect(await pendingMarks()).toBeUndefined();
 });

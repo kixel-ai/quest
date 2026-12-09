@@ -11,14 +11,17 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { bound, rebind } from "./rpc";
 import { wrangler } from "./wrangler";
 
 export const WORKER_PATH = "packages/web";
 
-/** Runs `command` in `cwd`, resolving to its status and combined output. */
-function run(cwd: string, ...command: string[]): Promise<{ status: number | null; output: string }> {
+/** How a command ended, with its combined output: its exit status, or the signal that killed it. */
+export type Ran = { output: string } & ({ status: number } | { status: null; signal: NodeJS.Signals });
+
+/** Runs `command` in `cwd`, resolving to how it ended; rejects with the spawn error if it never started. */
+export function run(cwd: string, ...command: string[]): Promise<Ran> {
 	const [bin = "", ...args] = command;
 	return new Promise((done, fail) => {
 		const child = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -29,9 +32,19 @@ function run(cwd: string, ...command: string[]): Promise<{ status: number | null
 		child.stderr.on("data", (chunk) => {
 			output += chunk;
 		});
-		child.on("error", fail);
-		child.on("close", (status) => done({ status, output }));
+		child.on("error", (error) => fail(new Error(`${bin} failed to start: ${error.message}`, { cause: error })));
+		child.on("close", (status, signal) => {
+			if (status !== null) done({ output, status });
+			else if (signal !== null) done({ output, status, signal });
+			else fail(new Error(`${bin} closed with neither an exit status nor a signal`));
+		});
 	});
+}
+
+/** The error that `what` failed, saying how it ended and what it printed. */
+export function failed(what: string, ran: Ran): Error {
+	const end = ran.status === null ? `was killed by ${ran.signal}` : `exited ${ran.status}`;
+	return new Error(`${what} ${end}${ran.output ? `:\n${ran.output}` : " with no output"}`);
 }
 
 /** The type errors in `callers`' own sources with its bindings typed as `env` says, as tsc prints them. */
@@ -44,8 +57,11 @@ async function errors(dir: string, callers: string, env: string): Promise<Set<st
 		exclude: [join(callers, "src/client")],
 	};
 	writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(config));
-	const { status, output } = await run(callers, "bun", "tsc", "-p", join(dir, "tsconfig.json"), "--pretty", "false");
-	if (status !== 0 && !/\): error /.test(output)) throw new Error(`tsc failed:\n${output}`);
+	const tsc = await run(callers, "bun", "tsc", "-p", join(dir, "tsconfig.json"), "--pretty", "false");
+	// A tsc that reports type errors exits nonzero, so only one that reports none failed to run. A killed one may have
+	// printed only some of its errors.
+	if (tsc.status === null || (tsc.status !== 0 && !/\): error /.test(tsc.output))) throw failed("tsc", tsc);
+	const { output } = tsc;
 	// A binding that names no class would type every call on it as `any`, passing whatever it calls. The bindings are a
 	// .ts file so tsc reports that: skipLibCheck keeps it from checking a .d.ts.
 	const unresolved = output.split("\n").filter((line) => /env\.ts\(\d+,\d+\): error /.test(line));
@@ -80,6 +96,7 @@ async function typecheck(
 const GENERATED = {
 	"src/ui/assets.gen.ts": "export const ASSETS: { css: string; js: string } = { css: '', js: '' };\n",
 	"src/reread.gen.ts": "export const SCHEMA: string = '';\n",
+	"src/rederive.gen.ts": "export const DERIVATION: string = '';\n",
 	// Wrangler runs the tree's custom build before it generates types, and an old tree's build would bundle again.
 	"scripts/assets.ts": "",
 };
@@ -97,10 +114,15 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 	const staging = mkdtempSync(`${resolve(dir)}-`);
 	try {
 		const tar = join(staging, "tree.tar");
-		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, "packages/core", WORKER_PATH);
-		if (archive.status !== 0) throw new Error(`git archive ${ref} failed:\n${archive.output}`);
-		const unpacked = await run(staging, "tar", "-xf", tar);
-		if (unpacked.status !== 0) throw new Error(`extracting ${ref} failed:\n${unpacked.output}`);
+		const cache = await run(root, "git", "ls-tree", "--name-only", ref, "packages/cache/src");
+		if (cache.status !== 0) throw failed(`git ls-tree ${ref}`, cache);
+		const paths = ["packages/core", WORKER_PATH];
+		if (cache.output.trim()) paths.push("packages/cache/src");
+		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, ...paths);
+		if (archive.status !== 0) throw failed(`git archive ${ref}`, archive);
+		// Relative, since GNU tar reads a Windows drive's colon as a remote host.
+		const unpacked = await run(staging, "tar", "-xf", basename(tar));
+		if (unpacked.status !== 0) throw failed(`extracting ${ref}`, unpacked);
 		rmSync(tar);
 		// Use each archived commit's workspace sources, since shared types can alter a Durable Object's RPC surface.
 		const modules = join(staging, "node_modules");
@@ -115,7 +137,7 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 			writeFileSync(join(stagedWorker, path), module);
 		}
 		const types = await run(stagedWorker, "node", wrangler(stagedWorker), "types", "--strict-vars=false");
-		if (types.status !== 0) throw new Error(`wrangler types for ${ref} failed:\n${types.output}`);
+		if (types.status !== 0) throw failed(`wrangler types for ${ref}`, types);
 		writeFileSync(join(staging, ".extracted"), "");
 		try {
 			renameSync(staging, dir);

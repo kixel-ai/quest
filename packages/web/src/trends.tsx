@@ -1,4 +1,4 @@
-import { holds } from "@kixel-ai/quest-core/core";
+import { comparePaths, holds } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { listHref } from "./dashboard";
 import { type At, duration, type Line, type PullSet, type Scope, scopeQuery } from "./factory";
@@ -14,7 +14,7 @@ import {
 	STATES,
 	type State,
 } from "./milestones";
-import { type Closed, closedPulls, FIXES } from "./records";
+import { type Closed, type ClosedRead, closedPulls, closedWithin, FIXES } from "./records";
 import { people } from "./store";
 import { Badge, Pills, SIZES, Table } from "./ui/kit";
 import { PHASES } from "./workflow";
@@ -39,7 +39,7 @@ const ROLES: readonly string[] = [
 const DAY = 24 * 60 * 60 * 1000;
 
 /** The fewest days a chart spans, so the one-day span still shows a trend. */
-const FEWEST = 7;
+export const FEWEST = 7;
 
 /** What the agents charts split sessions and spend by. */
 export const AGENT_SPLITS = ["role", "harness", "model", "host"] as const;
@@ -147,6 +147,8 @@ export interface Trends {
 	culprits: Chart;
 	milestones: Milestone[];
 	sets: Map<string, PullSet>;
+	/** The ids of the repositories whose rows it read, which its sets' lines with no repository sum over too. */
+	repositories: number[];
 }
 
 /**
@@ -209,7 +211,7 @@ const SIZE_SERIES: Series[] = [
 
 /** Which of `SIZE_SERIES` a size is. */
 const sizeIndex = (size: string | null) => {
-	const i = SIZES.findIndex((s) => s === size);
+	const i = (SIZES as readonly (string | null)[]).indexOf(size);
 	return i < 0 ? SIZES.length : i;
 };
 
@@ -431,8 +433,18 @@ async function hostCoverage(
 	return { results };
 }
 
-/** Every chart of the trends for the person over the scope's span, at least `FEWEST` days, ending `now`. */
-export async function trends(env: Env, person: number, scope: Scope, view: View, now: number): Promise<Trends> {
+/**
+ * Every chart of the trends for the person over the scope's span, at least `FEWEST` days, ending `now`, its closed PRs
+ * taken from `closed` when given, which must span them.
+ */
+export async function trends(
+	env: Env,
+	person: number,
+	scope: Scope,
+	view: View,
+	now: number,
+	closed?: ClosedRead,
+): Promise<Trends> {
 	const days = Math.max(scope.days, FEWEST);
 	// From the report's own lower bound, so the charts hold what its totals do, through today: a column a UTC day, the
 	// first partial unless the span starts at midnight.
@@ -451,7 +463,7 @@ export async function trends(env: Env, person: number, scope: Scope, view: View,
 		FROM session_records s WHERE s.started_at >= ?1 AND s.started_at < ?2)`;
 	const repos = await fanout.repositories(env, person, Access.read, repo);
 	const [pulls, parts, hostRows, live] = await Promise.all([
-		closedPulls(env, person, { since: from, until: now, repository: repo }),
+		closed ? closedWithin(closed, from, now) : closedPulls(env, person, { since: from, until: now, repository: repo }),
 		// Each repository's part of every chart, bound as its own: its span at ?1 and ?2, and its name at ?3.
 		fanout.each(env, repos, (db, r) => {
 			const name = `${r.owner}/${r.name}`;
@@ -979,7 +991,7 @@ export async function trends(env: Env, person: number, scope: Scope, view: View,
 			(a, b) =>
 				a.repository.localeCompare(b.repository) ||
 				Number(a.milestone === "") - Number(b.milestone === "") ||
-				a.milestone.localeCompare(b.milestone, "en", { numeric: true }),
+				comparePaths(a.milestone, b.milestone),
 		);
 
 	const hosts = hostRows.results.map(
@@ -1013,6 +1025,7 @@ export async function trends(env: Env, person: number, scope: Scope, view: View,
 		culprits: culpritsChart,
 		milestones,
 		sets,
+		repositories: repos.map((r) => r.id),
 	};
 }
 

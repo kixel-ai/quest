@@ -1,35 +1,47 @@
 // Whether a PR from a quest's branch leaves that quest accurate: it deletes
 // the finished quest or rewrites it to what remains, so either way the diff
-// from the base touches the quest's file. Reading the diff needs git, so it
-// lives here rather than in the core.
+// from the base touches the quest's file. It may add follow-up quests.
+// Reading the diff needs git, so it lives here rather than in the core.
 
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Finding, MANIFEST_FILE, branchQuest, check, parse } from "@kixel-ai/quest-core/core";
+import {
+	type Doc,
+	type Finding,
+	MANIFEST_FILE,
+	branchQuest,
+	check,
+	isQuest,
+	issueOwners,
+	issueReferences,
+	parse,
+} from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
-import { type RootFile, manifestProblems } from "./run";
-import { committedSources, hasQuests } from "./tree";
+import { conflicted } from "./land";
+import { type RootFile, manifestProblems } from "./test";
+import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
 /**
- * A finding when `branch` (default: the current branch) is a quest's branch
- * and `head` (default: the working tree) neither deletes nor modifies that
- * quest relative to its merge base with `base`. Not a quest branch, or no such
- * quest at the merge base, is no finding. With `head`, `root` is the
- * repository's top level, as in a bare repository.
+ * Findings when `branch` (default: the current branch) is a quest's branch and
+ * `head` (default: the working tree, untracked files included) neither deletes
+ * nor modifies that quest relative to its merge base with `base`.
+ * Not a quest branch, or no such quest at the merge base, is no finding. With
+ * `head`, `root` is the repository's top level, as in a bare repository.
  */
 export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
 	const name = options.branch ?? currentBranch(root);
+	if (!name.startsWith("quest/")) return [];
 	const commit = forkPoint(root, base, options.head ?? "HEAD");
 	// Without a head, the pathspec and `<rev>:./path` are relative to the root,
 	// which may sit below the repository's top level; a bare repository has no
 	// work tree to be relative to.
 	const relative = options.head === undefined ? "./" : "";
+	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
 	if (path === null) return [];
-	const heads = options.head === undefined ? [] : [options.head];
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
 	if (diff.status === 1) return [];
 	if (diff.status !== 0) throw new Error(`git diff ${commit} -- ${path}: ${diff.stderr.trim()}`);
@@ -44,6 +56,53 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	];
 }
 
+/** Quest files `head` adds since `commit`, each with the deletion it replaces: paired by Git rename first, then by filename. */
+function questAdditions(
+	root: string,
+	commit: string,
+	head: string,
+	include: (file: string) => boolean,
+): Map<string, string | null> {
+	const diff = (args: string[]) =>
+		lines(root, ["diff", ...args, "--no-ext-diff", "-z", commit, head, "--", "quest/"]);
+	const list = (filter: string) =>
+		diff(["--no-renames", `--diff-filter=${filter}`, "--name-only"]).filter(
+			(file) => file.startsWith("quest/") && isQuest(file),
+		);
+	const adds = list("A");
+	const quests = new Map<string, string | null>(adds.filter(include).map((file) => [file, null]));
+	if (!quests.size) return quests;
+	const name = (file: string) => {
+		const parts = file.split("/");
+		return parts.at(-1) === "README.md" ? parts.slice(-2).join("/") : parts.at(-1)!;
+	};
+	const deleted = new Set(list("D"));
+	// Each rename's status, source, and destination; paired first, so a rename's source never pairs by name too.
+	const renames = diff(["--find-renames", "--diff-filter=R", "--name-status"]);
+	for (let index = 0; index + 2 < renames.length; index += 3) {
+		const [, from, to] = renames.slice(index, index + 3);
+		if (quests.has(to) && deleted.delete(from)) quests.set(to, from);
+	}
+	const byName = new Map<string, string[]>();
+	for (const file of deleted) {
+		const key = name(file);
+		const paths = byName.get(key) ?? [];
+		paths.push(file);
+		byName.set(key, paths);
+	}
+	for (const [file, from] of quests) {
+		if (from === null) quests.set(file, byName.get(name(file))?.pop() ?? null);
+	}
+	return quests;
+}
+
+/** A git command's NUL-separated output, failing loudly. */
+function lines(root: string, args: string[]): string[] {
+	const result = git(root, args);
+	if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
+	return result.stdout.split("\0").filter(Boolean);
+}
+
 /** The PR head `quest merge` is about to land, and where to fetch it and its base. */
 export interface LandingHead {
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
@@ -54,6 +113,9 @@ export interface LandingHead {
 	branch: string;
 	sha: string;
 	token: string;
+	/** The GitHub repository for unqualified issue references and the issues the PR body closes. */
+	repository: string;
+	closing: ReadonlySet<string>;
 }
 
 /** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
@@ -111,6 +173,10 @@ export function landingCheck(root: string): LandingCheck {
 			try {
 				fork = forkPoint(dir, base, tip);
 				accurate = landed(dir, base, { branch: head.branch, head: tip });
+				if (head.closing.size > 0) {
+					const candidate = landingTree(dir, base, tip, fork);
+					accurate.push(...closingFindings(dir, base, candidate, head));
+				}
 			} catch (error) {
 				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
 			}
@@ -148,6 +214,113 @@ export function landingCheck(root: string): LandingCheck {
 			if (!borrowed) rmSync(dir, { recursive: true, force: true });
 		}
 	};
+}
+
+/** The quest files the PR would leave on the fetched base. */
+function landingTree(dir: string, base: string, tip: string, fork: string): string {
+	const unchanged = (ref: string) => {
+		if (ref === fork) return true;
+		const diff = git(dir, ["diff", "--quiet", "--no-ext-diff", "--no-renames", fork, ref, "--", "quest/"]);
+		if (diff.status === 0 || diff.status === 1) return diff.status === 0;
+		throw new Error(`git diff ${fork} ${ref}: ${diff.stderr.trim()}`);
+	};
+	if (unchanged(tip)) return base;
+	if (unchanged(base)) return tip;
+	// The queue can resolve conflicts. Inspect the candidate tree Git writes before resolution.
+	return conflicted(dir, base, tip);
+}
+
+type QuestSource = { doc: Doc; source: CommittedSource };
+
+function closingFindings(dir: string, base: string, candidate: string, head: LandingHead): Finding[] {
+	const load = (ref: string) =>
+		new Map<string, QuestSource>(
+			hasQuests(dir, ref)
+				? committedSources(dir, ref, null).sources.map((source) => [
+						source.path,
+						{ doc: parse(source.path, source.text), source },
+					])
+				: [],
+		);
+	const before = load(base);
+	const after = candidate === base ? before : load(candidate);
+	const findings = new Map<string, Finding>();
+	const blocks = (issue: string, path: string, line: number | null) => {
+		if (findings.has(issue)) return;
+		findings.set(issue, {
+			path,
+			line,
+			message: `the PR body closes ${issue}, but this quest survives the merge. Remove the closing keyword until the quest is deleted`,
+		});
+	};
+	for (const [path, { doc }] of after) {
+		for (const { issue, line } of issueOwners(doc)) {
+			if (head.closing.has(issue)) blocks(issue, path, line);
+		}
+	}
+
+	const removed = new Map<QuestSource, string[]>();
+	for (const [path, quest] of before) {
+		const issues = issueOwners(quest.doc)
+			.map(({ issue }) => issue)
+			.filter((issue) => head.closing.has(issue) && !findings.has(issue));
+		if (!issues.length) continue;
+		if (after.has(path)) {
+			for (const issue of issues) blocks(issue, path, null);
+		} else {
+			removed.set(quest, issues);
+		}
+	}
+	if (!removed.size) return [...findings.values()];
+
+	const additions = questAdditions(dir, base, candidate, (file) => after.has(file) && !before.has(file));
+	const moved = new Map<string, string>();
+	const references = new Map<string, string>();
+	const identity = new Map<string, string>();
+	for (const [path, quest] of after) {
+		if (before.has(path)) continue;
+		const from = additions.get(path);
+		if (from != null) {
+			moved.set(from, path);
+			continue;
+		}
+		for (const issue of issueReferences(quest.source.text, head.repository)) {
+			if (head.closing.has(issue)) references.set(issue, path);
+		}
+		for (const key of questIdentity(quest)) identity.set(key, path);
+	}
+	for (const [quest, issues] of removed) {
+		const replacement =
+			moved.get(quest.doc.path) ??
+			questIdentity(quest)
+				.map((key) => identity.get(key))
+				.find(Boolean);
+		for (const issue of issues) {
+			const path = replacement ?? references.get(issue);
+			if (path !== undefined) blocks(issue, path, null);
+		}
+	}
+	return [...findings.values()];
+}
+
+/** A title or goal can survive a rewrite that shares too few lines for Git's rename detection. */
+function questIdentity({ doc, source }: QuestSource): string[] {
+	const normalize = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
+	const title = normalize(doc.title?.text.replace(/^\[(?:XS|S|M|L|XL)\]\s*/, "") ?? "");
+	const goal = doc.headings.findIndex(({ text }) => text === "Goal");
+	const result = title ? [`title:${title}`] : [];
+	if (goal !== -1) {
+		const start = doc.headings[goal].line;
+		const next = doc.headings[goal + 1];
+		const text = normalize(
+			source.text
+				.split(/\r?\n/)
+				.slice(start, next && next.line - 1)
+				.join("\n"),
+		);
+		if (text) result.push(`goal:${text}`);
+	}
+	return result;
 }
 
 /** Whether this process may write the objects of the Git directory `dir`. */
@@ -219,7 +392,7 @@ function readable(dir: string, commit: string): Keyed[] {
 
 /** The quest file `branch` names, if it existed at `commit`. */
 function questAt(root: string, commit: string, branch: string, relative: string): string | null {
-	if (!branch.startsWith("quest/") || branch.endsWith("/")) return null;
+	if (branch.endsWith("/")) return null;
 	const path = branchQuest(branch);
 	return git(root, ["cat-file", "-e", `${commit}:${relative}${path}`]).status === 0 ? path : null;
 }

@@ -16,6 +16,6 @@ export {
 export { GitHubForge } from "./forge";
 export { history } from "./history";
 export { type Counted, type ReviewStatus, countedReview, reviewStatuses } from "./review-trust";
-export { type BaseNeeds, type Needs, pullRequestStatus, requiredOf } from "./status";
+export { type BaseNeeds, type Known, type Needs, pullRequestStatus, pullRequestStatuses, requiredOf } from "./status";
 export { type HoldReport, ago } from "./hold";
-export { claimBranches, held, openPullRequests } from "./claims";
+export { claimBranches, held, landedComment, openPullRequests } from "./claims";

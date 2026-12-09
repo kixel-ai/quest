@@ -10,6 +10,7 @@ import { CHECKED_CONTEXT, RULES, USER_ASKED, broken } from "../packages/cli/src/
 import { CONTEXT } from "../packages/cli/src/skills";
 import { parse } from "../packages/cli/src/shell";
 import { tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const DASH = String.fromCharCode(0x2014);
 const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -29,30 +30,37 @@ test("parse splits commands and attaches redirections and here-documents", () =>
 			`A=1 git push 'a b' "c\\"d" && echo x | tee out.log >/dev/null 2>&1; cat > .tmp/body.md <<'EOF'\nline $x\nEOF\ngh x`,
 		).commands,
 	).toEqual([
-		{ argv: ["A=1", "git", "push", "a b", 'c"d'], redirects: [] },
-		{ argv: ["echo", "x"], redirects: [] },
+		{ argv: ["A=1", "git", "push", "a b", 'c"d'], argvEnd: 25, redirects: [] },
+		{ argv: ["echo", "x"], argvEnd: 35, redirects: [] },
 		{
 			argv: ["tee", "out.log"],
+			argvEnd: 49,
 			redirects: [
 				{ op: ">", target: "/dev/null" },
 				{ op: ">&", target: "1", fd: 2 },
 			],
 		},
-		{ argv: ["cat"], redirects: [{ op: ">", target: ".tmp/body.md" }], stdin: "line $x\n" },
-		{ argv: ["gh", "x"], redirects: [] },
+		{ argv: ["cat"], argvEnd: 70, redirects: [{ op: ">", target: ".tmp/body.md" }], stdin: "line $x\n" },
+		{ argv: ["gh", "x"], argvEnd: 110, redirects: [] },
 	]);
 	expect(parse("echo $(git push) # git rebase").commands).toEqual([
-		{ argv: ["echo", "$(git push)"], redirects: [], expanded: [1], runs: true },
+		{ argv: ["echo", "$(git push)"], argvEnd: 16, redirects: [], expanded: [1], runs: true },
 	]);
-	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF").commands).toEqual([{ argv: ["cat"], redirects: [], runs: true }]);
-	expect(parse("cat 3< in").commands).toEqual([{ argv: ["cat"], redirects: [{ op: "<", target: "in", fd: 3 }] }]);
+	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [], runs: true },
+	]);
+	expect(parse("cat 3< in").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [{ op: "<", target: "in", fd: 3 }] },
+	]);
 	expect(parse("cat <<EOF\n$x\nEOF").commands).toEqual([
-		{ argv: ["cat"], redirects: [], stdin: "$x\n", stdinExpanded: true },
+		{ argv: ["cat"], argvEnd: 3, redirects: [], stdin: "$x\n", stdinExpanded: true },
 	]);
 	expect(parse("echo '$x' \"a $y\"").commands).toEqual([
-		{ argv: ["echo", "$x", "a $y"], redirects: [], expanded: [2] },
+		{ argv: ["echo", "$x", "a $y"], argvEnd: 16, redirects: [], expanded: [2] },
 	]);
-	expect(parse("cat <<-END\n\tbody\n\tEND").commands).toEqual([{ argv: ["cat"], redirects: [], stdin: "body\n" }]);
+	expect(parse("cat <<-END\n\tbody\n\tEND").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [], stdin: "body\n" },
+	]);
 });
 
 test.each([
@@ -187,6 +195,14 @@ test("commit messages may not add em dashes", () => {
 	expect(bash(`git commit -m "fix: a ${DASH} b"`)).toEqual([RULES.emDash]);
 	expect(bash(`git commit -F - <<'EOF'\nfix: a ${DASH} b\nEOF`)).toEqual([RULES.emDash]);
 	expect(bash('git commit -m "fix: a, b"')).toEqual([]);
+});
+
+test("a shell launched by sudo -D checks absolute commit-message files for a single command", () => {
+	writeFileSync(join(cwd, "message"), `fix: a ${DASH} b\n`);
+	const commit = `git commit -F "${abs("message")}"`;
+	expect(bash(`sudo -D /other/checkout sh -c '${commit}'`)).toEqual([RULES.emDash]);
+	expect(bash("sudo -D /other/checkout sh -c 'git commit -F message'")).toEqual([]);
+	expect(bash(`sudo -D /other/checkout sh -c 'true && ${commit}'`)).toEqual([]);
 });
 
 test("a new GitHub post needs the footer and no em dashes; edits and bodies off the line pass", () => {
@@ -374,6 +390,9 @@ test("stress-ng, stress, and yes into /dev/null are blocked, while help and yes 
 	expect(bash("stress-ng --cpu 64 --quiet &")).toEqual([RULES.load]);
 	expect(bash("/nix/store/abc-stress-ng-0.22.02/bin/stress-ng --cpu 4")).toEqual([RULES.load]);
 	expect(bash("quest gate stress --cpu 8")).toEqual([RULES.load]);
+	expect(bash("taskset -c 2 stress-ng --cpu 4")).toEqual([RULES.load]);
+	expect(bash("taskset -p 700")).toEqual([]);
+	expect(bash("taskset -pc 0,2 700")).toEqual([]);
 	expect(bash("bash -c 'yes > /dev/null &'")).toEqual([RULES.load]);
 	expect(bash("for i in 1 2; do yes >/dev/null & done")).toEqual([RULES.load]);
 	expect(bash("yes &> /dev/null")).toEqual([RULES.load]);
@@ -406,6 +425,7 @@ test("plain cargo test is denied where the workspace's nextest kills hung tests"
 		"cargo --config build.jobs=4 t",
 		"mbx test -p clients --bin load subscribe::tests > .tmp/load.log 2>&1",
 		"quest gate nix develop -c cargo test -p clients",
+		"taskset -c 2 cargo test -p clients",
 		"bash -c 'cargo test'",
 		"cargo test --manifest-path Cargo.toml",
 	])
@@ -451,5 +471,42 @@ test("gh calls pass in a checkout with no origin, one on GitHub, or one on Kixel
 		expect(run("gh pr view 3")).toEqual([]);
 		expect(run("gh api 'repos/{owner}/{repo}/pulls'")).toEqual([]);
 		execFileSync("git", ["-C", cwd, "remote", "remove", "origin"]);
+	}
+});
+
+test("checkout-dependent rules follow a worktree run's target and skip unknown targets", () => {
+	const target = tempDir();
+	const state = tempDir();
+	mkdirSync(join(target, ".git"));
+	mkdirSync(join(target, ".config"));
+	writeFileSync(join(target, "Cargo.toml"), "[workspace]\n");
+	writeFileSync(join(target, ".config", "nextest.toml"), "slow-timeout = { terminate-after = 1 }\n");
+	writeFileSync(
+		join(state, "registry.json"),
+		JSON.stringify({
+			version: 1,
+			records: [{ id: "known", name: "checkout", path: target, phase: "released" }],
+		}),
+	);
+	stubEnv("QUEST_WORKTREE_HOME", state);
+	try {
+		expect(bash("quest worktree run checkout -- bash -eo pipefail -c 'cargo test'")[0]).toContain(RULES.nextest);
+		expect(bash("quest worktree run known -- cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("quest worktree run known cargo test")[0]).toContain(RULES.nextest);
+		writeFileSync(join(cwd, "body.md"), `Comment\n\n${FOOTER}\n`);
+		writeFileSync(join(target, "body.md"), "Missing footer\n");
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file body.md")).toEqual([RULES.footer]);
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file - < body.md")).toEqual([]);
+		mkdirSync(join(cwd, ".git"));
+		mkdirSync(join(cwd, ".config"));
+		writeFileSync(join(cwd, "Cargo.toml"), "[workspace]\n");
+		writeFileSync(join(cwd, ".config", "nextest.toml"), "slow-timeout = { terminate-after = 1 }\n");
+		expect(bash("quest worktree run unknown -- cargo test")).toEqual([]);
+		expect(bash("quest worktree run $TARGET -- cargo test")).toEqual([]);
+		expect(bash("quest worktree run unknown -- git push origin main")).toEqual([RULES.refspec]);
+		expect(bash("sudo -n cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("sudo -D /other/checkout cargo test")).toEqual([]);
+	} finally {
+		unstubAllEnvs();
 	}
 });

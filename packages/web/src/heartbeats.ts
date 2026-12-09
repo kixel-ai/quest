@@ -1,12 +1,11 @@
+import { parseHeartbeat } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { chunks } from "./chunks";
 import * as raw from "./raw";
 import { bearer, POSTS, readable, replayPosts } from "./records";
-import { parseHeartbeat } from "./schema";
 
-// `POST /heartbeats`: what each host's `quest` posts every hour, the sessions it saw end since its last, appended to the
-// `posts` stream as sent. A host that stops sending sends no records either, so only its heartbeat going quiet shows
-// it, and a session a heartbeat names that no record matches is a record the store never received.
+// Each host posts to `/heartbeats` every 45 to 60 minutes. The service appends the sessions named to the `posts` stream.
+// A quiet heartbeat shows that a host stopped sending, and an unmatched session shows a record the store never received.
 
 /** The kind of entry a heartbeat is. */
 export const KIND = "heartbeat";
@@ -35,6 +34,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		ended = parseHeartbeat(JSON.parse(body)).ended;
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
+	}
+	// External contributors belong to no allowed account, so keep nothing in the raw log or heartbeats table.
+	if (!held.member) {
+		const refused = ended.map(
+			(e) => `session ${e.harness} ${e.session}: ${e.repository} is not indexed here, or not readable by its sender`,
+		);
+		return { status: 200, ended: 0, refused };
 	}
 	const names = [...new Set(ended.map((e) => e.repository))];
 	const found = names.length === 0 ? [] : await readable(env, held.githubId, names);

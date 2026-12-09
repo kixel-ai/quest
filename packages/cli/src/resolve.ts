@@ -4,10 +4,24 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { LABELS, merge, render, resolveLists } from "@kixel-ai/quest-core/core";
+import { LABELS, render, resolveConflicts } from "@kixel-ai/quest-core/core";
 
 /** Git's default conflict marker length. */
 const MARKER_SIZE = 7;
+
+/**
+ * Run `command` from a merge driver's shell with no stdin, its stdout discarded, and its stderr relayed on exit,
+ * setting `quest_merge_status` to its exit status. Bun sets `O_NONBLOCK` on the stdout and
+ * stderr it inherits, a flag that would land on the pipes git shares with a reader such as
+ * `git log --remerge-diff | less`, so git's next write to a lagging reader fails with EAGAIN.
+ * The command substitution gives `command` a pipe of its own instead.
+ */
+export function isolated(command: string): string {
+	return (
+		`quest_merge_errors=$(${command} </dev/null 2>&1 >/dev/null); quest_merge_status=$?; ` +
+		`[ -z "$quest_merge_errors" ] || printf '%s\\n' "$quest_merge_errors" >&2; `
+	);
+}
 
 /**
  * The command `merge.quest.driver` runs. Git substitutes its temporary file
@@ -20,9 +34,9 @@ const MARKER_SIZE = 7;
  * merged. Git keeps a placeholder it does not know, such as printf's `%s`.
  */
 export const DRIVER =
-	"if quest help resolve >/dev/null 2>&1; " +
-	"then quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y; " +
-	'quest_merge_status=$?; if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
+	"if quest help resolve </dev/null >/dev/null 2>&1; then " +
+	isolated("quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y") +
+	'if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
 	"quest_merge_reason='quest resolve failed'; else quest_merge_reason='no quest resolve on PATH'; fi; " +
 	"git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B && exit 0; quest_merge_status=$?; " +
 	"printf 'quest: %s, so link lists in %s were not auto-resolved\\n' \"$quest_merge_reason\" %P >&2; " +
@@ -41,6 +55,14 @@ export const OLD_DRIVERS: readonly string[] = [
 		"then quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y; " +
 		'quest_merge_status=$?; if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; fi; ' +
 		"git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B",
+	// kixel-ai/quest#344
+	"if quest help resolve >/dev/null 2>&1; " +
+		"then quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y; " +
+		'quest_merge_status=$?; if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
+		"quest_merge_reason='quest resolve failed'; else quest_merge_reason='no quest resolve on PATH'; fi; " +
+		"git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B && exit 0; quest_merge_status=$?; " +
+		"printf 'quest: %s, so link lists in %s were not auto-resolved\\n' \"$quest_merge_reason\" %P >&2; " +
+		'exit "$quest_merge_status"',
 ];
 
 export interface ResolveOptions {
@@ -50,11 +72,20 @@ export interface ResolveOptions {
 	theirsLabel?: string;
 }
 
+/** A merge input git would treat as binary, which `quest resolve` reports as a conflict, keeping ours. */
+export class BinaryFile extends Error {
+	constructor(readonly path: string) {
+		super(`cannot merge binary file ${path}`);
+	}
+}
+
 /**
  * Merge `theirs` into `ours` from their common `base`, as `git merge-file`
  * does, writing the result to `ours`. Returns how many conflicts remain.
- * Refuses, as git does, a file that looks binary, and one that is not UTF-8,
- * so the driver falls back to git's own merge rather than rewrite its bytes.
+ * Throws `BinaryFile`, leaving `ours` as it was, when any version looks binary,
+ * since `git merge-file` refuses binaries with a status git takes for a crashed
+ * driver, aborting the whole merge. Refuses a file that is not UTF-8, so the
+ * driver falls back to git's own merge rather than rewrite its bytes.
  */
 export function resolveFile(ours: string, base: string, theirs: string, options: ResolveOptions = {}): number {
 	const markerSize = options.markerSize ?? MARKER_SIZE;
@@ -67,10 +98,11 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	};
 	if (Object.values(labels).some((label) => /[\r\n]/.test(label)))
 		throw new Error("conflict labels must be single lines");
-	const [o, b, t] = [ours, base, theirs].map((file) => {
-		const bytes = readFileSync(file);
-		// Git's own test for a binary file: a NUL in its first 8000 bytes.
-		if (bytes.subarray(0, 8000).includes(0)) throw new Error(`cannot merge binary file ${file}`);
+	const files = [ours, base, theirs].map((file) => ({ file, bytes: readFileSync(file) }));
+	// Git's own test for a binary file: a NUL in its first 8000 bytes.
+	const binary = files.find(({ bytes }) => bytes.subarray(0, 8000).includes(0));
+	if (binary !== undefined) throw new BinaryFile(binary.file);
+	const [o, b, t] = files.map(({ file, bytes }) => {
 		try {
 			return UTF8.decode(bytes);
 		} catch {
@@ -78,7 +110,7 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 		}
 	});
 
-	const resolved = resolveLists(ours, merge(o, b, t));
+	const resolved = resolveConflicts(ours, o, b, t);
 	writeFileSync(ours, render(resolved, markerSize, diff3(), labels));
 	return resolved.filter((chunk) => !Array.isArray(chunk)).length;
 }

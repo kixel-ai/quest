@@ -7,15 +7,15 @@
 	// AsyncLocalStorage, which charges each GitHub request to the caller it runs under (src/spend.ts).
 	"compatibility_flags": ["nodejs_als"],
 	"workers_dev": false,
-	// No invocation log, only console lines: the Nix cache answers hundreds of requests per closure a host substitutes,
-	// which can dominate the account's Workers Logs volume. Errors still log with
-	// their ray (`app.onError`), and Workers analytics still count every request by status and version.
+	// No invocation log, only console lines. Errors still log with their ray (`app.onError`), and Workers analytics still
+	// count every request by status and version.
 	"observability": { "logs": { "enabled": true, "invocation_logs": false } },
 	// The stylesheet, script, and icon, served ahead of the Worker; `wrangler dev` rebuilds them as src/ changes. Only
 	// tests read the binding, since the pool's SELF calls the Worker directly.
 	"build": { "command": "bun scripts/assets.ts", "watch_dir": "src" },
 	"assets": { "directory": "dist", "binding": "ASSETS" },
-	// nix.kixel.quest is the Nix binary cache (src/nix.ts).
+	// The cache Worker's zone route serves nix.kixel.quest ahead of this custom domain, which stays until the
+	// per-account cutover confirms dropping it leaves the hostname's DNS record proxied.
 	"routes": [
 		{ "pattern": "kixel.quest", "custom_domain": true },
 		{ "pattern": "nix.kixel.quest", "custom_domain": true }
@@ -24,30 +24,8 @@
 	"vars": { "GITHUB_ORG": "kixel-ai" },
 	// TOKEN_KEY: 32 random bytes, base64, sealing tokens and App secrets in D1 (`openssl rand -base64 32`).
 	// ALERT_WEBHOOK: the Discord webhook URL a D1 overload pages (src/alert.ts).
-	// NIX_B2_*: a Backblaze B2 application key per Nix cache bucket and access, scoped to that bucket (src/nix.ts).
-	// NIX_SIGNING_KEY_*: each Nix cache's Ed25519 secret key (`nix key generate-secret`), which only the Worker holds.
-	// MBX_B2_KEY*: a B2 application key with only `writeKeys`, which mints each job's mbx-public key (src/mbx.ts).
 	"secrets": {
-		"required": [
-			"TOKEN_KEY",
-			"ALERT_WEBHOOK",
-			"NIX_B2_PUBLIC_RELEASE_READ_KEY_ID",
-			"NIX_B2_PUBLIC_RELEASE_READ_KEY",
-			"NIX_B2_PUBLIC_CI_READ_KEY_ID",
-			"NIX_B2_PUBLIC_CI_READ_KEY",
-			"NIX_B2_PRIVATE_READ_KEY_ID",
-			"NIX_B2_PRIVATE_READ_KEY",
-			"NIX_B2_PUBLIC_RELEASE_WRITE_KEY_ID",
-			"NIX_B2_PUBLIC_RELEASE_WRITE_KEY",
-			"NIX_B2_PUBLIC_CI_WRITE_KEY_ID",
-			"NIX_B2_PUBLIC_CI_WRITE_KEY",
-			"NIX_B2_PRIVATE_WRITE_KEY_ID",
-			"NIX_B2_PRIVATE_WRITE_KEY",
-			"NIX_SIGNING_KEY_PUBLIC",
-			"NIX_SIGNING_KEY_PRIVATE",
-			"MBX_B2_KEY_ID",
-			"MBX_B2_KEY"
-		]
+		"required": ["TOKEN_KEY", "ALERT_WEBHOOK"]
 	},
 	"durable_objects": {
 		"bindings": [
@@ -57,9 +35,7 @@
 			{ "name": "LIVE", "class_name": "Live" },
 			{ "name": "QUEUE", "class_name": "Queue" },
 			{ "name": "LOG", "class_name": "Log" },
-			{ "name": "HOSTED_REFS", "class_name": "Refs" },
 			{ "name": "RUNS", "class_name": "Runs" },
-			{ "name": "HOSTED_MIRROR", "class_name": "Mirror" },
 			{ "name": "PAGER", "class_name": "Pager" }
 		]
 	},
@@ -72,7 +48,9 @@
 		{ "tag": "v6", "new_sqlite_classes": ["Refs"] },
 		{ "tag": "v7", "new_sqlite_classes": ["Runs"] },
 		{ "tag": "v8", "new_sqlite_classes": ["Mirror"] },
-		{ "tag": "v9", "new_sqlite_classes": ["Pager"] }
+		{ "tag": "v9", "new_sqlite_classes": ["Pager"] },
+		// Irreversible: deletes the retired hosted forge's objects and their storage.
+		{ "tag": "v10", "deleted_classes": ["Refs", "Mirror"] }
 	],
 	// The slow reconcile sweep behind the webhooks.
 	"triggers": { "crons": ["*/15 * * * *"] },

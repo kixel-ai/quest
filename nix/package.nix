@@ -3,87 +3,14 @@
 {
   lib,
   stdenvNoCC,
+  callPackage,
   bun,
-  fetchurl,
   rev ? null,
 }:
 let
   version = if rev == null then "dev" else rev;
   manifest = lib.importJSON ../package.json;
-  # bun.lock is JSON with trailing commas.
-  lock = builtins.fromJSON (
-    lib.concatMapStrings (part: if lib.isList part then lib.head part else part) (
-      builtins.split ",([[:space:]]*[]}])" (builtins.readFile ../bun.lock)
-    )
-  );
-  packages = lock.packages;
-  dependencies = workspace: (lib.importJSON (workspace + "/package.json")).dependencies;
-  coreName = "@kixel-ai/quest-core";
-
-  # A lock key is the chain of package names from the root, so `a/@s/b` is
-  # `@s/b` nested under `a`.
-  segments =
-    key:
-    lib.foldl' (
-      acc: part:
-      if acc != [ ] && builtins.match "@[^/]*" (lib.last acc) != null then
-        lib.init acc ++ [ "${lib.last acc}/${part}" ]
-      else
-        acc ++ [ part ]
-    ) [ ] (lib.splitString "/" key);
-
-  # The lockfile also covers the Worker and the test tooling, which the CLI
-  # bundle never touches. Keep only the entries its runtime dependencies reach,
-  # resolved the way Bun does: the nearest enclosing package wins.
-  resolve =
-    from: name:
-    let
-      scopes = if from == "" then [ ] else segments from;
-    in
-    lib.findFirst (key: packages ? ${key}) null (
-      lib.genList (i: lib.concatStringsSep "/" (lib.take (lib.length scopes - i) scopes ++ [ name ])) (
-        lib.length scopes + 1
-      )
-    );
-  reach = from: deps: lib.filter (key: key != null) (map (resolve from) (lib.attrNames deps));
-  closure = builtins.genericClosure {
-    startSet = map (key: { inherit key; }) (
-      reach "@kixel-ai/quest-cli" (builtins.removeAttrs (dependencies ../packages/cli) [ coreName ])
-      ++ reach coreName (dependencies ../packages/core)
-    );
-    operator =
-      { key }:
-      let
-        meta = lib.elemAt packages.${key} 2;
-      in
-      map (key: { inherit key; }) (
-        reach key (
-          meta.dependencies or { } // meta.optionalDependencies or { } // meta.peerDependencies or { }
-        )
-      );
-  };
-
-  # Each entry is [ "name@version" registry metadata integrity ].
-  tarball =
-    key:
-    let
-      entry = packages.${key};
-      name = lib.last (segments key);
-      version = lib.removePrefix "${name}@" (lib.head entry);
-    in
-    fetchurl {
-      url = "https://registry.npmjs.org/${name}/-/${baseNameOf name}-${version}.tgz";
-      hash = lib.elemAt entry 3;
-    };
-  unpack =
-    { key }:
-    let
-      dir = lib.concatMapStringsSep "/" (name: "node_modules/${name}") (segments key);
-    in
-    ''
-      mkdir -p ${dir}
-      tar -xzf ${tarball key} --strip-components=1 -C ${dir}
-    '';
+  lock = callPackage ./lock.nix { };
 in
 stdenvNoCC.mkDerivation {
   pname = manifest.name;
@@ -97,6 +24,10 @@ stdenvNoCC.mkDerivation {
       ../tsconfig.json
       ../packages/cli
       ../packages/core
+      # The host-local sync-tree command bundles the server's readers and GitHub App credentials, kept
+      # in these directories so an import between them needs no list here.
+      ../packages/server/src/shared
+      ../packages/cache/src/shared
       ../assets
     ];
   };
@@ -104,14 +35,14 @@ stdenvNoCC.mkDerivation {
   nativeBuildInputs = [ bun ];
 
   # The tarball of a package bun.lock pins, by its lock key, such as the formatter's Prettier.
-  passthru = { inherit tarball; };
+  passthru = { inherit (lock) tarball; };
 
   configurePhase = ''
     runHook preConfigure
-    mkdir -p node_modules/@kixel-ai
-    ln -s ../../packages/core node_modules/@kixel-ai/quest-core
-    ln -s ../../packages/cli node_modules/@kixel-ai/quest-cli
-    ${lib.concatMapStrings unpack closure}
+    ${lock.unpack [
+      ../packages/cli
+      ../packages/core
+    ]}
     runHook postConfigure
   '';
 

@@ -19,6 +19,11 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Builds `lib.mkFlake`'s Rust toolchain from `rust-toolchain.toml`, so a repository using it needs no input of its own.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # A reviewed quest for the dev shell's merge driver, so local merges resolve
     # link lists without running the checkout's own, possibly unreviewed, code.
     # Only its source is pinned, so the lock never chains older pins. Dependabot's
@@ -45,14 +50,19 @@
       nixpkgs-bun,
       flake-utils,
       treefmt-nix,
+      rust-overlay,
       quest-pinned,
       token-max,
       ...
     }:
     let
-      lib.mkFlake = import ./nix/mk-flake.nix {
-        quest = self;
-        inherit treefmt-nix;
+      lib = {
+        mkFlake = import ./nix/mk-flake.nix {
+          quest = self;
+          inherit treefmt-nix rust-overlay;
+        };
+        # A `shellHook` snippet putting mbx's Cargo shim ahead of the toolchain; `lib.mkFlake`'s dev shell runs it.
+        mbxShellHook = builtins.readFile ./nix/mbx-shell-hook.sh;
       };
     in
     {
@@ -75,11 +85,6 @@
           '';
         in
         {
-          programs.shfmt = {
-            enable = true;
-            # .editorconfig's.
-            indent_size = null;
-          };
           settings.formatter.prettier = {
             command = pkgs.lib.getExe pkgs.bun;
             options = [
@@ -98,7 +103,10 @@
         { pkgs, system }:
         let
           # A flake build cannot see tags, so it reports its commit.
-          quest = pkgs.callPackage ./nix/package.nix { rev = self.shortRev or self.dirtyShortRev or null; };
+          rev = self.shortRev or self.dirtyShortRev or null;
+          quest = pkgs.callPackage ./nix/package.nix { inherit rev; };
+          # The kixel.quest visibility server, which the host configuration runs.
+          server = pkgs.callPackage ./nix/server.nix { };
           # A pin from before builds took `rev` reads its version from package.json instead.
           pinnedPackage = "${quest-pinned}/nix/package.nix";
           questPinned = pkgs.callPackage pinnedPackage (
@@ -114,36 +122,32 @@
           # The dev shell's: `quest resolve` for the merge driver; `just` and `bun run quest` run the checkout.
           quest = questPinned;
           packages = {
-            inherit quest;
+            inherit quest server;
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages =
-            with pkgs;
-            [
-              # Installs dependencies, runs every script and tool, and compiles the release binaries.
-              bun
-              nodejs_24
-              just
-              jq
-              git
-              gh
-              # Exports and prices `quest usage`'s sessions.
-              token-max.packages.${system}.default
-              direnv
-              actionlint
-              zizmor
-              shellcheck
-              shfmt
-              nixfmt
-              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-              time
-            ]
-            # `flock` (the land daemon's repository lock) and `script` (the tests' terminal), which
-            # self-hosted NixOS runners don't otherwise provide.
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          shell.packages = with pkgs; [
+            # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
+            # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
+            nodejs_24
+            # Exports and prices `quest usage`'s sessions.
+            token-max.packages.${system}.default
+            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+            time
+            # The visibility server's database, which packages/server's tests start a throwaway copy of.
+            clickhouse
+          ];
+          # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
+          # have no /usr/share/zoneinfo.
+          shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
             package = quest;
+          }
+          # Linux, where the server is deployed and the sandbox runs ClickHouse.
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            server = pkgs.callPackage ./nix/server-check.nix { inherit server; };
+          }
+          // {
             # The checkout's build checks the tree, since its rules may be newer than the pinned quest's.
             quest = pkgs.runCommand "quest-check" { nativeBuildInputs = [ quest ]; } ''
               quest --root ${self} check
@@ -157,37 +161,130 @@
               touch "$out"
             '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
-            # treefmt and names the root holding this flake, and it adds the formatter and the tree check.
+            # mise and treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
+            # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
-                fixture = lib.mkFlake {
-                  inherit self nixpkgs;
-                  systems = [ system ];
-                  perSystem = _: {
-                    quest = pkgs.hello;
-                    shell.shellHook = "HOOKED=1";
+                fixtureOf =
+                  source: extra:
+                  lib.mkFlake (
+                    {
+                      inherit nixpkgs;
+                      self = source;
+                      systems = [ system ];
+                      perSystem = _: {
+                        quest = pkgs.hello;
+                        shell = {
+                          packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
+                          shellHook = "HOOKED=1";
+                        };
+                      };
+                    }
+                    // extra
+                  );
+                fixture = fixtureOf self { };
+                shell = fixture.devShells.${system}.default;
+                # Static fixture trees (no IFD) for drvPath invariance and auto-detected language presets.
+                edited = ./test/fixtures/mk-flake/edited;
+                rustSrc = ./test/fixtures/mk-flake/rust;
+                tsBiomeSrc = ./test/fixtures/mk-flake/ts-biome;
+                pySrc = ./test/fixtures/mk-flake/py;
+                namesOf =
+                  s: map (p: p.pname or p.name or "") (s.devShells.${system}.default.nativeBuildInputs or [ ]);
+                rustNames = namesOf (fixtureOf rustSrc { });
+                rustDefaultNames = namesOf (
+                  fixtureOf rustSrc {
+                    rust = {
+                      profile = "default";
+                    };
+                  }
+                );
+                rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
+                tsBiomeFixture = fixtureOf tsBiomeSrc {
+                  fmt = {
+                    settings.formatter.biome.excludes = [ "gen/**" ];
                   };
                 };
-                shell = fixture.devShells.${system}.default;
+                tsBiomeNames = namesOf tsBiomeFixture;
+                pyNames = namesOf (fixtureOf pySrc { });
+                # A repo's own `just` replaces the preset rather than joining it.
+                pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
+                pinnedInputs =
+                  (fixtureOf self {
+                    perSystem = _: {
+                      quest = pkgs.hello;
+                      shell.packages = [ pinnedJust ];
+                    };
+                  }).devShells.${system}.default.nativeBuildInputs;
               in
               assert fixture.checks.${system} ? quest;
+              # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
+              assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
+              # Auto-detection wires language tools and respects explicit overrides.
+              assert builtins.elem "rust-minimal" rustNames;
+              assert builtins.elem "rust-default" rustDefaultNames;
+              assert builtins.elem "cargo-nextest" rustNames;
+              assert builtins.elem "cargo-deny" rustNames;
+              assert builtins.elem "cargo-shear" rustNames;
+              assert builtins.elem "cargo-sort" rustNames;
+              assert !(builtins.elem "cargo-nextest" rustDisabledNames);
+              assert builtins.elem "bun" tsBiomeNames;
+              assert builtins.elem "typescript" tsBiomeNames;
+              assert builtins.elem "biome" tsBiomeNames;
+              assert builtins.elem "uv" pyNames;
+              assert builtins.elem "ruff" pyNames;
+              assert builtins.elem "pyright" pyNames;
+              assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
+                mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
-                mkdir -p repo/sub other
+                # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.
+                biome_cfg=$(sed -n 's/.*--config-file=\([^ ]*\).*/\1/p' ${
+                  tsBiomeFixture.formatter.${system}
+                }/bin/treefmt)
+                [ -n "$biome_cfg" ] && grep -q '^\[formatter\.biome\]' "$biome_cfg"
+                grep -q 'gen/\*\*' "$biome_cfg"
+                grep -q 'command = .*/biome' "$biome_cfg"
+                ! grep -q -- "--config-path" "$biome_cfg"
+                mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/
                 cd repo/sub
                 ${shell.shellHook}
                 [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
                 [ "$HOOKED" = 1 ]
-                # Another flake's checkout, and none at all.
-                { cat ${self}/flake.nix; echo "# other"; } > ../../other/flake.nix
-                for dir in ../../other /; do
-                  cd "$dir"
+                # No checkout at all; quest, not the hook, tells another flake's checkout apart.
+                cd /
+                ${shell.shellHook}
+                [ -z "''${QUEST_DEV_SHELL+set}" ]
+                # No mbx keeps the toolchain's Cargo.
+                [ "$(cargo)" = toolchain ]
+                # A stand-in mbx: one that names a shim puts it first, failing exit code and all.
+                cd "$NIX_BUILD_TOP"
+                mkdir -p fake shim
+                printf '#!/bin/sh\necho shim\n' > shim/cargo
+                chmod +x shim/cargo
+                printf '#!/bin/sh\necho "mbx setup is installed and current: %s"\necho "rust-analyzer: missing"\nexit 1\n' \
+                  "$PWD/shim/cargo" > fake/mbx
+                chmod +x fake/mbx
+                (
+                  PATH=$PWD/fake:$PATH
                   ${shell.shellHook}
-                  [ -z "''${QUEST_DEV_SHELL+set}" ]
+                  [ "$(cargo)" = shim ]
+                )
+                # One that names a missing shim, or prints no path, keeps the toolchain's, the latter loudly.
+                for line in "mbx setup is not installed: $PWD/none/cargo" "unexpected"; do
+                  printf '#!/bin/sh\necho "%s"\n' "$line" > fake/mbx
+                  (
+                    PATH=$PWD/fake:$PATH
+                    {
+                      ${shell.shellHook}
+                    } 2> err
+                    [ "$(cargo)" = toolchain ]
+                  )
                 done
+                grep -q "not: unexpected" err
                 touch "$out"
               '';
           };

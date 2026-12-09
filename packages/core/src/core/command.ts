@@ -7,6 +7,8 @@
 // only where it is one of the fixed `VERBS`. Any other word read as one, such as a password a misread
 // here-document or quote gave, becomes `?` or is left out, so a misreading costs the audit detail, never a secret.
 
+import { programName, shellScript, unwrap } from "./wrappers";
+
 /** The longest name a record keeps, in characters; names past it are left out. */
 export const COMMAND_LIMIT = 200;
 
@@ -91,14 +93,18 @@ const BUILTINS = new Set([
  * Whether a command's program word, a name or a path, runs on the host that ran it, a relative path resolved from
  * the directories the script changed to before it, in order, from where it started.
  */
-export type Runs = (program: string, cd: string[]) => boolean;
+export type Runs = (program: string, cd: string[], worktree?: string) => boolean;
 
-/** Words that open a compound command or a wrapper of the next one, skipped to reach the program it runs. */
-const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
-/** Words that run the command after them, with flags and a number, such as a priority or timeout, between. */
-const WRAPPERS = new Set(["env", "sudo", "time", "nice", "nohup", "exec", "command", "timeout", "xargs"]);
 /** Words that open a construct naming no program, whose simple command is left out. */
 const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esac", "in", "[", "[["]);
+
+/**
+ * Names the validator accepts before `commandName` and `argvName` emit them, so a server that deploys first takes the
+ * labels a later CLI release sends: the Nix wrappers whose inner program the host could not resolve, `lake`
+ * subcommands, and `env`. Once that release ships, fold `lake` and `env` into `SUBCOMMANDS` and `VERBS`; the wrapper
+ * labels have three words, so they stay here as a permanent set.
+ */
+const UNVERIFIED = new Set(["nix develop ?", "nix shell ?", "nix-shell ?"]);
 
 /** Whether `name` has the form `commandName` and `argvName` give, so a record can carry it. */
 export function isCommandName(name: string): boolean {
@@ -106,11 +112,13 @@ export function isCommandName(name: string): boolean {
 		name.length > 0 &&
 		name.length <= COMMAND_LIMIT &&
 		name.split("; ").every((part) => {
+			if (UNVERIFIED.has(part)) return true;
 			const [program, sub, ...rest] = part.split(" ");
 			return (
 				rest.length === 0 &&
 				PROGRAM.test(program!) &&
-				(sub === undefined || (SUBCOMMANDS.has(program!) && VERBS.has(sub)))
+				(sub === undefined ||
+					((SUBCOMMANDS.has(program!) || program === "lake") && (VERBS.has(sub) || sub === "env")))
 			);
 		})
 	);
@@ -118,26 +126,60 @@ export function isCommandName(name: string): boolean {
 
 /** The programs a shell command line runs, in order and each once, as a record keeps them. */
 export function commandName(script: string, runs: Runs): string {
-	// Each literal `cd` the script ran so far, in order. A `cd` in a subshell or a failed one misleads this, which
-	// at worst records a `?` for a program that did run.
-	const cd: string[] = [];
-	return join(
-		words(script).map((command) => {
-			if (command[0] === "cd" && command[1] !== undefined && command[1] !== "-" && !command[1].includes("$"))
-				cd.push(command[1]);
-			return simple(command, (program) => runs(program, cd));
-		}),
-	);
+	return join(scriptNames(script, runs, [], undefined));
 }
 
-/** The program an argument vector runs, as a record keeps it, reading a shell's `-c` script as `commandName` does. */
+/** The programs an argument vector runs, as a record keeps them. */
 export function argvName(argv: string[], runs: Runs): string {
-	const run = (program: string) => runs(program, []);
-	const program = argv[0]?.split(/[\\/]/).pop() ?? "";
-	if (["sh", "bash", "zsh", "dash"].includes(program) && argv[1] === "-c" && argv[2] !== undefined) {
-		return commandName(argv[2], runs);
+	return join(argvNames(argv, runs, [], undefined));
+}
+
+function scriptNames(script: string, runs: Runs, parent: string[], worktree: string | undefined): (string | null)[] {
+	// Each literal cd applies to the rest of this script, starting from the caller's working directory.
+	const cd = [...parent];
+	return words(script).flatMap((argv) => {
+		if (argv[0] === "cd" && argv[1] !== undefined && argv[1] !== "-" && !argv[1].includes("$")) cd.push(argv[1]);
+		return argvNames(argv, runs, cd, worktree);
+	});
+}
+
+function argvNames(argv: string[], runs: Runs, cd: string[], inherited: string | undefined): (string | null)[] {
+	if (SKIPPED.has(argv[0] ?? "")) return [];
+	const { argv: command, worktree, nix } = unwrap(argv);
+	const directories = worktree === undefined ? cd : [];
+	const target = worktree ?? inherited;
+	const script = shellScript(command);
+	const names =
+		script === undefined
+			? [simple(command, (program) => runs(program, directories, target))]
+			: scriptNames(script, runs, directories, target);
+	if (nix && names.includes("?")) {
+		const fallback = simple(nix.argv, (program) =>
+			runs(program, nix.worktree === undefined ? cd : [], nix.worktree ?? inherited),
+		);
+		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? fallback : name));
 	}
-	return join([simple(argv, run)]);
+	return names;
+}
+
+/** The first word passed to a single Just invocation, before validating it against its justfile. */
+export function recipeWord(argv: string[]): { recipe: string; worktree?: string } | null {
+	let command = unwrap(argv);
+	let worktree = command.worktree;
+	for (let script = shellScript(command.argv); script !== undefined; script = shellScript(command.argv)) {
+		const commands = words(script);
+		if (commands.length !== 1) return null;
+		command = unwrap(commands[0]!);
+		worktree = command.worktree ?? worktree;
+	}
+	const [program, recipe] = command.argv;
+	return program !== undefined &&
+		programName(program) === "just" &&
+		recipe !== undefined &&
+		recipe !== "?" &&
+		PROGRAM.test(recipe)
+		? { recipe, worktree }
+		: null;
 }
 
 function join(names: (string | null)[]): string {
@@ -155,33 +197,31 @@ function join(names: (string | null)[]): string {
 
 /** One simple command's program and subcommand, or null for one that names no program. */
 function simple(command: string[], runs: (program: string) => boolean): string | null {
-	let i = 0;
-	const assignment = (word: string) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
-	for (;;) {
-		const word = command[i];
-		if (word === undefined) return null;
-		if (SKIPPED.has(word)) return null;
-		if (KEYWORDS.has(word) || assignment(word)) {
-			i++;
-			continue;
-		}
-		if (WRAPPERS.has(word.split(/[\\/]/).pop()!) && command[i + 1] !== undefined) {
-			i++;
-			while (command[i] !== undefined && /^(?:-.*|\d+[smhd]?|[A-Za-z_][A-Za-z0-9_]*=.*)$/.test(command[i]!)) i++;
-			continue;
-		}
-		break;
-	}
-	const first = command[i]!;
-	// A path's last part, by either separator, as Windows writes one, without a Windows program's extension.
-	const base = first
-		.split(/[\\/]/)
-		.pop()!
-		.replace(/\.(?:exe|cmd|bat|com)$/i, "");
+	const first = command[0];
+	if (first === undefined || SKIPPED.has(first)) return null;
+	const base = programName(first);
 	const path = /[\\/]/.test(first);
 	const program = PROGRAM.test(base) && ((!path && BUILTINS.has(first)) || runs(first)) ? base : "?";
-	const sub = SUBCOMMANDS.has(program) ? command[i + 1] : undefined;
+	const sub = SUBCOMMANDS.has(program) ? command[1] : undefined;
 	return sub !== undefined && VERBS.has(sub) ? `${program} ${sub}` : program;
+}
+
+/** A pending here-document's delimiter, and whether `<<-` lets tabs lead it. */
+type Heredoc = { delimiter: string; tabs: boolean };
+
+/**
+ * Skip the bodies of `heredocs` in `script` from `at`, each up to and including the line that is its delimiter alone,
+ * returning where the skip stopped; a body the script never ends stays in `heredocs`.
+ */
+function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
+	while (heredocs.length && at < script.length) {
+		const eol = script.indexOf("\n", at);
+		const line = script.slice(at, eol === -1 ? script.length : eol);
+		at = eol === -1 ? script.length : eol + 1;
+		const { delimiter, tabs } = heredocs[0]!;
+		if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
+	}
+	return at;
 }
 
 /**
@@ -193,8 +233,7 @@ function words(script: string): string[][] {
 	const commands: string[][] = [];
 	let current: string[] = [];
 	let word: string | null = null;
-	/** Pending here-documents' delimiters, and whether `<<-` lets tabs lead them. */
-	const heredocs: { delimiter: string; tabs: boolean }[] = [];
+	const heredocs: Heredoc[] = [];
 	const endWord = () => {
 		if (word !== null) current.push(word);
 		word = null;
@@ -208,12 +247,12 @@ function words(script: string): string[][] {
 	const n = script.length;
 	/**
 	 * Read the command substitution whose text starts at `from` and ends at `close`'s index, as `script.indexOf`
-	 * finds it, as commands of its own; the word it sits in goes on, its output standing as one character.
+	 * finds it, as commands of its own; the word it sits in goes on, its output standing as a character that no real argument can contain.
 	 */
 	const substitute = (from: number, close: number) => {
 		const end = close === -1 ? n : close;
 		commands.push(...words(script.slice(from, end)));
-		word = (word ?? "") + "0";
+		word = (word ?? "") + "\0";
 		i = end + 1;
 	};
 	/** Read a quoted or plain word from `i` with no command structure, as a redirection's target. */
@@ -241,15 +280,7 @@ function words(script: string): string[][] {
 		const c = script[i]!;
 		if (c === "\n") {
 			endCommand();
-			i++;
-			// A here-document's body runs to the line that is its delimiter alone.
-			while (heredocs.length && i < n) {
-				const eol = script.indexOf("\n", i);
-				const line = script.slice(i, eol === -1 ? n : eol);
-				i = eol === -1 ? n : eol + 1;
-				const { delimiter, tabs } = heredocs[0]!;
-				if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
-			}
+			i = skipBodies(script, i + 1, heredocs);
 		} else if (c === " " || c === "\t") {
 			endWord();
 			i++;
@@ -295,7 +326,7 @@ function words(script: string): string[][] {
 		} else if (c === "$" && script.startsWith("((", i + 1)) {
 			// Arithmetic runs no program.
 			const close = script.indexOf("))", i + 3);
-			word = (word ?? "") + "0";
+			word = (word ?? "") + "\0";
 			i = close === -1 ? n : close + 2;
 		} else if (c === "$" && script[i + 1] === "(") {
 			substitute(i + 2, closing(script, i + 2));
@@ -319,7 +350,7 @@ function words(script: string): string[][] {
  */
 function closing(script: string, from: number): number {
 	let depth = 1;
-	const heredocs: { delimiter: string; tabs: boolean }[] = [];
+	const heredocs: Heredoc[] = [];
 	for (let i = from; i < script.length; i++) {
 		const c = script[i]!;
 		const wordStart = i === from || /[\s;&|()]/.test(script[i - 1]!);
@@ -349,15 +380,7 @@ function closing(script: string, from: number): number {
 				i += (tabs ? 3 : 2) + match[0].length - 1;
 			}
 		} else if (c === "\n" && heredocs.length) {
-			// Skip each pending body, up to and including its delimiter's line.
-			let at = i + 1;
-			while (heredocs.length && at < script.length) {
-				const eol = script.indexOf("\n", at);
-				const line = script.slice(at, eol === -1 ? script.length : eol);
-				at = eol === -1 ? script.length : eol + 1;
-				const { delimiter, tabs } = heredocs[0]!;
-				if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
-			}
+			const at = skipBodies(script, i + 1, heredocs);
 			if (heredocs.length) return -1;
 			i = at - 1;
 		} else if (c === "(") depth++;

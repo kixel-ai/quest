@@ -2,12 +2,12 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 import * as fanout from "../src/fanout";
 import { stream } from "../src/forge";
-import { POSTS } from "../src/records";
-import { asD1, METRIC_VIEWS, RECORD_TABLES } from "../src/store";
+import { POSTS, posted } from "../src/records";
+import { ALERT_VIEWS, asD1, METRIC_VIEWS, RECORD_TABLES } from "../src/store";
 import * as views from "../src/views";
 
 /** The tables in D1 that are views of the raw store: every one a stream derives there. */
-export const VIEWS = POSTS.tables.map((table) => table.name);
+export const VIEWS = [...POSTS.tables.map((table) => table.name), "alert_routes"];
 
 /** Repository `id`'s own database, where its record views are, as D1's API runs it. */
 export const viewsOf = (id: number) => asD1(fanout.index(env, id));
@@ -22,7 +22,7 @@ const DERIVED = RECORD_TABLES.filter((table) => !table.startsWith("workflow_"));
 
 /** The tables of each repository's object that are views of the logs: its own log's and the posts log's. */
 export const OBJECT_VIEWS = [
-	...new Set([...stream(0, fanout.index(env, 0)).tables.map((table) => table.name), ...DERIVED]),
+	...new Set([...stream(0, fanout.index(env, 0)).tables.map((table) => table.name), ...DERIVED, ...ALERT_VIEWS]),
 ];
 
 /** Every repository D1 indexes, whose objects hold views. */
@@ -88,7 +88,9 @@ export async function resetRaw(): Promise<void> {
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM raw_cursors"),
 		env.DB.prepare("DELETE FROM raw_skipped"),
-		env.DB.prepare("DELETE FROM posts_named"),
+		env.DB.prepare("DELETE FROM posts_by_repository"),
+		env.DB.prepare("DELETE FROM posts_index_holders"),
+		env.DB.prepare("DELETE FROM alert_routes"),
 	]);
 	// Each repository's views of the logs, what was judged of its measurements, and its writers' notes of where they
 	// stood, which derive again once read.
@@ -159,25 +161,34 @@ export async function dropViews(id: number): Promise<void> {
 }
 
 /**
- * Copies the rows of repository `id`'s views into D1, as the rows from before they moved into its object, which a
- * {@link resetRaw} then leaves to its seed.
+ * Resets the raw store with repository `id`'s record views as the seeds at the head of its log and the posts log, as a
+ * log seeded before D1 dropped those tables holds the rows from before it.
  */
-export async function intoD1(id: number): Promise<void> {
-	const views = viewsOf(id);
-	const found = await views.batch<Record<string, unknown>>(
-		DERIVED.map((table) => views.prepare(`SELECT * FROM ${table}`)),
-	);
-	const statements = DERIVED.flatMap((table, i) =>
-		(found[i]?.results ?? []).map((row) =>
-			env.DB.prepare(
-				`INSERT OR REPLACE INTO ${table} (${Object.keys(row).join(", ")})
-				VALUES (${Object.keys(row)
-					.map(() => "?")
-					.join(", ")})`,
-			).bind(...Object.values(row)),
-		),
-	);
-	if (statements.length > 0) await env.DB.batch(statements);
+export async function intoSeeds(id: number): Promise<void> {
+	const db = viewsOf(id);
+	const logs = [stream(id, fanout.index(env, id)), posted(id, db)];
+	const seeds: { log: string; table: string; rows: Record<string, unknown>[] }[] = [];
+	for (const log of logs)
+		for (const table of log.tables.filter((table) => table.gone)) {
+			const where = table.where ?? { sql: "true", bind: [] };
+			const { results } = await db
+				.prepare(`SELECT * FROM ${table.name} WHERE ${where.sql}`)
+				.bind(...where.bind)
+				.all<Record<string, unknown>>();
+			seeds.push({ log: log.name, table: table.name, rows: results });
+		}
+	await resetRaw();
+	for (const { log, table, rows } of seeds)
+		if (rows.length > 0)
+			await env.RAW.put(
+				`log/${log}/${"0".repeat(16)}-${table}-${"0".repeat(8)}.json`,
+				JSON.stringify({ kind: "rows", at: Date.now(), context: { table }, body: rows }),
+			);
+	for (const log of logs)
+		await env.LOG.get(env.LOG.idFromName(log.name)).tables(
+			[],
+			log.tables.filter((table) => table.gone).map((table) => table.name),
+		);
 }
 
 /**
@@ -188,7 +199,15 @@ async function forgetViews(storage: DurableObjectStorage): Promise<void> {
 	for (const key of (await storage.list()).keys())
 		if (key.startsWith("raw:") || key.startsWith("runs:")) await storage.delete(key);
 	storage.transactionSync(() => {
-		for (const table of [...RECORD_TABLES, ...METRIC_VIEWS, "judged_runs", "raw_cursors", "raw_skipped", "run_reads"])
+		for (const table of [
+			...RECORD_TABLES,
+			...METRIC_VIEWS,
+			...ALERT_VIEWS,
+			"judged_runs",
+			"raw_cursors",
+			"raw_skipped",
+			"run_reads",
+		])
 			storage.sql.exec(`DELETE FROM ${table}`);
 	});
 }

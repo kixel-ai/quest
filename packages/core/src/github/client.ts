@@ -1,7 +1,11 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import type { Repository } from "../core";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { type LandingReceipt, type Method, Refusal, type Repository } from "../core";
+import { enabledHead } from "./activity";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
+import { pinned } from "./land";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -76,9 +80,11 @@ export function mutates(query: string): boolean {
 	return false;
 }
 
-/** A 200 answer to a GET, kept to serve when GitHub answers its ETag with a 304. */
+/** A 200 answer to a GET, kept to serve when GitHub answers its ETag with a 304, or unasked within a read's `ttl`. */
 export interface CachedResponse {
 	etag: string;
+	/** When GitHub last sent or confirmed it, epoch milliseconds. */
+	cachedAt: number;
 	headers: [string, string][];
 	body: string;
 }
@@ -138,7 +144,25 @@ export interface RequestOptions {
 	 * attempt took effect; it throws to stop the request when what it was sent for no longer holds.
 	 */
 	resend?: () => Promise<void>;
+	/**
+	 * `digest` reads a 2xx body as its hex SHA-256, hashed as it streams, which becomes the response's body, so an
+	 * answer of any size, such as a diff, holds constant memory.
+	 */
+	read?: "text" | "digest";
+	/**
+	 * How long a cached answer serves without asking GitHub, in milliseconds; only for advisory reads such as
+	 * {@link METADATA_TTL}'s, never for one that authorizes, which must see a revocation at once.
+	 */
+	ttl?: number;
 }
+
+/**
+ * How long a repository's own metadata (`GET /repos/:owner/:repo`) serves from the cache unasked where a command only
+ * finds its upstream: its name, ID, parent, and default branch. Each command reads it, so revalidating every time cost
+ * most of quest's REST requests. The body also carries the token's permissions and merge settings, so a read acting
+ * on those, such as recording a review or landing, revalidates instead.
+ */
+export const METADATA_TTL = 15 * 60_000;
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
@@ -152,7 +176,7 @@ function limited(response: Response, body: string): boolean {
 }
 
 /** How {@link GitHubReader.request} reads: a GET, so it takes neither method nor body. */
-export type ReadOptions = Pick<RequestOptions, "allow" | "accept">;
+export type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 
 /**
  * Authenticated REST GETs and GraphQL queries that wait out rate limits, bounded by an optional deadline. It
@@ -182,7 +206,7 @@ export class GitHubReader {
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
 	 */
 	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451] });
+		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: METADATA_TTL });
 		if (!response.ok) return null;
 		const body = object(await response.json());
 		return `${string(object(body.owner).login)}/${string(body.name)}`.toLowerCase();
@@ -216,6 +240,12 @@ export class GitHubReader {
 		return this.send(path, options);
 	}
 
+	/** A GET's body as its hex SHA-256, read as it streams so an answer of any size holds constant memory; null for a status `allow` lists. */
+	async digest(path: string, options: ReadOptions = {}): Promise<string | null> {
+		const response = await this.send(path, { ...options, read: "digest" });
+		return response.ok ? await response.text() : null;
+	}
+
 	/**
 	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
 	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
@@ -233,8 +263,15 @@ export class GitHubReader {
 		const accept = options.accept ?? "application/vnd.github+json";
 		const get = options.body === undefined && options.method === undefined;
 		const cache = get ? this.cache : undefined;
-		const key = cache && (await cacheKey(this.deps.readToken, accept, url.href));
+		const digest = options.read === "digest";
+		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const cached = key === undefined ? undefined : await this.cached(() => cache!.get(key));
+		if (cached && options.ttl !== undefined) {
+			const age = this.deps.now() - cached.cachedAt;
+			// A clock set back leaves an age below zero, which proves nothing about freshness.
+			if (age >= 0 && age < options.ttl)
+				return new Response(cached.body, { status: 200, headers: cached.headers });
+		}
 		let limits = 0;
 		let failures = 0;
 		for (;;) {
@@ -264,7 +301,7 @@ export class GitHubReader {
 			if (response) {
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
 				// Read the body here, so a connection that drops mid-body is retried like one that drops before it.
-				const read = await response.text().then(
+				const read = await (digest && response.ok ? sha256Hex(response.body) : response.text()).then(
 					(text) => ({ text }),
 					(error: unknown) => ({ error }),
 				);
@@ -272,6 +309,10 @@ export class GitHubReader {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
+					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
+					// unasked spares the disk write.
+					if (options.ttl !== undefined)
+						await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
 				// A rate limit is waited out even when the caller allows its status, such as a 403 refusal.
@@ -286,9 +327,16 @@ export class GitHubReader {
 						key !== undefined &&
 						status === 200 &&
 						etag &&
-						settled(response, url, read.text)
+						(digest || settled(response, url, read.text))
 					)
-						await this.cached(() => cache!.set(key, { etag, headers: [...headers], body: read.text }));
+						await this.cached(() =>
+							cache!.set(key, {
+								etag,
+								cachedAt: this.deps.now(),
+								headers: [...headers],
+								body: read.text,
+							}),
+						);
 					if ("text" in read)
 						return new Response(NULL_BODY.includes(status) ? null : read.text, {
 							status,
@@ -491,6 +539,50 @@ export class GitHub extends GitHubReader {
 		return this.operate(query, variables, this.mutationRepeat(query, variables));
 	}
 
+	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
+	async land({ id, head, ...pick }: LandingMutation): Promise<LandingReceipt> {
+		const action = pick.action;
+		const { mutation, query, fields } = LAND_MUTATIONS[action];
+		const body = action === "arm" ? pick.body : undefined;
+		const pull = object((await this.graphql(LANDING_STATE, { id })).node);
+		if (pull.headRefOid !== head) throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid)}`);
+		if (pull.merged === true) return { head, outcome: "merged" };
+		if (action !== "merge" && pull.mergeQueueEntry != null) return { head, outcome: "queued" };
+		if (pull.autoMergeRequest != null) {
+			// GitHub can return the current head alongside a request that survived a writer's push.
+			const armed = await enabledHead(this, pull, (warning) => this.deps.warn(warning));
+			const hint = "disarm auto-merge and land it again";
+			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
+			if (armed !== head)
+				throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
+			const commitBody = object(pull.autoMergeRequest).commitBody;
+			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
+				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
+			if (action === "arm") return { head, outcome: "armed" };
+		}
+		const variables =
+			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
+		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
+		let confirmed: LandingReceipt["outcome"] | undefined;
+		const repeat = this.confirmPull(id, fields, (pull) => {
+			confirmed = observe(pull);
+			return confirmed !== undefined;
+		});
+		const data = await this.operate(query, variables, repeat);
+		const result = data[mutation];
+		let outcome = confirmed;
+		if (outcome === undefined && result != null) {
+			const payload = object(result);
+			if (action === "enqueue") {
+				// A queue entry's headCommit is the synthetic merge-group commit.
+				const pull = payload.mergeQueueEntry == null ? null : object(payload.mergeQueueEntry).pullRequest;
+				if (pull != null && object(pull).headRefOid === head) outcome = "queued";
+			} else if (payload.pullRequest != null) outcome = observe(object(payload.pullRequest));
+		}
+		if (outcome === undefined) throw new Error(`GitHub ${mutation} did not confirm landing head ${head}`);
+		return { head, outcome };
+	}
+
 	/**
 	 * Repeat a query; confirm a pull request mutation `PULL_MUTATIONS` knows; never repeat another.
 	 * One pinned to `expectedHeadOid` is confirmed only at that head; at any other, its repeat gets
@@ -504,13 +596,73 @@ export class GitHub extends GitHubReader {
 		if (!effect || typeof id !== "string") return false;
 		const pinned = /\bexpectedHeadOid:\s*\$(\w+)\b/.exec(query);
 		const head = pinned ? variables[pinned[1]] : undefined;
-		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${effect.fields} } } }`;
+		return this.confirmPull(
+			id,
+			effect.fields,
+			(pull) => (head === undefined || pull.headRefOid === head) && effect.landed(pull),
+		);
+	}
+
+	private confirmPull(id: string, fields: string, landed: (pull: ObjectValue) => boolean): Repeat {
+		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
 			const pull = object((await this.graphql(read, { id })).node);
-			const landed = (head === undefined || pull.headRefOid === head) && effect.landed(pull);
-			return landed ? Response.json({ data: {} }) : undefined;
+			return landed(pull) ? Response.json({ data: {} }) : undefined;
 		};
 	}
+}
+
+/** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
+type LandingMutation = { id: string; head: string } & (
+	{ action: "enqueue" } | { action: "arm"; method: Method; body?: string } | { action: "merge"; method: Method }
+);
+
+const QUEUE_ENTRY = "mergeQueueEntry { id }";
+const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { commitBody }`;
+const LANDING_STATE = `query LandingState($id: ID!) { node(id: $id) { ... on PullRequest {
+	headRefOid headRefName headRepository { nameWithOwner }
+	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt commitBody }
+} } }`;
+const LAND_MUTATIONS = {
+	enqueue: {
+		mutation: "enqueuePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!) {
+			enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) {
+				mergeQueueEntry { pullRequest { headRefOid } }
+			}
+		}`,
+		fields: `merged ${QUEUE_ENTRY}`,
+	},
+	arm: {
+		mutation: "enablePullRequestAutoMerge",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!, $body: String) {
+			enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method, commitBody: $body }) {
+				pullRequest { headRefOid ${ARMED_FIELDS} }
+			}
+		}`,
+		fields: ARMED_FIELDS,
+	},
+	merge: {
+		mutation: "mergePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+			mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) {
+				pullRequest { headRefOid merged }
+			}
+		}`,
+		fields: "merged",
+	},
+} as const;
+
+function landingOutcome(pull: ObjectValue, head: string, action: LandingMutation["action"], body: string | undefined) {
+	if (pull.headRefOid !== head) return;
+	if (pull.merged === true) return "merged";
+	if (action !== "merge" && pull.mergeQueueEntry != null) return "queued";
+	if (
+		action === "arm" &&
+		pull.autoMergeRequest != null &&
+		(body === undefined || object(pull.autoMergeRequest).commitBody === body)
+	)
+		return "armed";
 }
 
 /**
@@ -534,6 +686,16 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 	markPullRequestReadyForReview: { fields: "isDraft", landed: (pull) => pull.isDraft === false },
 };
 
+/** `body`'s hex SHA-256, hashed a chunk at a time as it arrives. */
+async function sha256Hex(body: ReadableStream<Uint8Array> | null): Promise<string> {
+	const hash = sha256.create();
+	if (body !== null) {
+		const reader = body.getReader();
+		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) hash.update(chunk.value);
+	}
+	return bytesToHex(hash.digest());
+}
+
 /** The cache key of a GET: a hex SHA-256 of the token, media type, and URL, so tokens never share answers. */
 async function cacheKey(token: string, accept: string, url: string): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${token}\n${accept}\n${url}`));
@@ -556,6 +718,20 @@ function settled(response: Response, url: URL, body: string): boolean {
 	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
 }
 
+/** Whether GitHub charged nothing for `res`: a `304`, or a refusal for the limit, which GraphQL may answer with a `200`. */
+export async function uncharged(res: Response): Promise<boolean> {
+	if (res.status === 304) return true;
+	if (res.headers.get("x-ratelimit-remaining") !== "0") return false;
+	if (res.status === 403 || res.status === 429) return true;
+	if (res.status !== 200 || res.headers.get("x-ratelimit-resource") !== "graphql") return false;
+	// A query that spent the last point is answered too, so only the errors tell a refusal. A body that is not JSON
+	// is no refusal, and its reader fails on it.
+	const body = (await res
+		.clone()
+		.json()
+		.catch(() => null)) as { errors?: { type?: string }[] } | null;
+	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
+}
 /** The REST path of a repository. */
 export function repositoryPath(repository: Repository): string {
 	return `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;

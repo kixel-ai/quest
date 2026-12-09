@@ -5,12 +5,16 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { REFERENCE_MARKER, lines } from "@kixel-ai/quest-core/core";
+import { REFERENCE_MARKER, lines, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/core";
 import { parse } from "./shell";
+import { worktreePath } from "./worktree";
 
 const EM_DASH = String.fromCharCode(0x2014);
 
-/** The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase. */
+/**
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase, or picked
+ * a `quest review --accept` or a review past a locked `next decide` checkpoint.
+ */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
 /** Each checked rule, as `quest hook` gives it when denying a call that breaks it. */
@@ -142,19 +146,9 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 function questCalls(line: string): string[][] {
 	const calls: string[][] = [];
 	for (const simple of parse(line).commands) {
-		let argv = unwrap([...simple.argv], new Set());
-		while (argv !== null) {
-			const [name, ...args] = argv;
-			if (SHELLS.has(basename(name!))) {
-				const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-				if (flag !== -1 && args[flag + 1] !== undefined) calls.push(...questCalls(args[flag + 1]!));
-				break;
-			}
-			if (basename(name!) !== "quest") break;
-			const command = questCommand(args);
-			calls.push(command);
-			argv = command[0] === "gate" ? unwrap(command.slice(1), new Set()) : null;
-		}
+		const command = unwrap(simple.argv, { quest: (args) => calls.push(args) });
+		const script = shellScript(command.argv);
+		if (script !== undefined) calls.push(...questCalls(script));
 	}
 	return calls;
 }
@@ -163,14 +157,14 @@ function questCalls(line: string): string[][] {
 export const RECOMMENDED = /\(recommended\)\s*$/i;
 
 /** Whether a question tool's input asks a question of two or more options without marking one recommended. */
-function unrecommended(input: Record<string, unknown>): boolean {
+function unrecommended(input: Record<string, unknown>, recommended: RegExp): boolean {
 	if (!Array.isArray(input.questions)) return false;
 	return input.questions.some((question: unknown) => {
 		const options = (question as { options?: unknown } | null)?.options;
 		if (!Array.isArray(options) || options.length < 2) return false;
 		return !options.some((option: unknown) => {
 			const label = typeof option === "string" ? option : (option as { label?: unknown } | null)?.label;
-			return typeof label === "string" && RECOMMENDED.test(label);
+			return typeof label === "string" && recommended.test(label);
 		});
 	});
 }
@@ -178,7 +172,7 @@ function unrecommended(input: Record<string, unknown>): boolean {
 /** What a denial adds to `rewrite`: the way through for a rebase or force-push the user asked for. */
 const ASKED = ` If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 
-/** A tool call as Claude Code and Codex hand it to a `PreToolUse` hook. */
+/** A tool call as Claude Code, Codex, and Antigravity hand it to a `PreToolUse` hook. */
 export interface ToolCall {
 	tool: string;
 	input: Record<string, unknown>;
@@ -216,11 +210,39 @@ export function broken(call: ToolCall): string[] {
 			if (patch !== undefined) applyPatch(patch, state);
 			break;
 		}
-		// Claude Code's question dialog, and Codex's.
+		// Antigravity's shell, file write, and file edit tools, whose arguments are capitalized.
+		case "run_command": {
+			const command = text("CommandLine");
+			if (command !== undefined) shell(command, state);
+			break;
+		}
+		case "write_file": {
+			const target = text("Path");
+			if (target !== undefined && scratch(target)) found.add("tmp");
+			// An append keeps the file's text, so only what it adds counts.
+			const before = target === undefined || call.input.Append === true ? "" : (read(call.cwd, target) ?? "");
+			if (adds(before, text("Content") ?? "")) found.add("emDash");
+			break;
+		}
+		case "edit_file": {
+			const target = text("Path");
+			if (target !== undefined && scratch(target)) found.add("tmp");
+			const edits = Array.isArray(call.input.Edits)
+				? (call.input.Edits as Record<string, unknown>[])
+				: [call.input];
+			for (const edit of edits)
+				if (adds(String(edit.Target ?? ""), String(edit.Replacement ?? ""))) found.add("emDash");
+			break;
+		}
+		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
 		case "request_user_input":
 		case "request_user_input_async":
-			if (unrecommended(call.input)) found.add("recommend");
+			if (unrecommended(call.input, RECOMMENDED)) found.add("recommend");
+			break;
+		// Antigravity's own tool description has the model put `(Recommended)` first, so either end counts.
+		case "ask_question":
+			if (unrecommended(call.input, /^\s*\(recommended\)|\(recommended\)\s*$/i)) found.add("recommend");
 			break;
 	}
 	return (Object.keys(RULES) as Rule[])
@@ -319,77 +341,12 @@ function applyPatch(patch: string, check: Check) {
 	if (adds(removed, added)) check.found.add("emDash");
 }
 
-/**
- * The command `argv` runs once reserved words such as `do` and wrappers such
- * as `env`, `timeout`, `direnv exec`, `nix develop --command`, and `bun run`'s
- * `quest` script are peeled off, each wrapper by its name or path, with the
- * variable assignments in front of it added to `env`; `null` for none.
- */
-function unwrap(argv: string[], env: Set<string>, wrappers?: Set<string>): string[] | null {
-	let rest = argv;
-	for (;;) {
-		while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0]!)) env.add(rest.shift()!);
-		const [path, ...args] = rest;
-		if (path === undefined) return null;
-		const name = basename(path);
-		if (KEYWORDS.has(path)) rest = args;
-		// `command -v` only looks the name up.
-		else if (
-			name === "command" &&
-			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
-		)
-			return null;
-		else if (["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice"].includes(name))
-			rest = dropOptions(args);
-		else if (name === "timeout") rest = dropOptions(args).slice(1);
-		else if (name === "xargs") rest = dropXargsOptions(args);
-		else if (name === "direnv" && args[0] === "exec") rest = args.slice(2);
-		else if (name === "bun" && args[0] === "run" && basename(dropOptions(args.slice(1))[0] ?? "") === "quest")
-			rest = dropOptions(args.slice(1));
-		else if (name === "nix" && ["develop", "shell"].includes(args[0] ?? "")) {
-			const at = args.findIndex((arg) => arg === "--command" || arg === "-c");
-			if (at === -1) return rest;
-			rest = args.slice(at + 1);
-		} else return rest;
-		wrappers?.add(name);
-	}
-}
-
-/** The shell's reserved words that may come before a command, as `do` in a loop. */
-const KEYWORDS = new Set(["!", "{", "if", "then", "elif", "else", "while", "until", "do"]);
-
-/** The shells whose `-c` script runs as a command line of its own. */
-const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
-
-/** The command `argv` runs, as `unwrap` finds it, once each `quest gate` in front of it is peeled off too. */
-function ungate(argv: string[] | null, env: Set<string>, wrappers?: Set<string>): string[] | null {
-	while (argv !== null && basename(argv[0]!) === "quest" && questCommand(argv.slice(1))[0] === "gate")
-		argv = unwrap(questCommand(argv.slice(1)).slice(1), env, wrappers);
-	return argv;
-}
-
-/** `args` past its leading options, where `-n`, `-s`, `-k`, `-u`, and `-C` take a value. */
-function dropOptions(args: string[]): string[] {
-	let i = 0;
-	while (i < args.length && args[i]!.startsWith("-")) i += /^-[nskuC]$/.test(args[i]!) ? 2 : 1;
-	return args.slice(i);
-}
-
-/** `args` past `xargs`'s leading options, stopping at `--` or the launched command. */
-function dropXargsOptions(args: string[]): string[] {
-	let i = 0;
-	while (i < args.length) {
-		const arg = args[i]!;
-		if (arg === "--") return args.slice(i + 1);
-		if (!arg.startsWith("-") || arg === "-") break;
-		if (
-			/^-[adEILnPsJR]$/.test(arg) ||
-			/^--(arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var)$/.test(arg)
-		)
-			i += 2;
-		else i += 1;
-	}
-	return args.slice(i);
+/** The unwrapped arguments and insertion point of a single command at the top level of `line`. */
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
+	const [simple, other] = parse(line).commands;
+	if (simple?.argvEnd === undefined || other) return undefined;
+	const { argv } = unwrap(simple.argv);
+	if (argv.length > 0) return { argv, end: simple.argvEnd };
 }
 
 /**
@@ -399,16 +356,10 @@ function dropXargsOptions(args: string[]): string[] {
 export function shellCommands(line: string, wrappers?: Set<string>): string[][] {
 	const out: string[][] = [];
 	for (const simple of parse(line).commands) {
-		const env = new Set<string>();
-		const argv = ungate(unwrap([...simple.argv], env, wrappers), env, wrappers);
-		if (argv === null) continue;
-		const [name, ...args] = argv;
-		if (SHELLS.has(basename(name!))) {
-			const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-			if (flag !== -1 && args[flag + 1] !== undefined) out.push(...shellCommands(args[flag + 1]!, wrappers));
-			continue;
-		}
-		out.push(argv);
+		const { argv } = unwrap(simple.argv, { wrappers });
+		const script = shellScript(argv);
+		if (script !== undefined) out.push(...shellCommands(script, wrappers));
+		else if (argv.length) out.push(argv);
 	}
 	return out;
 }
@@ -468,6 +419,7 @@ function shell(
 	alone = true,
 	elsewhere = false,
 	outerDetached = false,
+	checkout: string | null = check.cwd,
 ) {
 	const { found, scratch } = check;
 	const { commands, background } = parse(line);
@@ -476,36 +428,47 @@ function shell(
 		const env = new Set(inherited);
 		const wrappers = new Set<string>();
 		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
-		const argv = ungate(unwrap([...words], env, wrappers), env, wrappers);
+		const { argv, worktree } = unwrap(words, { env, wrappers });
+		const cwd =
+			worktree === undefined
+				? checkout
+				: worktreePath(literal(worktree), process.env, elsewhere ? null : checkout);
+		const unknown = worktree === undefined ? elsewhere || cwd === null : cwd === null;
 		// From a `cd` on, a command may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");
 		for (const { op, target } of simple.redirects)
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
-		if (argv === null) continue;
+		if (argv.length === 0) continue;
 		const [name, ...args] = argv;
 		const detached = outerDetached || background || wrappers.has("nohup") || wrappers.has("setsid");
-		// A wrapper such as `env --chdir` moves where the command reads a relative path from.
-		const moved = words.slice(0, words.length - argv.length).some((word) => /^(-C|--chdir)/.test(word));
-		if (SHELLS.has(basename(name!))) {
-			const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
+		// A wrapper such as `env --chdir` or `sudo -D` moves where the command reads a relative path from.
+		const moved = words
+			.slice(0, words.length - argv.length)
+			.some((word) => /^(-C|--chdir)/.test(word) || (wrappers.has("sudo") && word.startsWith("-D")));
+		const script = shellScript(argv);
+		if (script !== undefined) {
 			// The script's own parse finds its expansions.
-			if (flag !== -1 && args[flag + 1] !== undefined)
-				shell(args[flag + 1]!.replace(/\0$/, ""), check, env, alone && !moved, elsewhere || moved, detached);
+			shell(script.replace(/\0$/, ""), check, env, alone, unknown, detached, moved ? null : cwd);
 			continue;
 		}
+
 		const asked = env.has(USER_ASKED);
-		const from = (path: string, expanded = false) =>
-			alone && !expanded && !path.startsWith("~") && (isAbsolute(path) || !moved)
-				? body(check.cwd, path)
+		const from = (directory: string | null, path: string, expanded = false) =>
+			alone && !expanded && !path.startsWith("~") && (isAbsolute(path) || directory !== null)
+				? body(directory ?? check.cwd, path)
 				: undefined;
 		// Unknown: a here-document or here-string the shell expands, one beside a `<`, since the later wins, and a pipe.
 		const fed = simple.redirects.filter(({ op, fd }) => op === "<" && !fd).at(-1);
 		const here = simple.stdinExpanded ? undefined : simple.stdin;
 		// Read only once a checked command asks, so no other command's input is opened.
 		const stdin = () =>
-			fed === undefined ? here : simple.stdin === undefined ? from(fed.target, fed.expanded) : undefined;
+			fed === undefined
+				? here
+				: simple.stdin === undefined
+					? from(checkout, fed.target, fed.expanded)
+					: undefined;
 		const input = (file: string) =>
-			STDIN.has(file) ? stdin() : /^\/(dev|proc)\//.test(file) ? undefined : from(file);
+			STDIN.has(file) ? stdin() : /^\/(dev|proc)\//.test(file) ? undefined : from(moved ? null : cwd, file);
 		if (name === "tee") {
 			if (args.some((arg) => !arg.startsWith("-") && scratch(arg))) found.add("tmp");
 		} else if (name === "mkdir") {
@@ -527,8 +490,8 @@ function shell(
 			)
 				found.add("load");
 		} else if (["cargo", "mbx"].includes(basename(name!))) {
-			const manifest = !elsewhere && !moved && !asked ? libtest(args) : null;
-			if (manifest !== null && nextestKills(check.cwd, manifest)) found.add("nextest");
+			const manifest = !unknown && !moved && !asked ? libtest(args) : null;
+			if (manifest !== null && cwd !== null && nextestKills(cwd, manifest)) found.add("nextest");
 		} else if (name === "git") git(args, asked, input, check);
 		else if (name === "gh") gh(ghCommand(args), input, check);
 		// `quest pr` posts as `gh pr` does, with the same flags, after any `--root`.
@@ -567,7 +530,23 @@ function mktemp(args: string[], env: ReadonlySet<string>, check: Check) {
 }
 
 /** Options of `cargo` itself, and of `mbx` in front of a Cargo command, that take the next word. */
-const CARGO_VALUE_OPTIONS = new Set(["--config", "-Z", "--color"]);
+const CARGO_VALUE_OPTIONS = new Set(["-C", "--config", "-Z", "--color"]);
+
+/**
+ * The subcommand in a `cargo` or `mbx` argument list past toolchain (`+...`) and global options,
+ * its index in `args`, and whether `-C` moved the working directory; null when absent.
+ */
+export function cargoSubcommand(args: string[]): { subcommand: string; index: number; moved: boolean } | null {
+	let i = 0;
+	let moved = false;
+	while (i < args.length && /^[-+]/.test(args[i]!)) {
+		const arg = args[i]!;
+		if (arg === "--") return null;
+		if (/^-C/.test(arg)) moved = true;
+		i += CARGO_VALUE_OPTIONS.has(arg) ? 2 : 1;
+	}
+	return args[i] === undefined ? null : { subcommand: args[i]!, index: i, moved };
+}
 
 /**
  * When `cargo`'s or `mbx`'s arguments run tests under libtest, the manifest they name with `--manifest-path`, or
@@ -576,13 +555,9 @@ const CARGO_VALUE_OPTIONS = new Set(["--config", "-Z", "--color"]);
  * workspace is unknown.
  */
 function libtest(args: string[]): string | undefined | null {
-	let i = 0;
-	while (i < args.length && /^[-+]/.test(args[i]!)) {
-		if (/^-C/.test(args[i]!)) return null;
-		i += CARGO_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
-	}
-	if (args[i] !== "test" && args[i] !== "t") return null;
-	const rest = args.slice(i + 1);
+	const parsed = cargoSubcommand(args);
+	if (!parsed || parsed.moved || (parsed.subcommand !== "test" && parsed.subcommand !== "t")) return null;
+	const rest = args.slice(parsed.index + 1);
 	const end = rest.indexOf("--");
 	const own = end === -1 ? rest : rest.slice(0, end);
 	if (own.some((arg) => ["--doc", "--no-run", "--help", "-h"].includes(arg))) return null;
@@ -744,13 +719,6 @@ function ghCommand(args: string[]): string[] {
 		i += rest[i] === "-R" || rest[i] === "--repo" ? 2 : 1;
 	if (i === 0 || i >= rest.length) return args;
 	return [group, rest[i]!, ...rest.slice(0, i), ...rest.slice(i + 1)];
-}
-
-/** `quest`'s arguments past its global options: `--root <path>` or `--root=<path>`. */
-export function questCommand(args: string[]): string[] {
-	let i = 0;
-	while (args[i] === "--root" || args[i]?.startsWith("--root=")) i += args[i] === "--root" ? 2 : 1;
-	return args.slice(i);
 }
 
 /** `gh` and `quest pr` subcommands that post text, by group and command, and whether each authors a new post. */

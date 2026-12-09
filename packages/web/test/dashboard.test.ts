@@ -1,16 +1,7 @@
-import {
-	applyD1Migrations,
-	createExecutionContext,
-	createScheduledController,
-	env,
-	runInDurableObject,
-	SELF,
-	waitOnExecutionContext,
-} from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
 import { REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
-import worker from "../src/index";
 import { FULL, notify, PAGES, readersOf } from "../src/live";
 import { Browser, main, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -71,12 +62,6 @@ async function settle(): Promise<void> {
 /** Moves the clock past when everyone's access was last read, so each person's next request reads it again. */
 function later(): void {
 	vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 1);
-}
-
-async function _sweep(): Promise<void> {
-	const ctx = createExecutionContext();
-	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
-	await waitOnExecutionContext(ctx);
 }
 
 function repository(id: number) {
@@ -261,10 +246,10 @@ test("the stuck lists say what each waits on, why it was dropped, and how long e
 	const waiting = await alice.page("/list?kind=quest&state=waiting");
 	expect(waiting).toContain("Maintainer: pick a name");
 	expect(waiting).toContain("moq-dev/moq: release 1.0");
-	expect(waiting).toContain('href="https://github.com/moq-dev/example/blob/main/quest/m0/asks.md"');
+	expect(waiting).toContain('href="/example/q/m0/asks"');
 	const handed = await alice.page("/list?kind=pull&state=waiting");
 	expect(handed).toContain("Maintainer: merge now or later?");
-	expect(handed).toContain('href="https://github.com/moq-dev/example/pull/2"');
+	expect(handed).toContain('href="/example/2"');
 
 	const dropped = await alice.page("/list?kind=dropped");
 	expect(dropped).toContain("dropped: failed checks");
@@ -273,11 +258,7 @@ test("the stuck lists say what each waits on, why it was dropped, and how long e
 	// The branch-only claim shows no activity, so it leads; then each draft by when it was last active.
 	const quiet = main(await alice.page("/list?kind=quiet"));
 	const links = [...quiet.matchAll(/<li><div[^>]*><a href="([^"]+)"/g)].map((m) => m[1]);
-	expect(links).toEqual([
-		"https://github.com/moq-dev/example/tree/quest/m0/blocked",
-		"https://github.com/moq-dev/example/pull/1",
-		"https://github.com/kixel-ai/other/pull/1",
-	]);
+	expect(links).toEqual(["https://github.com/moq-dev/example/tree/quest/m0/blocked", "/example/1", "/other/1"]);
 	expect(quiet).toContain("last active 0m ago");
 });
 
@@ -290,8 +271,8 @@ test("pages read each repository's index from its object, and one that fails fai
 	expect(count(home, "quest", "ready", "moq-dev/example")).toBe(1);
 	expect(count(home, "quest", "ready", "kixel-ai/other")).toBe(1);
 	const drafts = main(await alice.page("/list?kind=pull&state=draft"));
-	expect(drafts).toContain('href="https://github.com/moq-dev/example/pull/1"');
-	expect(drafts).toContain('href="https://github.com/kixel-ai/other/pull/1"');
+	expect(drafts).toContain('href="/example/1"');
+	expect(drafts).toContain('href="/other/1"');
 
 	// One repository's object failing its read fails each page that fans out to it.
 	await runInDurableObject(object(OTHER), (_, state) => state.storage.sql.exec("ALTER TABLE pulls RENAME TO gone"));
@@ -305,7 +286,9 @@ test("pages read each repository's index from its object, and one that fails fai
 	// Its Repository filter still switches straight to the other, named without reading it, so it shows no count.
 	expect(scoped).toMatch(/href="\/inbox\?[^"]*repo=kixel-ai%2Fother"[^>]*><span[^>]*>kixel-ai\/other<\/span><\/a>/);
 	expect((await alice.post("/inbox/recommended", { take: `${EXAMPLE}:999999:Yes` })).status).toBe(302);
-	expect(await alice.page("/tokens")).toContain('title="Could not be counted"');
+	expect(scoped).toContain('title="Could not be counted"');
+	// An account page counts nothing.
+	expect(await alice.page("/tokens")).not.toMatch(/Inbox<span/);
 	// The same pages without it, for a person who cannot read it, still answer.
 	const bob = await signIn("bob");
 	expect((await bob.fetch("/")).status).toBe(200);

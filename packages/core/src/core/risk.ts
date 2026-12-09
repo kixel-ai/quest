@@ -2,9 +2,9 @@
 // from who wrote it. The repository's RISK.md lists the paths whose change is always high and says what else is
 // customer-facing there, and a repository without one is classified as one with an empty file; `quest review` sets
 // the tier and records it in the PR body's `## Review` section.
-import type { List, ListItem, Paragraph, PhrasingContent, RootContent } from "mdast";
+import type { List, ListItem, Paragraph, RootContent } from "mdast";
 
-import { codeSpan, markdown } from "./doc";
+import { markdown } from "./doc";
 import { reviewSection } from "./review";
 
 /** The tiers, from least risk to most. */
@@ -44,18 +44,96 @@ export const heldHigh = (file: RiskFile | null): HighPath[] => [...ALWAYS_HIGH, 
 export const PLANS = "quest/";
 
 /**
- * The automatic classes every repository offers, whatever its risk file says: plans under {@link PLANS} that a change
- * only removes, since one adding to them is never low. A risk file's class of the same name replaces one.
+ * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
+ * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
+ * work no one reviews. Ordinary docs such as `README.md` stay out.
  */
-export const DEFAULT_CLASSES: readonly Class[] = [
-	{ name: "quest", scope: ["quest/**"], rule: "only plans under `quest/` are removed or cut, which no user reads" },
+export const INSTRUCTIONS: readonly string[] = [
+	"**/AGENTS.md",
+	"**/CLAUDE.md",
+	"**/REVIEW.md",
+	"**/SKILL.md",
+	"**/AGENTS.override.md",
+	"**/.claude/settings.json",
+	"**/.claude/settings.local.json",
+	...[".claude", ".agents"].flatMap((dir) =>
+		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
+	),
 ];
 
-/** The classes a base with risk file `file`, or none, offers: {@link DEFAULT_CLASSES} it does not replace, then its own. */
-export const offeredClasses = (file: RiskFile | null): Class[] => {
-	const own = file?.classes ?? [];
-	return [...DEFAULT_CLASSES.filter(({ name }) => !own.some((each) => each.name === name)), ...own];
-};
+/** Each of `paths`, which must list both sides of a rename, that {@link INSTRUCTIONS} matches, in `paths`' order. */
+export const instructionPaths = (paths: readonly string[]): string[] =>
+	paths.filter((path) => INSTRUCTIONS.some((pattern) => matches(pattern, path)));
+
+/** A path pattern a low change may touch and still land on its tier alone, and why. */
+export interface LowPath {
+	pattern: string;
+	reason: string;
+}
+
+/**
+ * The low paths every repository lists, whatever its risk file says: plans under {@link PLANS}, which a low change can
+ * only remove, since one adding to them is never low.
+ */
+export const BUILT_IN_LOW: readonly LowPath[] = [
+	{ pattern: PLANS, reason: "a low change only removes or cuts plans, which no user reads" },
+];
+
+/** The low paths a base with risk file `file`, or none, lists: {@link BUILT_IN_LOW}, then its `## Low` list, each pattern once. */
+export function lowPaths(file: RiskFile | null): LowPath[] {
+	const all = [...BUILT_IN_LOW, ...(file?.low ?? [])];
+	return all.filter((each, index) => all.findIndex((other) => other.pattern === each.pattern) === index);
+}
+
+/**
+ * Paths a change never lands on its tier alone through, whatever a `## Low` pattern says: the risk file sets every later
+ * change's rule, `.github/` holds the workflows and settings that decide what merges, as `CODEOWNERS` does at any
+ * of the places GitHub reads it, and {@link INSTRUCTIONS} are never low.
+ */
+export const NEVER_LOW: readonly string[] = [RISK_FILE, ".github/", "CODEOWNERS", "docs/CODEOWNERS", ...INSTRUCTIONS];
+
+/**
+ * The low paths of `low` that name any of `paths`, in `low`'s order, when each of `paths` is named by one and none is
+ * in {@link NEVER_LOW} or matched by a pattern of `high`; null otherwise, or when `paths` is empty. `paths` must list
+ * both sides of a rename, so a move out of a low path leaves it.
+ */
+export function lowCovering(
+	low: readonly LowPath[],
+	high: readonly HighPath[],
+	paths: readonly string[],
+): LowPath[] | null {
+	if (paths.length === 0) return null;
+	if (paths.some((path) => NEVER_LOW.some((never) => matches(never, path)))) return null;
+	if (highHits(high, paths).length > 0) return null;
+	if (!paths.every((path) => low.some(({ pattern }) => names(pattern, path)))) return null;
+	return low.filter(({ pattern }) => paths.some((path) => names(pattern, path)));
+}
+
+/** A file a change touches, as GitHub's REST API lists a comparison's or a pull request's files. */
+export interface ChangedFile {
+	filename: string;
+	previous_filename?: string;
+	status: string;
+	additions: number;
+	deletions: number;
+}
+
+/** The paths `files` change, both sides of a rename, as {@link lowCovering} takes them. */
+export const changedPaths = (files: readonly ChangedFile[]): string[] =>
+	files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+
+/**
+ * Whether `files` add to plans under {@link PLANS}, which no tier lands on its own, whatever tier an override recorded:
+ * only a removed plan, or a modified one GitHub counts as cutting lines and adding none, shows no addition, so a new,
+ * moved, or copied plan, a mode change, or a binary diff GitHub counts no lines of adds.
+ */
+export const addsPlans = (files: readonly ChangedFile[]): boolean =>
+	files.some(
+		(f) =>
+			f.filename.startsWith(PLANS) &&
+			f.status !== "removed" &&
+			!(f.status === "modified" && f.additions === 0 && f.deletions > 0),
+	);
 
 /** Each of `paths` a pattern in `held` matches, with the first such pattern, in `paths`' order. */
 export function highHits(held: readonly HighPath[], paths: readonly string[]): { path: string; rule: HighPath }[] {
@@ -63,6 +141,18 @@ export function highHits(held: readonly HighPath[], paths: readonly string[]): {
 		const rule = held.find((each) => matches(each.pattern, path));
 		return rule === undefined ? [] : [{ path, rule }];
 	});
+}
+
+/**
+ * Why changing `paths` is high on a base whose risk file reads `risk` (null where it has none), or null: the file cannot
+ * be parsed, or a path matches {@link ALWAYS_HIGH} or its `## High` list. The land gate and the quest bump both ask it.
+ */
+export function highReason(risk: string | null, paths: readonly string[]): string | null {
+	const file = risk === null ? null : parseRiskFile(risk);
+	if (file !== null && file.problems.length > 0)
+		return `the base's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`;
+	const hit = highHits(heldHigh(file), paths)[0];
+	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
 }
 
 /**
@@ -120,32 +210,10 @@ function patternSource(pattern: string): string {
 	return source;
 }
 
-/** A class of change that may land without the maintainer's pick, and the rule over the diff that defines it. */
-export interface Class {
-	name: string;
-	/**
-	 * Patterns every changed path must match one of, checked before a model judges the rule; null for any path. A
-	 * pattern names a whole path, and everything under a directory only when it ends in `/` or `/**`.
-	 */
-	scope: string[] | null;
-	rule: string;
-}
-
-/**
- * The classes a change may fall in: each whose scope holds every path in `paths`, which must list both sides of a
- * rename so a move out of a scope leaves it, and none when no path changed.
- */
-export function classesFor(classes: readonly Class[], paths: readonly string[]): Class[] {
-	if (paths.length === 0) return [];
-	return classes.filter(
-		({ scope }) => scope === null || paths.every((path) => scope.some((pattern) => names(pattern, path))),
-	);
-}
-
-/** What a risk file holds: its always-high paths and automatic classes, and what keeps it from being read. */
+/** What a risk file holds: its always-high and low paths, and what keeps it from being read. */
 export interface RiskFile {
 	high: HighPath[];
-	classes: Class[];
+	low: LowPath[];
 	problems: string[];
 }
 
@@ -154,8 +222,8 @@ export interface RiskFile {
  *
  * - `## High`: each item a backticked {@link patternError} pattern, ` - `, and why changing what it matches is always
  *   high.
- * - `## Automatic`: each item a backticked class name; optionally its scope, backticked {@link patternError} patterns
- *   joined by `, ` in parentheses; ` - `; and the rule over the diff a change meets to fall in it.
+ * - `## Low`: each item a backticked {@link patternError} pattern, ` - `, and why a low change to what it names needs no
+ *   pick. A pattern names a whole path, and everything under a directory only when it ends in `/` or `/**`.
  *
  * The rest of the file is prose the classifier reads, such as what is customer-facing.
  */
@@ -183,12 +251,9 @@ export function parseRiskFile(text: string): RiskFile {
 				return [];
 			});
 		});
-	const high = items("High", (item) => highPath(text, item));
-	const classes = items("Automatic", (item) => automaticClass(text, item));
-	for (const [index, each] of classes.entries())
-		if (classes.findIndex((other) => other.name === each.name) < index)
-			problems.push(`${RISK_FILE} lists the class \`${each.name}\` twice`);
-	return { high, classes, problems };
+	const high = items("High", (item) => pathItem(text, item, "High", "why its change is high"));
+	const low = items("Low", (item) => pathItem(text, item, "Low", "why a low change there needs no pick"));
+	return { high, low, problems };
 }
 
 function headingText(text: string, node: RootContent): string {
@@ -212,74 +277,14 @@ function dashed(after: string): string | null {
 	return /^\s+-\s+(\S[\s\S]*)$/.exec(after)?.[1]?.replace(/\s+/g, " ").trim() ?? null;
 }
 
-/** One `## High` item, or why it is not one. */
-function highPath(text: string, item: ListItem): HighPath | string {
+/** One `## High` or `## Low` item, or why it is not one. */
+function pathItem(text: string, item: ListItem, title: string, why: string): HighPath | string {
 	const parsed = codeItem(text, item);
 	const reason = parsed && dashed(parsed.after);
-	if (!parsed || !reason) return "a `## High` item is a backticked pattern, ` - `, and why its change is high";
+	if (!parsed || !reason) return `a \`## ${title}\` item is a backticked pattern, \` - \`, and ${why}`;
 	const problem = patternError(parsed.code);
 	if (problem !== null) return `\`${parsed.code}\` is no pattern: ${problem}`;
 	return { pattern: parsed.code, reason };
-}
-
-/** A class name: lowercase words joined by hyphens, so a record names it as one token. */
-const CLASS_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-/** One `## Automatic` item, or why it is not one. */
-function automaticClass(text: string, item: ListItem): Class | string {
-	const [first, ...rest] = item.children;
-	const [code, ...inline] = first?.type === "paragraph" ? (first as Paragraph).children : [];
-	if (rest.length > 0 || code?.type !== "inlineCode")
-		return (
-			"an `## Automatic` item is a backticked class name, optionally a scope of backticked path patterns in " +
-			"parentheses, ` - `, and the rule over the diff"
-		);
-	const name = code.value;
-	if (!CLASS_NAME.test(name)) return `\`${name}\` is no class name: use lowercase words joined by hyphens`;
-	const opening = inline[0];
-	let scope: string[] | null = null;
-	let end = code.position!.end.offset!;
-	if (opening?.type === "text" && /^\s*\(/.test(opening.value)) {
-		if (/^\s*\(\s*\)/.test(opening.value))
-			return `\`${name}\`'s scope is empty: list its patterns, or drop the parentheses`;
-		const list = spanList(text, inline);
-		if (list === null) return `\`${name}\`'s scope is not backticked path patterns joined by \`, \``;
-		for (const pattern of list.spans) {
-			const problem = patternError(pattern);
-			if (problem !== null) return `${codeSpan(pattern)} in \`${name}\`'s scope is no pattern: ${problem}`;
-		}
-		[scope, end] = [list.spans, list.end];
-	}
-	const rule = dashed(text.slice(end, first!.position!.end.offset!));
-	if (rule === null)
-		return scope
-			? `\`${name}\`'s scope must be followed by \` - \` and the rule, with nothing between`
-			: `\`${name}\` must be followed by its optional scope in parentheses, \` - \`, and the rule over the diff`;
-	// A scope after the dash would read as prose the classifier judges, not a scope the code checks.
-	const [lead] = markdown(rule).children;
-	if (lead?.type === "paragraph" && spanList(rule, (lead as Paragraph).children) !== null)
-		return `\`${name}\`'s scope goes before \` - \`, not at the start of its rule`;
-	return { name, scope, rule };
-}
-
-/**
- * The code spans of the parenthesized list joined by `, ` that `nodes`, parsed from `text`, open with, and the offset
- * in `text` just past its `)`, or null when they open with no such list. Whitespace and line breaks may pad the list,
- * and a span may use any backtick run, so it may hold a backtick. The punctuation is read from the source, so an
- * escape or entity that decodes to it is text, not a delimiter.
- */
-function spanList(text: string, nodes: PhrasingContent[]): { spans: string[]; end: number } | null {
-	const source = (node: PhrasingContent) => text.slice(node.position!.start.offset!, node.position!.end.offset!);
-	if (nodes[0]?.type !== "text" || !/^\s*\(\s*$/.test(source(nodes[0]))) return null;
-	const spans: string[] = [];
-	for (let index = 1; ; index += 2) {
-		const [code, next] = [nodes[index], nodes[index + 1]];
-		if (code?.type !== "inlineCode" || next?.type !== "text") return null;
-		spans.push(code.value);
-		const closing = /^\s*\)/.exec(source(next));
-		if (closing) return { spans, end: next.position!.start.offset! + closing[0].length };
-		if (!/^\s*,\s+$/.test(source(next))) return null;
-	}
 }
 
 /** The risk the PR body's `## Review` record names for its head. */
@@ -294,8 +299,6 @@ export interface RecordedRisk {
 	session: string | null;
 	/** The head the record names: in full, or its first 12 characters while a finding is open. */
 	head: string;
-	/** The class, built in or the risk file's `## Automatic` one, the classifier found the change in, or null. */
-	class: string | null;
 	/** The tier before the maintainer overrode it to `tier`, or null when they did not. */
 	overridden: Tier | null;
 	/**
@@ -324,7 +327,7 @@ export function recordedRisk(body: string): RecordedRisk | MalformedRisk | null 
 	if (section === null) return null;
 	const text = body.slice(section.start, section.end);
 	// Any risk line makes a record, so a line that misses its pattern, such as `- Risk:dire`, is malformed, not absent.
-	if (!/^- (?:Risk|Classified|Class|Overridden|Risk file):/m.test(text)) return null;
+	if (!/^- (?:Risk|Classified|Overridden|Risk file):/m.test(text)) return null;
 	const line = /^- Risk:(.*?)\r?$/m.exec(text);
 	if (line === null) return { malformed: "the ## Review record's risk is malformed: it has no - Risk: line" };
 	// Model text is an inline code span, as long a run of backticks as it needs, padded when it starts or ends with one.
@@ -335,15 +338,10 @@ export function recordedRisk(body: string): RecordedRisk | MalformedRisk | null 
 		return { malformed: `the ## Review record's risk is malformed: ${line[1]!.trim()}` };
 	const by = classified[2]!;
 	const session = /, session (`+) ?(.*?) ?\1$/.exec(by);
-	const named = /^- Class: `([a-z0-9-]+)`\r?$/m.exec(text);
 	const overridden = /^- Overridden: from (low|medium|high) by the maintainer\r?$/m.exec(text);
 	const file = /^- Risk file: ([0-9a-f]{12}|none)\r?$/m.exec(text);
-	if (
-		/^- Class:/m.test(text) !== (named !== null) ||
-		/^- Overridden:/m.test(text) !== (overridden !== null) ||
-		/^- Risk file:/m.test(text) !== (file !== null)
-	)
-		return { malformed: "the ## Review record's class, override, or risk file is malformed" };
+	if (/^- Overridden:/m.test(text) !== (overridden !== null) || /^- Risk file:/m.test(text) !== (file !== null))
+		return { malformed: "the ## Review record's override or risk file is malformed" };
 	return {
 		tier: risk[1] as Tier,
 		reason: risk[3]!,
@@ -351,7 +349,6 @@ export function recordedRisk(body: string): RecordedRisk | MalformedRisk | null 
 		by: by === PATHS ? "paths" : "model",
 		session: session ? session[2]! : null,
 		head: head[1]!,
-		class: named ? named[1]! : null,
 		overridden: overridden ? (overridden[1] as Tier) : null,
 		riskFile: file ? file[1]! : riskFileId(null),
 	};

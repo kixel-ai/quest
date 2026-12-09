@@ -1,14 +1,13 @@
 // `quest pr list`: each open PR's changed paths, read through a fake Kixel Quest, from GitHub's GraphQL and REST
 // answers, and the wire they travel in.
-import { execFileSync } from "node:child_process";
-
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { discoveryEnv } from "../packages/cli/src/git";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { openPullFiles } from "../packages/core/src/github/files";
-import { tempDir } from "./fixture";
+import { configure, initRepository, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -33,28 +32,37 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 	return { code, stdout, stderr };
 }
 
-/** A checkout whose origin is `url`. */
+/** A checkout whose origin is `url`, copied from a template rather than spawning git, whose start-up dominates on Windows. */
 function checkout(url: string): string {
-	const work = tempDir();
-	const run = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
-	run("init", "-q");
-	run("remote", "add", "origin", url);
+	const work = initRepository();
+	configure(work, { "remote.origin.url": url });
 	return work;
 }
 
+// Every git process is slow to start on Windows, so each case runs `quest pr list` once, and this builds the checkout
+// template and caches discoveryEnv's `git rev-parse --local-env-vars` outside any case's timeout.
+beforeAll(() => {
+	discoveryEnv();
+	initRepository();
+});
+
 describe("quest pr list off GitHub", () => {
-	test("outside a checkout, or with an origin on another forge, Kixel Quest's included, fails", async () => {
+	test("outside a checkout fails", async () => {
 		expect((await cli("--root", tempDir(), "pr", "list")).code).toBe(1);
-		for (const url of ["https://example.com/example/project.git", `${KIXEL}/example/project.git`]) {
-			const elsewhere = checkout(url);
-			expect(await cli("--root", elsewhere, "pr", "list")).toEqual({
+		expect(kixel.requests).toEqual([]);
+	});
+
+	test.each(["https://example.com/example/project.git", `${KIXEL}/example/project.git`])(
+		"with an origin on another forge, Kixel Quest's included, fails: %s",
+		async (url) => {
+			expect(await cli("--root", checkout(url), "pr", "list")).toEqual({
 				code: 2,
 				stdout: "",
 				stderr: "quest: origin does not name a github.com repository\n",
 			});
-		}
-		expect(kixel.requests).toEqual([]);
-	});
+			expect(kixel.requests).toEqual([]);
+		},
+	);
 });
 
 describe("quest pr list in a fork on GitHub", () => {
@@ -63,6 +71,7 @@ describe("quest pr list in a fork on GitHub", () => {
 	const info = (full: string, extra: object = {}) => {
 		const [owner, repo] = full.split("/");
 		return {
+			id: 1 + [...full].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1_000_000_007, 7),
 			owner: { login: owner },
 			name: repo,
 			default_branch: "main",
@@ -73,7 +82,8 @@ describe("quest pr list in a fork on GitHub", () => {
 		};
 	};
 
-	test("lists the parent's PRs, not the fork's, while the parent keeps quests", async () => {
+	/** A fork of a parent that keeps quests with PR #7 open, on GitHub read with the person's own token; returns what GitHub was asked. */
+	function fork(): { work: string; asked: string[] } {
 		stubEnv("GH_TOKEN", "token");
 		stubEnv("XDG_CACHE_HOME", tempDir());
 		const asked: string[] = [];
@@ -95,7 +105,19 @@ describe("quest pr list in a fork on GitHub", () => {
 								{
 									number: 7,
 									url: "https://github.com/example/project/pull/7",
+									isDraft: false,
+									baseRefName: "main",
+									headRefName: "quest/m0/a",
 									headRefOid: "h".repeat(40),
+									updatedAt: "2026-12-01T00:00:00Z",
+									mergeable: "MERGEABLE",
+									body: "",
+									author: { login: "agent" },
+									labels: { nodes: [] },
+									timelineItems: { nodes: [] },
+									autoMergeRequest: null,
+									mergeQueueEntry: null,
+									commits: { nodes: [] },
 									files: {
 										pageInfo: { hasNextPage: false },
 										nodes: [{ path: "quest/m0/a.md", changeType: "ADDED" }],
@@ -107,8 +129,11 @@ describe("quest pr list in a fork on GitHub", () => {
 			}
 			throw new Error(`unexpected request ${url.pathname}`);
 		});
-		const work = checkout("https://github.com/me/project.git");
+		return { work: checkout("https://github.com/me/project.git"), asked };
+	}
 
+	test("lists the parent's PRs, not the fork's, while the parent keeps quests", async () => {
+		const { work, asked } = fork();
 		expect(await cli("--root", work, "pr", "list")).toEqual({
 			code: 0,
 			stdout: "file https://github.com/example/project/pull/7 quest/m0/a.md\n",
@@ -117,6 +142,34 @@ describe("quest pr list in a fork on GitHub", () => {
 		expect(asked).toContain("graphql example/project");
 		expect(asked).not.toContain("graphql me/project");
 		expect(kixel.requests).toEqual(["GET /forge"]);
+	});
+
+	test("lists the parent's PRs with their triage state as JSON", async () => {
+		const { work, asked } = fork();
+		const listed = await cli("--root", work, "pr", "list", "--json");
+		// The exit status and stderr explain a failure that would otherwise surface as a JSON parse error.
+		expect(listed).toMatchObject({ code: 0, stderr: "" });
+		expect(asked).not.toContain("graphql me/project");
+		expect(JSON.parse(listed.stdout)).toEqual([
+			{
+				number: 7,
+				url: "https://github.com/example/project/pull/7",
+				draft: false,
+				base: "main",
+				headRef: "quest/m0/a",
+				headSha: "h".repeat(40),
+				author: "agent",
+				updatedAt: "2026-12-01T00:00:00Z",
+				mergeable: "mergeable",
+				handedBack: false,
+				hold: null,
+				holdTakenAt: null,
+				autoMerge: false,
+				inMergeQueue: false,
+				reviewStatus: null,
+				files: ["quest/m0/a.md"],
+			},
+		]);
 	});
 
 	test("reads files through the Kixel Quest serving the upstream, never GitHub's lists or a minted token", async () => {
@@ -145,7 +198,35 @@ describe("quest pr list in a fork on GitHub", () => {
 });
 
 describe("the files wire", () => {
-	const pulls: PullFiles[] = [{ number: 3, url: "u", files: ["a", "b/c"] }];
+	const pulls: PullFiles[] = [
+		{
+			number: 3,
+			url: "u",
+			draft: true,
+			base: "main",
+			headRef: "quest/m0/a",
+			headSha: "a".repeat(40),
+			author: null,
+			updatedAt: "2026-12-01T00:00:00Z",
+			mergeable: "unknown",
+			handedBack: true,
+			hold: "quest:active",
+			holdTakenAt: null,
+			autoMerge: false,
+			inMergeQueue: true,
+			reviewStatus: { state: "pending", description: null },
+			files: ["a", "b/c"],
+		},
+	];
+
+	test("reads an older Kixel Quest's answer without triage state as unknown", () => {
+		expect(parseForgeAnswer("files", { value: [{ number: 3, url: "u", files: ["a"] }], asOf: null }).value).toEqual(
+			[{ number: 3, url: "u", files: ["a"] }],
+		);
+		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], hold: 1 }], asOf: null })).toThrow(
+			"answer.value[0].hold",
+		);
+	});
 
 	test("round-trips, and refuses what Kixel Quest would", () => {
 		expect(parseForgeRequest("files", JSON.parse(forgeJson({ repository: REPOSITORY })))).toEqual({
@@ -160,15 +241,51 @@ describe("the files wire", () => {
 });
 
 describe("GitHub's files", () => {
-	const node = (number: number, files: [string, string][], more = false) => ({
+	const HEAD = "h".repeat(40);
+	const node = (number: number, files: [string, string][], more = false, extra: object = {}) => ({
 		number,
 		url: `https://github.com/acme/proj/pull/${number}`,
-		headRefOid: "h".repeat(40),
+		isDraft: false,
+		baseRefName: "main",
+		headRefName: `quest/m0/${number}`,
+		headRefOid: HEAD,
+		updatedAt: "2026-12-01T00:00:00Z",
+		mergeable: "MERGEABLE",
+		body: "",
+		author: { login: "agent" },
+		labels: { nodes: [] },
+		timelineItems: { nodes: [] },
+		autoMergeRequest: null,
+		mergeQueueEntry: null,
+		commits: { nodes: [{ commit: { oid: HEAD, status: null } }] },
 		files: {
 			pageInfo: { hasNextPage: more },
 			nodes: files.map(([path, changeType]) => ({ path, changeType })),
 		},
+		...extra,
 	});
+	/** What `openPullFiles` makes of `node(number, ...)` with no extras, beside its files. */
+	const plain = (number: number) => ({
+		number,
+		url: `https://github.com/acme/proj/pull/${number}`,
+		draft: false,
+		base: "main",
+		headRef: `quest/m0/${number}`,
+		headSha: HEAD,
+		author: "agent",
+		updatedAt: "2026-12-01T00:00:00Z",
+		mergeable: "mergeable",
+		handedBack: false,
+		hold: null,
+		holdTakenAt: null,
+		autoMerge: false,
+		inMergeQueue: false,
+		reviewStatus: null,
+	});
+	const one = (...nodes: object[]) =>
+		({
+			graphql: async () => ({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }),
+		}) as unknown as GitHub;
 
 	test("lists every open PR's paths by number, past GraphQL's 100 files through REST, and across pages", async () => {
 		const requests: string[] = [];
@@ -197,24 +314,80 @@ describe("GitHub's files", () => {
 		} as unknown as GitHub;
 
 		expect(await openPullFiles(github, { owner: "acme", repo: "proj" })).toEqual([
-			{
-				number: 2,
-				url: "https://github.com/acme/proj/pull/2",
-				files: ["quest/m0/a.md", "src/renamed.ts"],
-			},
-			{ number: 5, url: "https://github.com/acme/proj/pull/5", files: ["README.md"] },
-			{ number: 9, url: "https://github.com/acme/proj/pull/9", files: ["src/z.ts"] },
+			{ ...plain(2), files: ["quest/m0/a.md", "src/renamed.ts"] },
+			{ ...plain(5), files: ["README.md"] },
+			{ ...plain(9), files: ["src/z.ts"] },
 		]);
 		expect(requests).toEqual(["graphql null", "/repos/acme/proj/pulls/2/files?per_page=100", "graphql next"]);
 	});
 
+	test("reads each PR's triage state from the same sweep", async () => {
+		const labeled = (name: string, createdAt: string) => ({ createdAt, label: { name } });
+		const status = (oid: string, state: string, description: string | null) => ({
+			nodes: [{ commit: { oid, status: { context: { state, description } } } }],
+		});
+		const pulls = await openPullFiles(
+			one(
+				// Ready, reviewed, and queued natively.
+				node(1, [], false, {
+					commits: status(HEAD, "SUCCESS", "quest review passed"),
+					mergeQueueEntry: { id: "MQE_1" },
+				}),
+				// A draft handed back to the maintainer, by a deleted account.
+				node(2, [], false, { isDraft: true, body: "## Waiting\n\n- Maintainer: pick one\n", author: null }),
+				// A draft nobody handed back, conflicting.
+				node(3, [], false, { isDraft: true, mergeable: "CONFLICTING" }),
+				// Held: the latest addition of the label counts, not another label's or an earlier one.
+				node(4, [], false, {
+					labels: { nodes: [{ name: "quest:active" }, { name: "bug" }] },
+					timelineItems: {
+						nodes: [
+							labeled("quest:active", "2026-11-01T00:00:00Z"),
+							labeled("quest:active", "2026-11-02T00:00:00Z"),
+							labeled("bug", "2026-11-03T00:00:00Z"),
+						],
+					},
+					autoMergeRequest: { enabledAt: "2026-11-04T00:00:00Z" },
+				}),
+				// Held, but the label's event is past the window read, so its age is unknown rather than its last edit.
+				node(5, [], false, { labels: { nodes: [{ name: "quest:active" }] } }),
+				// Only an unheld label's event: no hold, so no time.
+				node(6, [], false, { timelineItems: { nodes: [labeled("quest:active", "2026-11-01T00:00:00Z")] } }),
+				// A failing review, and one on an older commit that says nothing about the head.
+				node(7, [], false, { commits: status(HEAD, "FAILURE", null) }),
+				node(8, [], false, { commits: status("o".repeat(40), "SUCCESS", "quest review passed") }),
+			),
+			{ owner: "acme", repo: "proj" },
+		);
+		const triage = ({ number, url: _, files: __, ...rest }: PullFiles) => [number, rest];
+		const base = (number: number) => {
+			const { number: _, url: __, ...rest } = plain(number);
+			return rest;
+		};
+		expect(pulls.map(triage)).toEqual([
+			[
+				1,
+				{
+					...base(1),
+					inMergeQueue: true,
+					reviewStatus: { state: "success", description: "quest review passed" },
+				},
+			],
+			[2, { ...base(2), draft: true, author: null, handedBack: true }],
+			[3, { ...base(3), draft: true, mergeable: "conflicting" }],
+			[4, { ...base(4), hold: "quest:active", holdTakenAt: "2026-11-02T00:00:00Z", autoMerge: true }],
+			[5, { ...base(5), hold: "quest:active", holdTakenAt: null }],
+			[6, base(6)],
+			[7, { ...base(7), reviewStatus: { state: "failure", description: null } }],
+			[8, base(8)],
+		]);
+		// No PR body travels in the answer.
+		expect(JSON.stringify(pulls)).not.toContain("Maintainer: pick one");
+	});
+
 	test("a PR GitHub's REST cap may have cut fails", async () => {
 		const github = {
-			graphql: async () => ({
-				repository: {
-					pullRequests: { pageInfo: { hasNextPage: false }, nodes: [node(4, [["a", "ADDED"]], true)] },
-				},
-			}),
+			...one(node(4, [["a", "ADDED"]], true)),
 			all: async () => Array.from({ length: 3000 }, (_, i) => ({ filename: `f${i}`, status: "added" })),
 		} as unknown as GitHub;
 		await expect(openPullFiles(github, { owner: "acme", repo: "proj" })).rejects.toThrow(

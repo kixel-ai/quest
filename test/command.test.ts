@@ -3,13 +3,15 @@ import { join, posix } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { COMMAND_LIMIT, argvName, commandName, isCommandName } from "../packages/core/src/core";
+import { COMMAND_LIMIT, SHIM_FIRST, argvName, commandName, isCommandName } from "../packages/core/src/core";
 import { runs } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 
 /** The programs a host in these tests can run, by name or path. */
 const installed = new Set(
-	"bun cargo cat curl date gh git just ls make node quest tail /usr/bin/time target/release/quest /bin/sh".split(" "),
+	"bun cargo cat curl date gh git just ls make node quest tail taskset /usr/bin/time target/release/quest /bin/sh".split(
+		" ",
+	),
 );
 const host = (program: string, cd: string[]) =>
 	installed.has(program.includes("/") ? posix.join(...cd, program) : program);
@@ -23,7 +25,13 @@ test.each([
 	["echo hunter2 > /tmp/x; cat < /tmp/x", "echo; cat"],
 	["cat > x <<'EOF'\nsecret body; rm -rf /\nEOF\njust check", "cat; just check"],
 	["env -i FOO=1 timeout 30s nice -n 10 bun test", "bun test"],
-	["/usr/bin/time ./target/release/quest gate just test", "quest gate"],
+	["taskset -c 2 cargo bench", "cargo bench"],
+	["taskset -ac 2 cargo bench", "cargo bench"],
+	["taskset --cpu-list 0,3 bun test", "bun test"],
+	["taskset 0x3 cargo test", "cargo test"],
+	["taskset -p 700", "taskset"],
+	["taskset -pc 0,3 700", "taskset"],
+	["/usr/bin/time ./target/release/quest gate just test", "just test"],
 	["for f in a b; do just check; done", "just check"],
 	["if [[ -f x ]]; then make all; fi", "make all"],
 	["x=$(git rev-parse HEAD)", "git rev-parse"],
@@ -79,6 +87,40 @@ test.each([
 	"ls test",
 ])("%j is no command name", (name) => expect(isCommandName(name)).toBe(false));
 
+// The validator takes labels a later CLI release will emit, so a server deployed first does not reject them.
+test.each([
+	"lake env",
+	"lake build",
+	"go env",
+	"uv env",
+	"nix develop ?",
+	"nix shell ?",
+	"nix-shell ?",
+	"cd; nix develop ?; lake build",
+])("%j is a command name before the CLI emits it", (name) => expect(isCommandName(name)).toBe(true));
+
+test.each([
+	"lake password",
+	"lake build x",
+	"ls env",
+	"cd env",
+	"nix develop ? x",
+	"nix build ?",
+	"nix develop x",
+	"nix-shell x",
+	"cargo ?",
+	"lake ?",
+])("%j is no command name yet", (name) => expect(isCommandName(name)).toBe(false));
+
+// Temporary: delete when the CLI starts emitting `lake <verb>` and `nix develop ?`.
+test("the formatters still emit the labels the deployed validator already took", () => {
+	const all = () => true;
+	expect(argvName(["go", "env"], all)).toBe("go");
+	expect(argvName(["lake", "build"], all)).toBe("lake");
+	expect(commandName("lake env lean x", all)).toBe("lake");
+	expect(argvName(["nix", "develop", "-c", "cargo", "check"], (program) => program === "nix")).toBe("nix develop");
+});
+
 // Windows finds a program by its extension rather than a mode bit.
 test.skipIf(process.platform === "win32")(
 	"a host runs a name on PATH or a path to a launchable file, from its directory",
@@ -105,4 +147,58 @@ test("a Windows path names its program by its last part, without its extension",
 	expect(argvName(["C:\\tools\\cargo.exe", "build"], host)).toBe("cargo build");
 	expect(commandName("'C:\\tools\\gh.cmd' pr view 1", host)).toBe("gh pr");
 	expect(ran).toEqual(["C:\\tools\\cargo.exe", "C:\\tools\\gh.cmd"]);
+});
+
+for (const argv of [
+	["env", "TOKEN=hidden", "bash", "-eo", "pipefail", "-c", "cargo check --password hidden"],
+	["nix", "develop", "-c", "cargo", "check", "hidden"],
+	["nix", "shell", "nixpkgs#cargo", "--command", "cargo", "check", "hidden"],
+	["nix-shell", "shell.nix", "--run", "cargo check hidden"],
+	[
+		"nix",
+		"develop",
+		".",
+		"--command",
+		"sh",
+		"-c",
+		SHIM_FIRST,
+		"sh",
+		"env",
+		"TOKEN=hidden",
+		"bash",
+		"-eo",
+		"pipefail",
+		"-c",
+		"cargo check hidden",
+	],
+	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
+	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
+	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
+	["sudo", "-n", "cargo", "check", "hidden"],
+	["taskset", "-c", "2", "cargo", "check", "hidden"],
+])
+	test(`wrapped argv reports only the executable and fixed verb: ${argv[0]} ${argv[1]}`, () => {
+		const name = argvName(argv, host);
+		expect(name).toBe("cargo check");
+		expect(isCommandName(name)).toBe(true);
+	});
+
+test("arbitrary shell scripts cannot assign program identity from positional arguments", () => {
+	const argv = ["sh", "-c", 'shift; exec "$@"', "sh", "placeholder", "cargo", "check"];
+	expect(argvName(argv, () => true)).toBe("shift; ?");
+});
+
+test("a Nix wrapper names the run when its command is unavailable on the caller's PATH", () => {
+	const fromHost = (program: string) => program === "nix" || program === "nix-shell";
+	expect(argvName(["nix", "shell", "nixpkgs#hello", "-c", "hello"], fromHost)).toBe("nix shell");
+	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell");
+	expect(commandName("nix develop --command secret", () => false)).toBe("?");
+});
+
+test("a relative Nix fallback resolves in its own worktree", () => {
+	const fromCheckout = (program: string, cd: string[], worktree?: string) =>
+		program === "./nix" && cd.length === 0 && worktree === "checkout";
+	expect(
+		commandName("cd sub && quest worktree run checkout -- ./nix shell nixpkgs#hello -c hello", fromCheckout),
+	).toBe("cd; nix shell");
 });

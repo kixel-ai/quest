@@ -1,3 +1,6 @@
+import { PLANS } from "@kixel-ai/quest-core/core";
+import * as coverage from "./coverage";
+
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so
 // one repository's load never reaches the rest of the site. Its statements read as D1's do, and keep each table's
 // `repository_id`, so a row read from it names its repository wherever its rows are merged with another's.
@@ -9,6 +12,10 @@ export type Value = string | number | null | ArrayBuffer;
 export interface Query {
 	sql: string;
 	params: Value[];
+	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
+	questDocument?: { commit: string; path: string };
+	/** A read of the index's coverage spans (src/coverage.ts). Its SQL is an empty result on an older object. */
+	coverage?: true;
 }
 
 /** What a statement returned: its rows, and how many it changed. */
@@ -84,9 +91,12 @@ function database(run: Runner): Db {
 	};
 }
 
-/** Runs `queries` on an object's own SQLite in one transaction. */
+/**
+ * Runs `queries` on an object's own SQLite in one transaction, but for a batch only of reads, which needs none: nothing
+ * else runs in the object meanwhile.
+ */
 export function execute(storage: DurableObjectStorage, queries: Query[]): Result[] {
-	return storage.transactionSync(() =>
+	const run = () =>
 		queries.map((query) => {
 			const cursor = storage.sql.exec(query.sql, ...query.params);
 			const results = cursor.toArray();
@@ -100,7 +110,17 @@ export function execute(storage: DurableObjectStorage, queries: Query[]): Result
 							)
 							.one();
 			return { results, meta: { changes: meta.changes, last_row_id: meta.last_row_id } };
-		}),
+		});
+	return queries.every(reads) ? run() : storage.transactionSync(run);
+}
+
+/**
+ * Whether a statement only reads: a `SELECT`, or a `WITH` leading one, naming no keyword that writes. A string or name
+ * holding such a word counts as a write, which only costs the transaction a read would not need.
+ */
+function reads(query: Query): boolean {
+	return (
+		/^\s*(SELECT|WITH)\b/i.test(query.sql) && !/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(query.sql)
 	);
 }
 
@@ -130,13 +150,22 @@ export const TABLES = [
 	"card_answers",
 	"taps",
 	"own_pulls",
-	"merge_intents",
 	"pull_heads",
 	"quest_history",
 ] as const;
 
 /** The index's schema, as D1 held it but for references to D1's own tables. */
 export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS github_webhook_routes (
+	reset INTEGER NOT NULL,
+	installation_id INTEGER NOT NULL,
+	trigger TEXT NOT NULL,
+	route TEXT NOT NULL,
+	requests INTEGER NOT NULL,
+	free INTEGER NOT NULL,
+	PRIMARY KEY (reset, installation_id, trigger, route)
+);
+
 CREATE TABLE IF NOT EXISTS quests (
 	repository_id INTEGER NOT NULL,
 	path TEXT NOT NULL,
@@ -196,6 +225,8 @@ CREATE TABLE IF NOT EXISTS pulls (
 	size TEXT,
 	local_reviews TEXT NOT NULL DEFAULT '[]',
 	author_id INTEGER,
+	-- The head of the posted run that applies to this one, with findings open or not, as \`rounds.counted\` finds it.
+	review_head TEXT,
 	PRIMARY KEY (repository_id, number)
 );
 CREATE INDEX IF NOT EXISTS pulls_head ON pulls (repository_id, head_sha);
@@ -241,6 +272,8 @@ CREATE TABLE IF NOT EXISTS prompts (
 	CHECK ((quest IS NULL) <> (pull IS NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS prompts_item ON prompts (repository_id, ifnull(quest, ''), ifnull(pull, 0), message);
+-- The prompts still asked, which every page's inbox count reads.
+CREATE INDEX IF NOT EXISTS prompts_waiting ON prompts (repository_id, present, answered_at);
 -- A person's deferral of a waiting prompt, which keeps it out of their inbox and its counts until \`until\`, epoch ms.
 CREATE TABLE IF NOT EXISTS prompt_defers (
 	prompt INTEGER NOT NULL REFERENCES prompts (id) ON DELETE CASCADE,
@@ -296,31 +329,18 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
--- The previous Worker's inbox still queries this table during a mixed-version deploy.
-CREATE TABLE IF NOT EXISTS merge_intents (
-	-- Never reused, so a Cancel a page kept open names no later intent.
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
+-- Each finished wait of a Merge tap, from when Merge taps could wait. Only \`retireIntents\` fills it, from an older
+-- object's table; a PR's closing read logs its waits, which a reopened PR needs again at its next close.
+CREATE TABLE IF NOT EXISTS merge_waits (
 	repository_id INTEGER NOT NULL,
 	number INTEGER NOT NULL,
 	head TEXT NOT NULL,
-	base TEXT NOT NULL,
-	-- The card and review the previous Worker recorded for the tap.
-	consent TEXT NOT NULL,
 	github_id INTEGER NOT NULL,
+	state TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	state TEXT NOT NULL CHECK (state IN ('waiting', 'merged', 'gone')),
-	-- Why it waits, or why it went.
-	reason TEXT,
-	-- When it last asked GitHub, so a waiting one asks again only once the index read the pull request since, or once due.
-	tried_at INTEGER NOT NULL,
-	-- When to ask again although nothing was read since, as while GitHub works out whether it can merge.
-	due_at INTEGER,
-	-- When it left waiting; null while it waits.
-	ended_at INTEGER
+	ended_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS merge_intents_pull ON merge_intents (repository_id, number);
-CREATE INDEX IF NOT EXISTS merge_intents_state ON merge_intents (state, ended_at);
-CREATE UNIQUE INDEX IF NOT EXISTS merge_intents_waiting ON merge_intents (repository_id, number) WHERE state = 'waiting';
+CREATE INDEX IF NOT EXISTS merge_waits_pull ON merge_waits (repository_id, number);
 CREATE TABLE IF NOT EXISTS pull_heads (
 	repository_id INTEGER NOT NULL,
 	head_sha TEXT NOT NULL,
@@ -340,6 +360,15 @@ CREATE TABLE IF NOT EXISTS quest_history (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS quest_history_current ON quest_history (repository_id, path) WHERE gone_at IS NULL;
 CREATE INDEX IF NOT EXISTS quest_history_path ON quest_history (repository_id, path, seen_at);
+-- The landing of each PR whose \`## Caused by\` lines the index appended to the posts log: its merge commit, or the
+-- queue's commit of the head it landed while GitHub left it unmerged. A later read of that landing appends nothing,
+-- while a landing after a reopen does, whatever the closed row from before the reopen says.
+CREATE TABLE IF NOT EXISTS indexed_fixes (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	landing TEXT NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 `;
 
 /** The measurements rebuilt from the repository's log. */
@@ -507,12 +536,17 @@ CREATE TABLE IF NOT EXISTS closed_pulls (
 	recorded_class TEXT,
 	posted_risk INTEGER NOT NULL DEFAULT 0,
 	author_id INTEGER,
+	-- 1 when it adds to the plans directory, a new or moved quest or a line in one, which no tier lands on its own; 0 when
+	-- not; null when its paths are unread.
+	plans_added INTEGER,
 	PRIMARY KEY (repository_id, number)
 );
 CREATE INDEX IF NOT EXISTS closed_pulls_head_sha ON closed_pulls (repository_id, head_sha);
 CREATE INDEX IF NOT EXISTS closed_pulls_merge_sha ON closed_pulls (repository_id, merge_sha);
 -- The PRs merged into a base in order, which a red run's culprit is found among.
 CREATE INDEX IF NOT EXISTS closed_pulls_base_merged ON closed_pulls (repository_id, base, merged_at);
+-- The PRs that closed in a span, which every page's counts and the factory's report read.
+CREATE INDEX IF NOT EXISTS closed_pulls_closed ON closed_pulls (closed_at);
 CREATE TABLE IF NOT EXISTS runs (
 	repository_id INTEGER NOT NULL,
 	id INTEGER NOT NULL,
@@ -528,9 +562,14 @@ CREATE TABLE IF NOT EXISTS runs (
 	-- When the attempt started, epoch ms.
 	started_at INTEGER NOT NULL,
 	runner_ms INTEGER NOT NULL,
-	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion }].
+	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion, failed }], \`failed\` whether it failed on
+	-- its own rather than being killed or cancelled, as \`jobs.failedOnItsOwn\` judges it: from annotations only on a
+	-- failed or cancelled push run on the default branch, the only run a read keeps them for, and from its conclusion alone on any
+	-- other. Rows seeded before the raw log have none.
 	jobs TEXT NOT NULL,
 	workflow_id INTEGER,
+	-- Its check suite, the same for every attempt; null for a row derived before it was kept, until a read or rebuild.
+	check_suite_id INTEGER,
 	PRIMARY KEY (repository_id, id, attempt)
 );
 CREATE INDEX IF NOT EXISTS runs_head ON runs (repository_id, head_sha);
@@ -539,6 +578,8 @@ CREATE INDEX IF NOT EXISTS runs_pushed ON runs (repository_id, id) WHERE event =
 CREATE INDEX IF NOT EXISTS runs_window ON runs (repository_id, workflow_id, started_at) WHERE on_default = 1;
 CREATE INDEX IF NOT EXISTS runs_scheduled ON runs (repository_id, workflow_id, id DESC, attempt DESC)
 	WHERE on_default = 1 AND event = 'schedule' AND workflow_id IS NOT NULL;
+-- The runs that started in a span, which the factory's runner time reads.
+CREATE INDEX IF NOT EXISTS runs_started ON runs (repository_id, started_at);
 CREATE TABLE IF NOT EXISTS run_pulls (
 	repository_id INTEGER NOT NULL,
 	id INTEGER NOT NULL,
@@ -610,6 +651,8 @@ CREATE TABLE IF NOT EXISTS review_findings (
 	reason TEXT,
 	PRIMARY KEY (repository_id, number, id)
 );
+-- Each round's findings, which every round's tally on a card and the factory read.
+CREATE INDEX IF NOT EXISTS review_findings_round ON review_findings (repository_id, number, round_id);
 CREATE TABLE IF NOT EXISTS quest_days (
 	repository_id INTEGER NOT NULL,
 	-- The UTC day, as \`2030-03-04\`.
@@ -693,6 +736,7 @@ CREATE TABLE IF NOT EXISTS breakages (
 	culprit_record TEXT,
 	-- When it was found, epoch ms.
 	at INTEGER NOT NULL,
+	-- Who sent it: a person's GitHub ID, or 0 for the index's own reading of the fix's description.
 	sender INTEGER NOT NULL,
 	received_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, key)
@@ -734,9 +778,11 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	-- What its disputes name it by, since a session's name is as long as its sender made it and each dispute would repeat it.
 	id INTEGER PRIMARY KEY,
 	repository_id INTEGER NOT NULL,
-	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1.
+	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1, asked and unasked
+	-- decisions numbering apart.
 	harness TEXT NOT NULL,
 	session TEXT NOT NULL,
+	surfaced INTEGER NOT NULL,
 	idx INTEGER NOT NULL,
 	-- The PR it concerns; null for a decision made before one existed.
 	number INTEGER,
@@ -749,10 +795,9 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	arm TEXT,
 	cohort TEXT,
 	category TEXT NOT NULL,
-	surfaced INTEGER NOT NULL,
 	recommended TEXT,
 	picked TEXT,
-	-- How the maintainer answered, and what became of the work afterwards; null until either is observed.
+	-- How the maintainer answered, null until observed; and what became of the work afterwards, which nothing sets.
 	answer TEXT,
 	outcome TEXT,
 	-- The maintainer's load when it was decided: the prompts the PR had put to them, its open \`## Waiting\` items, and how
@@ -764,7 +809,7 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	sender INTEGER NOT NULL,
 	-- When it was accepted, epoch ms.
 	received_at INTEGER NOT NULL,
-	UNIQUE (repository_id, harness, session, idx)
+	UNIQUE (repository_id, harness, session, surfaced, idx)
 );
 CREATE INDEX IF NOT EXISTS decision_records_pull ON decision_records (repository_id, number);
 -- The ruling on each finding a \`review-dispute\` decision settled, and whom it sided with, by the reviewer's seat and the writer's.
@@ -918,7 +963,7 @@ CREATE TABLE IF NOT EXISTS run_reads (
 );
 -- The run attempts whose reads were given up after failing for a day, each until a read of it succeeds or a maintainer
 -- clears it: why, what it was on GitHub when last seen (\`status\`, \`conclusion\`, \`updated_at\`),
--- and whether it was on the default branch, which holds a release (\`main\`).
+-- its triggering event, and whether it held releases when given up (\`main\`).
 CREATE TABLE IF NOT EXISTS run_unread (
 	run_id INTEGER NOT NULL,
 	attempt INTEGER NOT NULL,
@@ -930,17 +975,78 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	status TEXT,
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
+	event TEXT,
+	-- When the attempt started, as GitHub last reported it; null where it did not say.
+	started_at TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
 );
 `;
 
+/** The alert incidents the repository's alerts log derives (src/incidents.ts), with each one's latest samples. */
+export const ALERT_VIEWS = ["alerts", "alert_samples"] as const;
+
 /**
- * Columns the record views gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
- * is added where its table lacks it, so an object made before and one made after hold the same tables.
+ * The alerts log's views. An incident is keyed by who raised it, `namespace` (`ext` for a key's post, or a built-in
+ * producer), its `source`, and its `fingerprint`, as separate columns, so no two sources' fingerprints meet; at most one
+ * incident of a key is unresolved.
  */
-const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string][] = [
+export const ALERTS = `
+CREATE TABLE IF NOT EXISTS alerts (
+	id TEXT NOT NULL PRIMARY KEY,
+	repository_id INTEGER NOT NULL,
+	namespace TEXT NOT NULL,
+	source TEXT NOT NULL,
+	fingerprint TEXT NOT NULL,
+	env TEXT NOT NULL,
+	severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+	title TEXT NOT NULL,
+	url TEXT,
+	-- open, linked, muted, or resolved.
+	status TEXT NOT NULL,
+	hit_count INTEGER NOT NULL,
+	first_seen_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL,
+	-- When its status last changed, and the GitHub id of who changed it; null for a hit or a producer.
+	status_at INTEGER NOT NULL,
+	status_by INTEGER,
+	linked_fix_pr INTEGER,
+	linked_quest_pr INTEGER,
+	linked_quest TEXT,
+	linked_prompt TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alerts_unresolved ON alerts (namespace, source, fingerprint) WHERE status != 'resolved';
+CREATE INDEX IF NOT EXISTS alerts_key ON alerts (namespace, source, fingerprint, last_seen_at);
+-- An incident's latest hits, each by the key of its entry in the alerts log, its detail cut short when long.
+CREATE TABLE IF NOT EXISTS alert_samples (
+	alert_id TEXT NOT NULL,
+	key TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	occurred_at TEXT,
+	env TEXT NOT NULL,
+	severity TEXT NOT NULL,
+	title TEXT NOT NULL,
+	detail TEXT NOT NULL,
+	truncated INTEGER NOT NULL,
+	url TEXT,
+	metadata TEXT,
+	PRIMARY KEY (alert_id, key)
+) WITHOUT ROWID;
+`;
+
+/**
+ * Columns the record views and the index gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
+ * is added where its table lacks it, so an object made before and one made after hold the same tables. A `fill` gives
+ * the statement, on the table it names, that infers the column for rows written without it.
+ */
+const ADDED: [
+	table: (typeof RECORD_TABLES)[number] | "pulls",
+	name: string,
+	type: string,
+	fill?: (table: string) => string,
+][] = [
+	["pulls", "review_head", "TEXT"],
 	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
 	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
 	// What a posted run holds past the columns beside it, exactly as parsed, as JSON: its rounds and calibration fields
@@ -950,7 +1056,36 @@ const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string]
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// What a fix's `## Caused by` line says past its finder: the reviewer a `reviewer` finder names, how far the
+	// regression reached, and the closed fix it redoes.
+	["breakages", "reviewer", "TEXT"],
+	["breakages", "severity", "TEXT"],
+	["breakages", "replaces", "INTEGER"],
+	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
+	// not read since the column was added.
+	["pulls", "caused_by", "TEXT"],
+	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
+	["runs", "check_suite_id", "INTEGER"],
+	// Whether a closed PR adds to plans. One whose whole path list names no plan adds none, so only one that touched
+	// plans, or whose paths are unread, waits for its next full read, sparing a re-read of every closed PR.
+	[
+		"closed_pulls",
+		"plans_added",
+		"INTEGER",
+		(table) => `UPDATE ${table} SET plans_added = 0 WHERE plans_added IS NULL AND paths IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM json_each(paths) WHERE substr(value, 1, ${PLANS.length}) = '${PLANS}')`,
+	],
 ];
+
+/**
+ * The statements that infer, in table `into`, which `has` the columns of, each column a seed of `table` holding only
+ * `seeded` was written before {@link ADDED} gave it, so a rebuild from that seed keeps what the object's fill gave.
+ */
+export function seedFills(table: string, seeded: string[], has: Set<string>, into: string): string[] {
+	return ADDED.flatMap(([on, name, , fill]) =>
+		on === table && fill !== undefined && has.has(name) && !seeded.includes(name) ? [fill(into)] : [],
+	);
+}
 
 /**
  * Notes when the rows were copied from D1, whether those the deploy window left there were caught up since, and the
@@ -974,8 +1109,22 @@ const HEAD = "own_pulls head";
  */
 const UNTIED = "prompts untied";
 
-/** Notes when artifact completion markers moved from D1 and whether the deploy window was caught up. */
-const METRICS_MOVED = `CREATE TABLE IF NOT EXISTS metrics_moved (copied_at INTEGER NOT NULL, caught_up INTEGER NOT NULL)`;
+/**
+ * What an object made before the measurements stopped being copied from D1, and before the detectors were removed,
+ * may still hold.
+ */
+const RETIRED = [
+	"metrics_moved",
+	"metric_judging",
+	"metric_verdicts",
+	"metric_marks",
+	"test_unfiled",
+	"test_flakes",
+	"filings",
+	"bisects",
+	"bottleneck_reports",
+	"bottleneck_targets",
+] as const;
 
 /** The columns of `run_reads` added after it first shipped, and their definitions. */
 const RUN_READS_ADDED = [
@@ -984,15 +1133,50 @@ const RUN_READS_ADDED = [
 	["known", "TEXT"],
 ] as const;
 
-/** Creates the object's tables where missing; which of the index and the measurements still have rows to copy from D1. */
-export function open(storage: DurableObjectStorage): { index: boolean; metrics: boolean } {
+/**
+ * Rebuilds `decision_records` made before its key held `surfaced`, keeping its rows and their ids, which disputes name
+ * them by: SQLite changes no constraint in place. The Worker a deploy back then can no longer write a decision here.
+ */
+function keySurfaced(storage: DurableObjectStorage): void {
+	const declared = storage.sql
+		.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision_records'")
+		.one().sql;
+	if (declared.includes("UNIQUE (repository_id, harness, session, surfaced, idx)")) return;
+	const columns = storage.sql
+		.exec<{ name: string }>("SELECT name FROM pragma_table_info('decision_records')")
+		.toArray()
+		.map((c) => c.name)
+		.join(", ");
+	storage.transactionSync(() => {
+		storage.sql.exec("ALTER TABLE decision_records RENAME TO decision_records_unkeyed");
+		// Its indexes moved with it under their names, which RECORDS would otherwise find taken.
+		const indexes = storage.sql
+			.exec<{ name: string }>(
+				"SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'decision_records_unkeyed' AND sql IS NOT NULL",
+			)
+			.toArray();
+		for (const { name } of indexes) storage.sql.exec(`DROP INDEX ${name}`);
+		storage.sql.exec(RECORDS);
+		storage.sql.exec(`INSERT INTO decision_records (${columns}) SELECT ${columns} FROM decision_records_unkeyed`);
+		storage.sql.exec("DROP TABLE decision_records_unkeyed");
+	});
+}
+
+/** Creates the object's tables where missing; true when the index still has rows to copy from D1. */
+export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(SCHEMA);
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
-	for (const [table, name, type] of ADDED)
+	storage.sql.exec(ALERTS);
+	storage.sql.exec(coverage.SCHEMA);
+	keySurfaced(storage);
+	for (const [table, name, type, fill] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
-			storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+			storage.transactionSync(() => {
+				storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+				if (fill !== undefined) storage.sql.exec(fill(table));
+			});
 	// A queue made before these columns were added lacks them, which `CREATE TABLE IF NOT EXISTS` does not add.
 	const have = new Set(
 		storage.sql
@@ -1002,11 +1186,14 @@ export function open(storage: DurableObjectStorage): { index: boolean; metrics: 
 	);
 	for (const [column, type] of RUN_READS_ADDED)
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
-	storage.sql.exec(METRICS_MOVED);
-	return {
-		index: storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0,
-		metrics: storage.sql.exec("SELECT 1 FROM metrics_moved").toArray().length === 0,
-	};
+	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
+	if (
+		storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'started_at'").toArray().length === 0
+	)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
+	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
 
 /** The merge queue's tables, as each repository's object creates them; D1 kept them until they moved here. */
@@ -1105,44 +1292,34 @@ CREATE TRIGGER IF NOT EXISTS workflow_drop AFTER INSERT ON queue_drops BEGIN
 END;
 `;
 
-/** Notes when the queue's rows were copied from D1, once every queue object that wrote them there had stopped. */
-const QUEUE_MOVED = "CREATE TABLE IF NOT EXISTS queue_moved (copied_at INTEGER NOT NULL)";
-
-/** Creates the queue's tables where missing; true when its rows are still to be copied from D1. */
-export function openQueue(storage: DurableObjectStorage): boolean {
+/** Creates the repository's queue tables where missing. */
+export function openQueue(storage: DurableObjectStorage): void {
 	storage.sql.exec(QUEUE_SCHEMA);
-	storage.sql.exec(QUEUE_MOVED);
-	return storage.sql.exec("SELECT 1 FROM queue_moved").toArray().length === 0;
+	retireIntents(storage);
 }
 
 /**
- * The bases of repository `id` whose queue objects wrote its queue rows to D1, each of which must stop before the copy,
- * since a pass the Worker from before the move began would write D1 after it.
+ * Drops the merge intent table an object made before the Merge tap stopped waiting, keeping its finished waits in
+ * `merge_waits`, which the closing read of a PR logs. A wait still open has no recorded end and is dropped.
  */
-export async function queueBases(env: Env, id: number): Promise<string[]> {
-	const { results } = await env.DB.prepare("SELECT base FROM queues WHERE repository_id = ?")
-		.bind(id)
-		.all<{ base: string }>();
-	return results.map((row) => row.base);
-}
-
-/**
- * Copies repository `id`'s rows of every queue table from D1, once. The caller copies only after every queue object
- * that wrote them stopped, so nothing writes them there after and no catch-up is owed.
- */
-export async function copyQueue(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
-	const read = await env.DB.batch<Record<string, unknown>>(
-		QUEUE_TABLES.map((table) => env.DB.prepare(`SELECT * FROM ${table} WHERE repository_id = ?`).bind(id)),
-	);
+function retireIntents(storage: DurableObjectStorage): void {
+	const held = storage.sql
+		.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'merge_intents'")
+		.toArray();
+	if (held.length === 0) return;
 	storage.transactionSync(() => {
-		for (const [i, table] of QUEUE_TABLES.entries()) insert(storage, table, read[i]?.results ?? []);
-		storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
+		storage.sql.exec(
+			`INSERT INTO merge_waits (repository_id, number, head, github_id, state, created_at, ended_at)
+			SELECT repository_id, number, head, github_id, state, created_at, ended_at FROM merge_intents
+			WHERE ended_at IS NOT NULL ORDER BY created_at, id`,
+		);
+		storage.sql.exec("DROP TABLE merge_intents");
 	});
 }
 
 /** Inserts `rows` of `table`, skipping any it already holds, by its key or, for a table without one, whole. */
 function insert(storage: DurableObjectStorage, table: string, rows: Record<string, unknown>[]): void {
-	const keyed = !["taps", "quest_history", "queue_drops", "own_stretches"].includes(table);
+	const keyed = !["taps", "quest_history"].includes(table);
 	for (const row of rows) {
 		const columns = Object.keys(row);
 		const values = columns.map((column) => value(row[column]));
@@ -1160,7 +1337,7 @@ function insert(storage: DurableObjectStorage, table: string, rows: Record<strin
 
 /**
  * The index, queue, and measurement tables whose rows D1 dropped with the repository's row, by its references; the
- * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here.
+ * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here. `merge_waits` is the retired intents' finished rows, which D1 dropped but are nowhere else once moved, so it outlives it too.
  */
 const CASCADED = [
 	"quests",
@@ -1171,7 +1348,6 @@ const CASCADED = [
 	"card_skips",
 	"card_answers",
 	"own_pulls",
-	"merge_intents",
 	"queues",
 	"queue_entries",
 	"queue_candidates",
@@ -1179,7 +1355,7 @@ const CASCADED = [
 
 /**
  * Drops everything the object kept beside its index, queue, measurements' state, its daily workflow snapshots, alarm included. It also drops, when D1 dropped the repository's row, `removed`, the rows that went with it there.
- * An index, queue, or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
+ * An index not yet copied is noted as moved, since the rows D1 kept from before are older than
  * any this drop leaves. The views of the logs go too, with how far they held them, so they derive again from the logs
  * whole once the repository is indexed again; the snapshots are in no log, so they stay.
  */
@@ -1191,11 +1367,13 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"merge_waits",
+		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,
+		// A Worker still serving during rollout uses the marker to skip its D1 copy.
 		"queue_moved",
 		"judged_runs",
-		"metrics_moved",
 		"workflow_series",
 		"workflow_points",
 	]);
@@ -1206,10 +1384,8 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		.toArray();
 	storage.transactionSync(() => {
 		for (const { name } of tables) if (!kept.has(name)) storage.sql.exec(`DROP TABLE "${name}"`);
-		const unmoved = open(storage);
-		if (unmoved.index) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
-		if (unmoved.metrics) storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 1)", now);
-		if (openQueue(storage)) storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
+		if (open(storage)) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
+		openQueue(storage);
 		storage.sql.exec(
 			`DELETE FROM workflow_points WHERE pull IS NOT NULL
 			OR series_id NOT IN (SELECT id FROM workflow_series WHERE axis = 'ship')`,
@@ -1221,7 +1397,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 
 /**
  * Copies repository `id`'s rows of every index table from D1, once. People's answers, skips, and taps, the control
- * plane's own pull requests, merge intents, and histories are nowhere else; the quest tree, pull requests, and claims
+ * plane's own pull requests and histories are nowhere else; the quest tree, pull requests, and claims
  * keep the pages and the queue whole until the read the marker in src/reread/ asks for refreshes them.
  */
 export async function copy(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
@@ -1376,54 +1552,6 @@ export async function catchUp(env: Env, storage: DurableObjectStorage, id: numbe
 				);
 		}
 		storage.sql.exec("UPDATE index_moved SET caught_up = 1");
-	});
-	return true;
-}
-
-/** Copies the artifact completion markers from D1 before replaying a repository's measurements. */
-export async function copyMetrics(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
-	const rows = await metricMarkers(env, id);
-	storage.transactionSync(() => {
-		insert(storage, "judged_runs", rows);
-		storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 0)", now);
-	});
-}
-
-async function metricMarkers(env: Env, id: number): Promise<Record<string, unknown>[]> {
-	const { results } = await env.DB.prepare("SELECT repository_id, id, attempt FROM judged_runs WHERE repository_id = ?")
-		.bind(id)
-		.all<Record<string, unknown>>();
-	return results;
-}
-
-/** Whether the completion markers from before the move have been caught up. */
-export function metricsCaughtUp(storage: DurableObjectStorage): boolean {
-	const moved = storage.sql.exec<{ caught_up: number }>("SELECT caught_up FROM metrics_moved").toArray()[0];
-	return moved === undefined || moved.caught_up === 1;
-}
-
-/** Whether the completion-marker catch-up is due. */
-export function metricsDue(storage: DurableObjectStorage, now: number): boolean {
-	const moved = storage.sql
-		.exec<{ copied_at: number; caught_up: number }>("SELECT copied_at, caught_up FROM metrics_moved")
-		.toArray()[0];
-	return moved !== undefined && moved.caught_up === 0 && now >= moved.copied_at + WINDOW;
-}
-
-/** Copies completion markers written by a pre-move Worker during the deploy window once it ends. */
-export async function catchUpMetrics(
-	env: Env,
-	storage: DurableObjectStorage,
-	id: number,
-	now: number,
-): Promise<boolean> {
-	const moved = storage.sql.exec<{ copied_at: number; caught_up: number }>("SELECT * FROM metrics_moved").toArray()[0];
-	if (moved === undefined || moved.caught_up === 1) return true;
-	if (now < moved.copied_at + WINDOW) return false;
-	const rows = await metricMarkers(env, id);
-	storage.transactionSync(() => {
-		insert(storage, "judged_runs", rows);
-		storage.sql.exec("UPDATE metrics_moved SET caught_up = 1");
 	});
 	return true;
 }

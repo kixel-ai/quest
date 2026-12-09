@@ -134,7 +134,7 @@ export interface Report {
 
 /**
  * The reports in an archive: each directory, at the root or one or two down, that holds a `metrics.json` or a
- * `junit.xml`, as `quest run --report` writes `<task>/` and, for a Cargo task, `<task>/<crate>/`. One that sits deeper,
+ * `junit.xml`, as `quest test --report` writes `<task>/` and, for a Cargo task, `<task>/<crate>/`. One that sits deeper,
  * or whose path has an empty, `.`, or `..` segment or a control character, is no report but a refusal, so an artifact never half reads.
  */
 export function reports(names: string[]): Report[] {
@@ -716,13 +716,23 @@ async function* batches(
 	const { repositoryId, attempt, branch, main } = source;
 	// Each point names its artifact by its place here, so a long name costs its bytes once a batch, not once a point.
 	const artifacts = JSON.stringify(files.map((file) => file.artifact));
-	let rows: unknown[][] = [];
+	let rows: { key: string; row: unknown[] }[] = [];
 	let series = new Map<string, Point>();
 	let size = 0;
 	const flush = async (): Promise<Statement[]> => {
+		const ids = new Map<string, number>();
 		const named = await Promise.all(
-			[...series.values()].map(async (p) => [await seriesId(source, p), p.benchmark, p.measure, p.unit]),
+			[...series].map(async ([key, p]) => {
+				const id = await seriesId(source, p);
+				ids.set(key, id);
+				return [id, p.benchmark, p.measure, p.unit];
+			}),
 		);
+		// By series, which the points' primary key and indexes lead with: in the files' order, each point lands on a random
+		// page of every index, which took twice as long. The sort is stable, so a series' points keep their files' order,
+		// and splits a batch's statements by id; each statement then orders by the id stored, which a series seeded
+		// before ids were hashed kept.
+		const sorted = rows.sort((a, b) => (ids.get(a.key) ?? 0) - (ids.get(b.key) ?? 0)).map((r) => r.row);
 		const statements = [
 			...chunks(named).map((part) =>
 				db
@@ -735,7 +745,7 @@ async function* batches(
 			),
 			// The points drive the join (CROSS JOIN fixes the order): left to choose, SQLite scans every series of the
 			// branch once per point, which took minutes at `FILES`.
-			...chunks(rows).map((part) =>
+			...chunks(sorted).map((part) =>
 				db
 					.prepare(
 						`INSERT INTO ${shadow}metric_points (series_id, run_id, attempt, artifact, sample, commit_sha, at, value,
@@ -745,7 +755,7 @@ async function* batches(
 					FROM json_each(?6) p CROSS JOIN ${shadow}metric_series s ON s.repository_id = ?1 AND s.branch = ?2
 						AND s.main = ?8 AND s.benchmark = p.value ->> 0 AND s.measure = p.value ->> 1
 						AND s.unit = p.value ->> 2
-					WHERE true ON CONFLICT DO NOTHING`,
+					WHERE true ORDER BY s.id, p.key ON CONFLICT DO NOTHING`,
 					)
 					.bind(repositoryId, branch, attempt.id, attempt.attempt, attempt.at, part, artifacts, main ? 1 : 0),
 			),
@@ -758,8 +768,9 @@ async function* batches(
 	const bound = bounder();
 	for (const [i, { points }] of files.entries())
 		for (const p of points) {
-			rows.push([p.benchmark, p.measure, p.unit, p.sample, p.commit, p.value, p.lower, p.upper, i]);
-			series.set(JSON.stringify([p.benchmark, p.measure, p.unit]), p);
+			const key = JSON.stringify([p.benchmark, p.measure, p.unit]);
+			rows.push({ key, row: [p.benchmark, p.measure, p.unit, p.sample, p.commit, p.value, p.lower, p.upper, i] });
+			series.set(key, p);
 			size += bound(p);
 			if (size >= WRITE) yield await flush();
 		}

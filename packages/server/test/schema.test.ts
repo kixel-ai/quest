@@ -1,0 +1,859 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, expect, test } from "bun:test";
+
+import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
+
+import { SCHEMA_SQL, query } from "../../cli/src/query";
+import { ingestTokens, tokenDigests } from "../src/auth";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
+import { routes } from "../src/main";
+import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { handleQuery } from "../src/query";
+import { startClickHouse, type TestServer } from "./clickhouse";
+import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+
+const PASSWORD = "reader-secret";
+const TOKEN = "query-token";
+/** `row` without the repository ID `0017` added, as a writer from before it sent. */
+const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+let server: TestServer;
+// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
+// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
+const others: TestServer[] = [];
+let db: Connection;
+let reader: Connection;
+let http: ReturnType<typeof Bun.serve>;
+let origin: string;
+
+beforeAll(async () => {
+	server = await startClickHouse();
+	db = { ...server.admin, database: DATABASE };
+	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
+	const list = migrations();
+	const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
+	const base = list.slice(0, hostMetrics);
+	expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+	const start = iso(Date.now() - DAY);
+	const end = iso(Date.parse(start) + 1000);
+	await insert(db, "sessions", [
+		beforeIds(
+			session({
+				session: "legacy-host-metrics",
+				raw: JSON.stringify({
+					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+				}),
+			}),
+		),
+	]);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({
+		applied: list.slice(hostMetrics).map((m) => m.version),
+	});
+	await insert(db, "sessions", [
+		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
+		session({ repository: "query/sessions", session: "query-b", cost: 2 }),
+	]);
+	http = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: routes({
+			query: { readonly: reader, tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`) },
+			// An ingest token is not a query token.
+			ingest: {
+				db,
+				tokens: ingestTokens(`kixelated:1@workstation=${digest("ingest-token")}`),
+				oidc: null,
+				now: Date.now,
+			},
+		}),
+	});
+	origin = http.url.origin;
+});
+
+afterAll(async () => {
+	await http?.stop(true);
+	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
+});
+
+/** Rows of `sql` as the read-only user, as `/api/query` would run it. */
+const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
+
+test("a second run applies nothing and keeps the read-only password", async () => {
+	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
+	expect(await read("SELECT 1 AS one")).toEqual([{ one: 1 }]);
+});
+
+test("a run refuses an applied migration that changed, or one the server lacks", async () => {
+	const changed = migrations().map((m, i) => (i === 0 ? { ...m, checksum: "0".repeat(64) } : m));
+	await expect(migrate(server.admin, PASSWORD, changed)).rejects.toThrow(/changed after it was applied/);
+	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
+});
+
+test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
+	for (const statement of statements(sql)) await exec(db, statement);
+	expect(
+		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
+			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
+});
+
+test("migration files are numbered from 1 without gaps and split into statements", () => {
+	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
+	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
+	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
+	expect(() => migrations(dir)).toThrow(/migration 2 is missing/);
+	writeFileSync(join(dir, "2_bad.sql"), "");
+	expect(() => migrations(dir)).toThrow(/NNNN_name.sql/);
+	expect(statements("-- head\nSELECT ';' AS a,\n\t1;\n\n-- only a comment\nSELECT 2;\n")).toEqual([
+		"-- head\nSELECT ';' AS a,\n\t1",
+		"-- only a comment\nSELECT 2",
+	]);
+	expect(() => statements("SELECT 1;\nSELECT 2")).toThrow(/lacks its `;`/);
+	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
+	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
+		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
+		for (const statement of statements(sql))
+			expect(statement).toMatch(
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+			);
+	}
+});
+
+test("the read-only user can neither write, change its limits, nor reach outside the schema", async () => {
+	const refused = async (sql: string, params: Record<string, string> = {}) => {
+		const error = await exec(reader, sql, params).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ClickHouseError);
+		return (error as ClickHouseError).body;
+	};
+	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
+		/READONLY|ACCESS_DENIED/,
+	);
+	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
+	expect(await refused("DROP TABLE sessions")).toMatch(/READONLY|ACCESS_DENIED/);
+	expect(await refused("ALTER TABLE sessions DELETE WHERE 1")).toMatch(/READONLY|ACCESS_DENIED/);
+	expect(await refused("SELECT 1 SETTINGS max_execution_time = 100")).toMatch(/READONLY/);
+	expect(await refused("SELECT 1", { max_result_rows: "0" })).toMatch(/READONLY/);
+	expect(await refused("SELECT * FROM url('http://127.0.0.1:1/', LineAsString)")).toMatch(/ACCESS_DENIED/);
+	expect(await refused("SELECT * FROM file('x', LineAsString)")).toMatch(/ACCESS_DENIED/);
+	// Other users' running statements and accounts stay out of reach.
+	expect(await refused("SELECT query FROM system.processes")).toMatch(/ACCESS_DENIED/);
+	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
+	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
+	const settings = await read<{ name: string; value: string }>(
+		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm') ORDER BY name",
+	);
+	expect(settings).toEqual([
+		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
+		{ name: "max_execution_time", value: "10" },
+		{ name: "max_memory_usage", value: "1000000000" },
+		{ name: "readonly", value: "1" },
+	]);
+});
+
+test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
+	const repository = "dedup/sessions";
+	await insert(db, "sessions", [session({ repository, session: "a", cost: 1, pulls: [5] })]);
+	await insert(db, "sessions", [session({ repository, session: "a", cost: 2, pulls: [5] })]);
+	await insert(db, "sessions", [session({ repository, session: "b", cost: 3, pulls: [5, 6] })]);
+	const where = `WHERE repository = '${repository}' ORDER BY session`;
+	expect(await read(`SELECT session, cost FROM v_sessions ${where}`)).toEqual([
+		{ session: "a", cost: 2 },
+		{ session: "b", cost: 3 },
+	]);
+	expect(await read(`SELECT session, cost FROM sessions ${where}`)).toEqual([
+		{ session: "a", cost: 2 },
+		{ session: "b", cost: 3 },
+	]);
+	expect(
+		await read(
+			`SELECT session, number, cost FROM v_session_pulls WHERE repository = '${repository}' ORDER BY session, number`,
+		),
+	).toEqual([
+		{ session: "a", number: 5, cost: 2 },
+		{ session: "b", number: 5, cost: 1.5 },
+		{ session: "b", number: 6, cost: 1.5 },
+	]);
+});
+
+test("v_sessions totals each wait kind", async () => {
+	const repository = "waits/sessions";
+	const at = Date.now() - DAY;
+	const wait = (kind: string, ms: number) => ({ kind, start: iso(at), end: iso(at + ms), until: null });
+	await insert(db, "sessions", [
+		session({
+			repository,
+			waits: [wait("gate-queue", 1000), wait("gate-queue", 500), wait("person", 7000), wait("pull", 3000)],
+		}),
+	]);
+	expect(
+		await read(
+			`SELECT gate_queue_ms, gate_run_ms, pull_wait_ms, merge_queue_wait_ms, person_wait_ms, duration_ms FROM v_sessions WHERE repository = '${repository}'`,
+		),
+	).toEqual([
+		{
+			gate_queue_ms: 1500,
+			gate_run_ms: 0,
+			pull_wait_ms: 3000,
+			merge_queue_wait_ms: 0,
+			person_wait_ms: 7000,
+			duration_ms: 60000,
+		},
+	]);
+});
+
+/** Insert snapshots, each as its tree row and its quests. */
+async function snapshots(list: ReturnType<typeof snapshot>[]) {
+	await insert(
+		db,
+		"quest_trees",
+		list.map((s) => s.tree),
+	);
+	const quests = list.flatMap((s) => s.quests);
+	if (quests.length > 0) await insert(db, "quest_snapshots", quests);
+}
+
+test("v_quests holds exactly each repository's latest snapshot, a retried batch and an emptied tree included", async () => {
+	const now = Date.now();
+	const latest = snapshot("state/a", 2, now - DAY, [
+		{ path: "quest/m0/a.md", state: "claimed" },
+		{ path: "quest/m0/b.md" },
+	]);
+	await snapshots([
+		snapshot("state/a", 1, now - 2 * DAY, [{ path: "quest/m0/a.md" }, { path: "quest/m0/gone.md" }]),
+		latest,
+		snapshot("state/b", 3, now - 2 * DAY, [{ path: "quest/m0/c.md" }]),
+		snapshot("state/b", 4, now - DAY, []),
+	]);
+	await insert(db, "pulls", [pull({ repository: "state/a", quest: "quest/m0/a.md" })]);
+	// The ingest retried the latest batch.
+	await snapshots([latest]);
+	expect(
+		await read(
+			"SELECT repository, path, state, commit FROM v_quests WHERE startsWith(repository, 'state/') ORDER BY repository, path",
+		),
+	).toEqual([
+		{ repository: "state/a", path: "quest/m0/a.md", state: "claimed", commit: sha(2) },
+		{ repository: "state/a", path: "quest/m0/b.md", state: "ready", commit: sha(2) },
+	]);
+});
+
+test("v_quests matches a reference model over shuffled, repeated snapshot inserts", async () => {
+	// A small LCG, so a failure reproduces.
+	let seed = 7;
+	const random = (n: number) => {
+		seed = (seed * 1103515245 + 12345) % 2 ** 31;
+		return seed % n;
+	};
+	const now = Date.now();
+	const all: ReturnType<typeof snapshot>[] = [];
+	const expected = new Map<string, string[]>();
+	for (let r = 0; r < 4; r++) {
+		const repository = `model/${r}`;
+		let newest: string[] = [];
+		for (let c = 0; c < 6; c++) {
+			const paths = Array.from({ length: random(5) }, (_, i) => `quest/m${random(2)}/${c}-${i}.md`);
+			all.push(
+				snapshot(
+					repository,
+					r * 100 + c,
+					now - (10 - c) * DAY,
+					[...new Set(paths)].map((path) => ({ path })),
+				),
+			);
+			newest = [...new Set(paths)].sort();
+		}
+		expected.set(repository, newest);
+	}
+	// Shuffled, with some batches sent twice, as redelivered pushes would.
+	const order = [...all, ...all.filter(() => random(3) === 0)];
+	for (let i = order.length - 1; i > 0; i--) {
+		const j = random(i + 1);
+		[order[i], order[j]] = [order[j]!, order[i]!];
+	}
+	for (const batch of order) await snapshots([batch]);
+	const got = await read<{ repository: string; path: string }>(
+		"SELECT repository, path FROM v_quests WHERE startsWith(repository, 'model/') ORDER BY repository, path",
+	);
+	for (const [repository, paths] of expected)
+		expect(got.filter((row) => row.repository === repository).map((row) => row.path)).toEqual(paths);
+	expect(got.length).toBe([...expected.values()].flat().length);
+});
+
+test("v_milestones counts current quests by state and size and its 7-day burn; v_burndown counts each day", async () => {
+	const now = Date.now();
+	const repository = "burn/a";
+	await snapshots([
+		snapshot(repository, 1, now - 9 * DAY, [
+			{ path: "quest/m0/1.md" },
+			{ path: "quest/m0/2.md" },
+			{ path: "quest/m0/3.md" },
+			{ path: "quest/m0/4.md" },
+			{ path: "quest/m0/epic/README.md", kind: "epic" },
+			// Emptied within the 7 days: still listed, at 0 quests.
+			{ path: "quest/m2/6.md", milestone: "m2" },
+		]),
+		snapshot(repository, 2, now - DAY, [
+			{ path: "quest/m0/1.md", state: "claimed", size: "S" },
+			{ path: "quest/m0/2.md", state: "waiting" },
+			{ path: "quest/m1/5.md", milestone: "m1", size: "L" },
+		]),
+	]);
+	await insert(db, "pulls", [pull({ repository, quest: "quest/m0/1.md" })]);
+	expect(
+		await read(
+			`SELECT milestone, quests, ready, claimed, waiting, s, m, l, quests_7d_ago, burned_7d FROM v_milestones WHERE repository = '${repository}' ORDER BY milestone`,
+		),
+	).toEqual([
+		{
+			milestone: "m0",
+			quests: 2,
+			ready: 0,
+			claimed: 1,
+			waiting: 1,
+			s: 1,
+			m: 1,
+			l: 0,
+			quests_7d_ago: 4,
+			burned_7d: 2,
+		},
+		{
+			milestone: "m1",
+			quests: 1,
+			ready: 1,
+			claimed: 0,
+			waiting: 0,
+			s: 0,
+			m: 0,
+			l: 1,
+			quests_7d_ago: null,
+			burned_7d: null,
+		},
+		{
+			milestone: "m2",
+			quests: 0,
+			ready: 0,
+			claimed: 0,
+			waiting: 0,
+			s: 0,
+			m: 0,
+			l: 0,
+			quests_7d_ago: 1,
+			burned_7d: 1,
+		},
+	]);
+	expect(
+		await read(
+			`SELECT milestone, quests, delta FROM v_burndown WHERE repository = '${repository}' ORDER BY milestone, day`,
+		),
+	).toEqual([
+		{ milestone: "m0", quests: 4, delta: 0 },
+		{ milestone: "m0", quests: 2, delta: -2 },
+		{ milestone: "m1", quests: 1, delta: 0 },
+		{ milestone: "m2", quests: 1, delta: 0 },
+		{ milestone: "m2", quests: 0, delta: -1 },
+	]);
+});
+
+test("v_open_prs keeps each open PR's newest state and the review on its current head, an imported one's included", async () => {
+	const repository = "prs/a";
+	const now = Date.now();
+	await admit(db, repository);
+	await insert(db, "pulls", [
+		pull({
+			repository,
+			number: 1,
+			title: "new",
+			head_sha: sha(11),
+			updated_at: iso(now - DAY),
+			waits: ["Maintainer: x"],
+		}),
+	]);
+	// A redelivered older event arrives later and must not win.
+	await insert(db, "pulls", [
+		pull({ repository, number: 1, title: "old", head_sha: sha(10), updated_at: iso(now - 2 * DAY) }),
+	]);
+	await insert(db, "pulls", [
+		pull({ repository, number: 2, state: "merged", merged_at: iso(now - DAY) }),
+		pull({ repository, number: 3, draft: true, head_sha: sha(30) }),
+	]);
+	await insert(db, "review_runs", [
+		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
+		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
+		// An import from before reviews named their repository's ID resolves by the name it was posted under.
+		reviewRun({ repository, repository_id: 0, number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
+	]);
+	expect(
+		await read(
+			`SELECT number, title, draft, waiting, review_outcome, review_tier, url FROM v_open_prs WHERE repository = '${repository}' ORDER BY number`,
+		),
+	).toEqual([
+		{
+			number: 1,
+			title: "new",
+			draft: false,
+			waiting: 1,
+			review_outcome: "passed",
+			review_tier: "low",
+			url: "https://github.com/prs/a/pull/1",
+		},
+		{
+			number: 3,
+			title: "A PR",
+			draft: true,
+			waiting: 0,
+			review_outcome: "findings open",
+			review_tier: "high",
+			url: "https://github.com/prs/a/pull/3",
+		},
+	]);
+});
+
+test("v_pr_cost splits spend by role and charges follow-up fixes to their culprits, across repositories", async () => {
+	const a = "cost/a";
+	const b = "cost/b";
+	await admit(db, a, b);
+	await insert(db, "sessions", [
+		session({ repository: a, session: "w", role: "implementing", pulls: [1], cost: 2 }),
+		session({ repository: a, session: "r", role: "reviewing", pulls: [1, 3], cost: 1 }),
+		session({ repository: a, session: "i", role: "iterating", pulls: [1], cost: 0.25 }),
+		session({ repository: a, session: "f", role: "implementing", pulls: [2], cost: 3 }),
+		session({ repository: b, session: "x", role: "implementing", pulls: [7], cost: 4 }),
+	]);
+	await insert(db, "pulls", [pull({ repository: a, number: 1, title: "culprit", state: "merged" })]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: a, culprit: 1, fix_repository: a, fix: 2 }),
+		// One fix in another repository naming two culprits: half its spend each.
+		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7 }),
+		breakage({ repository: a, culprit: 3, fix_repository: b, fix: 7 }),
+		// The same fix closing a second incident of culprit 1 is still one fix of two culprits.
+		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7, incident: "second" }),
+	]);
+	expect(
+		await read(
+			`SELECT number, title, sessions, cost, writing_cost, review_cost, iterate_cost, fixes, fix_cost, total_cost FROM v_pr_cost WHERE repository = '${a}' ORDER BY number`,
+		),
+	).toEqual([
+		{
+			number: 1,
+			title: "culprit",
+			sessions: 3,
+			cost: 2.75,
+			writing_cost: 2,
+			review_cost: 0.5,
+			iterate_cost: 0.25,
+			fixes: 2,
+			fix_cost: 5,
+			total_cost: 7.75,
+		},
+		{
+			number: 2,
+			title: null,
+			sessions: 1,
+			cost: 3,
+			writing_cost: 3,
+			review_cost: 0,
+			iterate_cost: 0,
+			fixes: 0,
+			fix_cost: 0,
+			total_cost: 3,
+		},
+		{
+			number: 3,
+			title: null,
+			sessions: 1,
+			cost: 0.5,
+			writing_cost: 0,
+			review_cost: 0.5,
+			iterate_cost: 0,
+			fixes: 1,
+			fix_cost: 2,
+			total_cost: 2.5,
+		},
+	]);
+});
+
+test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repository fix; a fix closes its incident", async () => {
+	const a = "bugs/a";
+	const b = "bugs/b";
+	await admit(db, a, b);
+	const merged = Date.now() - 10 * DAY;
+	await insert(db, "sessions", [
+		session({
+			repository: a,
+			session: "w",
+			role: "implementing",
+			pulls: [1],
+			model: "claude-opus-5-5",
+			effort: "high",
+		}),
+		session({ repository: b, session: "f", role: "implementing", pulls: [9], cost: 1.5 }),
+	]);
+	await insert(db, "review_rounds", [
+		round({ repository: a, number: 1, harness: "codex", session: "r1", model: "gpt", effort: "high" }),
+		round({
+			repository: a,
+			number: 1,
+			harness: "agy",
+			session: "r2",
+			model: "gemini",
+			effort: "high",
+			seat: "shadow",
+		}),
+	]);
+	// An incident reported before its fix, then the fix naming it.
+	await insert(db, "breakage_reports", [
+		breakage({ repository: a, culprit: 0, fix_repository: a, fix: 0, incident: "deploy-1" }),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({
+			repository: a,
+			culprit: 1,
+			culprit_merged: iso(merged),
+			culprit_writers: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }],
+			fix_repository: b,
+			fix: 9,
+			incident: "deploy-1",
+			found: "canary",
+			at: iso(merged + 2 * DAY),
+		}),
+	]);
+	expect(
+		await read(
+			`SELECT culprit, fix_repository, fix, incident, found, recorded_writers, session_writers, round_reviewers, days_to_find, fix_cost, cross_repository FROM v_escaped_bugs WHERE culprit_repository = '${a}'`,
+		),
+	).toEqual([
+		{
+			culprit: 1,
+			fix_repository: b,
+			fix: 9,
+			incident: "deploy-1",
+			found: "canary",
+			recorded_writers: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }],
+			session_writers: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }],
+			round_reviewers: [{ harness: "codex", model: "gpt", effort: "high" }],
+			days_to_find: 2,
+			fix_cost: 1.5,
+			cross_repository: true,
+		},
+	]);
+	// An incident no fix has closed yet names no culprit, no fix, and no other repository.
+	await insert(db, "breakage_reports", [
+		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
+	]);
+	expect(
+		await read(
+			`SELECT culprit, fix, incident, cross_repository FROM v_escaped_bugs WHERE culprit_repository = '${b}'`,
+		),
+	).toEqual([{ culprit: null, fix: null, incident: "alert-2", cross_repository: false }]);
+});
+
+test("v_model_cells reports a cell's spend, review rounds, first-round findings, and 7-day escaped-bug rate", async () => {
+	const repository = "cells/a";
+	const now = Date.now();
+	const model = "cells-model";
+	await admit(db, repository, "kixel-ai/quest");
+	await insert(db, "sessions", [
+		session({ repository, session: "1", pulls: [1], cost: 1, model, size: "S", effort: "low" }),
+		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
+		session({ repository, session: "3", pulls: [3], cost: 2, model, size: "S", effort: "low" }),
+		// Not reviewed yet: neither a round nor a zero in the per-PR means.
+		session({ repository, session: "4", pulls: [4, 5], cost: 2, model, size: "S", effort: "low" }),
+	]);
+	await insert(db, "pulls", [
+		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository, number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		// Merged too recently to count toward the rate.
+		pull({ repository, number: 3, state: "merged", merged_at: iso(now - DAY) }),
+		// Closed recently, but only the first head actually landed eight days ago.
+		...[4, 5].map((number) => pull({ repository, number, state: "closed", closed_at: iso(now - DAY) })),
+	]);
+	await insert(
+		db,
+		"queue_landings",
+		[4, 5].map((number) => ({
+			repository,
+			repository_id: repositoryId(repository),
+			number,
+			base: "main",
+			candidate: sha(number === 4 ? 1 : 9),
+			at: iso(now - 8 * DAY),
+		})),
+	);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 1, session: "a", round: 1, findings: 2 }),
+		round({ repository, number: 1, session: "a", round: 2, findings: 0 }),
+		round({ repository, number: 1, session: "b", round: 1, findings: 5, seat: "shadow" }),
+		round({ repository, number: 2, session: "c", round: 1, findings: 0 }),
+	]);
+	// Pull 3's low-risk run passed with no rounds, which counts as none.
+	await insert(
+		db,
+		"review_runs",
+		[1, 2, 3].map((number) => reviewRun({ repository, number, head: sha(number) })),
+	);
+	await insert(db, "breakage_reports", [
+		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
+		// Found after its 7-day window: not an escape the rate counts.
+		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
+		// Found before it merged, by a fix opened while it was still open: no escape either.
+		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 12, at: iso(now - 21 * DAY) }),
+		breakage({ repository, culprit: 4, culprit_merged: null, fix: 13, at: iso(now - DAY) }),
+	]);
+	expect(
+		await read(
+			`SELECT size, role, effort, sessions, cost, cost_per_session, pulls, reviewed_pulls, rounds_per_pull, first_round_findings_per_pull, merged_7d, escaped_7d, escaped_rate_7d FROM v_model_cells WHERE model = '${model}'`,
+		),
+	).toEqual([
+		{
+			size: "S",
+			role: "implementing",
+			effort: "low",
+			sessions: 4,
+			cost: 8,
+			cost_per_session: 2,
+			pulls: 5,
+			reviewed_pulls: 3,
+			rounds_per_pull: 1,
+			first_round_findings_per_pull: 2 / 3,
+			merged_7d: 3,
+			escaped_7d: 2,
+			escaped_rate_7d: 2 / 3,
+		},
+	]);
+});
+
+test("v_host_health derives utilization, gate waits, cache savings, and the lowest quota headroom", async () => {
+	const host = "health-host";
+	const hour = "2026-11-30 10:00:00";
+	await insert(db, "host_metrics", [
+		{
+			host,
+			hour,
+			cores: 4,
+			memory_bytes: 1000,
+			cpu_ms: 7_200_000,
+			memory_avg_bytes: 250,
+			memory_peak_bytes: 900,
+			psi_cpu_ms: 360_000,
+			psi_memory_ms: 0,
+			psi_io_ms: 0,
+			disk_read_bytes: 0,
+			disk_write_bytes: 0,
+			net_rx_bytes: 0,
+			net_tx_bytes: 0,
+			gate_runs: 4,
+			gate_queue_ms: 2000,
+			gate_run_ms: 10_000,
+			admit_waits: 1,
+			admit_wait_ms: 500,
+		},
+	]);
+	await insert(db, "quota_samples", [
+		{
+			person: "a",
+			host,
+			resource: "core",
+			at: "2026-11-30 10:05:00",
+			limit: 5000,
+			used: 1000,
+			reset: "2026-11-30 11:00:00",
+		},
+		{
+			person: "a",
+			host,
+			resource: "core",
+			at: "2026-11-30 10:45:00",
+			limit: 5000,
+			used: 4000,
+			reset: "2026-11-30 11:00:00",
+		},
+	]);
+	await insert(db, "quota_requests", [{ person: "a", host, hour, requests: 120, partial: false }]);
+	await insert(db, "cache_savings", [{ host, hour, cache: "tasks", hits: 9, misses: 1, saved_ms: 60_000, bytes: 0 }]);
+	expect(
+		await read(
+			`SELECT cpu_utilization, memory_utilization, psi_cpu, gate_queue_ms_per_run, cache_hits, cache_saved_ms, core_headroom, graphql_headroom, github_requests FROM v_host_health WHERE host = '${host}'`,
+		),
+	).toEqual([
+		{
+			cpu_utilization: 0.5,
+			memory_utilization: 0.25,
+			psi_cpu: 0.1,
+			gate_queue_ms_per_run: 500,
+			cache_hits: 9,
+			cache_saved_ms: 60000,
+			core_headroom: 0.2,
+			graphql_headroom: null,
+			github_requests: 120,
+		},
+	]);
+});
+
+test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
+	const other = await startClickHouse();
+	others.push(other);
+	const odb = { ...other.admin, database: DATABASE };
+	const list = migrations();
+	await migrate(
+		other.admin,
+		PASSWORD,
+		list.filter((m) => m.version < 12),
+	);
+	const at = "2026-01-02T00:00:00.000Z";
+	const before = [
+		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+	].map(beforeIds);
+	await insert(odb, "pulls", before);
+	const read = () =>
+		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+	const expected = [
+		{
+			number: 1,
+			state: "open",
+			head_repository: "rebuild/a",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2,
+		},
+		{
+			number: 2,
+			state: "merged",
+			head_repository: "",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2 + 1,
+		},
+	];
+	const before17 = list.filter((m) => m.version < 17);
+	await migrate(other.admin, PASSWORD, before17);
+	expect(await read()).toEqual(expected);
+	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+	expect(await read()).toEqual(expected);
+	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
+	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
+});
+
+const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
+	fetch(`${origin}/api/query${format === undefined ? "" : `?format=${format}`}`, {
+		method: "POST",
+		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+		body: sql,
+	});
+
+const SQL = "SELECT session, cost FROM v_sessions WHERE repository = 'query/sessions' ORDER BY session";
+
+test("answers a token holder's query in each format", async () => {
+	const tsv = await post(SQL);
+	expect(tsv.status).toBe(200);
+	expect(await tsv.text()).toBe("session\tcost\nquery-a\t1.5\nquery-b\t2\n");
+	const json = await post(SQL, { format: "json" });
+	expect(await json.text()).toBe('{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n');
+	const markdown = await (await post(SQL, { format: "markdown" })).text();
+	expect(markdown).toContain("| session | cost |");
+	expect(markdown).toContain("| query-a | 1.5 |");
+});
+
+test("refuses a missing or wrong token, other methods, unknown formats, and empty or oversized SQL", async () => {
+	expect((await post(SQL, { token: null })).status).toBe(401);
+	expect((await post(SQL, { token: "wrong" })).status).toBe(401);
+	expect((await post(SQL, { token: "ingest-token" })).status).toBe(401);
+	expect((await fetch(`${origin}/api/query`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status).toBe(405);
+	expect((await post(SQL, { format: "csv" })).status).toBe(400);
+	expect((await post("  ")).status).toBe(400);
+	expect((await post(`SELECT '${"x".repeat(QUERY_LIMIT)}'`)).status).toBe(413);
+	expect((await fetch(`${origin}/elsewhere`)).status).toBe(404);
+});
+
+test("answers a query ClickHouse refuses with 400 and its reason, and an unreachable ClickHouse with 502", async () => {
+	const bad = await post("SELECT nope FROM v_sessions");
+	expect(bad.status).toBe(400);
+	expect(await bad.text()).toContain("UNKNOWN_IDENTIFIER");
+	const write = await post("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
+	expect(write.status).toBe(400);
+	expect(await write.text()).toMatch(/READONLY|ACCESS_DENIED/);
+	const response = await handleQuery(
+		new Request("http://server/api/query", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${TOKEN}` },
+			body: "SELECT 1",
+		}),
+		{
+			readonly: { url: "http://127.0.0.1:1", user: READONLY_USER, password: PASSWORD, database: DATABASE },
+			tokens: tokenDigests(digest(TOKEN)),
+		},
+	);
+	expect(response.status).toBe(502);
+});
+
+test("quest query runs SQL and --schema through the server", async () => {
+	const env = { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
+	expect(await query(SQL, "json", { env, fetch })).toBe(
+		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	);
+	const schema = (await query(SCHEMA_SQL, "json", { env, fetch }))
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as { table: string; column: string; table_comment: string; comment: string });
+	// Views first, each table described on its first column, and the migration log left out.
+	expect(schema[0]!.table.startsWith("v_")).toBe(true);
+	expect(schema.some((row) => row.table === "schema_migrations")).toBe(false);
+	const tables = new Set(schema.map((row) => row.table));
+	for (const view of [
+		"v_quests",
+		"v_milestones",
+		"v_burndown",
+		"v_open_prs",
+		"v_pr_cost",
+		"v_model_cells",
+		"v_escaped_bugs",
+		"v_host_health",
+	])
+		expect(tables.has(view)).toBe(true);
+	expect(schema.find((row) => row.table === "v_pr_cost")!.table_comment).toContain("## Caused by");
+	expect(schema.find((row) => row.table === "v_breakages" && row.column === "repository")!.table_comment).toContain(
+		"Escaped bugs",
+	);
+	expect(schema.find((row) => row.table === "sessions" && row.column === "pulls")!.comment).toContain("cost counts");
+	await expect(query("SELECT nope", "tsv", { env, fetch })).rejects.toThrow(
+		/answered HTTP 400: .*UNKNOWN_IDENTIFIER/,
+	);
+	await expect(query(SQL, "tsv", { env: { ...env, QUEST_QUERY_TOKEN: "wrong" }, fetch })).rejects.toThrow(
+		/answered HTTP 401/,
+	);
+});
+
+test("the quest binary prints a query's result and reads SQL from stdin", async () => {
+	const root = join(import.meta.dir, "..", "..", "..");
+	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
+	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
+	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
+	// Spawned asynchronously: this process serves the requests the child makes.
+	const run = async (args: string[], input = "", childEnv = env) => {
+		const child = Bun.spawn(
+			[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", ...args],
+			{ cwd: tmpdir(), env: childEnv, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
+		);
+		const [stdout, stderr, status] = await Promise.all([
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+			child.exited,
+		]);
+		return { stdout, stderr, status };
+	};
+	expect(await run([SQL])).toEqual({ stdout: "session\tcost\nquery-a\t1.5\nquery-b\t2\n", stderr: "", status: 0 });
+	expect((await run(["-", "--format", "json"], SQL)).stdout).toBe(
+		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	);
+	const refused = await run(["SELECT nope"]);
+	expect(refused.status).toBe(1);
+	expect(refused.stderr).toContain("UNKNOWN_IDENTIFIER");
+	const unset = await run([SQL], "", { ...env, QUEST_INGEST_URL: "" });
+	expect(unset.status).toBe(1);
+	expect(unset.stderr).toContain("QUEST_INGEST_URL is not set");
+});

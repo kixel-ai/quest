@@ -1,12 +1,20 @@
 // Each session's record, as `quest usage` prints it and the stop hook sends it: its PRs, role, spend, and waits.
-import { type GatedRun, type Role, type SessionRecord, type SessionWait, branchQuest } from "@kixel-ai/quest-core/core";
+import {
+	type GatedRun,
+	type Role,
+	type Routing,
+	type SessionRecord,
+	type SessionWait,
+	branchQuest,
+} from "@kixel-ai/quest-core/core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
+import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./usage";
 import type { LoggedWait } from "./waits";
 
-/** The role the first quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
+/** The role the first role-bearing quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
 const SKILL_ROLES: Record<string, Role> = {
 	"quest-plan": "planning",
 	"quest-recurring": "planning",
@@ -23,6 +31,7 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-complete": "merging",
 	"quest-run": "coordinating",
 	"quest-finish": "coordinating",
+	"quest-yolo": "coordinating",
 	"quest-spawn": "coordinating",
 };
 
@@ -52,6 +61,12 @@ export interface RecordInput {
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
 	since: number;
+	/** What `quest` routed a session for, as the host that ran it kept it, or null; by default, none. */
+	routing?: (session: Session) => Routing | null;
+	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
+	rulesVersion?: (session: Session) => string;
+	/** Where a session started, or null when its start is unknown. */
+	started?: (session: Session) => Started | null;
 }
 
 const id = (harness: string, session: string) => `${harness}\0${session}`;
@@ -75,6 +90,11 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
+	// The branch it reached last, as its transcript or kept start names it, else the one it started on.
+	const lastBranch = (s: Session) => {
+		const start = input.started?.(s) ?? null;
+		return reachedBranches(s, start)[0]?.name ?? start?.branch ?? null;
+	};
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
 	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
@@ -84,7 +104,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const parent = parentOf(s);
 		const root = rootOf(s);
 		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
-		return pinOf(parent) !== undefined || inReview(parent, depth + 1);
+		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
 	};
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
 	// another, as under `quest review --branch`.
@@ -128,8 +148,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		if (pinned) return pinned;
 		if (s.id !== null && input.classifiers.has(s.id)) return "classifying";
 		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
-		const skill = factsOf(s)?.skill;
-		const fromSkill = skill ? SKILL_ROLES[skill] : undefined;
+		const skills = factsOf(s)?.skills ?? [];
+		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);
 		if (fromSkill) return fromSkill;
 		const own = ownOf(s);
 		const parent = parentOf(s);
@@ -138,14 +158,18 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			const inherited = roleOf(parent, depth + 1);
 			if (inherited !== "coordinating") return inherited;
 		}
-		const branch = own?.branch ?? lastBranch(s);
+		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
+		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
 		return s.start < own.created ? "implementing" : "iterating";
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
-	const groups = shellGroups(input.calls).filter((g) => g.start >= input.since);
+	// Keep an overlapping group that closed in this window, even if another session started it earlier.
+	const groups = shellGroups(input.calls).filter((group) =>
+		group.calls.some(({ call }) => Date.parse(call.end) >= input.since),
+	);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
 		const { pulls, via } = pullsOf(s);
@@ -157,7 +181,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
 		const local = factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
-			.filter((q) => q.end >= input.since)
+			.filter((q) => q.blocking)
 			.map((q) => ({
 				kind: "person",
 				start: iso(q.start),
@@ -168,9 +192,13 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const timed: SessionWait[] | null =
 			local === null
 				? null
-				: [...logged.flatMap(timedWaits).filter((w) => Date.parse(w.end) >= input.since), ...person].sort(
-						(a, b) => a.start.localeCompare(b.start),
-					);
+				: [...logged.flatMap(timedWaits), ...person]
+						.filter((w) => Date.parse(w.end) >= input.since)
+						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
+						.sort((a, b) => a.start.localeCompare(b.start));
+		const turns = local?.turns
+			.filter((t) => t.end > input.since)
+			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate"
 				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
@@ -200,6 +228,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
+			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
 			shell:
 				s.host === null && s.id !== null
@@ -208,6 +237,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
+			routing: input.routing?.(s) ?? null,
+			rulesVersion: input.rulesVersion?.(s) ?? "unknown",
 		});
 	}
 	return records;
@@ -234,9 +265,20 @@ function readFacts(s: Session): TranscriptFacts | null {
 	}
 }
 
-/** The branch a session named last, or null. */
-function lastBranch(s: Session): string | null {
-	return [...s.branches].sort((a, b) => b.last - a.last)[0]?.name ?? null;
+/**
+ * The branches `session` reached, latest first: those its transcript named with those its kept start noted, which a
+ * Codex rollout, naming only the branch it started on, otherwise misses.
+ */
+export function reachedBranches(session: Session, start: Started | null): Session["branches"] {
+	const merged = new Map(session.branches.map((b) => [b.name, b]));
+	for (const b of start?.branches ?? []) {
+		const named = merged.get(b.name);
+		merged.set(
+			b.name,
+			named ? { name: b.name, first: Math.min(named.first, b.first), last: Math.max(named.last, b.last) } : b,
+		);
+	}
+	return [...merged.values()].sort((a, b) => b.last - a.last);
 }
 
 /**

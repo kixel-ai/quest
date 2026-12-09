@@ -1,4 +1,5 @@
-import { chunks, RED, REVERTS } from "./records";
+import { comparePaths } from "@kixel-ai/quest-core/core";
+import { CULPRITS, chunks, FOUND, REPOSITORY, REVERTS } from "./records";
 import type { LocalReview } from "./review";
 import * as rounds from "./rounds";
 import type { GatedRun, ShellGroup, ToolRequests } from "./schema";
@@ -336,8 +337,8 @@ export function median(values: number[]): number | null {
 }
 
 /**
- * Today's snapshot of what is still open: its open PRs and its m0's quests, how many and how old, each age from when
- * it opened or was first seen, where that is known. A later snapshot the same UTC day replaces it.
+ * Today's snapshot of what is still open: its open PRs and its first milestone's quests, how many and how old, each
+ * age from when it opened or was first seen, where that is known. A later snapshot the same UTC day replaces it.
  */
 export function snapshotPoints(open: (number | null)[], quests: (number | null)[], now: number): Point[] {
 	const points: Point[] = [];
@@ -363,16 +364,17 @@ export function snapshotPoints(open: (number | null)[], quests: (number | null)[
 			points.push({ axis: "ship", measure, unit: "ms", group: "", subject, pull: null, at: now, value });
 	};
 	counted("open-pulls", "open-pull", open);
-	counted("m0-quests", "m0-quest", quests);
+	counted("first-milestone-quests", "first-milestone-quest", quests);
 	return points;
 }
 
 /**
  * What the derivation reads, bumped when it reads more, so what is stored is derived again: 1 added friction, 2 its
  * repeated failures and refusals, 3 red runs only once they start a break, 4 child sessions only of their parent's
- * sender, 5 no culprit for a red run whose PR shares its merge second with another.
+ * sender, 5 no culprit for a red run whose PR shares its merge second with another, 6 a revert its own
+ * `## Caused by` reports counted once, 7 red runs as soon as they fail, unless their runner was killed.
  */
-const VERSION = 5;
+const VERSION = 7;
 
 /** The most merged PRs one derivation's batch writes, which bounds its statements and bound JSON. */
 const PAGE = 50;
@@ -389,46 +391,12 @@ WHERE culprit <> fix GROUP BY culprit, fix`;
 const PAGE_NUMBERS = "(SELECT value FROM json_each(?2))";
 
 /**
- * Copies repository `id`'s daily snapshots from D1 into `storage`, the repository's object, where its series derive
- * now: no log holds them, while the rest of the series derive again from the views. A day's snapshot it took already
- * stays. The copy goes with D1's tables.
- */
-export async function copySnapshots(env: Env, storage: DurableObjectStorage, id: number): Promise<void> {
-	const { results } = await env.DB.prepare(
-		`SELECT s.axis, s.measure, s.unit, s.grouping, p.subject, p.at, p.value FROM workflow_points p
-		JOIN workflow_series s ON s.id = p.series_id WHERE p.repository_id = ? AND s.axis = 'ship' AND p.pull IS NULL`,
-	)
-		.bind(id)
-		.all();
-	if (results.length === 0) return;
-	const rows = JSON.stringify(results);
-	const field = (name: string) => `json_extract(j.value, '$.${name}')`;
-	storage.transactionSync(() => {
-		storage.sql.exec(
-			`INSERT INTO workflow_series (repository_id, axis, measure, unit, grouping)
-			SELECT DISTINCT ?1, ${field("axis")}, ${field("measure")}, ${field("unit")}, ${field("grouping")}
-			FROM json_each(?2) j WHERE true ON CONFLICT DO NOTHING`,
-			id,
-			rows,
-		);
-		storage.sql.exec(
-			`INSERT INTO workflow_points (series_id, repository_id, subject, pull, at, value)
-			SELECT s.id, ?1, ${field("subject")}, NULL, ${field("at")}, ${field("value")} FROM json_each(?2) j
-			JOIN workflow_series s ON s.repository_id = ?1 AND s.axis = ${field("axis")} AND s.measure = ${field("measure")}
-				AND s.unit = ${field("unit")} AND s.grouping = ${field("grouping")}
-			WHERE true ON CONFLICT DO NOTHING`,
-			id,
-			rows,
-		);
-	});
-}
-
-/**
- * Derives the repository's series again where its marks say something changed, and takes today's snapshot. Each PR's
- * points are replaced whole; a PR that is no longer merged loses them. A failure leaves the marks for the next sweep.
+ * Derives the repository's series again where its marks say something changed, and takes today's snapshot when `now`
+ * is given. Each PR's points are replaced whole; a PR that is no longer merged loses them. A failure leaves the marks
+ * for the next sweep.
  * True when marks changed what it derived, beyond the snapshot.
  */
-export async function derive(original: Env, db: Db, repositoryId: number, now: number): Promise<boolean> {
+export async function derive(original: Env, db: Db, repositoryId: number, now?: number): Promise<boolean> {
 	// The series derive in the repository's own database, beside the closed PRs, runs, and sessions they derive from.
 	const env = Object.create(original, { DB: { value: asD1(db) } }) as Env;
 	// A derivation that reads more than the one before derives every merged PR and the escaped bugs again, once.
@@ -450,6 +418,7 @@ export async function derive(original: Env, db: Db, repositoryId: number, now: n
 		),
 	]);
 	const through = last?.results[0]?.id ?? null;
+	if (now === undefined && through === null) return false;
 	const touched = (marked?.results ?? []).map((row) => row.number);
 	// A fix's spend is charged to what it fixed, so a fix that changed changes its culprits too. A reported fix that
 	// is no longer merged has left `FIXES`, so its culprits come from the reports themselves.
@@ -475,13 +444,15 @@ export async function derive(original: Env, db: Db, repositoryId: number, now: n
 		statements.push(...replacing(env, repositoryId, bugPoints(bugs), "bugs"));
 	}
 	// A snapshot replaces the day's whole, so a measure it no longer has, as an age once nothing is open, goes.
-	statements.push(
-		env.DB.prepare("DELETE FROM workflow_points WHERE repository_id = ? AND subject = ? AND pull IS NULL").bind(
-			repositoryId,
-			new Date(now).toISOString().slice(0, 10),
-		),
-		...upserting(env, repositoryId, await snapshot(db, repositoryId, now)),
-	);
+	if (now !== undefined) {
+		statements.push(
+			env.DB.prepare("DELETE FROM workflow_points WHERE repository_id = ? AND subject = ? AND pull IS NULL").bind(
+				repositoryId,
+				new Date(now).toISOString().slice(0, 10),
+			),
+			...upserting(env, repositoryId, await snapshot(db, repositoryId, now)),
+		);
+	}
 	statements.push(
 		env.DB.prepare(
 			`DELETE FROM workflow_series WHERE repository_id = ?
@@ -667,27 +638,22 @@ function exits(shell: ShellGroup[] | null): SessionFacts["calls"] {
 		.sort((a, b) => a.start - b.start);
 }
 
-/** Every escaped bug of the repository. */
+/** Every escaped bug of the repository, as `records.FOUND` counts them. */
 async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
-		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
-			WHERE v.repository_id = ?1
-		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, 'check', u.started_at FROM (${RED}) u
-			WHERE u.repository_id = ?1`,
+		`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND}) SELECT source, key, culprit, found, at FROM found`,
 	)
-		.bind(repositoryId)
+		.bind(null, null, null, null, null, null, null, null, repositoryId, null, null)
 		.all<Bug>();
 	return results;
 }
 
 /**
- * Today's snapshot of the repository's open PRs and m0's quests as of `now`: the sweep's reads may store one opened or
- * first seen after it, which is left out rather than given a negative age.
+ * Today's snapshot of the repository's open PRs and its first milestone's quests, in path order, as of `now`: the
+ * sweep's reads may store one opened or first seen after it, which is left out rather than given a negative age.
  */
 async function snapshot(db: Db, repositoryId: number, now: number): Promise<Point[]> {
-	const [open, quests] = await db.batch<{ at: number | null }>([
+	const [open, quests, milestones] = await db.batch<{ at: number | null; path: string }>([
 		db
 			.prepare(
 				`SELECT open_pull ->> '$.created' AS at FROM pulls WHERE repository_id = ?1
@@ -696,15 +662,23 @@ async function snapshot(db: Db, repositoryId: number, now: number): Promise<Poin
 			.bind(repositoryId, now),
 		db
 			.prepare(
-				`SELECT CASE WHEN h.observed = 1 THEN h.seen_at END AS at FROM quests q
+				`SELECT q.path, CASE WHEN h.observed = 1 THEN h.seen_at END AS at FROM quests q
 			LEFT JOIN quest_history h ON h.repository_id = q.repository_id AND h.path = q.path AND h.gone_at IS NULL
-			WHERE q.repository_id = ?1 AND q.kind = 'quest' AND q.path GLOB 'quest/m0/*' AND coalesce(h.seen_at <= ?2, true)`,
+			WHERE q.repository_id = ?1 AND q.kind = 'quest' AND q.path GLOB 'quest/*/*' AND coalesce(h.seen_at <= ?2, true)`,
 			)
 			.bind(repositoryId, now),
+		db
+			.prepare(
+				`SELECT path FROM quests WHERE repository_id = ?1 AND path GLOB 'quest/*/README.md'
+			AND path NOT GLOB 'quest/*/*/*'`,
+			)
+			.bind(repositoryId),
 	]);
+	const first = (milestones?.results ?? []).map((r) => r.path).sort(comparePaths)[0];
+	const dir = first === undefined ? null : first.slice(0, -"README.md".length);
 	return snapshotPoints(
 		(open?.results ?? []).map((r) => r.at),
-		(quests?.results ?? []).map((r) => r.at),
+		(quests?.results ?? []).filter((r) => dir !== null && r.path.startsWith(dir)).map((r) => r.at),
 		now,
 	);
 }

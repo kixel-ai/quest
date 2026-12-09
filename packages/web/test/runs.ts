@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { Repository } from "../src/repository";
 import { type Read, Reads } from "../src/runs";
 
@@ -80,12 +80,28 @@ export async function alarm(id: number): Promise<boolean> {
 	return ran;
 }
 
+/** Asks repository `id`'s object for a sweep and runs it, as its alarm does. */
+export async function swept(id: number): Promise<void> {
+	await repository(id).sweep(Date.now());
+	await drain(id);
+}
+
+/** Runs `sweep`, expecting it to log that repository `name`'s sweep failed, as its alarm does rather than throw. */
+export async function sweepFails(sweep: () => Promise<void>, name = "moq-dev/example"): Promise<void> {
+	const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await sweep();
+		expect(logged).toHaveBeenCalledWith(`${name} sweep:`, expect.anything());
+	} finally {
+		logged.mockRestore();
+	}
+}
+
 /** Keeps `reads` in repository `id`'s run-read queue, due now, as its marks and sweep do. */
 export async function enqueue(id: number, reads: Read[]): Promise<void> {
 	await runInDurableObject(repository(id), async (_, state) => {
-		await new Reads(state.storage).enqueue(reads);
-		// Taken over already, so the `Runs` object it would ask holds nothing to hand.
-		await state.storage.put({ "runs:taken": true, "due:runs": Date.now() });
+		await new Reads(state.storage).enqueue(id, reads);
+		await state.storage.put("due:runs", Date.now());
 		const set = await state.storage.getAlarm();
 		if (set === null || set > Date.now()) await state.storage.setAlarm(Date.now());
 	});
@@ -93,7 +109,10 @@ export async function enqueue(id: number, reads: Read[]): Promise<void> {
 
 /** Whether any read waits in repository `id`'s run-read queue, one waiting out a failure included. */
 export function pending(id: number): Promise<boolean> {
-	return runInDurableObject(repository(id), (_, state) => new Reads(state.storage).pending());
+	return runInDurableObject(
+		repository(id),
+		(_, state) => state.storage.sql.exec("SELECT 1 FROM run_reads LIMIT 1").toArray().length > 0,
+	);
 }
 
 /**

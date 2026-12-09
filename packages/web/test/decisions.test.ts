@@ -205,9 +205,7 @@ test("one sitting's answers become one pull request in the person's name, which 
 	// Answers keep the sitting open: the first answer's minutes pass, but the next came within them.
 	vi.setSystemTime(Date.now() + SITTING - 1000);
 	await settle();
-	expect(
-		(await alice.post(`/inbox/${REPO}/${await id("decide later")}`, { choice: "Done / I'll do it now" })).status,
-	).toBe(302);
+	expect((await alice.post(`/inbox/${REPO}/${await id("decide later")}`, { choice: "Done" })).status).toBe(302);
 	vi.setSystemTime(Date.now() + SITTING - 1000);
 	await settle();
 	expect(opened()).toEqual([]);
@@ -254,7 +252,7 @@ Wait.
 
 ## Plan
 
-Decided 2030-03-04 (alice, kixel.quest inbox) on "decide later": ✅ Done / I'll do it now.
+Decided 2030-03-04 (alice, kixel.quest inbox) on "decide later": ✅ Done.
 
 ## Related
 
@@ -798,7 +796,7 @@ test("a decision's prompt offers its choices, and the one taken is recorded with
 	const day = { by: "alice", day: "2030-03-04" };
 	const decisions = [
 		{ message: store?.message ?? "", options: store?.options ?? [], answer: { choice: "KV", text: null }, ...day },
-		{ message: "reboot fedora", options: ACTION_OPTIONS, answer: { choice: "Drop the wait", text: "sold it" }, ...day },
+		{ message: "reboot fedora", options: ACTION_OPTIONS, answer: { choice: "Drop", text: "sold it" }, ...day },
 		{ message: "anything else?", options: [], answer: { choice: null, text: "No." }, ...day },
 	];
 	expect(record(texts, new Map([["quest/a.md", decisions]]))).toEqual(
@@ -807,7 +805,7 @@ test("a decision's prompt offers its choices, and the one taken is recorded with
 				"quest/a.md",
 				"# [S] A\n\n## Goal\n\nA.\n\n## Plan\n\n" +
 					'Decided 2030-03-04 (alice, kixel.quest inbox) on "which [store](/quest/README.md)?": ✅ KV (rejected: D1; R2).\n\n' +
-					'Decided 2030-03-04 (alice, kixel.quest inbox) on "reboot fedora": ✅ Drop the wait: "sold it".\n\n' +
+					'Decided 2030-03-04 (alice, kixel.quest inbox) on "reboot fedora": ✅ Drop: "sold it".\n\n' +
 					'Decided 2030-03-04 (alice, kixel.quest inbox) on "anything else?": ✅ "No.".\n',
 			],
 		]),

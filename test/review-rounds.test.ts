@@ -1,37 +1,12 @@
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { basename, join } from "node:path";
-import { tmpdir } from "node:os";
-import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect } from "bun:test";
 
-import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../packages/core/src/core";
-import { type Round, review, sessionFile } from "../packages/cli/src/review";
+import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
+import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { tempDir } from "./fixture";
-import {
-	FINDING,
-	type Call,
-	at,
-	effortOf,
-	agyFakes,
-	grokFakes,
-	caseInsensitive,
-	fakes,
-	git,
-	quest,
-	setup,
-	write,
-} from "./review-fakes";
+import { FINDING, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -39,7 +14,80 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
-fakes("a base that moved on keeps the session, which checks only what changed", async () => {
+fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	try {
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_DISPOSITION", "open");
+		const second = await quest("--root", repo, "review", "--responses", responses);
+		expect(second.code, second.stderr).toBe(0);
+		// Each seat's finding is carried forward, superseding its posted copy.
+		expect(posts[1]?.outcomes).toMatchObject([
+			{ harness: "codex", round: 1, finding: 1, outcome: "superseded" },
+			{ harness: "claude", round: 1, finding: 1, outcome: "superseded" },
+		]);
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const third = await quest("--root", repo, "review", "--responses", responses, "--json");
+		expect(third.code, third.stderr).toBe(0);
+		expect(posts[2]?.outcomes).toMatchObject([
+			{ harness: "codex", round: 2, finding: 1, outcome: "fixed" },
+			{ harness: "claude", round: 2, finding: 1, outcome: "fixed" },
+		]);
+		expect(JSON.parse(third.stdout).tallies).toMatchObject([
+			{ reviewer: "codex", findings: { high: 1, medium: 0, low: 0 }, fixed: 1 },
+			{ reviewer: "claude", findings: { high: 1, medium: 0, low: 0 }, fixed: 1 },
+		]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("--new supersedes both posted seats even when only the pick runs again", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	try {
+		const first = await quest("--root", repo, "review", "--size", "M");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const fresh = await quest("--root", repo, "review", "--new", "--harness", "claude", "--json");
+		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(posts.map(({ runs }) => runs)).toMatchObject([
+			[
+				{
+					number: 7,
+					rounds: [
+						{ harness: "codex", seat: "pick", round: 1, findings: [{ title: FINDING.title }] },
+						{ harness: "claude", seat: "second", round: 1, findings: [{ title: FINDING.title }] },
+					],
+				},
+			],
+			[{ number: 7, rounds: [{ harness: "claude", seat: "pick", round: 1, findings: [] }] }],
+		]);
+		expect(posts[1]!.runs[0]!.rounds).toHaveLength(1);
+		expect(posts[1]!.outcomes).toMatchObject(
+			posts[0]!.runs[0]!.rounds.map(({ harness, session, round }) => ({
+				harness,
+				session,
+				round,
+				finding: 1,
+				outcome: "superseded",
+			})),
+		);
+		expect(JSON.parse(fresh.stdout).tallies).toContainEqual(
+			expect.objectContaining({ reviewer: "codex", findings: { high: 0, medium: 0, low: 0 }, fixed: 0 }),
+		);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a base that moved on keeps the review track, which checks only what changed in a fresh turn", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
@@ -47,7 +95,9 @@ fakes("a base that moved on keeps the session, which checks only what changed", 
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
 	const round = await quest("--root", s.repo, "review");
 	expect(round.stdout).toContain("round 2\n");
-	expect(s.calls().at(-1)!.argv.slice(0, 2)).toEqual(["exec", "resume"]);
+	const codex = s.calls().filter((call) => call.argv[0] === "exec");
+	expect(codex.at(-1)!.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+	expect(codex.at(-1)!.argv).toContain("--output-schema");
 });
 
 fakes("a change to the applicable instructions starts a new session that weighs the responses", async () => {
@@ -60,7 +110,11 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 	const round = await quest("--root", s.repo, "review", "--responses", responses);
 	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
-	const [review, followUp] = at(s.calls(), "xhigh").slice(-2);
+	// The Round 2 cross-check's turn comes after the seat's own.
+	const [review, followUp] = s
+		.calls()
+		.filter((call) => call.argv[0] === "exec" && !call.stdin.includes("<peer-findings>"))
+		.slice(-2);
 	expect(review.argv[1]).toBe("review");
 	expect(review.argv.find((arg) => arg.startsWith("developer_instructions="))).toContain("BASE-SRC new rule");
 	expect(review.stdin).toContain("Refuted: see src/lib.ts:1.");
@@ -115,18 +169,32 @@ fakes(
 					tier: "medium",
 					reason: "It changes what the library returns.",
 					classified: "medium",
-					class: null,
 					classifier,
 					riskFile: "none",
 				},
+				rulesVersion: "dev",
 			});
-			// The body's `## Models` record sizes the PR S (level S on medium: Sol xhigh).
+			// The body's `## Models` record sizes the PR S (level S on medium: Sol high and Opus medium).
 			const seat = {
 				harness: "codex",
 				model: "gpt-6.2-sol",
-				effort: "xhigh",
+				effort: "high",
 				seat: "pick",
 				session: "thread-1",
+			};
+			const claudeSession: string = writes.posts[0]!.runs[0]!.rounds[1]!.session;
+			const opus = {
+				harness: "claude",
+				model: "claude-opus-5-5",
+				effort: "medium",
+				seat: "second",
+				session: claudeSession,
+			};
+			const raised = {
+				round: 1,
+				score: 8,
+				rationale: "Lands once the off-by-one is fixed.",
+				findings: [{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one" }],
 			};
 			expect(writes.posts).toEqual([
 				{
@@ -135,16 +203,12 @@ fakes(
 							...run(),
 							head,
 							outcome: "findings open",
+							// Both GitHub IDs refer to the interim status the run set before posting.
+							order: 1,
+							status: "SC_1",
 							rounds: [
-								{
-									...seat,
-									round: 1,
-									score: 8,
-									rationale: "Lands once the off-by-one is fixed.",
-									findings: [
-										{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one" },
-									],
-								},
+								{ ...seat, ...raised },
+								{ ...opus, ...raised },
 							],
 						},
 					],
@@ -175,33 +239,43 @@ fakes(
 				"--json",
 			);
 			expect(second.code, second.stderr).toBe(0);
-			expect(JSON.parse(second.stdout).record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondOut = JSON.parse(second.stdout);
+			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondSession: string = secondOut.rounds[0].session;
+			expect(secondSession).toMatch(/^thread-[0-9a-f]+$/);
+			expect(secondSession).not.toBe("thread-1");
 			const kept = git(s.repo, "rev-parse", "HEAD");
-			const secondRound = {
-				...seat,
+			const again = {
 				round: 2,
 				score: 9,
 				rationale: "Fixes #3.",
 				findings: [{ path: "src/lib.ts", start: null, end: null, severity: "high", title: "Still off" }],
 			};
+			// Each seat starts a fresh session on the next head.
+			const secondClaude: string = secondOut.rounds[1].session;
+			const secondRounds = [
+				{ ...seat, ...again, session: secondSession },
+				{ ...opus, ...again, session: secondClaude },
+			];
+			const refuted = (harness: string, session: string) => ({
+				repository: "acme/widget",
+				number: 7,
+				harness,
+				session,
+				round: 1,
+				finding: 1,
+				outcome: "refuted",
+				reason: "Checked against the head.",
+			});
 			expect(writes.posts[1]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings open", rounds: [secondRound] }],
-				outcomes: [
-					{
-						repository: "acme/widget",
-						number: 7,
-						harness: "codex",
-						session: "thread-1",
-						round: 1,
-						finding: 1,
-						outcome: "refuted",
-						reason: "Checked against the head.",
-					},
+				runs: [
+					{ ...run(), head: kept, outcome: "findings open", order: 2, status: "SC_2", rounds: secondRounds },
 				],
+				outcomes: [refuted("codex", "thread-1"), refuted("claude", claudeSession)],
 			});
 
 			// The maintainer accepts the finding the reviewer keeps: no reviewer runs, and the head passes.
-			const refused = await quest(
+			const refused = await asked(
 				"--root",
 				s.repo,
 				"review",
@@ -223,14 +297,14 @@ fakes(
 					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
 				);
 			});
-			const unpushed = await quest("--root", s.repo, "review", "--accept", "Fine.");
+			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
 			expect(unpushed.stdout).toContain("\nnext stop: an acceptance counts only once a maintainer's token sets");
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
 			stubGlobal("fetch", github);
-			const accepted = await quest("--root", s.repo, "review", "--accept", "  It pings  no one. ");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
 			expect(accepted.stdout).toContain(
@@ -246,19 +320,20 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", rounds: [secondRound] }],
+				runs: [{ ...run(), head: kept, outcome: "findings accepted", status: "SC_3", rounds: secondRounds }],
 				outcomes: [
-					{
-						repository: "acme/widget",
-						number: 7,
-						harness: "codex",
-						session: "thread-1",
-						round: 2,
-						finding: 1,
-						outcome: "deferred",
-						reason: "It pings no one.",
-					},
-				],
+					["codex", secondSession],
+					["claude", secondClaude],
+				].map(([harness, session]) => ({
+					repository: "acme/widget",
+					number: 7,
+					harness,
+					session,
+					round: 2,
+					finding: 1,
+					outcome: "deferred",
+					reason: "It pings no one.",
+				})),
 			});
 			// No run edits the body.
 			expect(writes).toHaveLength(0);
@@ -269,113 +344,71 @@ fakes(
 	},
 );
 
-agyFakes(
-	"a change to a path held high is high without a model, even a file moved out of it",
-	async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
-		// XS high is level S: one seat, Sol xhigh, rather than adding Opus on a tiny diff.
-		const tiny = await quest("--root", s.repo, "review", "--size", "XS");
-		expect(tiny.code, tiny.stderr).toBe(0);
-		const reason = "it changes src/lib.ts, which is always high: customers' averages run on it";
-		expect(tiny.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
-		expect(tiny.stdout).toContain("\nlevel S\n");
-		expect(reviewersOf(tiny.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
-		// M high is level L: Sol, then Opus second.
-		const listed = await quest("--root", s.repo, "review", "--new");
-		expect(listed.code, listed.stderr).toBe(0);
-		expect(reviewersOf(listed.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol xhigh",
-			"reviewer claude claude-opus-5-5 high second",
-		]);
-		// L high is level XL: Astra, Opus, and Neon.
-		const large = await quest("--root", s.repo, "review", "--new", "--size", "L");
-		expect(large.code, large.stderr).toBe(0);
-		expect(reviewersOf(large.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 high second",
-			"reviewer agy gemini-4-neon medium third",
-		]);
-		// XL high is level XXL, the ceiling: Astra xhigh, Fable high, and Neon high.
-		const huge = await quest("--root", s.repo, "review", "--new", "--size", "XL");
-		expect(huge.code, huge.stderr).toBe(0);
-		expect(reviewersOf(huge.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra xhigh",
-			"reviewer claude claude-fable-5-2 high second",
-			"reviewer agy gemini-4-neon high third",
-		]);
-		// The branch never reviews lower again, whatever the size says.
-		const smaller = await quest("--root", s.repo, "review", "--new", "--size", "XS");
-		expect(smaller.code, smaller.stderr).toBe(0);
-		expect(smaller.stdout).toContain("\nlevel XXL held\n");
-		expect(reviewersOf(smaller.stdout)).toEqual(reviewersOf(huge.stdout));
-		expect(classifying(s.calls())).toEqual([]);
+fakes("a change to a path held high is high without a model, even a file moved out of it", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
+	// XS high is level S: Sol high and Opus medium.
+	const tiny = await quest("--root", s.repo, "review", "--size", "XS");
+	expect(tiny.code, tiny.stderr).toBe(0);
+	const reason = "it changes src/lib.ts, which is always high: customers' averages run on it";
+	expect(tiny.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
+	expect(tiny.stdout).toContain("\nlevel S\n");
+	expect(reviewersOf(tiny.stdout)).toEqual([
+		"reviewer codex gpt-6.2-sol high",
+		"reviewer claude claude-opus-5-5 medium second",
+	]);
+	expect(classifying(s.calls())).toEqual([]);
 
-		// A rename out of a path held high counts.
-		const t = setup();
-		const base = moveBase(t.repo, (dir) => {
-			write(dir, "RISK.md", riskFile(["- `docs/` - the published manual"]));
-			write(dir, "docs/guide.md", "Guide.\n");
-		});
-		git(t.repo, "fetch", "-q", "origin");
-		git(t.repo, "merge", "-q", "--no-edit", "origin/main");
-		git(t.repo, "mv", "docs/guide.md", "guide.md");
-		git(t.repo, "commit", "-qm", "move the guide");
-		const moved = await quest("--root", t.repo, "review");
-		expect(moved.code, moved.stderr).toBe(0);
-		expect(moved.stdout).toContain(`base ${base} origin/main\n`);
-		expect(moved.stdout).toContain(
-			"\nrisk high it changes docs/guide.md, which is always high: the published manual\n",
+	// A rename out of a path held high counts.
+	const t = setup();
+	const base = moveBase(t.repo, (dir) => {
+		write(dir, "RISK.md", riskFile(["- `docs/` - the published manual"]));
+		write(dir, "docs/guide.md", "Guide.\n");
+	});
+	git(t.repo, "fetch", "-q", "origin");
+	git(t.repo, "merge", "-q", "--no-edit", "origin/main");
+	git(t.repo, "mv", "docs/guide.md", "guide.md");
+	git(t.repo, "commit", "-qm", "move the guide");
+	const moved = await quest("--root", t.repo, "review");
+	expect(moved.code, moved.stderr).toBe(0);
+	expect(moved.stdout).toContain(`base ${base} origin/main\n`);
+	expect(moved.stdout).toContain(
+		"\nrisk high it changes docs/guide.md, which is always high: the published manual\n",
+	);
+});
+
+fakes("a level L seat that cannot run, with no fallback, is an outage that stops the other seat", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
+	try {
+		stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+		stubEnv("FAKE_LIMITED", "reset");
+		const sol = await quest("--root", s.repo, "review");
+		expect(sol.stderr).toBe(
+			`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset})\n`,
 		);
-	},
-	20_000,
-);
+		expect(sol.code).toBe(3);
+		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
+		stubEnv("FAKE_FAILS", "claude-opus-5-5");
+		const pid = join(s.bin, "..", "sol.pid");
+		const ready = join(s.bin, "..", "sol-ready");
+		execFileSync("mkfifo", [ready, `${ready}.waiting`]);
+		stubEnv("FAKE_HANG", pid);
+		stubEnv("FAKE_HANG_CODEX", ready);
+		const opus = await quest("--root", s.repo, "review", "--new");
+		expect(opus.stderr).toContain("error: too few level L reviewers could run: claude-opus-5-5 high (");
+		expect(opus.code).toBe(3);
+		expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow(/ESRCH/);
 
-agyFakes(
-	"a high head's seat that cannot run passes to Neon, and too few left to fill its seats is an outage",
-	async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
-		try {
-			// Sol is at its limit, so Opus takes the first seat and Neon the second.
-			stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-			stubEnv("FAKE_LIMITED", "reset");
-			const sol = await quest("--root", s.repo, "review");
-			expect(sol.code, sol.stderr).toBe(0);
-			expect(sol.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
-			expect(reviewersOf(sol.stdout)).toEqual([
-				"reviewer claude claude-opus-5-5 high",
-				"reviewer agy gemini-4-neon high second",
-			]);
-			// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, then runs again beside Neon.
-			stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
-			const before = s.calls().length;
-			const opusOut = await quest("--root", s.repo, "review", "--new");
-			expect(opusOut.code, opusOut.stderr).toBe(0);
-			expect(reviewersOf(opusOut.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
-				"reviewer agy gemini-4-neon high second",
-			]);
-			// Opus ran one attempt, its review turn and the findings turn that hit the limit.
-			const opus = s
-				.calls()
-				.slice(before)
-				.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
-			expect(opus).toHaveLength(2);
-			// With Sol and Neon both at their limits, Opus alone cannot fill level L's two seats.
-			stubEnv("FAKE_HANG", undefined);
-			stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
-			const out = await quest("--root", s.repo, "review", "--new");
-			expect(out.stderr).toBe(
-				`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), gemini-4-neon high (agy hit its usage limit; resets 2030-03-17T17:46:40Z)\n`,
-			);
-			expect(out.code).toBe(3);
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
+		// If Sol cannot publish its marker, the review must fail and stop the waiting Claude.
+		stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "sol.pid"));
+		const failed = await quest("--root", s.repo, "review", "--new");
+		expect(failed.code, failed.stderr).toBe(1);
+		expect(failed.stderr).toContain("codex failed");
+	} finally {
+		unstubAllGlobals();
+	}
+});
 
 fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {
 	const s = setup();
@@ -399,8 +432,8 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(await at("S", 7)).toBe("L");
 	expect(await at("S", 8)).toBe("L");
 	restart(3);
-	expect(await at("S", 9)).toBe("S");
-	expect(await at("XS", 9)).toBe("S");
+	expect(await at("S", 12)).toBe("S");
+	expect(await at("XS", 12)).toBe("S");
 	// A remainder PR drops the reviewers of the one before it, open findings included, rather than asking it to settle
 	// them.
 	stubEnv("FAKE_REPLY", undefined);
@@ -410,9 +443,93 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const next = await review({ root: s.repo, size: "S" }, deps(11));
 	expect(next.level).toBe("S");
-	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	expect(next.rounds.map((r) => r.round)).toEqual([1, 1]);
 	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
 	expect(passed(next)).toBe(true);
+});
+
+fakes("a merged PR's review state belongs to no other PR, though the next head descends from it", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const merged = new Set<number>();
+	const asked: number[] = [];
+	const merge = async (pull: { number: number }) => {
+		asked.push(pull.number);
+		return merged.has(pull.number);
+	};
+	const at = async (size: Size, number: number) =>
+		(
+			await review(
+				{ root: s.repo, size },
+				{
+					env: process.env,
+					queue: () => {},
+					posting: async () => ({ repository: "acme/widget", number }),
+					merged: merge,
+				},
+			)
+		).level;
+	const common = join(s.repo, ".git");
+	// Each PR here draws no exploration shift, so its level is its size and risk's.
+	const pull = (number: number) => ({ repository: "acme/widget", number });
+	expect(await at("L", 7)).toBe("L");
+	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
+	expect(asked).toEqual([]);
+	expect(await at("S", 8)).toBe("L");
+	expect(asked).toEqual([7]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const rounds = async (on: { repository: string; number: number } | undefined) =>
+		(await savedReview(s.repo, common, "feature", head, base, on, merge)).rounds;
+	expect(await rounds(pull(12))).not.toBeNull();
+	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
+	merged.add(8);
+	expect(await rounds(pull(8))).not.toBeNull();
+	expect(await rounds(pull(12))).toBeNull();
+	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
+	expect(await rounds(undefined)).toBeNull();
+	const next = await review(
+		{ root: s.repo, size: "S" },
+		{
+			env: process.env,
+			queue: () => {},
+			posting: async () => pull(12),
+			merged: merge,
+		},
+	);
+	expect(next.level).toBe("S");
+	expect(next.rounds.map((r) => r.round)).toEqual([1, 1]);
+	// A head the saved state cannot carry over to needs no forge lookup of its PR.
+	asked.length = 0;
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 6;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	expect(await at("S", 13)).toBe("S");
+	expect(asked).toEqual([]);
+});
+
+fakes("an advisor's lookup of a merged PR follows any round's head, not only the last", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const pull = { repository: "acme/widget", number: 7 };
+	const run = () =>
+		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
+	await run();
+	const first = git(s.repo, "rev-parse", "HEAD");
+	write(s.repo, "src/lib.ts", "export const x = 8;\n");
+	git(s.repo, "commit", "-qam", "second");
+	await run();
+	// A new PR on the branch's name that descends from the first reviewed head only.
+	git(s.repo, "reset", "-q", "--hard", first);
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "remainder");
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const common = join(s.repo, ".git");
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const saved = await savedReview(s.repo, common, "feature", head, base, { ...pull, number: 9 }, async () => true);
+	expect(saved.rounds).toBeNull();
 });
 
 fakes(
@@ -532,25 +649,8 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	);
 });
 
-agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {
-	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_DENY", "always");
-	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium denied\n");
-	expect(reviewersOf(out.stdout)).toEqual([
-		"reviewer codex gpt-6.2-astra high",
-		"reviewer claude claude-opus-5-5 high second",
-		"reviewer codex gpt-6.2-sol xhigh third",
-	]);
-});
-
-/** The agy turns a run made, leaving out its status checks. */
-const neonTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("gemini-4-neon"));
-
-agyFakes(
-	"level XL seats Neon third, numbering its findings after the others', and a smaller later head stays at XL",
+fakes(
+	"level XL seats Sol and Opus, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -559,43 +659,20 @@ agyFakes(
 			const first = await quest("--root", s.repo, "review", "--size", "L");
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
-				"reviewer codex gpt-6.2-astra high",
-				"reviewer claude claude-opus-5-5 high second",
-				"reviewer agy gemini-4-neon medium third",
+				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
 			// Each seat's finding numbers after the seats before it.
-			for (const n of [1, 2, 3]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
+			for (const n of [1, 2]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
 			expect(writes.posts.at(-1)!.runs[0]!.rounds.map((round) => [round.harness, round.seat])).toEqual([
 				["codex", "pick"],
 				["claude", "second"],
-				["agy", "third"],
 			]);
-			// The review turn reads the prompt alone, from the head's export and its own copy of the diff; the report
-			// turn resumes it with the schema.
-			const mergeBase = git(s.repo, "merge-base", "HEAD", "origin/main");
-			const reviewed = git(s.repo, "rev-parse", "HEAD");
-			const [review, report, ...more] = neonTurns(s.calls());
-			expect(more).toEqual([]);
-			expect(review!.argv).not.toContain("--json-schema");
-			expect(review!.argv).not.toContain("--conversation");
-			expect(review!.argv[review!.argv.indexOf("--effort") + 1]).toBe("medium");
-			expect(review!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
-			expect(review!.workspace!["diff-1.diff"]).toContain("+export const x = 2;");
-			expect(review!.stdin).toContain(
-				`The change's diff is in the file named above that holds \`git diff ${mergeBase}..${reviewed}\``,
-			);
-			expect(review!.stdin).not.toContain("change.patch");
-			expect(report!.argv[report!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-			expect(report!.argv).toContain("--json-schema");
-			// It reads the same export, so a line it checks against the head is never a denied read.
-			expect(report!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
-
-			// A later head sized M is still level XL, which never lowers, so Neon settles its finding by its number.
+			// A later head sized M is still level XL, which never lowers, so Opus settles its finding by its number.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-			const before = s.calls().length;
 			const settled = await quest(
 				"--root",
 				s.repo,
@@ -608,659 +685,203 @@ agyFakes(
 			expect(settled.code, settled.stderr).toBe(0);
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
-				"reviewer codex gpt-6.2-astra high",
-				"reviewer claude claude-opus-5-5 high second",
-				"reviewer agy gemini-4-neon medium third",
+				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
-			expect(settled.stdout).toContain("\n3. fixed high src/lib.ts:2 Off by one\n");
-			const [later, ...rest] = neonTurns(s.calls().slice(before));
-			expect(rest).toEqual([]);
-			expect(later!.argv[later!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-			expect(later!.stdin).toContain("3. high src/lib.ts:2 Off by one");
-			expect(later!.stdin).toContain("3. Fixed.");
-			const head = git(s.repo, "rev-parse", "HEAD");
-			expect(later!.stdin).toContain(
-				`The diff from ${reviewed} to ${head} is in the file named above that holds \`git diff ${reviewed} ${head}\``,
-			);
-			expect(later!.workspace!["diff-2.diff"]).toContain("+export const x = 4;");
+			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
 		} finally {
 			unstubAllGlobals();
 		}
 	},
-	20_000,
 );
 
-agyFakes(
-	"a Neon that cannot run passes its XL seat to Sol, and too few left to fill the seats is an outage",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		stubEnv("FAKE_FAILS", "agy");
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		const sol = await quest("--root", s.repo, "review", "--size", "L");
-		expect(sol.code, sol.stderr).toBe(0);
-		expect(sol.stdout).toContain("\nskipped agy gemini-4-neon medium logged out\n");
-		expect(reviewersOf(sol.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 high second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// Neon failed its check before any seat took a turn, so Astra and Opus reviewed once each.
-		for (const model of ["gpt-6.2-astra", "claude-opus-5-5"])
-			expect(s.calls().filter((c) => effortOf(c) !== null && c.argv.includes(model))).toHaveLength(2);
-		// Without Codex as well, Opus and Fable cannot fill three seats.
-		stubEnv("FAKE_FAILS", "agy,codex");
-		const out = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(out.stderr).toContain(
-			"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
-		);
-		expect(out.stderr).toContain("), gemini-4-neon medium (agy is not logged in; run `agy`)\n");
-		expect(out.code).toBe(3);
-		// An agy whose read rules miss a `file://` URI is never run, whatever its login.
-		stubEnv("FAKE_FAILS", "codex");
-		stubEnv("FAKE_AGY_VERSION", "1.5.17");
-		const before = s.calls().length;
-		const old = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(old.stderr).toContain(
-			"gemini-4-neon medium (quest needs agy 1.5.18 or later, whose read rules also bind `file://` URIs, and `agy --version` printed 1.5.17; upgrade agy)",
-		);
-		expect(old.code).toBe(3);
-		expect(neonTurns(s.calls().slice(before))).toEqual([]);
-		stubEnv("FAKE_AGY_VERSION", undefined);
-		stubEnv("FAKE_LOGGED_OUT", undefined);
-		// --harness runs one reviewer alone, which a person may pass while too few can run.
-		const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
-		expect(alone.code, alone.stderr).toBe(0);
-		expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
-	},
-);
-
-agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its seat", async () => {
+fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	stubEnv("FAKE_LIMITED", "reset");
+	// Without Codex, Opus alone cannot fill two seats.
+	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(reviewersOf(out.stdout)).toEqual([
-		"reviewer codex gpt-6.2-astra high",
-		"reviewer agy gemini-4-neon medium second",
-		"reviewer codex gpt-6.2-sol xhigh third",
-	]);
-	expect(out.stdout).toMatch(/\nskipped claude claude-opus-5-5 high usage limit[^\n]*\n/);
-	// Fable, last on the list, is never tried.
-	expect(out.stdout).not.toContain("claude-fable-5-2");
+	expect(out.stderr).toContain(
+		"error: too few level XL reviewers could run: gpt-6.2-sol xhigh (codex is not logged in",
+	);
+	expect(out.code).toBe(3);
+	// --harness runs one reviewer alone, which a person may pass while too few can run.
+	stubEnv("FAKE_FAILS", "claude");
+	const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
+	expect(alone.code, alone.stderr).toBe(0);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
 });
 
-agyFakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
+fakes("a quarter of PRs each review a rung down or up, the same every round, under the level's floor", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// acme/widget#5 draws the exploring arm; a branch with no PR yet draws none.
+	// acme/widget#5 draws a rung down.
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
-		const first = await quest("--root", s.repo, "review", "--size", "L", "--json");
+		// XS high is level S, moved down to XS: Sol medium and Opus medium.
+		const first = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(first.code, first.stderr).toBe(0);
-		const { rounds, explored } = JSON.parse(first.stdout);
-		expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
-		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
-			"claude claude-opus-5-5 high pick",
-			"agy gemini-4-neon medium second",
-			"codex gpt-6.2-sol xhigh third",
-		]);
-		// The next automatic round, on a later head, draws the same arm and seats.
+		expect(first.stdout).toContain("\nlevel XS\nexplored -1\n");
+		const seats = ["reviewer codex gpt-6.2-sol medium", "reviewer claude claude-opus-5-5 medium second"];
+		expect(reviewersOf(first.stdout)).toEqual(seats);
+		// The next round, on a later head, draws the same.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "fix");
-		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 		const responses = join(s.repo, ".tmp", "responses.md");
-		const again = await quest("--root", s.repo, "review", "--size", "L", "--json", "--responses", responses);
+		const again = await quest("--root", s.repo, "review", "--size", "XS", "--json", "--responses", responses);
 		expect(again.code, again.stderr).toBe(0);
 		const later = JSON.parse(again.stdout);
-		expect(later.explored).toEqual(explored);
-		expect(later.rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`)).toEqual(
-			rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`),
-		);
-		// A named reviewer is not moved.
-		const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
-		expect(named.code, named.stderr).toBe(0);
-		expect(named.stdout).not.toContain("\nexplored ");
-		expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
+		expect([later.level, later.explored]).toEqual(["XS", -1]);
+		expect(
+			later.rounds.map(
+				(r: Round) => `reviewer ${r.reviewer} ${r.model} ${r.effort}${r.seat ? ` ${r.seat}` : ""}`,
+			),
+		).toEqual(seats);
+		// A larger size moves down from its own level, and the floor then holds it whatever a later run's size.
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const large = await quest("--root", s.repo, "review", "--size", "L", "--new");
+		expect(large.code, large.stderr).toBe(0);
+		expect(large.stdout).toContain("\nlevel L\nexplored -1\n");
+		const held = await quest("--root", s.repo, "review", "--size", "XS", "--new");
+		expect(held.code, held.stderr).toBe(0);
+		expect(held.stdout).toContain("\nlevel L held\nexplored -1\n");
 	} finally {
 		unstubAllGlobals();
 	}
+
+	// The draw holds within XS..XL, and a branch with no PR draws none.
+	const deps = (number?: number) => ({
+		env: process.env,
+		queue: () => {},
+		posting: async () => (number === undefined ? null : { repository: "acme/widget", number }),
+	});
+	const restart = (x: number) => {
+		git(s.repo, "reset", "-q", "--hard", "origin/main");
+		write(s.repo, "src/lib.ts", `export const x = ${x};\n`);
+		git(s.repo, "commit", "-qam", "remainder");
+	};
+	const at = async (tier: string, size: Size, number?: number) => {
+		stubEnv("FAKE_RISK", JSON.stringify({ tier, reason: "It changes what the library returns." }));
+		const { level, explored } = await review({ root: s.repo, size, fresh: true }, deps(number));
+		return [level, explored];
+	};
+	// acme/widget#14 draws a rung down, #16 and #21 a rung up, and #11 neither.
+	restart(10);
+	expect(await at("low", "XS", 14)).toEqual(["XS", -1]);
+	restart(11);
+	expect(await at("high", "XL", 16)).toEqual(["XL", 1]);
+	restart(12);
+	expect(await at("medium", "M", 21)).toEqual(["L", 1]);
+	restart(13);
+	expect(await at("medium", "M", 11)).toEqual(["M", 0]);
+	restart(14);
+	expect(await at("medium", "M")).toEqual(["M", 0]);
 });
 
-test.if(process.platform !== "win32" && caseInsensitive)(
-	"Neon passes its seat on where agy cannot be confined, as on a case-insensitive volume",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		const out = await quest("--root", s.repo, "review", "--size", "L");
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium not supported\n");
-	},
-);
-
-agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather than failing the seat", async () => {
-	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_DENY", "1");
-	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(reviewersOf(out.stdout)).toContain("reviewer agy gemini-4-neon medium third");
-	const [denied, retried, report, ...more] = neonTurns(s.calls());
-	expect(more).toEqual([]);
-	expect(denied!.argv).not.toContain("--conversation");
-	expect(retried!.argv[retried!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-	expect(retried!.argv).not.toContain("--json-schema");
-	expect(retried!.stdin).toContain("Your last turn ended when you tried an action this session refuses");
-	expect(retried!.stdin).toContain("The change's diff is in the file named above");
-	expect(report!.argv).toContain("--json-schema");
-	// The denied attempt's tokens count in the round as the retry's do.
-	expect(out.stdout).toContain(
-		"usage review input 100 cached 0 output 5\nusage review input 500 cached 0 output 60\nusage findings",
-	);
-});
-
-agyFakes("accepting a level XL head's findings needs its third seat's round", async () => {
+fakes("accepting a level XL head's findings refuses a lower level's rounds", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		// M high is level L, which seats Sol and Opus alone.
-		const two = await quest("--root", s.repo, "review", "--size", "M");
-		expect(two.code, two.stderr).toBe(0);
-		const lone = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
-		expect(lone.code).toBe(2);
-		expect(lone.stderr).toContain("a head at level XL needs its third reviewer's round");
-		const three = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(three.code, three.stderr).toBe(0);
-		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
-		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(reviewersOf(accepted.stdout)).toHaveLength(3);
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-agyFakes("an agy reviewer's session is queued with its tokens, which token-max cannot read", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, [{ number: 8, body: null }]);
-	const state = tempDir();
-	stubEnv("XDG_STATE_HOME", state);
-	stubEnv("QUEST_FORGE", "github");
-	mkdirSync(join(state, "quest", "records"), { recursive: true });
-	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-	const pending = join(state, "quest", "records", "pending");
-	const queued = () =>
-		readdirSync(pending)
-			.map((name) => JSON.parse(readFileSync(join(pending, name), "utf8")))
-			.filter((each) => each.harness === "agy");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	try {
-		expect((await quest("--root", s.repo, "review", "--size", "L")).code).toBe(0);
-		const [agy, ...more] = queued();
-		expect(more).toEqual([]);
-		expect(agy).toMatchObject({
-			session: "conversation-review",
-			reviewed: { pull: "https://github.com/acme/widget/pull/8", role: "reviewing" },
-			// The review turn's and the report turn's.
-			untracked: { model: "gemini-4-neon", effort: "medium", input: 1700, cached: 500, output: 90 },
-		});
-		// A later round adds its turn to the session's total.
-		rmSync(pending, { recursive: true });
-		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n3. Refuted.\n");
-		stubEnv("FAKE_DISPOSITION", "refuted");
-		const later = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--size",
-			"L",
-			"--responses",
-			join(s.repo, ".tmp", "responses.md"),
-		);
-		expect(later.code, later.stderr).toBe(0);
-		expect(queued()[0].untracked).toMatchObject({ input: 2900, cached: 1000, output: 120 });
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-/** The grok turns a run made, leaving out its status checks. */
-const grokTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("grok-4.7"));
-
-/** A grok turn's deny rules. */
-const denials = (call: Call) => call.argv.filter((_, i) => call.argv[i - 1] === "--deny");
-
-grokFakes("level XXS seats Grok first, read-only in its session's own directory, and resumes it there", async () => {
-	const s = setup();
-	// A shell's key never reaches grok, where it would bill the API account in place of the stored login.
-	stubEnv("XAI_API_KEY", "xai-shell");
-	// XS low is level XXS.
-	const first = await quest("--root", s.repo, "review", "--size", "XS");
-	expect(first.code, first.stderr).toBe(0);
-	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
-	const [review, report, ...more] = grokTurns(s.calls());
-	expect(more).toEqual([]);
-	const session = review!.argv[review!.argv.indexOf("--session-id") + 1]!;
-	expect(first.stdout).toContain(`\nsession ${session}\n`);
-	expect(basename(review!.cwd)).toBe(`grok-${session}`);
-	expect(report!.cwd).toBe(review!.cwd);
-	// Made again for each turn, and removed once it ends.
-	expect(existsSync(review!.cwd)).toBe(false);
-	const checkout = realpathSync(s.repo);
-	for (const call of [review!, report!]) {
-		expect(call.argv).toEqual(
-			expect.arrayContaining(["--sandbox", "strict", "--permission-mode", "dontAsk", "--no-memory"]),
-		);
-		expect(call.argv[call.argv.indexOf("--tools") + 1]).toBe("read_file");
-		expect(call.argv[call.argv.indexOf("--reasoning-effort") + 1]).toBe("medium");
-		const denied = denials(call);
-		expect(denied).toEqual(expect.arrayContaining(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "MCPTool"]));
-		// Grok matches a rule against the path as written, so the home directory's paths and `..` are denied as such.
-		expect(denied).toEqual(expect.arrayContaining(["Read(~/.grok/**)", "Read(**/../**)", "Read(../**)"]));
-		// Every read outside the turn's directory is denied, the checkout's included, and none inside it.
-		const outside = denied.flatMap((rule) => /^Read\((.*)\/\*\*\)$/.exec(rule)?.slice(1) ?? []);
-		expect(outside.some((path) => checkout.startsWith(`${path}/`))).toBe(true);
-		expect(outside.some((path) => `${call.cwd}/`.startsWith(`${path}/`))).toBe(false);
-		// The base's instructions, never the head's, and none of the user's Claude Code or Cursor configuration.
-		const rules = call.argv[call.argv.indexOf("--rules") + 1]!;
-		expect(rules).toContain("BASE-ROOT rule");
-		expect(rules).not.toContain("HEAD-ROOT rule");
-		expect(call.env).toMatchObject({ GROK_CLAUDE_HOOKS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0" });
-		expect(call.env.XAI_API_KEY).toBeUndefined();
-		// It reads an export of the head and the change's diff, which the prompt names by absolute path.
-		expect(call.workspace).toMatchObject({ "head/src/lib.ts": "export const x = 2;\n" });
-		expect(call.workspace!["diff-1.diff"]).toContain("+export const x = 2;");
-		expect(call.stdin).toContain(`\`${call.cwd}/head\``);
-		expect(call.argv.at(-2)).toBe("--prompt-file");
-	}
-	expect(review!.argv).not.toContain("--json-schema");
-	expect(report!.argv[report!.argv.indexOf("--resume") + 1]).toBe(session);
-	expect(report!.argv).toContain("--json-schema");
-	// Input counts both cache buckets.
-	expect(first.stdout).toContain(
-		"usage review input 500 cached 100 output 60\nusage findings input 700 cached 500 output 30\n",
-	);
-
-	// A later round resumes the session from the same directory, with the diff since the last head.
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
-	const before = s.calls().length;
-	const later = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--size",
-		"XS",
-		"--responses",
-		join(s.repo, ".tmp", "responses.md"),
-	);
-	expect(later.code, later.stderr).toBe(0);
-	const [resumed, ...rest] = grokTurns(s.calls().slice(before));
-	expect(rest).toEqual([]);
-	expect(resumed!.argv[resumed!.argv.indexOf("--resume") + 1]).toBe(session);
-	expect(resumed!.cwd).toBe(review!.cwd);
-	expect(resumed!.workspace!["diff-2.diff"]).toContain("+export const x = 3;");
-
-	// A round under another agent directory, where grok cannot find the session, starts a new one that still settles
-	// the open finding.
-	const elsewhere = join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), `quest-place-${process.pid}`);
-	mkdirSync(elsewhere, { mode: 0o700 });
-	try {
-		stubEnv("XDG_RUNTIME_DIR", elsewhere);
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "again");
-		const moved = s.calls().length;
-		const away = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--size",
-			"XS",
-			"--responses",
-			join(s.repo, ".tmp", "responses.md"),
-		);
-		expect(away.code, away.stderr).toBe(0);
-		const [opened] = grokTurns(s.calls().slice(moved));
-		expect(opened!.argv).not.toContain("--resume");
-		expect(opened!.argv[opened!.argv.indexOf("--session-id") + 1]).not.toBe(session);
-		expect(opened!.cwd.startsWith(`${realpathSync(elsewhere)}/`)).toBe(true);
-		expect(opened!.stdin).toContain("Off by one");
-	} finally {
-		rmSync(elsewhere, { recursive: true, force: true });
-	}
-});
-
-grokFakes("a passing Grok round repeats where its agent directory cannot be made, creating nothing", async () => {
-	const s = setup();
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
-	const first = await quest("--root", s.repo, "review", "--size", "XS");
-	expect(first.code, first.stderr).toBe(0);
-	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
-	// As a runtime directory logout removed, under a parent this user cannot write.
-	const locked = tempDir();
-	chmodSync(locked, 0o500);
-	try {
-		stubEnv("XDG_RUNTIME_DIR", join(locked, "gone"));
-		const before = s.calls().length;
-		const again = await quest("--root", s.repo, "review", "--size", "XS");
-		expect(again.code, again.stderr).toBe(0);
-		expect(reviewersOf(again.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
-		expect(grokTurns(s.calls().slice(before))).toEqual([]);
-		expect(existsSync(join(locked, "gone"))).toBe(false);
-	} finally {
-		chmodSync(locked, 0o700);
-	}
-});
-
-grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recording why", async () => {
-	const s = setup();
-	const run = async (reason: string, reviewer = "reviewer codex gpt-6.2-sol medium") => {
-		const out = await quest("--root", s.repo, "review", "--size", "XS", "--new");
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).toContain(`\nskipped grok grok-4.7 medium ${reason}\n`);
-		expect(reviewersOf(out.stdout)).toEqual([reviewer]);
-		return out;
-	};
-	stubEnv("FAKE_FAILS", "grok");
-	stubEnv("FAKE_LIMITED", "1");
-	await run("usage limit, resets unknown");
-	stubEnv("FAKE_LIMITED", undefined);
-	// A shell's key does not stand in for the login.
-	stubEnv("XAI_API_KEY", "xai-shell");
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	await run("logged out");
-	stubEnv("FAKE_LOGGED_OUT", undefined);
-	stubEnv("FAKE_REJECTED", "1");
-	await run("login rejected");
-	stubEnv("FAKE_REJECTED", undefined);
-	// Grok only warns when its sandbox cannot apply, and goes on unconfined, which quest refuses.
-	stubEnv("FAKE_UNCONFINED", "1");
-	await run("not supported");
-	stubEnv("FAKE_UNCONFINED", undefined);
-	stubEnv("FAKE_FAILS", undefined);
-	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp: twice
-	// the system's limit in rules, each path named twice.
-	const runtime = process.env.XDG_RUNTIME_DIR;
-	const crowded = join(runtime ?? tmpdir(), `quest-crowded-${process.pid}`);
-	mkdirSync(join(crowded, "agent"), { recursive: true, mode: 0o700 });
-	try {
-		const limit = Number(execFileSync("getconf", ["ARG_MAX"], { encoding: "utf8" }));
-		const name = "x".repeat(200);
-		for (let i = 0; i < limit / (crowded.length + name.length); i++)
-			writeFileSync(join(crowded, `${name}-${i}`), "");
-		stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
-		await run("not supported");
-	} finally {
-		rmSync(crowded, { recursive: true, force: true });
-		stubEnv("XDG_RUNTIME_DIR", runtime);
-	}
-	stubEnv("FAKE_FAILS", "grok");
-	// With no grok installed and Sol at its limit, Opus reviews. Only the fakes and git are on PATH, so no grok install
-	// outside the fakes is found either.
-	rmSync(join(s.bin, "grok"));
-	const only = join(s.bin, "..", "git-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	stubEnv("PATH", `${s.bin}:${only}`);
-	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-	stubEnv("FAKE_LIMITED", "reset");
-	const opus = await run("not installed", "reviewer claude claude-opus-5-5 medium");
-	expect(opus.stdout).toMatch(/\nskipped codex gpt-6.2-sol medium usage limit[^\n]*\n/);
-});
-
-grokFakes("an exploring XXS PR starts on Sol, leaving Grok last", async () => {
-	const s = setup();
-	// acme/widget#5 draws the exploring arm.
-	onGitHub(s.repo, [{ number: 5, body: "" }]);
-	try {
-		const out = await quest("--root", s.repo, "review", "--size", "XS", "--json");
-		expect(out.code, out.stderr).toBe(0);
-		const { rounds, explored } = JSON.parse(out.stdout);
-		expect(explored).toEqual({ harness: "grok", model: "grok-4.7", effort: "medium" });
-		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.2-sol medium"]);
-		expect(grokTurns(s.calls())).toEqual([]);
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-grokFakes("a grok reviewer's session is queued with its tokens, which token-max cannot read", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, [{ number: 8, body: null }]);
-	const state = tempDir();
-	stubEnv("XDG_STATE_HOME", state);
-	stubEnv("QUEST_FORGE", "github");
-	mkdirSync(join(state, "quest", "records"), { recursive: true });
-	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-	const pending = join(state, "quest", "records", "pending");
-	const queued = () =>
-		readdirSync(pending)
-			.map((name) => JSON.parse(readFileSync(join(pending, name), "utf8")))
-			.filter((each) => each.harness === "grok");
-	try {
-		const first = await quest("--root", s.repo, "review", "--size", "XS");
-		expect(first.code, first.stderr).toBe(0);
-		const [grok, ...more] = queued();
-		expect(more).toEqual([]);
-		expect(grok).toMatchObject({
-			session: grokTurns(s.calls())[0]!.argv[grokTurns(s.calls())[0]!.argv.indexOf("--session-id") + 1],
-			reviewed: { pull: "https://github.com/acme/widget/pull/8", role: "reviewing" },
-			// The review turn's and the report turn's.
-			untracked: { model: "grok-4.7", effort: "medium", input: 1200, cached: 600, output: 90 },
-		});
-		// A later round adds its turn to the session's total.
-		rmSync(pending, { recursive: true });
-		write(s.repo, ".tmp/responses.md", "1. Refuted.\n");
-		stubEnv("FAKE_DISPOSITION", "refuted");
-		const later = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--size",
-			"XS",
-			"--responses",
-			join(s.repo, ".tmp", "responses.md"),
-		);
-		expect(later.code, later.stderr).toBe(0);
-		expect(queued()[0].untracked).toMatchObject({ input: 1900, cached: 1100, output: 120 });
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-fakes(
-	"the classifier sets the tier from the diff and the base's risk file, once per head",
-	async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `billing/**/*.ts` - charges customers"])));
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "Only a constant\nchanges." }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const first = await quest("--root", s.repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		const [call, ...more] = classifying(s.calls());
-		expect(more).toEqual([]);
-		const session = call!.argv[call!.argv.indexOf("--session-id") + 1];
-		expect(first.stdout).toContain(
-			[
-				"risk medium Only a constant changes.",
-				"classified medium model Only a constant changes.",
-				`classifier claude claude-haiku-5-5 low ${session}`,
-				"usage classify input 40 cached 0 output 3",
-				"level M",
-				"",
-			].join("\n"),
-		);
-		// One read-only turn with its own instructions, never the repository's, that replies in the schema.
-		expect(call!.argv[call!.argv.indexOf("--effort") + 1]).toBe("low");
-		expect(call!.argv).toContain("dontAsk");
-		const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
-		expect(schema.required).toEqual(["tier", "reason"]);
-		const instructions = call!.argv[call!.argv.indexOf("--append-system-prompt") + 1]!;
-		expect(instructions).toContain("You set a pull request's risk tier from its change alone");
-		expect(instructions).not.toContain("BASE-ROOT rule");
-		// The prompt holds the base's risk file and the whole diff, by its merge base.
-		expect(call!.stdin).toContain("CUSTOMER-PROSE");
-		expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 2;");
-		expect(call!.stdin).toContain(
-			`\`git diff --stat --patch ${git(s.repo, "merge-base", "HEAD", "origin/main")}..`,
-		);
-		// The reviewer judges no tier, so it is never told the classifier's.
-		for (const turn of at(s.calls(), "high")) expect(turn.stdin).not.toContain("Only a constant");
-
-		// The same head and risk file reuse the tier, so no model runs again.
-		const again = await quest("--root", s.repo, "review");
-		expect(again.code, again.stderr).toBe(0);
-		expect(again.stdout).toContain(`classifier claude claude-haiku-5-5 low ${session}\nlevel M\n\nreviewer`);
-		expect(classifying(s.calls())).toHaveLength(1);
-		// --new classifies again.
-		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-		expect(classifying(s.calls())).toHaveLength(2);
-	},
-	20_000,
-);
-
-fakes(
-	"the classifier is offered only the classes whose scope holds every changed path",
-	async () => {
-		const s = setup();
-		const classes = [
-			"- `code` (`src/**`, `AGENTS.md`) - only code",
-			"- `docs` (`docs/**`, `**/*.md`) - only documentation",
-			"- `any` - anything",
-		];
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n${classes.join("\n")}\n`));
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const offered = async () => {
-			const result = await quest("--root", s.repo, "review");
-			expect(result.code, result.stderr).toBe(0);
-			const call = classifying(s.calls()).at(-1)!;
-			const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
-			return { names: schema.properties.class?.enum, prompt: call.stdin };
-		};
-
-		// The change touches src/lib.ts, so `docs` is never offered, and each offered class shows its scope.
-		const inside = await offered();
-		expect(inside.names).toEqual(["code", "any", null]);
-		expect(inside.prompt).toContain("already holds every changed path");
-		expect(inside.prompt).toContain("\n\n- `code` (`src/**`, `AGENTS.md`) - only code\n- `any` - anything");
-
-		// A rename out of src/ counts its old path too, so `docs` holds only the new one and is not offered. The file
-		// keeps the base's content, so git would report it as a rename.
-		write(s.repo, "src/lib.ts", "export const x = 1;\n");
-		git(s.repo, "add", "src/lib.ts");
-		git(s.repo, "mv", "src/lib.ts", "docs/lib.md");
-		git(s.repo, "commit", "-qm", "move the library to the docs");
-		expect(git(s.repo, "diff", "--name-status", "-M", "origin/main", "HEAD", "--", "src", "docs")).toBe(
-			"R100\tsrc/lib.ts\tdocs/lib.md",
-		);
-		expect((await offered()).names).toEqual(["any", null]);
-	},
-	20_000,
-);
-
-fakes(
-	"a base with no risk file offers the built-in quest class to a change removing plans, and holds workflows high",
-	async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: "quest" }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		git(s.repo, "checkout", "-qb", "plans", "origin/main");
-		git(s.repo, "rm", "-q", "quest/m0/plan.md");
-		git(s.repo, "commit", "-qm", "plan done");
-		const removed = await quest("--root", s.repo, "review");
-		expect(removed.code, removed.stderr).toBe(0);
-		expect(removed.stdout).toContain("risk low Only a plan goes.\nclassified low model Only a plan goes.\n");
-		const [call, ...more] = classifying(s.calls());
-		expect(more).toEqual([]);
-		expect(JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!).properties.class.enum).toEqual([
-			"quest",
-			null,
+		// XS high is level S, which seats Sol and Opus like every level, so only its level shows it never reviewed at XL.
+		const one = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(one.code, one.stderr).toBe(0);
+		const refused = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		expect(refused.code).toBe(2);
+		expect(refused.stderr).toContain("a head at level XL was last reviewed at level S");
+		const same = await asked("--root", s.repo, "review", "--size", "XS", "--accept", "Fine.");
+		expect(same.code, same.stderr).toBe(0);
+		expect(reviewersOf(same.stdout)).toEqual([
+			"reviewer codex gpt-6.2-sol high",
+			"reviewer claude claude-opus-5-5 medium second",
 		]);
-		expect(call!.stdin).toContain("The repository has no risk file");
-		expect(call!.stdin).toContain("- `quest` (`quest/**`) - only plans under `quest/` are removed or cut");
-
-		// A change to the built-in defaults classifies the same head again.
-		const [quests] = DEFAULT_CLASSES as Class[];
-		const rule = quests!.rule;
-		quests!.rule = "a changed rule";
-		try {
-			expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		} finally {
-			quests!.rule = rule;
-		}
-		expect(classifying(s.calls())).toHaveLength(2);
-
-		// Adding a plan is at least medium, which the classifier judges with no class offered, as under a risk file.
-		git(s.repo, "checkout", "-qB", "plans", "origin/main");
-		write(s.repo, "quest/m0/new.md", "# [S] New\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "new plan");
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan.", class: null }));
-		const added = await quest("--root", s.repo, "review");
-		expect(added.code, added.stderr).toBe(0);
-		expect(added.stdout).toContain("\nrisk medium It adds a plan.\n");
-		const adding = classifying(s.calls())[2]!;
-		expect(adding.stdin).toContain("It adds to plans under `quest/`");
-		expect(adding.stdin).not.toContain("- `quest` (`quest/**`)");
-
-		// A workflow is high by its path, with no model.
-		for (const path of [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]) {
-			git(s.repo, "checkout", "-qB", "ci", "origin/main");
-			write(s.repo, path, "on: push\n");
-			write(s.repo, "quest/m0/plan.md", "# [S] A plan\n");
-			git(s.repo, "add", ".");
-			git(s.repo, "commit", "-qm", "ci");
-			const ci = await quest("--root", s.repo, "review");
-			expect(ci.code, ci.stderr).toBe(0);
-			expect(ci.stdout).toContain(`\nrisk high it changes ${path}, which is always high: `);
-		}
-		expect(classifying(s.calls())).toHaveLength(3);
-	},
-	30_000,
-);
-
-fakes("a risk file's class named like a built-in one replaces it", async () => {
-	const s = setup();
-	moveBase(s.repo, (dir) => {
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`quest\` (\`quest/m0/**\`) - OWN-RULE\n`);
-		for (const milestone of ["m0", "m1"]) write(dir, `quest/${milestone}/plan.md`, "# [S] A plan\n");
-	});
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: null }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const offered = async (path: string) => {
-		git(s.repo, "checkout", "-qB", "plans", "origin/main");
-		git(s.repo, "rm", "-q", path);
-		git(s.repo, "commit", "-qm", "plan done");
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code, result.stderr).toBe(0);
-		const call = classifying(s.calls()).at(-1)!;
-		return { names: JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!).properties.class?.enum, call };
-	};
-	const inside = await offered("quest/m0/plan.md");
-	expect(inside.names).toEqual(["quest", null]);
-	expect(inside.call.stdin).toContain("- `quest` (`quest/m0/**`) - OWN-RULE");
-	expect(inside.call.stdin).not.toContain("which no user reads");
-	// Its narrower scope holds no plan outside m0, which the built-in one would have.
-	expect((await offered("quest/m1/plan.md")).names).toBeUndefined();
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
-fakes("a change adding to plans is at least medium and offered no class, where one removing them is not", async () => {
+fakes("the classifier sets the tier from the diff and the base's risk file, once per head", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `billing/**/*.ts` - charges customers"])));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "Only a constant\nchanges." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	const [call, ...more] = classifying(s.calls());
+	expect(more).toEqual([]);
+	const session = call!.argv[call!.argv.indexOf("--session-id") + 1];
+	expect(first.stdout).toContain(
+		[
+			"risk medium Only a constant changes.",
+			"classified medium model Only a constant changes.",
+			`classifier claude claude-haiku-5-5 low ${session}`,
+			"usage classify input 40 cached 0 output 3",
+			"level M",
+			"",
+		].join("\n"),
+	);
+	// One read-only turn with its own instructions, never the repository's, that replies in the schema.
+	expect(call!.argv[call!.argv.indexOf("--effort") + 1]).toBe("low");
+	expect(call!.argv).toContain("dontAsk");
+	const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
+	expect(schema.required).toEqual(["tier", "reason"]);
+	const instructions = call!.instructions;
+	expect(instructions).toContain("You set a pull request's risk tier from its change alone");
+	expect(instructions).not.toContain("BASE-ROOT rule");
+	// The prompt holds the base's risk file and the whole diff, by its merge base.
+	expect(call!.stdin).toContain("CUSTOMER-PROSE");
+	expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 2;");
+	expect(call!.stdin).toContain(`\`git diff --stat --patch ${git(s.repo, "merge-base", "HEAD", "origin/main")}..`);
+	// The reviewer judges no tier, so it is never told the classifier's.
+	for (const turn of at(s.calls(), "high")) expect(turn.stdin).not.toContain("Only a constant");
+
+	// The same head and risk file reuse the tier, so no model runs again.
+	const again = await quest("--root", s.repo, "review");
+	expect(again.code, again.stderr).toBe(0);
+	expect(again.stdout).toContain(`classifier claude claude-haiku-5-5 low ${session}\nlevel M\n\nreviewer`);
+	expect(classifying(s.calls())).toHaveLength(1);
+	// --new classifies again.
+	expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
+	expect(classifying(s.calls())).toHaveLength(2);
+});
+
+fakes("a base with no risk file classifies a change removing plans", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	git(s.repo, "checkout", "-qb", "plans", "origin/main");
+	git(s.repo, "rm", "-q", "quest/m0/plan.md");
+	git(s.repo, "commit", "-qm", "plan done");
+	const removed = await quest("--root", s.repo, "review");
+	expect(removed.code, removed.stderr).toBe(0);
+	expect(removed.stdout).toContain("risk low Only a plan goes.\nclassified low model Only a plan goes.\n");
+	const [call, ...more] = classifying(s.calls());
+	expect(more).toEqual([]);
+	expect(call!.stdin).toContain("The repository has no risk file");
+
+	// A change to the built-in defaults classifies the same head again.
+	const [held] = ALWAYS_HIGH as HighPath[];
+	const reason = held!.reason;
+	held!.reason = "a changed reason";
+	try {
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	} finally {
+		held!.reason = reason;
+	}
+	expect(classifying(s.calls())).toHaveLength(2);
+});
+
+fakes("a change adding to plans is at least medium, where one removing them is not", async () => {
 	const s = setup();
 	const plan = "# [S] A plan\n\n## Goal\n\nDone.\n\n## Plan\n\nSteps.\n";
 	moveBase(s.repo, (dir) => {
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`any\` - anything\n`);
+		write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`**\` - anything\n`);
 		write(dir, "quest/m0/plan.md", plan);
 	});
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work.", class: null }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const classified = async (change: () => void) => {
 		git(s.repo, "checkout", "-qB", "plans", "origin/main");
@@ -1271,26 +892,243 @@ fakes("a change adding to plans is at least medium and offered no class, where o
 		expect(result.code, result.stderr).toBe(0);
 		const call = classifying(s.calls()).at(-1)!;
 		const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
-		return { tiers: schema.properties.tier.enum, classes: schema.properties.class?.enum, prompt: call.stdin };
+		return { tiers: schema.properties.tier.enum, prompt: call.stdin };
 	};
 
-	// A new quest, and a line added to one, each hold the tier at medium or above with no class to land in.
+	// A new quest, and a line added to one, each hold the tier at medium or above.
 	for (const change of [
 		() => write(s.repo, "quest/m0/follow-up.md", "# [XS] More work\n\n## Goal\n\nMore.\n"),
 		() => write(s.repo, "quest/m0/plan.md", plan.replace("Steps.", "Steps.\nAnd more steps.")),
 	]) {
 		const added = await classified(change);
 		expect(added.tiers).toEqual(["medium", "high"]);
-		expect(added.classes).toBeUndefined();
 		expect(added.prompt).toContain("It adds to plans under `quest/`");
 	}
 	// A move adds the plan at its new path.
 	const moved = await classified(() => git(s.repo, "mv", "quest/m0/plan.md", "quest/m0/moved.md"));
 	expect(moved.prompt).toContain("so its tier is medium or high: `quest/m0/moved.md`.");
 
-	// Cutting a plan's lines keeps every tier and class.
+	// Cutting a plan's lines keeps every tier.
 	const cut = await classified(() => write(s.repo, "quest/m0/plan.md", plan.replace("\n## Plan\n\nSteps.\n", "")));
 	expect(cut.tiers).toEqual(["low", "medium", "high"]);
-	expect(cut.classes).toEqual(["quest", "any", null]);
 	expect(cut.prompt).not.toContain("It adds to plans");
+});
+
+/**
+ * A clone whose base allows any change at low and holds a root `AGENTS.md` and
+ * `docs/a.md`, plus a review of one commit `change` makes on the base.
+ */
+function instructionsRepo() {
+	const s = setup();
+	moveBase(s.repo, (dir) => {
+		write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`**\` - anything\n`);
+		write(dir, "AGENTS.md", "# Agents\n\nBe careful.\n");
+		write(dir, "docs/a.md", "# Docs\n");
+	});
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It steers agents." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const classified = async (change: () => void) => {
+		git(s.repo, "checkout", "-qB", "instructions", "origin/main");
+		change();
+		git(s.repo, "add", "-A");
+		git(s.repo, "commit", "-qm", "instructions");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		const call = classifying(s.calls()).at(-1);
+		if (!call) return { stdout: result.stdout };
+		const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
+		return { tiers: schema.properties.tier.enum, prompt: call.stdin, stdout: result.stdout };
+	};
+	return { s, classified };
+}
+
+// Each case reviews once in its own test, since a test running every review in a row outlasts bun's timeout on a busy host.
+const INSTRUCTION_CHANGES: [string, (repo: string) => void, string][] = [
+	["an edit", (repo) => write(repo, "AGENTS.md", "# Agents\n\nBe brave.\n"), "AGENTS.md"],
+	["a deletion", (repo) => git(repo, "rm", "-q", "AGENTS.md"), "AGENTS.md"],
+	["a rename out", (repo) => git(repo, "mv", "AGENTS.md", "docs/agents.md"), "AGENTS.md"],
+	[
+		"a rename in",
+		(repo) => {
+			mkdirSync(join(repo, ".claude", "rules"), { recursive: true });
+			git(repo, "mv", "docs/a.md", ".claude/rules/a.md");
+		},
+		".claude/rules/a.md",
+	],
+];
+for (const [name, change, path] of INSTRUCTION_CHANGES) {
+	fakes(`${name} of agent instructions holds the tier at medium or above`, async () => {
+		const { s, classified } = instructionsRepo();
+		const touched = await classified(() => change(s.repo));
+		expect(touched.tiers).toEqual(["medium", "high"]);
+		expect(touched.prompt).toContain(`It changes agent instructions, which agents load in later sessions`);
+		expect(touched.prompt).toContain(`so its tier is medium or high: \`${path}\`.`);
+	});
+}
+
+fakes("a change to ordinary docs keeps every tier", async () => {
+	const { s, classified } = instructionsRepo();
+	const docs = await classified(() => write(s.repo, "docs/a.md", "# Docs\n\nMore.\n"));
+	expect(docs.tiers).toEqual(["low", "medium", "high"]);
+	expect(docs.prompt).not.toContain("agent instructions");
+});
+
+fakes("a change to agent instructions and a path held high is high, with no classifier", async () => {
+	const { s, classified } = instructionsRepo();
+	const high = await classified(() => {
+		write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n");
+		write(s.repo, ".github/workflows/ci.yml", "on: push\n");
+	});
+	expect(classifying(s.calls())).toHaveLength(0);
+	expect(high.stdout).toContain("risk high it changes .github/workflows/ci.yml");
+});
+
+/** A branch reviewed to its Round 3 design checkpoint, with helpers to run further rounds and refused turns. */
+async function atCheckpoint() {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	const round = async (run: typeof quest, ...args: string[]) => {
+		const result = await run("--root", repo, "review", "--responses", responses, "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		const { rounds, next } = JSON.parse(result.stdout);
+		return { round: rounds[0].round as number, next: next as string };
+	};
+	// Refused before the classifier or any reviewer runs.
+	const refused = async (run: typeof quest, ...args: string[]) => {
+		const before = s.calls().length;
+		const result = await run("--root", repo, "review", ...args);
+		expect(result.code).toBe(2);
+		expect(s.calls()).toHaveLength(before);
+		return result.stderr;
+	};
+	expect((await quest("--root", repo, "review")).code).toBe(0);
+	expect((await round(quest)).next).toMatch(/^next respond: /);
+	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
+	return { repo, responses, round, refused };
+}
+
+fakes("a Round 3 checkpoint locks the branch whatever the flags", async () => {
+	const { responses, refused } = await atCheckpoint();
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
+	await refused(quest, "--responses", responses, "--size", "L");
+	await refused(quest, "--new");
+	await refused(quest, "--accept", "Fine.");
+});
+
+fakes("the user's pick at a checkpoint unlocks only the next window of two rounds", async () => {
+	const { responses, round, refused } = await atCheckpoint();
+	// Refused turns leave the branch where it was, so the pick still continues it.
+	await refused(quest, "--new");
+	await refused(quest, "--accept", "Fine.");
+	// Leaving the attestation set slides nothing past Round 5.
+	expect(await round(asked)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
+	expect(await round(asked)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 5 design checkpoint");
+	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
+	expect((await round(asked)).next).toMatch(/^next decide: /);
+});
+
+fakes("an attested --new at a checkpoint starts the sessions, and so the checkpoint, over", async () => {
+	const { repo, round } = await atCheckpoint();
+	const fresh = await asked("--root", repo, "review", "--new", "--json");
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(JSON.parse(fresh.stdout)).toMatchObject({
+		rounds: [{ round: 1 }, { round: 1 }],
+		next: expect.stringMatching(/^next respond: /),
+	});
+	expect((await round(quest)).round).toBe(2);
+});
+
+fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	try {
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const before = s.calls().length;
+		const unasked = await quest("--root", repo, "review", "--accept", "Fine.");
+		expect(unasked.code).toBe(2);
+		expect(unasked.stderr).toContain("--accept needs the user's explicit pick");
+		expect(s.calls()).toHaveLength(before);
+		stubEnv("FAKE_DISPOSITION", "open");
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(0);
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const clean = await quest("--root", repo, "review", "--responses", responses, "--json");
+		expect(clean.code, clean.stderr).toBe(0);
+		expect(JSON.parse(clean.stdout)).toMatchObject({
+			rounds: [{ round: 3 }, { round: 3 }],
+			next: expect.stringMatching(/^next done: /),
+		});
+		// Unlocked, a later round needs no attestation.
+		write(repo, "src/more.ts", "export const more = 1;\n");
+		git(repo, "add", ".");
+		git(repo, "commit", "-qm", "more");
+		expect((await quest("--root", repo, "review")).code).toBe(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a reviewer's new session gains no rounds past the branch's checkpoint", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	const run = async (...args: string[]) => {
+		const result = await quest("--root", repo, "review", "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return JSON.parse(result.stdout) as { rounds: Round[]; next: string };
+	};
+	try {
+		await run();
+		expect((await run("--responses", responses)).next).toMatch(/^next respond: /);
+		// New base instructions start every seat's session over at its Round 1, yet this is the branch's third round.
+		moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule, revised\n"));
+		const third = await run("--responses", responses);
+		expect(third.rounds.map((round) => round.round)).toEqual(third.rounds.map(() => 1));
+		expect(third.next).toMatch(/^next decide: /);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
+	const s = setup();
+	const { repo } = s;
+	const github = onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	try {
+		for (const args of [[], ["--responses", responses], ["--responses", responses]])
+			expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
+		const fetching = globalThis.fetch;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+			init?.method === "POST" &&
+			new URL(input).pathname.includes("/statuses/") &&
+			String(init.body).includes('"success"')
+				? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+				: fetching(input, init),
+		);
+		const before = github.posts.length;
+		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(unattested.code).toBe(1);
+		// The post stored the accepted rounds before GitHub refused the success status.
+		expect(github.posts.length).toBe(before + 1);
+		stubGlobal("fetch", fetching);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
 });

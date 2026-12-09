@@ -3,6 +3,8 @@
 // work at once. It only delays the next start: agents already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { hostCaller, isoTime, logHostRun } from "./host-runs";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 import {
 	type Admission,
@@ -41,6 +43,8 @@ export interface AdmissionDependencies {
 	agents: Host;
 	/** A line for the user. */
 	notice(text: string): void;
+	/** Record a wait when this caller opted in to host metrics. */
+	waited?(start: number, end: number, reason: Waiting): Promise<void>;
 }
 
 const waits: Record<Waiting, string> = {
@@ -63,51 +67,54 @@ const waits: Record<Waiting, string> = {
 export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
 	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
 	const shown = new Set<Waiting>();
-	for (;;) {
-		signal.throwIfAborted();
-		const ledger = deps.agents.ledger();
-		const now = deps.agents.now();
-		// A clock stepped backward dates an entry in the future; restart it from now, so it still expires.
-		if (ledger.admissions.some((entry) => entry.at > now)) {
-			deps.agents.publish(
-				ledger,
-				ledger.admissions.map((entry) => (entry.at > now ? { ...entry, at: now } : entry)),
-			);
-			continue;
+	const started = deps.waited ? deps.agents.now() : undefined;
+	let wait: Waiting | undefined;
+	try {
+		for (;;) {
+			signal.throwIfAborted();
+			const ledger = deps.agents.ledger();
+			const now = deps.agents.now();
+			// A clock stepped backward dates an entry in the future; restart it from now, so it still expires.
+			if (ledger.admissions.some((entry) => entry.at > now)) {
+				deps.agents.publish(
+					ledger,
+					ledger.admissions.map((entry) => (entry.at > now ? { ...entry, at: now } : entry)),
+				);
+				continue;
+			}
+			const pending = pendingAgents(deps.agents, ledger, now);
+			const reason = deps.load
+				? room(deps.limits, deps.gate, pending.length)
+				: memoryRoom(deps.limits, deps.gate, pending.length)
+					? null
+					: "memory";
+			if (reason === null) {
+				const entry: Admission = { id: randomUUID(), at: now, ...holder };
+				if (deps.agents.publish(ledger, [...pending, entry])) return;
+				continue;
+			}
+			if (started !== undefined) wait ??= reason;
+			if (!shown.has(reason)) {
+				shown.add(reason);
+				deps.notice(`waiting for ${waits[reason]} before starting an agent`);
+			}
+			await deps.agents.sleep(SETTLE_MS, signal);
 		}
-		const pending = ledger.admissions.filter(
-			(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || deps.agents.running(entry)),
-		);
-		const reason = deps.load
-			? room(deps.limits, deps.gate, pending.length)
-			: memoryRoom(deps.limits, deps.gate, pending.length)
-				? null
-				: "memory";
-		if (reason === null) {
-			const entry: Admission = { id: randomUUID(), at: now, ...holder };
-			if (deps.agents.publish(ledger, [...pending, entry])) return;
-			continue;
-		}
-		if (!shown.has(reason)) {
-			shown.add(reason);
-			deps.notice(`waiting for ${waits[reason]} before starting an agent`);
-		}
-		await deps.agents.sleep(SETTLE_MS, signal);
+	} finally {
+		if (wait !== undefined && started !== undefined) await deps.waited?.(started, deps.agents.now(), wait);
 	}
 }
 
-/** The agents' ledger of this host, beside the gate's. */
-const agentsDirectory = (gate: string) => join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
-
-/**
- * How agents are admitted on a platform: only Linux bounds them by memory alone. macOS's gate reads
- * no memory and Windows reports no load, so both keep `room`'s count of pending agents and queued
- * commands against the CPUs. Where the gate runs commands in the user's `background.slice` (see
- * `sliceUser`), agents read its memory cap with that `uid`, as the gate does.
- */
-export function admissionMode(platform: NodeJS.Platform, uid: number | undefined): { load: boolean; uid?: number } {
-	return platform === "linux" ? { load: false, uid } : { load: true };
+/** The agents `ledger` counts against the host at `now`: admitted within PENDING_MS and, if held, still running. */
+export function pendingAgents(agents: Host, ledger = agents.ledger(), now = agents.now()): Admission[] {
+	return ledger.admissions.filter(
+		(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || agents.running(entry)),
+	);
 }
+
+/** The agents' ledger of this host, beside the gate's. */
+export const agentsDirectory = (gate: string) =>
+	join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
  * The admission `quest agent` runs with: the host's own limits and ledgers. `env` is the agent's
@@ -115,13 +122,35 @@ export function admissionMode(platform: NodeJS.Platform, uid: number | undefined
  */
 export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
 	const gate = claimDirectory();
-	const { load, uid } = admissionMode(process.platform, sliceUser(owner(env).unit));
+	// Only Linux bounds agents by memory alone. macOS's gate reads no memory and Windows reports no
+	// load, so both keep `room`'s count of pending agents and queued commands against the CPUs. Where
+	// the gate runs commands in the user's `background.slice` (see `sliceUser`), agents read its
+	// memory cap with that uid, as the gate does.
+	const linux = process.platform === "linux";
+	const uid = linux ? sliceUser(owner(env).unit) : undefined;
+	const consent = hostMetricsConsent(env);
 	return {
 		limits: hostLimits(undefined, usableMemory(uid)),
 		gate: fileHost(gate, Date.now, uid),
-		load,
+		load: !linux,
 		agents: fileHost(agentsDirectory(gate)),
 		notice,
+		waited: consent
+			? (start, end, waitReason) =>
+					consent(() =>
+						logHostRun(
+							{
+								kind: "agent-admit",
+								start: isoTime(start),
+								end: isoTime(end),
+								waitReason,
+								...hostCaller(env),
+							},
+							end,
+							env,
+						),
+					).catch(warnHostMetrics)
+			: undefined,
 	};
 }
 

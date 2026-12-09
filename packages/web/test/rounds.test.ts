@@ -1,10 +1,19 @@
 import { applyD1Migrations, env } from "cloudflare:test";
-import { parseReviews, REVIEW_MARK, type Status } from "@kixel-ai/quest-core/core";
+import { parseWorkerReviews, REVIEW_MARK, type Status } from "@kixel-ai/quest-core/core";
 import { GitHubReader, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { expect, test } from "vitest";
 import * as fanout from "../src/fanout";
 import { localReviews } from "../src/review";
-import { besidePosted, counted, defects, match, onGitHub, type ShownRound, withPosted } from "../src/rounds";
+import {
+	besidePosted,
+	counted,
+	defects,
+	match,
+	onGitHub,
+	type ShownRound,
+	storedStatus,
+	withPosted,
+} from "../src/rounds";
 import cases from "./base-merges.json";
 import { FakeGitHub } from "./fake-github";
 
@@ -29,7 +38,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 	number: 1,
 	head: A,
 	base: { ref: "main", sha: B },
-	risk: { tier: "medium", reason: "touches the queue", classified: "low", class: null, classifier: null },
+	risk: { tier: "medium", reason: "touches the queue", classified: "low", classifier: null },
 	outcome: "findings open",
 	rounds: [round()],
 	...over,
@@ -38,10 +47,89 @@ const run = (over: Record<string, unknown> = {}) => ({
 // quest tests the post's shape; these pin only what this server relies on from the parser it imports.
 test("the imported review parser keeps a run's risk file and refuses a harness that would collide round ids", () => {
 	const named = { ...run().risk, riskFile: "0123456789ab" };
-	expect(parseReviews({ runs: [run({ risk: named })], outcomes: [] }).runs[0]?.risk.riskFile).toBe("0123456789ab");
-	expect(parseReviews({ runs: [run()], outcomes: [] }).runs[0]?.risk.riskFile).toBeNull();
+	expect(parseWorkerReviews({ runs: [run({ risk: named })], outcomes: [] }).runs[0]?.risk.riskFile).toBe(
+		"0123456789ab",
+	);
+	expect(parseWorkerReviews({ runs: [run()], outcomes: [] }).runs[0]?.risk.riskFile).toBeNull();
 	// `roundId` joins harness, session, and number with colons.
-	expect(() => parseReviews({ runs: [run({ rounds: [round({ harness: "a:b" })] })], outcomes: [] })).toThrow(/colon/);
+	expect(() => parseWorkerReviews({ runs: [run({ rounds: [round({ harness: "a:b" })] })], outcomes: [] })).toThrow(
+		/colon/,
+	);
+});
+
+test("an unrecorded status reads as stored only once a posted run names it", async () => {
+	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+	const db = fanout.index(env, 3);
+	const record = (id: string, number: number, status: string | null, writer = 1, verified = 1) =>
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+				sender, writer, push_verified, at, run) VALUES (3, ?, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, ?, ?, 1, ?)`,
+			)
+			.bind(
+				number,
+				id,
+				A,
+				B,
+				writer,
+				verified,
+				JSON.stringify({ repository: "moq-dev/example", rounds: [], ...(status && { status }) }),
+			);
+	const status = (unrecorded: Status["unrecorded"]) => ({ unrecorded }) as Status;
+	const waiting = { oid: A, outcome: "passed", status: "SC_one", stored: null } as const;
+	// Unrecorded statuses aside, the answer is untouched.
+	expect(await storedStatus(db, 3, 1, status(null))).toEqual(status(null));
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded?.stored).toBe(false);
+	// A run naming another status, one on another PR, one naming none, and a post by anyone but a push-verified writer,
+	// since anyone who reads the PR can name its status, store nothing for it.
+	await db.batch([
+		record("1:1:000000", 1, "SC_two"),
+		record("1:1:000001", 2, "SC_one"),
+		record("1:1:000002", 1, null),
+		record("1:1:000003", 1, "SC_one", 0, 0),
+		record("1:1:000004", 1, "SC_one", 1, 0),
+	]);
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded?.stored).toBe(false);
+	await record("2:1:000000", 1, "SC_one").run();
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded).toEqual({ ...waiting, stored: true });
+});
+
+test("the imported review parser keeps a run's unrecorded status ID", () => {
+	expect(parseWorkerReviews({ runs: [run({ status: "SC_one" })], outcomes: [] }).runs[0]?.status).toBe("SC_one");
+	expect(parseWorkerReviews({ runs: [run()], outcomes: [] }).runs[0]).not.toHaveProperty("status");
+	expect(() => parseWorkerReviews({ runs: [run({ status: "" })], outcomes: [] })).toThrow();
+});
+
+test("a carried run on the head covers it as a reviewed run would", async () => {
+	const carried = run({ outcome: "passed", rounds: [], carried: { from: B, reason: "fix a typo" } });
+	expect(parseWorkerReviews({ runs: [carried], outcomes: [] }).runs[0]).toMatchObject({
+		rounds: [],
+		carried: { from: B, reason: "fix a typo" },
+	});
+	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+	const C = "c".repeat(40);
+	const db = fanout.index(env, 1);
+	// The reviewed run on B, then the carry's on A, which holds no rounds, on PR 2: the file shares one database, and a
+	// later test records PR 1's runs under the same IDs.
+	const record = (id: string, head: string, rest: object) =>
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+				sender, writer, push_verified, at, run) VALUES (1, 2, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, 1, 1, 1, ?)`,
+			)
+			.bind(id, head, C, JSON.stringify({ repository: "moq-dev/example", ...rest }));
+	await db.batch([
+		record("1:1:000000", B, { rounds: [round({ findings: [] })] }),
+		record("2:1:000000", A, { rounds: [], carried: { from: B, reason: "fix a typo" } }),
+	]);
+	const reader = {
+		request: async () => Response.json({ merge_base_commit: { sha: C } }),
+		digest: async (path: string) => (path.endsWith(A) ? "typo fixed" : "typo"),
+	} as unknown as GitHubReader;
+	const status = { head: A, reviewRecord: null, risk: null } as unknown as Status;
+	const repo = { id: 1, owner: "moq-dev", name: "example" };
+	const found = await counted(db, onGitHub(reader, repo), repo, { number: 2, base: "main" }, status);
+	expect(found.status.reviewRecord).toEqual({ state: "current", head: A, localReview: true });
 });
 
 test("two seats' findings on the same lines naming the same defect count once as found by both", () => {
@@ -200,7 +288,7 @@ test("metrics count a seat only posted rounds name, beside the body record's own
 	});
 	const recorded = { seat: "Codex, gpt-6.1-sol, high effort", shadow: false, findings: 2, fixed: 2, refuted: 0 };
 	const posted = [
-		shown({ findings: [finding("fixed"), finding("refuted")] }),
+		shown({ findings: [finding("fixed"), finding("refuted"), finding("superseded")] }),
 		shown({ round: 2, score: 9, rationale: "Lands.", findings: [finding("uncertain")] }),
 		// Named by the record already, so counted once, there.
 		shown({ harness: "codex", model: "gpt-6.1-sol" }),
@@ -241,12 +329,15 @@ test("metrics count a seat only posted rounds name, beside the body record's own
 test("a merge base GitHub fails to read fails the lookup rather than passing over a newer run", async () => {
 	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 	const C = "c".repeat(40);
+	const db = fanout.index(env, 1);
 	const record = (id: string, head: string, outcome: string, at: number) =>
-		env.DB.prepare(
-			`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
 				sender, writer, push_verified, at) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 1, ?)`,
-		).bind(id, head, C, outcome, at);
-	await env.DB.batch([record("1:1:000000", A, "passed", 1), record("2:1:000000", B, "findings open", 2)]);
+			)
+			.bind(id, head, C, outcome, at);
+	await db.batch([record("1:1:000000", A, "passed", 1), record("2:1:000000", B, "findings open", 2)]);
 	const reader = {
 		request: async (path: string) => {
 			if (path.includes(`...${B}`)) throw new Error("GitHub answered 502");
@@ -294,10 +385,8 @@ test("of a post's stale runs on a tapped diff, the later sent counts, whichever 
 			.bind(T, T, H),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
-			options.accept === undefined
-				? Response.json({ merge_base_commit: { sha: M } })
-				: new Response(path.endsWith(H) ? "answers\n" : "same diff\n"),
+		request: async () => Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(H) ? "answers" : "same diff"),
 	} as unknown as GitHubReader;
 	const status = { head: H, reviewRecord: null, risk: null } as unknown as Status;
 	const found = await counted(
@@ -337,12 +426,11 @@ test("a run gone stale for its risk file lets an older run of the same diff coun
 		record(4, "2:1:000000", D, "0".repeat(12), 2, "findings open"),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
+		request: async (path: string) =>
 			path.includes("/git/trees/refs/heads/main")
 				? Response.json({ tree: [{ path: "RISK.md", sha: R }] })
-				: options.accept === undefined
-					? Response.json({ merge_base_commit: { sha: M } })
-					: new Response(path.endsWith(D) ? "other diff\n" : "same diff\n"),
+				: Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(D) ? "other diff" : "same diff"),
 	} as unknown as GitHubReader;
 	const repo = { id: 9, owner: "moq-dev", name: "example" };
 	const look = (state: string, number = 1) =>

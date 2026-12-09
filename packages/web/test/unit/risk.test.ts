@@ -1,67 +1,75 @@
 import { parseRiskFile } from "@kixel-ai/quest-core/core";
 import { expect, test } from "vitest";
-import { covering, titleType, withoutClass } from "../../src/risk";
+import { covering, type Rules, returnBranch, withoutLow } from "../../src/risk";
 
-const file = (items: string) => `# Risk\n\nProse.\n\n## Automatic\n\nWhy these.\n\n${items}\n## High\n\n- \`x\` - y\n`;
-const names = (text: string) => parseRiskFile(text).classes.map((c) => c.name);
+const file = (items: string) => `# Risk\n\nProse.\n\n## Low\n\nWhy these.\n\n${items}\n## High\n\n- \`x\` - y\n`;
+const patterns = (text: string) => parseRiskFile(text).low.map((each) => each.pattern);
+const rules = (text: string): Rules => {
+	const { high, low, problems } = parseRiskFile(text);
+	return { high, low, problems };
+};
+const covered = (read: Rules | null, paths: string[]) => covering(read, paths)?.map((each) => each.pattern) ?? null;
 
-test("a class covers a change its record names when the base lists it and every path fits its scope", () => {
-	const { classes } = parseRiskFile(file("- `docs` (`docs/`, `**/*.md`) - prose\n- `chore` - bumps\n"));
-	expect(covering(classes, "docs", ["docs/a.txt", "src/b.md"])?.name).toBe("docs");
-	expect(covering(classes, "docs", ["docs/a.txt", "src/b.ts"])).toBeNull();
-	// A rename lists both sides, so a move out of the scope leaves it.
-	expect(covering(classes, "docs", ["src/a.ts", "docs/a.ts"])).toBeNull();
-	// An unscoped class takes the record's word alone.
-	expect(covering(classes, "chore", ["src/b.ts", "bun.lock"])?.name).toBe("chore");
-	expect(covering(classes, "tests", ["docs/a.md"])).toBeNull();
-	// Nothing lands on its own that touches the risk file or .github, or changes nothing.
-	expect(covering(classes, "docs", ["docs/a.md", "RISK.md"])).toBeNull();
-	expect(covering(classes, "chore", [".github/workflows/ci.yml"])).toBeNull();
-	expect(covering(classes, "chore", [".github/workflows/a\n.yml"])).toBeNull();
-	expect(covering(classes, "chore", [])).toBeNull();
+test("low paths cover a change when every path, both sides of a rename, falls under one", () => {
+	const read = rules(file("- `docs/` - prose\n- `**/*.md` - prose\n- `src/x/**` - held high under it\n"));
+	expect(covered(read, ["docs/a.txt", "src/b.md"])).toEqual(["docs/", "**/*.md"]);
+	expect(covered(read, ["docs/a.txt", "src/b.ts"])).toBeNull();
+	// A rename lists both sides, so a move out of a low path leaves it.
+	expect(covered(read, ["src/a.ts", "docs/a.ts"])).toBeNull();
+	// A file pattern names no directory whose name fits it.
+	expect(covered(read, ["notes.md/run.ts"])).toBeNull();
+	// The built-in plans path covers every repository, with or without a risk file.
+	expect(covered(read, ["quest/a.txt", "docs/b.txt"])).toEqual(["quest/", "docs/"]);
+	expect(covered(null, ["quest/a.md"])).toEqual(["quest/"]);
+	expect(covered(null, ["docs/a.md"])).toBeNull();
+	// Nothing lands on its own that touches the risk file, .github, a path held high, or changes nothing.
+	expect(covered(read, ["docs/a.md", "RISK.md"])).toBeNull();
+	expect(covered(rules(file("- `.github/` - x\n")), [".github/CODEOWNERS"])).toBeNull();
+	expect(covered(rules(file("- `**` - x\n")), [".github/workflows/a\n.yml"])).toBeNull();
+	expect(covered(rules(file("- `**` - x\n")), ["x/a.ts"])).toBeNull();
+	expect(covered(read, [])).toBeNull();
 });
 
-test("a title's commit type is the word before its scope, breaking mark, and colon", () => {
-	expect(titleType("docs: fix a typo")).toBe("docs");
-	expect(titleType("fix(queue)!: refuse a moved head")).toBe("fix");
-	expect(titleType("Refuse a moved head")).toBeNull();
-	expect(titleType("fix:no space")).toBeNull();
-});
-
-test("removing a class drops its whole item, wrapped lines too, and leaves the rest of the file as it was", () => {
-	const text = file("- `docs` (`docs/`, `**/*.md`) - prose\n  nothing runs\n- `tests` (`test/`) - tests\n");
-	const edited = withoutClass(text, "docs");
-	expect(edited).toBe(file("- `tests` (`test/`) - tests\n"));
-	expect(names(edited ?? "")).toEqual(["tests"]);
-	expect(withoutClass(text, "tests")).toBe(file("- `docs` (`docs/`, `**/*.md`) - prose\n  nothing runs\n"));
-	expect(withoutClass(text, "doc")).toBeNull();
-	// A class listed only under another section, or the retired one, is not one.
-	expect(withoutClass("## High\n\n- `docs` - x\n", "docs")).toBeNull();
-	expect(withoutClass("## Merges on its own\n\n- `docs` - x\n", "docs")).toBeNull();
+test("removing a low path drops its whole item, wrapped lines too, and leaves the rest of the file as it was", () => {
+	const text = file("- `docs/` - prose\n  nothing runs\n- `test/` - tests\n");
+	const edited = withoutLow(text, "docs/");
+	expect(edited).toBe(file("- `test/` - tests\n"));
+	expect(patterns(edited ?? "")).toEqual(["test/"]);
+	expect(withoutLow(text, "test/")).toBe(file("- `docs/` - prose\n  nothing runs\n"));
+	expect(withoutLow(text, "docs")).toBeNull();
+	// A pattern listed only under another section is not a low path.
+	expect(withoutLow("## High\n\n- `docs/` - x\n", "docs/")).toBeNull();
 	// A heading indented as `parseRiskFile` still reads it.
-	const indented = "  ## Automatic\n\n- `docs` - x\n- `tests` - y\n";
-	expect(names(indented)).toEqual(["docs", "tests"]);
-	expect(withoutClass(indented, "docs")).toBe("  ## Automatic\n\n- `tests` - y\n");
+	const indented = "  ## Low\n\n- `docs/` - x\n- `test/` - y\n";
+	expect(patterns(indented)).toEqual(["docs/", "test/"]);
+	expect(withoutLow(indented, "docs/")).toBe("  ## Low\n\n- `test/` - y\n");
 });
 
 test("removing a list's first item right under a paragraph leaves the next item a list item", () => {
-	const text = "# Risk\n\n## Automatic\nWhy these.\n1. `docs` - x\n2. `tests` (`test/`) - y\n";
-	expect(names(text)).toEqual(["docs", "tests"]);
-	const edited = withoutClass(text, "docs") ?? "";
-	expect(edited).toBe("# Risk\n\n## Automatic\nWhy these.\n\n2. `tests` (`test/`) - y\n");
-	expect(parseRiskFile(edited)).toMatchObject({
-		classes: [{ name: "tests", scope: ["test/"], rule: "y" }],
-		problems: [],
-	});
+	const text = "# Risk\n\n## Low\nWhy these.\n1. `docs/` - x\n2. `test/` - y\n";
+	expect(patterns(text)).toEqual(["docs/", "test/"]);
+	const edited = withoutLow(text, "docs/") ?? "";
+	expect(edited).toBe("# Risk\n\n## Low\nWhy these.\n\n2. `test/` - y\n");
+	expect(parseRiskFile(edited)).toMatchObject({ low: [{ pattern: "test/", reason: "y" }], problems: [] });
 });
 
-test("removing a class drops every item the reader takes as it: a repeat, a numbered item, and extra spaces", () => {
-	const text = file("1.  `docs` - x\n2. `tests` - y\n3. `docs` (`notes/`) - z\n");
-	expect(parseRiskFile(text).problems).toEqual(["RISK.md lists the class `docs` twice"]);
-	const edited = withoutClass(text, "docs");
-	expect(edited).toBe(file("2. `tests` - y\n"));
-	expect(parseRiskFile(edited ?? "")).toMatchObject({
-		classes: [{ name: "tests", scope: null, rule: "y" }],
-		problems: [],
-	});
+test("removing a low path drops every item the reader takes as it: a repeat, a numbered item, and extra spaces", () => {
+	const text = file("1.  `docs/` - x\n2. `test/` - y\n3. `docs/` - z\n");
+	const edited = withoutLow(text, "docs/");
+	expect(edited).toBe(file("2. `test/` - y\n"));
+	expect(parseRiskFile(edited ?? "")).toMatchObject({ low: [{ pattern: "test/", reason: "y" }], problems: [] });
+});
+
+test("a return's branch is a valid ref, the same for one pattern, and apart for patterns that slug alike", async () => {
+	const sha = "0123456789abcdef0123456789abcdef01234567";
+	const valid = /^risk\/return-[A-Za-z0-9_-][A-Za-z0-9._-]*-[0-9a-f]{8}-[0-9a-f]{12}$/;
+	for (const pattern of ["**/*.md", "docs/", "..", "a..b/*", "~^:?[\\", "x.lock"]) {
+		const branch = await returnBranch(pattern, sha);
+		expect(branch).toMatch(/^risk\/return-[A-Za-z0-9._-]+$/);
+		expect(branch).not.toMatch(/\.\.|\.lock$|-\.|\.-|\/\./);
+	}
+	expect(await returnBranch("docs/", sha)).toMatch(valid);
+	expect(await returnBranch("docs/", sha)).toBe(await returnBranch("docs/", sha));
+	expect(await returnBranch("docs/*", sha)).not.toBe(await returnBranch("docs/?", sha));
+	expect(await returnBranch("docs/", sha)).toMatch(/^risk\/return-docs-[0-9a-f]{8}-0123456789ab$/);
 });

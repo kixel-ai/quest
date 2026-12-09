@@ -21,6 +21,9 @@ import {
 	HOST,
 	HOSTS,
 	hostOf,
+	ROLE,
+	QUEST_ROLES,
+	roleOf,
 	PARKED,
 	SCHEDULED,
 	dateOf,
@@ -37,6 +40,10 @@ import {
 import { AUDIT, AUDITS, SKIPPED, auditOf, skippedOf } from "./audit";
 import { comparePaths, join } from "./path";
 import { MAINTAINER, WAITING, readWait } from "./waiting";
+import { issueOwners } from "./issues";
+
+/** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
+export const DANGLING = "link does not resolve";
 
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
@@ -48,6 +55,7 @@ export const HEADINGS = [
 	"Plan",
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -65,6 +73,7 @@ export const HEADINGS = [
 export const LIST_SECTIONS = [
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -73,6 +82,9 @@ export const LIST_SECTIONS = [
 	"Closes",
 	"Related",
 ];
+
+/** List sections whose entries link the quests and issues the quest depends on or relates to. */
+export const LINK_LISTS = ["Required", "Related", "Closes"];
 
 /** The permanent root epic; the one document nothing has to list. */
 export const ROOT = "quest/README.md";
@@ -128,12 +140,32 @@ export function check(docs: Doc[], exists: (path: string) => boolean, options: C
 	}
 
 	collisions(found, known, docs);
+	uniqueCloses(found, docs);
 	membership(found, known, docs);
 	milestones(found, docs);
 	inversions(found, docs);
 	cycles(found, docs);
 
 	return found.sort(compareFindings);
+}
+
+/** An issue split across quests closes only when its one owner finishes. */
+function uniqueCloses(found: Finding[], docs: Doc[]) {
+	const owners = new Map<string, string>();
+	for (const doc of docs) {
+		for (const { issue, line } of issueOwners(doc)) {
+			const first = owners.get(issue);
+			if (first === undefined) {
+				owners.set(issue, doc.path);
+			} else if (first !== doc.path) {
+				found.push({
+					path: doc.path,
+					line,
+					message: `'## Closes' also lists ${issue} in ${first}. Keep it on the epic README.md or final quest and use '## Related' on the others`,
+				});
+			}
+		}
+	}
 }
 
 /**
@@ -218,6 +250,17 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 			});
 		}
 	}
+
+	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.
+	entries(doc, ROLE).forEach((entry, index) => {
+		const message =
+			roleOf(entry) === null
+				? `'## ${ROLE}' item must open with one of ${QUEST_ROLES.join(", ")}, optionally followed by ' - why'`
+				: index > 0
+					? `'## ${ROLE}' holds one role; keep the one the work uses`
+					: null;
+		if (message !== null) found.push({ path: doc.path, line: entry.line, message });
+	});
 
 	// Readiness compares the date as text, so anything but a real `YYYY-MM-DD`
 	// would block the quest forever. A second date only says the same thing worse.
@@ -315,7 +358,7 @@ function links(found: Finding[], exists: (path: string) => boolean, known: Set<s
 		// a sibling worktree) could make a broken link pass.
 		const path = resolve(doc.path, target);
 		if (path === null || !exists(path)) {
-			found.push({ path: doc.path, line: link.line, message: `link does not resolve: ${link.target}` });
+			found.push({ path: doc.path, line: link.line, message: `${DANGLING}: ${link.target}` });
 			continue;
 		}
 

@@ -5,8 +5,8 @@ import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
-import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
 
 afterEach(() => {
@@ -49,7 +49,7 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	await classified(s);
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(0);
 	for (const call of s.calls()) {
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
 		expect(call.env.CODEX_ACCESS_TOKEN).toBeUndefined();
@@ -61,7 +61,7 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-	const result = await quest("--root", t.repo, "review");
+	const result = await quest("--root", t.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	expect(t.calls().length).toBeGreaterThan(1);
 	for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
@@ -119,8 +119,9 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", "--branch", "feature", "--responses", responses);
 	expect(round.stderr).toBe("");
-	expect(round.stdout).toContain("session thread-1\nround 2\n");
-	expect(at(s.calls(), "xhigh").filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
+	expect(round.stdout).not.toContain("session thread-1\n");
+	expect(at(s.calls(), "high").filter((c) => c.argv[1] === "review")).toHaveLength(1);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -168,16 +169,6 @@ fakes("a branch tracking the PR's branch continues its session, and one tracking
 	expect(base.stderr).toContain("has none to resume");
 });
 
-fakes("a detached checkout names the branches at its head to pass as --branch", async () => {
-	const s = setup();
-	git(s.repo, "checkout", "-q", "--detach");
-	const detached = await quest("--root", s.repo, "review");
-	expect(detached.code).toBe(2);
-	expect(detached.stderr).toContain(
-		"pass --branch to name the branch whose review session this continues, such as --branch feature",
-	);
-});
-
 fakes.each(["codex", "claude"] as const)(
 	"a branch behind its base is reviewed from its merge base (%s)",
 	async (harness) => {
@@ -190,13 +181,13 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const [first, second] = at(s.calls(), harness === "codex" ? "xhigh" : "high");
+		const [first, second] = at(s.calls(), harness === "codex" ? "high" : "medium");
 		if (harness === "codex") {
 			expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 			expect(first.argv.at(-1)).toBe("-");
 		} else {
-			expect(first.stdin.startsWith(`/code-review high ${mergeBase}...HEAD "`)).toBe(true);
-			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("high");
+			expect(first.stdin.startsWith(`/code-review medium ${mergeBase}...HEAD "`)).toBe(true);
+			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("medium");
 		}
 		// The review turn names the range itself, and the report turn only shapes its result.
 		expect(first.stdin).toContain(`\`${mergeBase}..${head}\``);
@@ -208,6 +199,10 @@ fakes.each(["codex", "claude"] as const)(
 
 fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
@@ -216,16 +211,18 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 	// The fixture's base has no RISK.md, which Haiku classifies against as it would an empty one.
 	const [classifier] = at(s.calls(), "low");
 	const session = classifier!.argv[classifier!.argv.indexOf("--session-id") + 1];
+	const [opus] = at(s.calls(), "medium");
+	const opusSession = opus!.argv[opus!.argv.indexOf("--session-id") + 1];
 	expect(result.stdout).toBe(
 		[
 			"size M default",
 			`base ${base} origin/main`,
 			`head ${head}`,
-			"risk low It changes what the library returns.",
-			"classified low model It changes what the library returns.",
+			"risk medium It changes the instructions.",
+			"classified medium model It changes the instructions.",
 			`classifier claude claude-haiku-5-5 low ${session}`,
 			"usage classify input 40 cached 0 output 3",
-			"level S",
+			"level M",
 			"",
 			"reviewer codex gpt-6.2-sol xhigh",
 			"session thread-1",
@@ -236,15 +233,25 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"",
 			"1. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
+			"",
+			"reviewer claude claude-opus-5-5 medium second",
+			`session ${opusSession}`,
+			"round 1",
+			"usage review input 101 cached 0 output 51",
+			"usage findings input 100 cached 80 output 7",
+			"score 8 Lands once the off-by-one is fixed.",
+			"findings 1",
+			"",
+			"2. high src/lib.ts:2 Off by one",
+			"  average([3]) is 0.",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
-			"next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks, push, then run the next round with --responses, one response per finding by its number",
+			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
 			"",
 		].join("\n"),
 	);
 
 	const [first, second] = at(s.calls(), "xhigh");
-	expect(at(s.calls(), "high")).toEqual([]);
 	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
 	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 	expect(first.argv.at(-1)).toBe("-");
@@ -301,7 +308,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	const result = await quest("--root", s.repo, "review", "--base", "origin/release");
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
-	const [first] = at(s.calls(), "xhigh");
+	const [first] = at(s.calls(), "high");
 	expect(first.stdin).toContain(`\`${base}..`);
 	const instructions = first.argv.find((arg) => arg.startsWith("developer_instructions="))!;
 	expect(instructions).toContain("RELEASE-ROOT rule");
@@ -369,37 +376,105 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
 });
 
-test("contributorPrompt fails a pass over a PR body it could not show in full", () => {
+test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const short = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+	const first = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
 		login: "stranger",
 		body: "Fix.",
 	});
-	expect(short).toContain("cannot push to the base");
-	expect(short).not.toContain("which fails the pass");
-	const long = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
-		login: "stranger",
-		body: "x".repeat(20_001),
-	});
-	expect(long).toContain("The body is 20001 characters and was cut at 20000, which fails the pass.");
-	expect(long).not.toContain("x".repeat(20_001));
-	// A later round shows the body as it is now, so editing it needs no new session.
+	expect(first).toContain("cannot push to the base");
+	expect(first).toContain('"Fix."');
+	// A later round shows the body as it is now, so editing it needs no new full review.
 	const later = laterPrompt({
 		...change,
+		rules: null,
 		previous: "ccc",
 		diff: "/d/change.patch",
 		since: "/d/since.patch",
+		round: 2,
 		earlier: [],
 		contributor: { login: "stranger", body: "Edited." },
 	});
 	expect(later).toContain("Edited.");
 	expect(later).toContain("Security pass: <what>");
+	expect(later).not.toContain("This is round");
+	expect(
+		laterPrompt({
+			...change,
+			rules: null,
+			previous: "ccc",
+			diff: "/d/change.patch",
+			since: "/d/since.patch",
+			round: 3,
+			earlier: [],
+		}),
+	).toContain("This is round 3.");
+});
+
+fakes(
+	"a contributor's PR body over the limit is refused before anything runs, and one at it is read whole",
+	async () => {
+		const s = setup();
+		const pull = { number: 8, body: "x".repeat(20_001), author: { login: "stranger", association: "NONE" } };
+		const writes = onGitHub(s.repo, [pull]);
+		try {
+			const over = await quest("--root", s.repo, "review");
+			expect(over.code).toBe(2);
+			expect(over.stderr).toContain(
+				"stranger's PR body is 20001 characters, over the security pass's limit of 20000, so no reviewer ran",
+			);
+			// Not even the classifier spent a turn, and nothing was attested.
+			expect(s.calls()).toEqual([]);
+			expect(writes.statuses).toEqual([]);
+			expect(writes.posts).toEqual([]);
+			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Reviewed.");
+			expect(accepted.code).toBe(2);
+			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
+			expect(writes.statuses).toEqual([]);
+
+			pull.body = "y".repeat(20_000);
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			const within = await quest("--root", s.repo, "review");
+			expect(within.code, within.stderr).toBe(0);
+			const told = s.calls().filter((call) => call.stdin.includes("cannot push to the base"));
+			expect(told.length).toBeGreaterThan(0);
+			// Claude's prompt quotes the body once more, inside its slash command's argument.
+			for (const { stdin } of told) expect(stdin).toContain(pull.body);
+			expect(writes.posts).toHaveLength(1);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("a contributor's edited PR body is reviewed again before its findings are accepted", async () => {
+	const s = setup();
+	const pull = { number: 9, body: "Reviewed.", author: { login: "stranger", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const statuses = writes.statuses.length;
+		pull.body = "Swapped after review.";
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code).toBe(2);
+		expect(accepted.stderr).toContain("the PR body changed since");
+		expect(writes.statuses).toHaveLength(statuses);
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
 	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	await classified(s);
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);
@@ -436,10 +511,10 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 		expect(at("--settings")).toBe('{"crossSessionInbound":"refuse"}');
 		expect(at("--model")).toBe("opus");
 		expect(at("--effort")).toBe("low");
-		expect(at("--append-system-prompt")).toContain("BASE-ROOT rule");
-		expect(at("--append-system-prompt")).not.toContain("HEAD-ROOT rule");
+		expect(call.instructions).toContain("BASE-ROOT rule");
+		expect(call.instructions).not.toContain("HEAD-ROOT rule");
 		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
-		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("1h");
+		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBeUndefined();
 	}
 });
 
@@ -459,47 +534,51 @@ fakes("a review is a usage error with a Git older than 2.41, which has no --attr
 	expect(s.calls()).toEqual([]);
 });
 
-fakes("a later round resumes the session with the new head and the author's responses", async () => {
-	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	const missing = await quest("--root", s.repo, "review");
-	expect(missing.code).toBe(2);
-	expect(missing.stderr).toContain("pass --responses");
+fakes(
+	"a later round starts a fresh CLI session with the new head, rules, finding details, and the author's responses",
+	async () => {
+		const s = setup();
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		const missing = await quest("--root", s.repo, "review");
+		expect(missing.code).toBe(2);
+		expect(missing.stderr).toContain("pass --responses");
 
-	write(s.repo, "src/lib.ts", "export const x = 4;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	const responses = join(s.repo, ".tmp", "responses.md");
-	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const later = await quest("--root", s.repo, "review", "--responses", responses);
-	expect(later.code, later.stderr).toBe(0);
-	expect(later.stdout).toContain("round 2\n");
-	expect(later.stdout).toContain("findings 0\n");
-	expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
-	// The round settles the last round's finding, by its number in the prompt.
-	const first = git(s.repo, "rev-parse", "HEAD~1");
-	expect(later.stdout).toContain(
-		`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
-	);
-	expect(at(s.calls(), "high")).toEqual([]);
-
-	const calls = at(s.calls(), "xhigh");
-	const resumed = calls.at(-1)!;
-	expect(resumed.argv.slice(0, 2)).toEqual(["exec", "resume"]);
-	expect(resumed.argv.at(-2)).toBe("thread-1");
-	const bounded = JSON.parse(readFileSync(resumed.argv[resumed.argv.indexOf("--output-schema") + 1], "utf8"));
-	expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
-	// Nothing was settled without a fix, so the prompt lists no settled findings.
-	expect(resumed.stdin).not.toContain("<settled-findings>");
-	expect(resumed.stdin).toContain("Fixed at src/lib.ts:1.");
-	expect(resumed.stdin).toContain("<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>");
-	// The session was given the rules already, and they have not changed.
-	expect(resumed.stdin).not.toContain("BASE-REVIEW rule");
-	expect(resumed.stdin).not.toContain("differ from those you were given");
-	const head = git(s.repo, "rev-parse", "HEAD");
-	expect(resumed.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
-	expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
-});
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		const responses = join(s.repo, ".tmp", "responses.md");
+		write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const later = await quest("--root", s.repo, "review", "--responses", responses);
+		expect(later.code, later.stderr).toBe(0);
+		expect(later.stdout).toContain("round 2\n");
+		expect(later.stdout).toContain("findings 0\n");
+		expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
+		// The round settles the last round's finding, by its number in the prompt.
+		const first = git(s.repo, "rev-parse", "HEAD~1");
+		expect(later.stdout).toContain(
+			`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
+		);
+		const calls = at(s.calls(), "high");
+		const fresh = calls.at(-1)!;
+		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+		expect(fresh.argv).not.toContain("resume");
+		const bounded = JSON.parse(readFileSync(fresh.argv[fresh.argv.indexOf("--output-schema") + 1], "utf8"));
+		expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
+		// Nothing was settled without a fix, so the prompt lists no settled findings.
+		expect(fresh.stdin).not.toContain("<settled-findings>");
+		expect(fresh.stdin).toContain("Fixed at src/lib.ts:1.");
+		expect(fresh.stdin).toContain(
+			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
+		);
+		// Fresh sessions receive both the shared review rules and the base's REVIEW.md.
+		expect(fresh.stdin).toContain("<shared-review-rules>");
+		expect(fresh.stdin).toContain("BASE-REVIEW rule");
+		expect(fresh.stdin).not.toContain("differ from those you were given");
+		const head = git(s.repo, "rev-parse", "HEAD");
+		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
+		expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	},
+);
 
 fakes("--new starts over, and a first round takes no responses", async () => {
 	const s = setup();
@@ -514,7 +593,10 @@ fakes("--new starts over, and a first round takes no responses", async () => {
 	// The new sessions continue their reviewers' tallies, less the findings the dropped sessions left unsettled.
 	expect(
 		JSON.parse(restarted.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
-	).toEqual([["codex", 2, 1, 0]]);
+	).toEqual([
+		["codex", 2, 1, 0],
+		["claude", 2, 1, 0],
+	]);
 });
 
 /** Commit `edit` to origin's `next` branch, leaving the checkout on `feature`; no flags change. */
@@ -528,7 +610,7 @@ function moveNext(repo: string, edit: () => void): string[] {
 }
 
 fakes.each([
-	["another effort", (_: string) => ["--effort", "medium"]],
+	["another effort", (_: string) => ["--effort", "xhigh"]],
 	["a changed REVIEW.md", (repo: string) => moveNext(repo, () => write(repo, "REVIEW.md", "NEW rule\n"))],
 	["a removed REVIEW.md", (repo: string) => moveNext(repo, () => git(repo, "rm", "-q", "REVIEW.md"))],
 	["an older base", (_: string) => ["--base", "origin/main"]],
@@ -552,8 +634,10 @@ fakes.each([
 		const round = await quest("--root", s.repo, "review", ...base, ...flags);
 		expect(round.code, round.stderr).toBe(0);
 		expect(round.stdout).toContain("round 1\n");
-		expect(round.stdout).not.toContain("unchanged");
-		const effort = flags.includes("--effort") ? "medium" : "xhigh";
+		// --effort moves only the first seat's reviewer, so only its session starts over.
+		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
+		expect(changed).not.toContain("unchanged");
+		const effort = flags.includes("--effort") ? "xhigh" : "high";
 		expect(at(s.calls(), effort).at(-2)!.argv[1]).toBe("review");
 	},
 );

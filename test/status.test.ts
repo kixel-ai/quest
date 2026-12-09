@@ -4,7 +4,7 @@ import { REVIEW_MARK } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
 import { statusLines } from "../packages/cli/src/status";
-import { pullRequestStatus, requiredOf } from "../packages/core/src/github/status";
+import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
 import { attestation, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
@@ -82,7 +82,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"review-decision review_required",
 		"review-record -",
 		"risk -",
-		"class -",
+		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -163,7 +163,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		"review-decision -",
 		"review-record -",
 		"risk -",
-		"class -",
+		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -448,7 +448,7 @@ test("a base's requirements read once give the status a read of its own would, a
 	const shared = counted();
 	const needs = await requiredOf(new GitHubReader(shared.deps), pr, "main");
 	const before = shared.reads.length;
-	expect(await pullRequestStatus(pr, shared.deps, { ...pr, branch: "main", needs })).toEqual(expected);
+	expect(await pullRequestStatus(pr, shared.deps, { base: { ...pr, branch: "main", needs } })).toEqual(expected);
 	expect(shared.reads).toHaveLength(before);
 	expect(expected.checks.pending.map((check) => check.name)).toEqual([
 		"lint",
@@ -456,17 +456,19 @@ test("a base's requirements read once give the status a read of its own would, a
 	]);
 
 	// The PR moved to another base after its requirements were read.
-	await expect(pullRequestStatus(pr, counted().deps, { ...pr, branch: "release", needs })).rejects.toThrow(
+	await expect(pullRequestStatus(pr, counted().deps, { base: { ...pr, branch: "release", needs } })).rejects.toThrow(
 		"the PR's base is main, not the release whose requirements were read",
 	);
 	// Another repository's requirements are refused, whatever their branch; names ignore case.
 	const other = counted();
 	await expect(
-		pullRequestStatus(pr, other.deps, { owner: "example", repo: "policies", branch: "main", needs }),
+		pullRequestStatus(pr, other.deps, { base: { owner: "example", repo: "policies", branch: "main", needs } }),
 	).rejects.toThrow("the requirements passed for example/project#1 were read for example/policies");
 	expect(other.reads).toEqual([]);
 	expect(
-		await pullRequestStatus(pr, counted().deps, { owner: "Example", repo: "Project", branch: "main", needs }),
+		await pullRequestStatus(pr, counted().deps, {
+			base: { owner: "Example", repo: "Project", branch: "main", needs },
+		}),
 	).toEqual(expected);
 });
 
@@ -542,53 +544,36 @@ test("a required workflow matches its repository as well as its path", async () 
 	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/policies:${CI}`]);
 });
 
-test("a required workflow counts as reported when another workflow's same-named job is the newer one", async () => {
-	const build = (databaseId: number, path: string) => ({
-		...run("build", "COMPLETED", "SUCCESS", false),
-		databaseId,
-		checkSuite: {
-			databaseId: databaseId * 10,
-			app: { databaseId: 15368 },
-			workflowRun: { file: { path, repositoryName: "example/project" } },
-		},
-	});
-	const fixture = setup(
-		[
-			pull({
-				checks: page([build(1, CI), build(2, ".github/workflows/docs.yml")]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	expect((await pullRequestStatus(pr, fixture.deps)).checks.state).toBe("success");
-});
-
-test("a required workflow's failed job still fails when another workflow's same-named job passed later", async () => {
-	const build = (databaseId: number, path: string, conclusion: string) => ({
-		...run("build", "COMPLETED", conclusion, false),
-		databaseId,
-		checkSuite: {
-			databaseId: databaseId * 10,
-			app: { databaseId: 15368 },
-			workflowRun: { file: { path, repositoryName: "example/project" } },
-		},
-	});
-	const fixture = setup(
-		[
-			pull({
-				checks: page([build(1, CI, "FAILURE"), build(2, ".github/workflows/docs.yml", "SUCCESS")]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.state).toBe("failure");
-	expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual([["build", true]]);
-});
+test.each([
+	["SUCCESS", "success", []],
+	["FAILURE", "failure", [["build", true]]],
+])(
+	"a required workflow's job is judged by its own run when another workflow's same-named job passed later: %s",
+	async (conclusion, state, failing) => {
+		const build = (databaseId: number, path: string, conclusion: string) => ({
+			...run("build", "COMPLETED", conclusion, false),
+			databaseId,
+			checkSuite: {
+				databaseId: databaseId * 10,
+				app: { databaseId: 15368 },
+				workflowRun: { file: { path, repositoryName: "example/project" } },
+			},
+		});
+		const fixture = setup(
+			[
+				pull({
+					checks: page([build(1, CI, conclusion), build(2, ".github/workflows/docs.yml", "SUCCESS")]),
+					reviews: page([]),
+					threads: page([]),
+				}),
+			],
+			{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
+		);
+		const status = await pullRequestStatus(pr, fixture.deps);
+		expect(status.checks.state).toBe(state);
+		expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual(failing);
+	},
+);
 
 test("a required workflow whose only job a queued run replaced is pending", async () => {
 	const build = {
@@ -610,31 +595,6 @@ test("a required workflow whose only job a queued run replaced is pending", asyn
 	const status = await pullRequestStatus(pr, fixture.deps);
 	expect(status.checks.state).toBe("pending");
 	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/project:${CI}`]);
-});
-
-test("a job in a required workflow counts as required", async () => {
-	const fixture = setup(
-		[
-			pull({
-				checks: page([
-					{
-						...run("build", "COMPLETED", "FAILURE", false),
-						databaseId: 1,
-						checkSuite: {
-							databaseId: 10,
-							app: { databaseId: 15368 },
-							workflowRun: { file: { path: CI, repositoryName: "example/project" } },
-						},
-					},
-				]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual([["build", true]]);
 });
 
 test("counts only each check's newest run from its app", async () => {
@@ -662,33 +622,10 @@ test("counts only each check's newest run from its app", async () => {
 	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain(
 		"... on CheckRun { databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } } }",
 	);
+	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
 	expect(status.checks.passed).toBe(2);
 	expect(status.checks.failing.map((check) => check.name)).toEqual(["test", "lint"]);
 	expect(status.checks.pending).toEqual([]);
-});
-
-test("judges checks by their latest runs, not the rollup's state, as on moq-dev/moq#7325", async () => {
-	// A cancelled run's gate failed on purpose; the newer run of the same workflow passed, and GitHub's
-	// merge state counted the pass while its rollup state stayed FAILURE.
-	const latest = (name: string, conclusion: string, databaseId: number) => ({
-		...run(name, "COMPLETED", conclusion, name === "Release gate"),
-		databaseId,
-		checkSuite: { app: { databaseId: 15368 } },
-	});
-	const body = pull({
-		checks: page([
-			latest("Scope", "CANCELLED", 1),
-			latest("Release gate", "FAILURE", 2),
-			latest("Scope", "SUCCESS", 3),
-			latest("Release gate", "SUCCESS", 4),
-		]),
-		reviews: page([]),
-		threads: page([]),
-	});
-	const fixture = setup([body]);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(statusLines(status)).toContain("checks success passed=2 failing=0 pending=0");
-	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
 });
 
 test("long lists page only the connections that have more, keeping the first page's PR fields", async () => {
@@ -835,6 +772,112 @@ test("refuses a head moved between the paged state and ownership read", async ()
 	await expect(pullRequestStatus(pr, fixture.deps)).rejects.toThrow("head changed while reading its holds");
 });
 
+describe("batched statuses", () => {
+	/** The GraphQL operations `deps` sends, by name, `STATUS` for the unnamed state query, or `unnamed`. */
+	const counting = (deps: ReturnType<typeof setup>["deps"]) => {
+		const operations: string[] = [];
+		const fetch = deps.fetch;
+		deps.fetch = (async (url, init) => {
+			if (new URL(String(url)).pathname === "/graphql") {
+				const { query } = JSON.parse(String(init?.body)) as { query: string };
+				operations.push(
+					/query (\w+)/.exec(query)?.[1] ?? (query.includes("$moreChecks") ? "STATUS" : "unnamed"),
+				);
+			}
+			return fetch(url, init);
+		}) as typeof fetch;
+		return operations;
+	};
+	const scenarios: [string, () => ReturnType<typeof setup>][] = [
+		[
+			"holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							labels: { nodes: [{ name: "quest:active" }] },
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+						holdFields: {
+							timelineItems: { nodes: [holdEvent("token", "quest:active")] },
+						},
+						eventPages: [
+							{
+								rows: [
+									{
+										node_id: "token",
+										event: "labeled",
+										label: { name: "quest:active" },
+										url: "u",
+									},
+								],
+							},
+						],
+					},
+				),
+		],
+		[
+			"a counted review",
+			() =>
+				setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+					statuses: {
+						[A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A),
+					},
+				}),
+		],
+		[
+			"a draft its starter holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							isDraft: true,
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+					},
+				),
+		],
+	];
+
+	for (const [name, fixture] of scenarios)
+		test(`match a status each, with ${name}, from the batched reads`, async () => {
+			const alone = fixture();
+			const each = counting(alone.deps);
+			const expected = await pullRequestStatus(pr, alone.deps);
+			const batched = fixture();
+			const sent = counting(batched.deps);
+			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
+			expect(each).toContain("HoldOwnership");
+			expect(each).toContain("ReviewTiers");
+			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewTiers")).toEqual(
+				[],
+			);
+			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
+			expect(sent).toContain("PullStates");
+			expect(sent).toContain("HoldOwnerships");
+			expect(sent).toContain("ReviewTierPages");
+		});
+
+	test("rereads holds the head has moved past, refusing as a status of its own does", async () => {
+		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+			holdFields: { headRefOid: B },
+		});
+		const sent = counting(fixture.deps);
+		await expect(pullRequestStatuses([pr], fixture.deps)).rejects.toThrow("head changed while reading its holds");
+		expect(sent).toContain("HoldOwnership");
+	});
+});
+
 describe("the review record", () => {
 	const C = "c".repeat(40);
 	const permissions = { maintainer: "admin", writer: "write", alice: "read" };
@@ -850,26 +893,35 @@ describe("the review record", () => {
 		const status = await pullRequestStatus(pr, fixture.deps);
 		const lines = statusLines(status);
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
-		return { record: line("review-record"), risk: line("risk"), class: line("class"), warnings, fixture, status };
+		return {
+			record: line("review-record"),
+			risk: line("risk"),
+			class: line("class"),
+			unrecorded: line("review-unrecorded"),
+			warnings,
+			fixture,
+			status,
+		};
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
-	test("counts a writer's passing status on the head, with the tier and class it attests", async () => {
+	test("counts a writer's passing status on the head, with the tier it attests", async () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
 				record: `review-record current ${A} local-review`,
 				// The status carries the final tier, not the classifier's own or its reason.
 				risk: "risk low current - -",
-				class: "class -",
+				class: undefined,
 				warnings: [],
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
 		}
+		// A status from a quest before the `## Low` list names a class, which counts for nothing.
 		const classed = reviewStatus("SUCCESS", `Risk high, class wire, risk file ${RISK_ID}: passed`, A);
 		expect(await read({ statuses: { [A]: classed } })).toMatchObject({
 			risk: "risk high current - -",
-			class: "class wire",
+			class: undefined,
 		});
 	});
 
@@ -1025,12 +1077,15 @@ describe("the review record", () => {
 				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
 				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
 			],
+			[
+				{ [A]: reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open, unrecorded`, A) },
+				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
+			],
 		];
 		for (const [statuses, why] of cases)
 			expect(await read({ statuses })).toMatchObject({
 				record: "review-record -",
 				risk: "risk -",
-				class: "class -",
 				warnings: none(why),
 			});
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
@@ -1047,6 +1102,51 @@ describe("the review record", () => {
 		}
 	});
 
+	test("an unrecorded status supersedes an older pass without counting as a pass itself", async () => {
+		const description = `Risk low, risk file ${RISK_ID}: passed, unrecorded`;
+		for (const state of ["FAILURE", "SUCCESS"] as const) {
+			const unrecorded = reviewStatus(state, description, A);
+			expect(
+				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
+			).toMatchObject({
+				record: "review-record -",
+				unrecorded: `review-unrecorded ${A} unknown passed, awaiting its record or its success status; rerun quest review --base <remote>/<base> in the checkout that reviewed it`,
+				warnings: [],
+			});
+		}
+		const unrecorded = reviewStatus("SUCCESS", description, B);
+		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
+			record: "review-record -",
+		});
+	});
+
+	test("an unrecorded acceptance explains when it can be repeated", async () => {
+		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
+		const rerun =
+			"in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run quest review --base <remote>/<base> for a fresh review";
+		expect(await read({ statuses: { [A]: status } })).toMatchObject({
+			record: "review-record -",
+			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
+			warnings: [],
+		});
+		const found = await read({ statuses: { [A]: status } });
+		expect(found.status.unrecorded).toEqual({
+			oid: A,
+			outcome: "findings accepted",
+			status: `SC_${A.slice(0, 8)}`,
+			stored: null,
+		});
+		// Kixel Quest's answer says whether a post names the status.
+		const answered = (stored: boolean) =>
+			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
+		expect(answered(false)).toContain(
+			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; ${rerun}`,
+		);
+		expect(answered(true)).toContain(
+			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; ${rerun}`,
+		);
+	});
+
 	test("reads whether a local reviewer ran from the status", async () => {
 		for (const [outcome, review] of [
 			["passed", "local-review"],
@@ -1056,14 +1156,10 @@ describe("the review record", () => {
 			expect(
 				await read({
 					statuses: {
-						[A]: reviewStatus(
-							"SUCCESS",
-							attestation({ tier: "low", class: "test", riskFile: RISK_ID }, outcome),
-							A,
-						),
+						[A]: reviewStatus("SUCCESS", attestation({ tier: "low", riskFile: RISK_ID }, outcome), A),
 					},
 				}),
-			).toMatchObject({ record: `review-record current ${A} ${review}`, class: "class test", warnings: [] });
+			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
 	test("is stale, with a warning, once the base's risk file is not the one the status was classified against", async () => {
@@ -1087,7 +1183,7 @@ describe("the review record", () => {
 			],
 		});
 		const current = { risk: "current", record: "current", warnings: [] };
-		// The base changed RISK.md after the review, so it may no longer hold the tier or offer the class, and the tier
+		// The base changed RISK.md after the review, so it may no longer hold the tier, and the tier
 		// decided how much review the head got.
 		const old = "0".repeat(12);
 		expect(await check(`Risk low, risk file ${old}: passed`, base({ oid: RISK_BLOB }))).toEqual(
@@ -1249,92 +1345,6 @@ describe("checkpoint", () => {
 			author: { __typename: "User", login: "alice" },
 		}));
 		expect(await line(person)).toEqual([]);
-	});
-});
-
-describe("duplicate quests", () => {
-	const other = "https://github.com/example/project/pull/2";
-	const third = "https://github.com/example/project/pull/3";
-	const files = (paths: [string, string][], more = false) => ({
-		pageInfo: { hasNextPage: more },
-		nodes: paths.map(([path, changeType]) => ({ path, changeType })),
-	});
-
-	test("reports each quest the PR adds that another open PR adds at its path or under its title", async () => {
-		const body = pull({ checks: null, reviews: page([]), threads: page([]) });
-		const status = await pullRequestStatus(
-			pr,
-			setup([body], {
-				open: {
-					pulls: [
-						{
-							number: 1,
-							url: URL_,
-							headRefOid: A,
-							files: files([
-								["quest/m0/hang.md", "ADDED"],
-								["quest/m1/fips.md", "ADDED"],
-								["quest/m0/edited.md", "MODIFIED"],
-								["quest/AGENTS.md", "ADDED"],
-								["src/a.ts", "ADDED"],
-							]),
-						},
-						{
-							number: 2,
-							url: other,
-							headRefOid: B,
-							files: files([
-								["quest/m0/hang.md", "ADDED"],
-								["quest/m0/edited.md", "ADDED"],
-							]),
-						},
-						{
-							number: 3,
-							url: third,
-							headRefOid: "c".repeat(40),
-							// Over 100 files, so REST lists them.
-							files: files([["quest/m0/edited.md", "MODIFIED"]], true),
-						},
-					],
-					files: {
-						3: [
-							{ filename: "quest/m0/fips-hang.md", status: "added" },
-							{ filename: "quest/m0/edited.md", status: "modified" },
-						],
-					},
-					blobs: {
-						[`${A}:quest/m0/hang.md`]: "# [S] Dart iOS hang\n\n## Goal\n\nx\n",
-						[`${A}:quest/m1/fips.md`]: "# [M] Fix the  FIPS fork-test hang\n\n## Goal\n\nx\n",
-						[`${B}:quest/m0/hang.md`]: "# [S] Something else\n\n## Goal\n\nx\n",
-						[`${B}:quest/m0/edited.md`]: "# [S] Edited\n\n## Goal\n\nx\n",
-						[`${"c".repeat(40)}:quest/m0/fips-hang.md`]:
-							"# [S] fix the fips fork-test hang\n\n## Goal\n\nx\n",
-					},
-				},
-			}).deps,
-		);
-		expect(status.duplicates).toEqual([
-			{ path: "quest/m0/hang.md", url: other, other: "quest/m0/hang.md" },
-			{ path: "quest/m1/fips.md", url: third, other: "quest/m0/fips-hang.md" },
-		]);
-		expect(statusLines(status).filter((line) => line.startsWith("duplicate "))).toEqual([
-			`duplicate quest/m0/hang.md ${other} quest/m0/hang.md`,
-			`duplicate quest/m1/fips.md ${third} quest/m0/fips-hang.md`,
-		]);
-	});
-
-	test("a PR that adds no quest reads no titles, and a closed one reads no open PRs", async () => {
-		const open = {
-			pulls: [
-				{ number: 1, url: URL_, headRefOid: A, files: files([["quest/m0/a.md", "MODIFIED"]]) },
-				{ number: 2, url: other, headRefOid: B, files: files([["quest/m0/a.md", "ADDED"]]) },
-			],
-		};
-		const body = pull({ checks: null, reviews: page([]), threads: page([]) });
-		expect((await pullRequestStatus(pr, setup([body], { open }).deps)).duplicates).toEqual([]);
-		const closed = pull({ checks: null, reviews: page([]), threads: page([]), state: "CLOSED" });
-		const opened = { pulls: [{ ...open.pulls[0]!, files: files([["quest/m0/a.md", "ADDED"]]) }, open.pulls[1]!] };
-		expect((await pullRequestStatus(pr, setup([closed], { open: opened }).deps)).duplicates).toEqual([]);
 	});
 });
 

@@ -31,10 +31,9 @@ beforeEach(async () => {
 		status = 204;
 		return res;
 	});
-	for (const name of ["pager", "pager:nix"])
-		await runInDurableObject(env.PAGER.get(env.PAGER.idFromName(name)), async (_, state) => {
-			await state.storage.deleteAll();
-		});
+	await runInDurableObject(env.PAGER.get(env.PAGER.idFromName("pager")), async (_, state) => {
+		await state.storage.deleteAll();
+	});
 });
 
 afterEach(() => {
@@ -112,33 +111,6 @@ test("an API route's failure names the route, not the middleware it runs under",
 	expect(posts[0]?.body.content).toContain("route GET /forge,");
 });
 
-test("a Nix cache request failing with an unhandled error pages with its ray, as a site route does", async () => {
-	broken();
-	const res = await SELF.fetch("https://nix.kixel.quest/private/nix-cache-info", {
-		headers: { Authorization: "Bearer x", "cf-ray": "8e0b1c2d3f4a5b6c-AMS" },
-	});
-	expect(res.status).toBe(500);
-	await vi.waitFor(() => expect(posts).toHaveLength(1));
-	expect(posts[0]?.body.content).toContain("route GET nix,");
-	expect(posts[0]?.body.content).toContain("ray 8e0b1c2d3f4a5b6c-AMS");
-	// It has a quiet hour of its own, so a site route failing within the hour still pages.
-	await SELF.fetch("https://kixel.quest/", { headers: { Cookie: "__Host-session=x" } });
-	await vi.waitFor(() => expect(posts).toHaveLength(2));
-	expect(posts[1]?.body.content).toContain("route GET /");
-});
-
-test("a Nix cache read no bucket could answer pages, though Nix is only told to retry", async () => {
-	// Every bucket read fails, as in a B2 outage: the mock's JSON parse of a read's empty body throws.
-	const res = await SELF.fetch(`https://nix.kixel.quest/${"0".repeat(32)}.narinfo`, {
-		headers: { "cf-ray": "7d0a1b2c3e4f5a6b-AMS" },
-	});
-	expect(res.status).toBe(503);
-	await vi.waitFor(() => expect(posts).toHaveLength(1));
-	expect(posts[0]?.body.content).toContain("route GET nix,");
-	expect(posts[0]?.body.content).toContain("could be read");
-	expect(posts[0]?.body.content).toContain("ray 7d0a1b2c3e4f5a6b-AMS");
-});
-
 test("a malformed form is the sender's mistake, not a page", async () => {
 	const res = await SELF.fetch("https://kixel.quest/theme", {
 		method: "POST",
@@ -206,7 +178,7 @@ test("an alarm the overload fails uncaught pages", async () => {
 	const repository = env.REPOSITORY.get(env.REPOSITORY.idFromName("1"));
 	await runInDurableObject(repository, async (instance: Repository, state) => {
 		const info = { id: 1, installationId: 1, owner: "acme", name: "widgets", defaultBranch: "main", private: false };
-		await state.storage.put({ info: { ...info, generation: 0 }, "due:index": NOW });
+		await state.storage.put({ info, "due:index": NOW });
 		overload();
 		await expect(instance.alarm()).rejects.toThrow("D1 DB is overloaded");
 	});

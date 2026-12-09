@@ -2,9 +2,8 @@
 // the background and re-enqueued at the back of the queue, or handed back to a person.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { isHoldLabel } from "@kixel-ai/quest-core/core";
+import { check, DANGLING, type LandingReceipt, parse, Refusal } from "@kixel-ai/quest-core/core";
 import {
-	array,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -12,18 +11,26 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { type Queued, lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
+import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
-import { baseRemote, enqueue, type Entry, type LandMethod, mergeBase, type RemoteRead } from "./land";
-import { resolutionSection, type Resolution } from "./land-apply";
+import {
+	baseRemote,
+	enqueue,
+	type Entry,
+	isHeld,
+	type LandMethod,
+	mergeBase,
+	readPull,
+	type RemoteRead,
+	tryGit,
+} from "./land";
 import { checksSection } from "./land-checks";
 import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
 import {
 	author,
 	COLLECTION_ATTEMPTS,
-	comment,
 	conflictFailure,
 	FixerRefusal,
 	ReviewRefusal,
@@ -41,6 +48,7 @@ import {
 	outputSection,
 	type Outcome,
 	post,
+	redactTokens,
 	prepare,
 	type Process,
 	publishHead,
@@ -52,10 +60,12 @@ import {
 	stopRule,
 } from "./land-fixer";
 import { push, remoteHead } from "./land-head";
-import { save } from "./land-daemon";
+import { committedSources } from "./tree";
+import { excerpt, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
 	type Disable,
+	disableStage,
 	type FlakyTest,
 	questName,
 	readFlaky,
@@ -109,15 +119,13 @@ interface WatchJob extends Process {
 	/** The head being put back in the queue, recorded before asking GitHub, so a restart finds its own request. */
 	requeuing?: string;
 	/** How GitHub took the head back, once it did: the round succeeded, and only its comments may remain. */
-	requeued?: Queued;
+	requeued?: LandingReceipt["outcome"];
 	/** Why the round ended in a handback, recorded before posting it, so a restart keeps the reason. */
 	handback?: string;
 	/** A finding or decision on the head handed it back, so its marker says `unanswered_signal`. */
 	signaled?: boolean;
 	/** The head is high and no `quest review` status covers it, so its marker says `unreviewed` and the handback asks for a review round. */
 	unreviewed?: boolean;
-	/** A validated fix whose push GitHub refused, handed back for `quest land apply`. */
-	resolution?: Resolution;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
 }
@@ -130,7 +138,6 @@ export type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod }
 
 const JOB = /^watch-job-.*\.json$/;
 const REMOVAL = /^removal-\d+\.json$/;
-/** The merge driver's own result, not an agent's: it is recorded in the PR's Review under this name. */
 /** How the watcher signs the base merges it makes itself, with no model. */
 export const MERGER = "quest land watch";
 /** How a requeue comment says the fixer found the failure was not the PR's, by its cause. */
@@ -139,16 +146,6 @@ const JUDGED: Record<Cause, string> = {
 	base: "found the failure on the base too",
 	environment: "traced the failure to the runner's environment",
 };
-
-const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
-	labels(first: 100) { nodes { name } }
-	headRepository { nameWithOwner }
-} } }`;
-
-export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
-	return object((await github.graphql(PULL, { id })).node);
-}
 
 /**
  * Refuse to run the fixer on a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
@@ -172,10 +169,6 @@ export async function refuseContributor(
 			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
 	);
 }
-
-/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
-export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
 export const HELD =
@@ -263,22 +256,126 @@ function jobFailure(removal: Removal): string {
 	return `${job.workflow} / ${job.name}${job.step ? `: ${job.step}` : ""}`;
 }
 
-/** The running jobs, by file name. Unreadable ones are reported, and wait for a person. */
-function jobs(state: string, deps: Pick<GitHubDependencies, "warn">): Map<string, WatchJob> {
-	const found = new Map<string, WatchJob>();
-	for (const name of readdirSync(state).filter((name) => JOB.test(name))) {
-		try {
-			found.set(name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob);
-		} catch (error) {
-			deps.warn(`quest land watch: unreadable fixer job ${name}: ${String(error)}`);
+/** A failure a job's runner reported before any of the workflow's steps ran, so no pull request's code caused it. */
+export interface RunnerFailure {
+	/** The runner's name from the job's setup, when it printed one. */
+	runner?: string;
+	/** The failing job and the runner's line that names the failure. */
+	failure: string;
+}
+
+/** The lines the runner prints right before a self-hosted runner's job-started and job-completed hooks run. */
+const STARTED = "A job started hook has been configured by the self-hosted runner administrator";
+const COMPLETED = "A job completed hook has been configured by the self-hosted runner administrator";
+/** A broken runner disk or mount, in the runner's own setup or job-started hook. */
+const BROKEN = /No space left on device|\bENOSPC\b|Read-only file system|\bEROFS\b/;
+/**
+ * A warning or error the runner administrator's job-started hook printed, such as a health check's. The
+ * runner's own `##[error]` lines are left out: past the hook they may be a PR's, such as its container's pull.
+ */
+const WARNED = /^(?:\[(?:WARN|ERROR)|##\[warning\]|(?:warning|error):)/i;
+
+/**
+ * The runner failure behind `jobs`, if every one failed before any workflow step ran, with its runner's setup
+ * or job-started hook reporting a broken disk or mount, or the hook a warning or error. A job that reached a
+ * workflow step is the fixer's to judge, whatever the runner said first: a hook may warn on every job. An
+ * empty or missing log, or a workflow-caused setup failure such as an unresolvable action, names no cause.
+ * The job-started hook's output ends at the runner's next group, such as its container setup, whose errors a
+ * PR's workflow may cause; the job-completed hook runs after the failure, so neither counts as evidence.
+ */
+export function runnerFailure(jobs: { workflow: string; name: string; log: string }[]): RunnerFailure | undefined {
+	const failures = jobs.map((job): RunnerFailure | undefined => {
+		const lines = job.log.split("\n").map((line) => line.trimEnd());
+		const setup: string[] = [];
+		const hook: string[] = [];
+		let region: "setup" | "started" | "after" | "completed" = "setup";
+		for (const [index, line] of lines.entries()) {
+			if (line.startsWith("##[group]Run ")) {
+				// A hook's own group follows the runner's line naming it; any other group is a workflow step.
+				const before = lines[index - 1]?.trim();
+				if (before === STARTED && region === "setup") region = "started";
+				else if (before === COMPLETED && region !== "completed") region = "completed";
+				else return undefined;
+			} else if (line.startsWith("##[group]") && region === "started") region = "after";
+			if (region === "setup") setup.push(line);
+			else if (region === "started") hook.push(line);
 		}
-	}
-	return found;
+		const runner = setup.map((line) => /^Runner name: '([^']+)'$/.exec(line)?.[1]).find(Boolean);
+		const named =
+			[...setup, ...hook].find((line) => BROKEN.test(line)) ?? hook.find((line) => WARNED.test(line.trim()));
+		return named
+			? { ...(runner ? { runner } : {}), failure: `${job.workflow} / ${job.name}: ${clip(named.trim(), 200)}` }
+			: undefined;
+	});
+	return failures.length > 0 && failures.every(Boolean) ? failures[0] : undefined;
+}
+
+/** How long two runner failures on different PRs may be apart to pause the watcher, and how long it pauses. */
+export const RUNNER_PAUSE = 30 * 60_000;
+
+/** The watcher's record of runner failures: the last on each runner, and the pause they called, if any. */
+interface RunnerHealth {
+	seen: Record<string, { number: number; event: string; at: string }>;
+	/** The last pause: failures from before it began, still waiting for it to end, never renew it. */
+	paused?: { runner: string; since: string; until: string; numbers: number[]; failure: string };
+}
+const healthPath = (state: string) => join(state, "runner-health.json");
+function readHealth(state: string): RunnerHealth {
+	const path = healthPath(state);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunnerHealth) : { seen: {} };
+}
+
+/** Until when the watcher's runner pause lasts, if one is in force at `now`. */
+export function pausedUntil(state: string, now: number): string | undefined {
+	const until = readHealth(state).paused?.until;
+	return until !== undefined && Date.parse(until) > now ? until : undefined;
+}
+
+/**
+ * Record `removal`'s runner failure, pausing the watcher when the same runner failed a different PR's
+ * build within `RUNNER_PAUSE`: one PR's failure alone may be its own, two unrelated PRs' are the runner's.
+ * Returns the pause it called, if any.
+ */
+function noteRunner(state: string, removal: Removal, now: number): RunnerHealth["paused"] {
+	const name = removal.runner?.runner;
+	if (!name) return undefined;
+	const health = readHealth(state);
+	// Runner names may be unique per job, as ephemeral runners' are, so only recent ones are kept.
+	for (const [runner, seen] of Object.entries(health.seen))
+		if (now - Date.parse(seen.at) > RUNNER_PAUSE) delete health.seen[runner];
+	const seen = health.seen[name];
+	const repeated =
+		seen !== undefined &&
+		seen.number !== removal.number &&
+		seen.event !== removal.event &&
+		removal.at > (health.paused?.since ?? "") &&
+		Math.abs(Date.parse(removal.at) - Date.parse(seen.at)) <= RUNNER_PAUSE;
+	health.seen[name] = { number: removal.number, event: removal.event, at: removal.at };
+	if (repeated)
+		health.paused = {
+			runner: name,
+			since: new Date(now).toISOString(),
+			until: new Date(now + RUNNER_PAUSE).toISOString(),
+			numbers: [seen.number, removal.number],
+			failure: removal.runner!.failure,
+		};
+	save(healthPath(state), health);
+	return repeated ? health.paused : undefined;
+}
+
+/** The running jobs, by file name. */
+function jobs(state: string): Map<string, WatchJob> {
+	return new Map(
+		readdirSync(state)
+			.filter((name) => JOB.test(name))
+			.map((name) => [name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob]),
+	);
 }
 
 /**
  * Start the fixer on the dropped PRs waiting for it, oldest removal first, then collect the jobs that
- * finished. A conflict is first merged with the quest merge driver, which needs no fixer slot.
+ * finished. A conflict, or a failed build whose dangling links all go to quests its base finished, is first merged
+ * with the quest merge driver, which needs no fixer slot.
  */
 export async function advanceFixes(
 	repository: string,
@@ -289,15 +386,19 @@ export async function advanceFixes(
 	queue: QueueMode,
 ): Promise<string[]> {
 	const github = new GitHub(deps);
+	// Reset first, so a reset test's flakes this pass count from zero.
+	const output = await resetDisables(github, repository, base.ref, state, context, deps);
 	// Collect first, so a finished job's slot is free, and a clean merge once it is made.
-	const output = await collectAll(github, state, context, deps, queue);
+	output.push(...(await collectAll(github, state, context, deps, queue)));
 	const waiting = readdirSync(state)
 		.filter((name) => REMOVAL.test(name))
 		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
 		.filter((removal) => removal.failure && removal.taken === undefined)
 		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
-	let running = [...jobs(state, deps).values()].filter((job) => !job.merged).length;
+	let running = [...jobs(state).values()].filter((job) => job.checkout !== "").length;
+	// A runner pause takes no dropped PR until it ends, so none goes back to a runner known to be failing.
 	for (const removal of waiting) {
+		if (pausedUntil(state, deps.now())) break;
 		const line = await take(github, repository, base, state, context, deps, removal, running < context.jobs);
 		if (line?.startsWith("fixing ")) running++;
 		if (line) output.push(line);
@@ -308,8 +409,8 @@ export async function advanceFixes(
 }
 
 /**
- * Collect every finished job, or only the clean merges with `merges`. One that fails to collect is
- * handed back, or retried on the next pass.
+ * Collect every finished job, or with `decided` only those no fixer ran, such as clean merges and runner
+ * requeues. One that fails to collect is handed back, or retried on the next pass.
  */
 async function collectAll(
 	github: GitHub,
@@ -317,18 +418,18 @@ async function collectAll(
 	context: FixContext,
 	deps: GitHubDependencies,
 	queue: QueueMode,
-	merges = false,
+	decided = false,
 ): Promise<string[]> {
 	const output: string[] = [];
-	for (const [name, job] of jobs(state, deps)) {
-		if (merges && !job.merged) continue;
+	for (const [name, job] of jobs(state)) {
+		if (decided && job.checkout !== "") continue;
 		const path = join(state, name);
 		try {
 			output.push(...(await collect(github, state, path, job, context, deps, queue)));
 		} catch (error) {
 			// A round that keeps failing, as when GitHub refuses its handback, is set aside, so it frees its
 			// fixer slot for the other dropped PRs. Only the pass's full collection counts, once.
-			if (!merges) job.failures = (job.failures ?? 0) + 1;
+			if (!decided) job.failures = (job.failures ?? 0) + 1;
 			if ((job.failures ?? 0) >= COLLECTION_ATTEMPTS) {
 				deps.warn(
 					`quest land watch: set aside ${job.entry.number} from ${name} after ${COLLECTION_ATTEMPTS} failed collections: ${String(error)}`,
@@ -358,8 +459,8 @@ async function collectAll(
 }
 
 /**
- * Take a removal waiting for the fixer, if its PR still waits as the queue dropped it, unheld: merge a
- * conflict's base with the quest merge driver, or start the fixer when `slot` allows. Returns what it
+ * Take a removal waiting for the fixer, if its PR still waits as the queue dropped it, unheld: merge the base of a
+ * conflict, or of a failed build's dangling link, with the quest merge driver, or start the fixer when `slot` allows. Returns what it
  * did, if anything.
  */
 async function take(
@@ -393,7 +494,7 @@ async function take(
 		return `dropped ${number} ${why}`;
 	}
 	// A job already started on it, as before a crash that lost this record, takes it.
-	const started = [...jobs(state, deps).entries()].find(
+	const started = [...jobs(state).entries()].find(
 		([, job]) => job.entry.number === number && job.dropped === removal.at,
 	);
 	if (started) {
@@ -409,8 +510,48 @@ async function take(
 	const conflict = removal.reason === "merge_conflict";
 	// A conflict is merged with the current base; a failed build is fixed on the base it was built on.
 	const base = conflict ? current : failure.plan.base;
-	// Without a fixer slot, only a conflict's merge with a base it was not yet tried on can go ahead.
-	if (!slot && !(conflict && removal.unmerged !== base.sha)) return undefined;
+	// A runner that failed before any of the PR's code ran needs no fixer: the PR goes back unchanged.
+	if (removal.runner && !conflict) {
+		const paused = noteRunner(state, removal, deps.now());
+		if (paused) {
+			deps.warn(
+				`quest land watch: runner ${paused.runner} failed the builds of ${paused.numbers.join(" and ")} before their code ran (${paused.failure}); paused taking dropped pull requests until ${paused.until}`,
+			);
+			return `paused ${paused.runner} ${paused.until}`;
+		}
+		if (history(state, number)?.pick !== entry.enabledAt)
+			save(historyPath(state, number), { pick: entry.enabledAt, rounds: [] } satisfies History);
+		const name = `job-${deps.now().toString(36)}-${number}`;
+		save(join(state, `watch-${name}.json`), {
+			checkout: "",
+			started: deps.now(),
+			repository,
+			base,
+			entry,
+			dropped: removal.at,
+			reason: "failed_checks",
+			log: removal.log,
+			failure: removal.runner.failure,
+			runs: removal.jobs.map((item) => item.url),
+			result: {
+				number,
+				action: "requeue",
+				cause: "environment",
+				reason: removal.runner.failure,
+				failure: removal.runner.failure,
+				agent: MERGER,
+			},
+		} satisfies WatchJob);
+		mark(`runner watch-${name}.json`);
+		return `runner ${number}`;
+	}
+	// A build `quest check` failed on a dangling link may only lack the merge of its base, which drops the links
+	// to quests that base finished, as the quest merge driver's merge does, needing no fixer.
+	const relink =
+		!conflict && removal.unmerged !== base.sha && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
+	// Without a fixer slot, only a base merge not yet tried on that base can go ahead.
+	const merging = (conflict || relink) && removal.unmerged !== base.sha;
+	if (!slot && !merging) return undefined;
 	// The round begins its pick's history, unless it continues that pick.
 	if (history(state, number)?.pick !== entry.enabledAt)
 		save(historyPath(state, number), { pick: entry.enabledAt, rounds: [] } satisfies History);
@@ -427,46 +568,48 @@ async function take(
 		...tags,
 	]);
 	let log = removal.log;
-	if (conflict) {
+	const path = join(state, `conflict-${number}-${base.sha.slice(0, 12)}.log`);
+	if (merging) {
 		const name = `job-${Date.now().toString(36)}-${number}`;
-		const path = join(state, `conflict-${number}-${base.sha.slice(0, 12)}.log`);
-		if (removal.unmerged !== base.sha) {
-			const merged = mergeBase(context.root, removal.head, base.sha);
-			if ("head" in merged) {
-				const job: WatchJob = {
-					checkout: "",
-					started: deps.now(),
-					repository,
-					base,
-					entry,
-					dropped: removal.at,
-					reason: "merge_conflict",
-					log: removal.log,
-					failure: conflictFailure(base.sha),
-					merged: true,
-					result: {
-						number,
-						action: "fixed",
-						head: merged.head,
-						reason: `merged ${base.ref} at ${base.sha} with the quest merge driver`,
-						agent: MERGER,
-					},
-				};
-				save(join(state, `watch-${name}.json`), job);
-				mark(`merged watch-${name}.json`);
-				return `merged ${number} ${merged.head}`;
-			}
+		const merged = mergeBase(context.root, removal.head, base.sha);
+		// The failed build's links stay for the fixer unless a clean merge drops one and leaves none dangling.
+		if ("head" in merged && (conflict || (merged.pruned.length > 0 && resolves(context.root, merged.tree)))) {
+			const job: WatchJob = {
+				checkout: "",
+				started: deps.now(),
+				repository,
+				base,
+				entry,
+				dropped: removal.at,
+				reason: conflict ? "merge_conflict" : "failed_checks",
+				log: removal.log,
+				failure: conflict ? conflictFailure(base.sha) : `dangling links to quests ${base.sha} finished`,
+				merged: true,
+				result: {
+					number,
+					action: "fixed",
+					head: merged.head,
+					reason: conflict
+						? `merged ${base.ref} at ${base.sha} with the quest merge driver`
+						: `merged ${base.ref} at ${base.sha} with the quest merge driver, dropping links to quests it finished from ${merged.pruned.join(", ")}`,
+					agent: MERGER,
+				},
+			};
+			save(join(state, `watch-${name}.json`), job);
+			mark(`merged watch-${name}.json`);
+			return `merged ${number} ${merged.head}`;
+		}
+		if (conflict && !("head" in merged))
 			writeFileSync(
 				path,
 				`The merge queue removed ${removal.url} at ${removal.head}: it conflicts with ${base.ref} at ${base.sha}, even with the quest merge driver.\n\n${merged.detail}\n`,
 				{ mode: 0o600 },
 			);
-			// The conflict stands until the base moves: retry the merge only then.
-			removal = { ...removal, unmerged: base.sha };
-			save(removalPath(state, number), removal);
-		}
-		if (existsSync(path)) log = path;
+		// The merge's outcome stands until the base moves: retry it only then.
+		removal = { ...removal, unmerged: base.sha };
+		save(removalPath(state, number), removal);
 	}
+	if (conflict && existsSync(path)) log = path;
 	if (!slot) return undefined;
 	// The fixer runs the head's checks, so a contributor's head is handed back before anything of it runs.
 	try {
@@ -522,7 +665,7 @@ async function take(
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
 		);
-		if (!conflict) writeKnownFlaky(state, checkout);
+		if (!conflict) writeKnownFlaky(state, checkout, context.root, base.sha);
 		const job: WatchJob = {
 			checkout,
 			started: deps.now(),
@@ -553,6 +696,18 @@ async function take(
 		rmSync(checkout, { recursive: true, force: true });
 		throw error;
 	}
+}
+
+/** Whether every quest link in `tree` resolves, as `quest check` reads it. */
+function resolves(root: string, tree: string): boolean {
+	let read: ReturnType<typeof committedSources>;
+	try {
+		read = committedSources(root, tree, null);
+	} catch {
+		return false;
+	}
+	const docs = read.sources.map((source) => parse(source.path, source.text));
+	return !check(docs, read.exists).some((finding) => finding.message.startsWith(`${DANGLING}:`));
 }
 
 /**
@@ -631,13 +786,19 @@ async function collect(
 			);
 	};
 	// Say how the round went back to the queue, once GitHub took it.
-	const announce = async (requeued: Queued, result: FixResult): Promise<string[]> => {
+	const announce = async (requeued: LandingReceipt["outcome"], result: FixResult): Promise<string[]> => {
 		await note();
+		if (requeued === "merged") {
+			finish(path, job);
+			return [`dropped ${number} closed`];
+		}
 		const what = job.merged
 			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
 			: result.action === "fixed"
 				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
-				: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
+				: result.agent === MERGER
+					? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
+					: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
 		const how =
 			requeued === "armed"
 				? `armed auto-merge on this pull request at ${head}, so it joins the back of the merge queue once its required checks pass`
@@ -699,6 +860,17 @@ async function collect(
 		finish(path, job);
 		return [`dropped ${number} ended`];
 	}
+	// A runner pause holds a round that would go back to the queue, so none lands on a runner known to be
+	// failing; a later pass collects it once the pause ends. One that already asked GitHub to re-enqueue finishes.
+	if (
+		!job.handback &&
+		!job.error &&
+		result !== undefined &&
+		result.action !== "handback" &&
+		job.requeuing === undefined &&
+		pausedUntil(state, deps.now())
+	)
+		return [];
 
 	let handback = job.handback ?? job.error;
 	let round: Round | undefined;
@@ -752,18 +924,7 @@ async function collect(
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
 					} else
-						await importFix(
-							context.root,
-							state,
-							job,
-							entry,
-							job.checkout,
-							job.packs,
-							head,
-							context.read,
-							entry.head,
-							deps.warn,
-						);
+						await importFix(context.root, state, job, entry, job.checkout, job.packs, head, context.read);
 					job.published = head;
 					save(path, job);
 				}
@@ -773,7 +934,7 @@ async function collect(
 				// The launch-time check may be stale by now, such as a takeover comment since deleted, and a restart
 				// resumes here with the push still owed, so any push of a model's fix is checked just before.
 				if (!job.merged && current !== head) await refuseContributor(github, job.repository, entry);
-				await publishHead(github, context.root, job, entry, entry.head, current, head, deps, context.token, {
+				await publishHead(github, context.root, job, entry, entry.head, current, head, context.token, {
 					reason: result.reason,
 					attribution,
 				});
@@ -796,7 +957,6 @@ async function collect(
 			if (failure instanceof Held) return [...said, ...(await leave())];
 			if (!(failure instanceof FixerRefusal)) throw failure;
 			handback = failure.message;
-			if (failure.resolution) job.resolution = failure.resolution;
 			if (failure instanceof SignalRefusal) job.signaled = true;
 			if (failure instanceof ReviewRefusal) job.unreviewed = true;
 		}
@@ -805,6 +965,8 @@ async function collect(
 	if (job.requeued && result) return [...said, ...(await announce(job.requeued, result))];
 	// Anything else is a handback.
 	await note();
+	// A retry of the handback's comment keeps the round, and the stop rule, its first attempt saved.
+	round ??= history(state, number)?.rounds.find((item) => item.job === name);
 	// Every handback ends the pick with a round of its own, a crash's or a timeout's too, so the App's
 	// next enqueue of a head this pick put back starts a new pick. One that only waits for a review of
 	// the head the round put back pauses the pick instead, keeping its rounds for the stop rules.
@@ -821,31 +983,36 @@ async function collect(
 		job.handback = handback;
 		save(path, job);
 	}
+	const text = handback
+		? // An unreviewed head's handback names each status the gate rejected and why, which takes more room.
+			`${clip(handback, job.unreviewed ? 1000 : 300, ".")} Recommendation: ${
+				// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
+				// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
+				handback === job.error && job.wrapperError
+					? "repair the land fixer's wrapper on the watcher's host, then pick it again."
+					: job.unreviewed
+						? "run /quest-review on its head before picking it again."
+						: round?.rule === "environment"
+							? "check the runner's health, such as its free disk and writable caches, then pick it again."
+							: "run /quest-iterate before picking it again."
+			}`
+		: result?.action === "handback"
+			? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
+			: "missing result; run /quest-iterate";
+	const log = handbackLog(job.log, !handback && result?.action === "handback" ? result.log : undefined);
 	// The marker `quest status` reads for why the PR stopped landing.
-	await comment(
+	await post(
 		github,
 		plan,
 		marked,
-		handback
-			? `${clip(handback, 300, ".")} Recommendation: ${
-					// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
-					// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
-					handback === job.error && job.wrapperError
-						? "repair the land fixer's wrapper on the watcher's host, then pick it again."
-						: job.unreviewed
-							? "run /quest-review on its head before picking it again."
-							: "run /quest-iterate before picking it again."
-				}`
-			: result?.action === "handback"
-				? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
-				: "missing result; run /quest-iterate",
+		// A failed fixer's own output names its failure, so it comes before the queue's log, which gets the room left.
+		`${attribution === MERGER ? MERGER : `${attribution} land fixer`}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
 		`handback ${name}`,
 		attribution,
-		handbackLog(job.log, !handback && result?.action === "handback" ? result.log : undefined),
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,
 		(room) => {
-			const output = job.output ? outputSection(job.output, room) : "";
-			return output + (job.resolution ? resolutionSection(number, job.resolution, room - output.length) : "");
+			const section = log ? `\n\nThe failure log ends with:\n\n<pre>${excerpt(redactTokens(log))}</pre>` : "";
+			return section.length <= room ? section : "";
 		},
 	);
 	finish(path, job);
@@ -868,11 +1035,12 @@ async function requeue(
 	dropped: string,
 	queue: QueueMode,
 	carried?: Carried,
-): Promise<Queued> {
-	const how = (pull: ObjectValue): Queued => (pull.mergeQueueEntry != null ? "enqueued" : "armed");
+): Promise<LandingReceipt["outcome"]> {
+	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
 	let pull = await readPull(github, id);
 	if (string(pull.baseRefName) !== base) throw new FixerRefusal(`retargeted from ${base} before it was re-enqueued`);
 	if (string(pull.headRefOid) !== head) throw new FixerRefusal("head moved before it was re-enqueued");
+	if (pull.state === "MERGED") return "merged";
 	if (!queued(pull, dropped) && isHeld(pull)) throw new Held();
 	// A finding or decision that arrived while the fixer ran holds the head as it would a writer's pick, even one a
 	// workflow already queued. The fixer's own commit, which read neither, answers none on the pick it replaces.
@@ -910,26 +1078,93 @@ async function requeue(
 	}
 	if (!queued(pull, dropped)) {
 		try {
-			if (queue.kind === "own") await enqueue(github, id, head, queue.method);
-			else
-				await queueHead((query, variables) => github.graphql(query, variables), {
+			if (queue.kind === "own") return (await enqueue(github, id, head, queue.method)).outcome;
+			return (
+				await queueHead(github, {
 					id,
 					head,
 					mergeState: string(pull.mergeStateStatus),
 					unapproved: lacksApproval(pull.reviewDecision),
 					method: "merge",
-				});
+				})
+			).outcome;
 		} catch (error) {
+			if (error instanceof Refusal) throw new FixerRefusal(error.message);
 			if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
 				throw error;
 			pull = await readPull(github, id);
-			if (string(pull.headRefOid) !== head || !queued(pull, dropped))
-				throw new FixerRefusal(`GitHub refused to re-enqueue ${head}: ${error.message}`);
-			return how(pull);
+			if (string(pull.headRefOid) === head) {
+				if (pull.state === "MERGED") return "merged";
+				if (queued(pull, dropped)) return how(pull);
+			}
+			throw new FixerRefusal(`GitHub refused to re-enqueue ${head}: ${error.message}`);
 		}
-		pull = await readPull(github, id);
 	}
 	return how(pull);
+}
+
+/**
+ * Forget each disabled test of the watched base whose disable cycle ended, so a later flake counts from zero and can
+ * disable it again: its PR is no longer open and either its follow-up quest landed and a fix since deleted it, or it
+ * closed unmerged. Both read the base's live tip, since the own queue lands a disable by closing its PR mid-pass. A
+ * disable still open or queued is kept, so no second one opens. A failed read leaves the record for the next pass.
+ */
+async function resetDisables(
+	github: GitHub,
+	repository: string,
+	ref: string,
+	state: string,
+	context: FixContext,
+	deps: GitHubDependencies,
+): Promise<string[]> {
+	const tests = readFlaky(state);
+	const advanced = tests.filter((test) => test.disable?.done !== undefined && test.disable.base.ref === ref);
+	if (advanced.length === 0) return [];
+	const remote = baseRemote({ repository });
+	const fetched = async (sha: string) => {
+		if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+			await context.read(context.root, ["fetch", "--quiet", "--no-tags", remote, sha]);
+	};
+	let base: string;
+	try {
+		const tip = await remoteHead(context.root, remote, `refs/heads/${ref}`, context.read);
+		if (tip === null) throw new Error(`${repository} has no branch ${ref}`);
+		await fetched(tip);
+		base = tip;
+	} catch (error) {
+		deps.warn(`quest land watch: disable resets pending: ${String(error)}`);
+		return [];
+	}
+	const output: string[] = [];
+	const ended = new Set<FlakyTest>();
+	for (const test of advanced) {
+		const disable = test.disable!;
+		try {
+			await fetched(disable.base.sha);
+			const stage = disableStage(context.root, base, disable);
+			if (stage === "landed" || disable.id === undefined) continue;
+			const pull = (await readPull(github, disable.id)).state;
+			const why =
+				pull === "OPEN"
+					? undefined
+					: stage === "fixed"
+						? `${disable.quest} left ${ref}`
+						: pull === "CLOSED"
+							? `${disable.number} closed unmerged`
+							: undefined;
+			if (why === undefined) continue;
+			output.push(`reset ${questName(disable.quest)}: ${why}`);
+			ended.add(test);
+		} catch (error) {
+			deps.warn(`quest land watch: reset of ${disable.quest} pending: ${String(error)}`);
+		}
+	}
+	if (ended.size)
+		saveFlaky(
+			state,
+			tests.filter((test) => !ended.has(test)),
+		);
+	return output;
 }
 
 /**

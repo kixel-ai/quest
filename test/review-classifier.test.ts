@@ -1,13 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
-import { ReviewLimitError, UnansweredError, ask, classed, review } from "../packages/cli/src/review";
+import { ReviewLimitError, UnansweredError, ask, floored, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
-import { type Call, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { type Call, at, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, type FakePull, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -16,63 +15,59 @@ afterEach(() => {
 });
 
 test("a classifier reply below its change's floor is refused", () => {
-	const reply = { tier: "low", reason: "Only a plan.", class: null };
-	expect(() => classed(reply, [], "medium", "the reply")).toThrow("the reply names low, below the medium");
-	expect(classed({ ...reply, tier: "high" }, [], "medium", "the reply").tier).toBe("high");
+	const reply = { tier: "low", reason: "Only a plan." };
+	expect(() => floored(reply, "medium", "the reply")).toThrow("the reply names low, below the medium");
+	expect(floored({ ...reply, tier: "high" }, "medium", "the reply").tier).toBe("high");
 });
 
-fakes(
-	"the classifier sees every hunk, whatever the head's attributes and bytes say",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		// A head that marks its source binary.
-		write(s.repo, "src/lib.ts", "export const x = 3;\n");
-		write(s.repo, ".gitattributes", "src/lib.ts -diff\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "hide the hunks");
-		const first = await quest("--root", s.repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		const [call] = classifying(s.calls());
-		expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 3;");
-		expect(call!.stdin).not.toContain("Binary files");
-		// Bytes that are not UTF-8, before any NUL byte is in the diff, would decode to far more characters, so they go down the file path too.
-		writeFileSync(join(s.repo, "src/bin.ts"), Buffer.alloc(150_000, 0xff));
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "plant invalid UTF-8");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const bin = classifying(s.calls()).at(-1)!;
-		expect(bin.stdin).not.toContain("\uFFFD");
-		expect(bin.stdin).toContain("or holds binary data");
-		// A NUL byte planted in another file, which Git calls binary itself, or a real binary keeps its bytes out of the
-		// prompt, which names the file of the whole diff instead.
-		write(s.repo, "src/nul.ts", "export const y = 1;\0\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "plant a NUL byte");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const nul = classifying(s.calls()).at(-1)!;
-		expect(nul.stdin).not.toContain("\0");
-		expect(nul.stdin).toContain("or holds binary data");
-		expect(Object.values(nul.readable!)[0]).toContain("+export const y = 1;\0");
-		// Past the budget, the prompt holds the stat and names a file of the attribute-free diff, which the turn may read.
-		write(s.repo, "src/big.ts", `${"export const z = 1;\n".repeat(11_000)}`);
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "grow past the budget");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const big = classifying(s.calls()).at(-1)!;
-		expect(big.stdin).not.toContain("<diff>\n\n+");
-		const dir = big.argv[big.argv.indexOf("--add-dir") + 1]!;
-		const [name, patch] = Object.entries(big.readable!)[0]!;
-		expect(big.stdin).toContain(`\`${join(dir, name)}\`, which holds`);
-		expect(patch).toContain("+export const x = 3;");
-		expect(patch).toContain("+export const y = 1;\0");
-		expect(patch).toContain("+export const z = 1;");
-		// The scratch directory is gone once the classifier has answered.
-		expect(existsSync(dir)).toBe(false);
-	},
-	20_000,
-);
+fakes("the classifier sees every hunk, whatever the head's attributes and bytes say", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	// A head that marks its source binary.
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	write(s.repo, ".gitattributes", "src/lib.ts -diff\n");
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "hide the hunks");
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	const [call] = classifying(s.calls());
+	expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 3;");
+	expect(call!.stdin).not.toContain("Binary files");
+	// Bytes that are not UTF-8, before any NUL byte is in the diff, would decode to far more characters, so they go down the file path too.
+	writeFileSync(join(s.repo, "src/bin.ts"), Buffer.alloc(150_000, 0xff));
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "plant invalid UTF-8");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const bin = classifying(s.calls()).at(-1)!;
+	expect(bin.stdin).not.toContain("\uFFFD");
+	expect(bin.stdin).toContain("or holds binary data");
+	// A NUL byte planted in another file, which Git calls binary itself, or a real binary keeps its bytes out of the
+	// prompt, which names the file of the whole diff instead.
+	write(s.repo, "src/nul.ts", "export const y = 1;\0\n");
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "plant a NUL byte");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const nul = classifying(s.calls()).at(-1)!;
+	expect(nul.stdin).not.toContain("\0");
+	expect(nul.stdin).toContain("or holds binary data");
+	expect(Object.values(nul.readable!)[0]).toContain("+export const y = 1;\0");
+	// Past the budget, the prompt holds the stat and names a file of the attribute-free diff, which the turn may read.
+	write(s.repo, "src/big.ts", `${"export const z = 1;\n".repeat(11_000)}`);
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "grow past the budget");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const big = classifying(s.calls()).at(-1)!;
+	expect(big.stdin).not.toContain("<diff>\n\n+");
+	const dir = big.argv[big.argv.indexOf("--add-dir") + 1]!;
+	const [name, patch] = Object.entries(big.readable!)[0]!;
+	expect(big.stdin).toContain(`\`${join(dir, name)}\`, which holds`);
+	expect(patch).toContain("+export const x = 3;");
+	expect(patch).toContain("+export const y = 1;\0");
+	expect(patch).toContain("+export const z = 1;");
+	// The scratch directory is gone once the classifier has answered.
+	expect(existsSync(dir)).toBe(false);
+});
 
 fakes("a submodule update the local git config hides still counts as a changed path", async () => {
 	const s = setup();
@@ -120,7 +115,7 @@ fakes(
 		hide("3", "hide the change");
 		expect(git(s.repo, "diff", "origin/main", "HEAD")).toBe("");
 		expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
-		const first = at(s.calls(), "high")[0]!;
+		const first = at(s.calls(), "medium")[0]!;
 		expect(first.stdin).toContain("never a plain `git diff`");
 		const whole = read(first, "change.patch");
 		expect(whole).toContain("-export const x = 1;\n+export const x = 3;");
@@ -134,27 +129,24 @@ fakes(
 		const responses = join(s.repo, ".tmp/responses.md");
 		const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 		expect(later.code, later.stderr).toBe(0);
-		const resumed = at(s.calls(), "high").at(-1)!;
-		expect(resumed.stdin).toContain(`your last review covered ${previous}`);
-		// The same directory as the first round's, so the resumed turn's flags match.
-		expect(resumed.argv).toEqual(
+		const fresh = at(s.calls(), "medium").at(-1)!;
+		expect(fresh.stdin).toContain(`the last review covered ${previous}`);
+		expect(fresh.argv).toContain("--session-id");
+		expect(fresh.argv).not.toContain("--resume");
+		expect(fresh.argv).toContain("--json-schema");
+		expect(fresh.argv).toEqual(
 			expect.arrayContaining(["--add-dir", first.argv[first.argv.indexOf("--add-dir") + 1]!]),
 		);
-		expect(read(resumed, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
-		expect(read(resumed, "change.patch")).toContain("+export const x = 4;");
+		expect(read(fresh, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
+		expect(read(fresh, "change.patch")).toContain("+export const x = 4;");
 	},
-	20_000,
 );
 
 fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	const s = setup();
-	// Only git and the fake Codex are on PATH, so no Claude Code install outside the fakes is found either.
-	const only = join(s.bin, "..", "codex-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	symlinkSync(join(s.bin, "codex"), join(only, "codex"));
-	stubEnv("PATH", only);
-	const result = await quest("--root", s.repo, "review");
+	only(s, "codex");
+	// Without Claude Code no level fills its Claude seat, so Codex reviews alone.
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
 	const call = s.calls().find((each) => each.argv[1] === "--json")!;
@@ -183,51 +175,55 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	]);
 });
 
-fakes(
-	"a classifier whose turn fails on its login or usage limit, or replies unusably, passes the turn to the next",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const run = async (failing: string) => {
-			stubEnv("FAKE_CLASSIFY", failing);
-			return quest("--root", s.repo, "review", "--new");
-		};
-		// An unusable reply passes the turn on too.
-		for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) {
-			const passed = await run(failing);
-			expect(passed.code, passed.stderr).toBe(0);
-			expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
-		}
-		// With every classifier out of usage, the run fails on the limit that resets first.
-		expect(await run("claude-limited,codex-limited")).toMatchObject({
-			code: 3,
-			stdout: "",
-			stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
-		});
-		// A classifier whose CLI is not installed stands aside.
-		const path = process.env.PATH;
-		const without = join(s.bin, "..", "no-claude");
-		mkdirSync(without);
-		symlinkSync(join(s.bin, "codex"), join(without, "codex"));
-		symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(without, "git"));
-		stubEnv("PATH", without);
-		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
-		stubEnv("PATH", path);
-		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
-		const failed = await run("claude-rejected,codex-limited");
-		expect(failed.code).toBe(3);
-		expect(failed.stderr).toMatch(
-			/^error: no classifier could set the risk tier: claude is not logged in .*; codex hit its usage limit; resets .*\n$/,
-		);
-		// A classifier that replied unusably makes it a usage error.
-		const unusable = await run("claude-unusable,codex-unusable");
-		expect(unusable.code).toBe(2);
-		expect(unusable.stderr).toBe(
-			"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
-		);
-	},
-	20_000,
-);
+/** Runs `quest review --new` in a fresh repository whose classifier turns fail as `failing` names. */
+async function classifyFailing(failing: string, harnesses?: "codex") {
+	const s = setup();
+	if (harnesses) only(s, harnesses);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_CLASSIFY", failing);
+	return quest("--root", s.repo, "review", "--new");
+}
+
+// An unusable reply passes the turn on too.
+for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) {
+	fakes(`a classifier whose turn fails (${failing}) passes the turn to the next`, async () => {
+		const passed = await classifyFailing(failing);
+		expect(passed.code, passed.stderr).toBe(0);
+		expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
+	});
+}
+
+fakes("with every classifier out of usage, the run fails on the limit that resets first", async () => {
+	expect(await classifyFailing("claude-limited,codex-limited")).toMatchObject({
+		code: 3,
+		stdout: "",
+		stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
+	});
+});
+
+fakes("a classifier whose CLI is not installed stands aside", async () => {
+	expect(await classifyFailing("codex-limited", "codex")).toMatchObject({
+		code: 3,
+		stdout: "",
+		stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
+	});
+});
+
+fakes("every classifier unable to run, for any mix of reasons, is an outage naming why each failed", async () => {
+	const failed = await classifyFailing("claude-rejected,codex-limited");
+	expect(failed.code).toBe(3);
+	expect(failed.stderr).toMatch(
+		/^error: no classifier could set the risk tier: claude is not logged in .*; codex hit its usage limit; resets .*\n$/,
+	);
+});
+
+fakes("classifiers that all reply unusably make a usage error", async () => {
+	const unusable = await classifyFailing("claude-unusable,codex-unusable");
+	expect(unusable.code).toBe(2);
+	expect(unusable.stderr).toBe(
+		"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
+	);
+});
 
 fakes("a question no model answers usably throws with what each reply took", async () => {
 	const s = setup();
@@ -301,52 +297,14 @@ fakes(
 	},
 );
 
-fakes("each session a round starts is queued with the PR its record went to, or none", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	const pulls: { number: number; body: string | null }[] = [];
-	onGitHub(s.repo, pulls);
-	const state = tempDir();
-	const config = tempDir();
-	stubEnv("XDG_STATE_HOME", state);
-	stubEnv("XDG_CONFIG_HOME", config);
-	stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
-	stubEnv("QUEST_FORGE", "github");
-	writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
-	mkdirSync(join(state, "quest", "records"), { recursive: true });
-	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-	const pending = join(state, "quest", "records", "pending");
-	const queued = () =>
-		new Set(
-			readdirSync(pending).map(
-				(name) =>
-					(JSON.parse(readFileSync(join(pending, name), "utf8")) as { reviewed: { pull: string | null } })
-						.reviewed.pull,
-			),
-		);
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		expect(queued()).toEqual(new Set([null]));
-		rmSync(pending, { recursive: true });
-		pulls.push({ number: 8, body: null });
-		write(s.repo, "src/lib.ts", "export const x = 3;\n");
-		git(s.repo, "commit", "-qam", "another constant");
-		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-		expect(queued()).toEqual(new Set(["https://github.com/acme/widget/pull/8"]));
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
 fakes(
-	"every session a round starts is queued for the record sender, and a resumed one again once it runs",
+	"every session a round starts is queued for the record sender with its PR, including each fresh later round",
 	async () => {
 		const s = setup();
 		write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 		git(s.repo, "commit", "-qam", "use Quest");
-		onGitHub(s.repo, []);
+		const pulls: { number: number; body: string | null }[] = [];
+		onGitHub(s.repo, pulls);
 		const state = tempDir();
 		const config = tempDir();
 		stubEnv("XDG_STATE_HOME", state);
@@ -359,12 +317,13 @@ fakes(
 		mkdirSync(join(state, "quest", "records"), { recursive: true });
 		writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
 		const pending = join(state, "quest", "records", "pending");
+		type Queued = { harness: string; session: string; reviewed: { pull: string | null } };
+		const entries = () =>
+			(existsSync(pending) ? readdirSync(pending) : []).map(
+				(name) => JSON.parse(readFileSync(join(pending, name), "utf8")) as Queued,
+			);
 		const queued = () =>
-			(existsSync(pending) ? readdirSync(pending) : [])
-				.map(
-					(name) =>
-						JSON.parse(readFileSync(join(pending, name), "utf8")) as { harness: string; session: string },
-				)
+			entries()
 				.map(({ harness, session }) => `${harness} ${session}`)
 				.sort();
 		// No findings, so a same-head rerun settles nothing and runs no turn.
@@ -377,6 +336,7 @@ fakes(
 		const sessions = queued();
 		expect(sessions).toHaveLength(3);
 		expect(sessions.map((each) => each.split(" ")[0])).toEqual(["claude", "claude", "codex"]);
+		expect(new Set(entries().map((each) => each.reviewed.pull))).toEqual(new Set([null]));
 
 		// The same head again reuses every session without a turn, so nothing new is queued.
 		const again = await quest("--root", s.repo, "review");
@@ -386,35 +346,20 @@ fakes(
 		);
 		expect(queued()).toEqual(sessions);
 
-		// A new head resumes both seats, which spent tokens again, so each is queued once more under its same session.
+		// A new head runs the classifier and both seats in fresh CLI sessions, queuing three new session ids with the
+		// PR its record went to.
+		pulls.push({ number: 8, body: null });
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "another constant");
 		const next = await quest("--root", s.repo, "review");
 		expect(next.code, next.stderr).toBe(0);
 		const after = queued();
-		// The new head's classifier is a new session; each seat's resumed session is queued again under its own id.
 		expect(after).toHaveLength(sessions.length + 3);
 		for (const each of sessions) expect(after).toContain(each);
-		expect(after.filter((each) => each === "codex thread-1")).toHaveLength(2);
-
-		// A classifier that spent tokens on an unusable reply is queued too, beside the one that answered.
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "a third constant");
-		stubEnv("FAKE_CLASSIFY", "claude-unusable");
-		const passed = await quest("--root", s.repo, "review");
-		expect(passed.code, passed.stderr).toBe(0);
-		const last = queued();
-		expect(last).toContain("codex thread-classify");
-		const claudes = (list: string[]) => new Set(list.filter((each) => each.startsWith("claude "))).size;
-		expect(claudes(last)).toBe(claudes(after) + 1);
-
-		// So is one whose turn hit its usage limit after opening its session, beside the one that answered in its place.
-		write(s.repo, "src/lib.ts", "export const x = 5;\n");
-		git(s.repo, "commit", "-qam", "a fourth constant");
-		stubEnv("FAKE_CLASSIFY", "claude-limited");
-		const limited = await quest("--root", s.repo, "review");
-		expect(limited.code, limited.stderr).toBe(0);
-		expect(claudes(queued())).toBe(claudes(last) + 1);
+		expect(new Set(after).size).toBe(sessions.length + 3);
+		expect(after.filter((each) => each.startsWith("codex "))).toHaveLength(2);
+		const url = "https://github.com/acme/widget/pull/8";
+		expect(entries().filter((each) => each.reviewed.pull === url)).toHaveLength(3);
 	},
 );
 
@@ -423,26 +368,30 @@ fakes(
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) =>
-			write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`constants\` - only constants change\n`),
+			write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`src/\` - only constants live there\n`),
 		);
 		const pull = {
 			number: 7,
 			body: "Fixes averaging.\n\n## Models\n\n- Size: S\n- Implementer: Claude Code, claude-opus-5-5, high effort\n",
 		};
 		const writes = onGitHub(s.repo, [pull]);
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a constant changes.", class: "constants" }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a constant changes." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			const low = await quest("--root", s.repo, "review");
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
-			expect(low.stdout).toContain("\nclass constants\n");
-			// S low is level XS: Sol high runs locally and passes the head.
-			expect(reviewersOf(low.stdout)).toEqual(["reviewer codex gpt-6.2-sol high"]);
+			expect(low.stdout).not.toContain("\nclass ");
+			// S low is level XS: Sol and Opus at medium run locally and pass the head.
+			expect(reviewersOf(low.stdout)).toEqual([
+				"reviewer codex gpt-6.2-sol medium",
+				"reviewer claude claude-opus-5-5 medium second",
+			]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
 			const [call] = classifying(s.calls());
 			const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
-			expect(schema.properties.class.enum).toEqual(["constants", null]);
+			// The classifier answers a tier and its reason only; the land gate judges the paths.
+			expect(Object.keys(schema.properties).sort()).toEqual(["reason", "tier"]);
 			const head = git(s.repo, "rev-parse", "HEAD");
 			// The run posts its local reviewer's round and passes the head.
 			expect(writes.posts).toHaveLength(1);
@@ -454,24 +403,27 @@ fakes(
 					tier: "low",
 					reason: "Only a constant changes.",
 					classified: "low",
-					class: "constants",
 					classifier: { harness: "claude", effort: "low" },
 				},
-				rounds: [{ harness: "codex", model: "gpt-6.2-sol", effort: "high", seat: "pick", round: 1 }],
+				rounds: [
+					{ harness: "codex", model: "gpt-6.2-sol", effort: "medium", seat: "pick", round: 1 },
+					{ harness: "claude", model: "claude-opus-5-5", effort: "medium", seat: "second", round: 1 },
+				],
 			});
 			expect(writes.posts[0]!.outcomes).toEqual([]);
 			// Named by its blob's first 12 characters, so the land gate can tell when the base's file changes.
 			const file = git(s.repo, "rev-parse", "origin/main:RISK.md").slice(0, 12);
 			expect(run!.risk.riskFile).toBe(file);
-			// Its status attests the tier and class, which the land gate reads, and passes only once the post is stored.
+			expect(run!.risk).not.toHaveProperty("class");
+			// Its status attests the tier, which the land gate reads, and passes only once the post is stored.
 			const attested = {
 				sha: head,
 				context: "quest review",
-				description: `Risk low, class constants, risk file ${file}: passed`,
+				description: `Risk low, risk file ${file}: passed`,
 				target_url: `https://github.com/acme/widget/compare/${git(s.repo, "merge-base", "origin/main", head)}...${head}`,
 			};
 			expect(writes.statuses).toEqual([
-				{ ...attested, state: "failure" },
+				{ ...attested, state: "failure", description: `${attested.description}, unrecorded` },
 				{ ...attested, state: "success" },
 			]);
 
@@ -490,15 +442,8 @@ fakes(
 			git(s.repo, "commit", "-qam", "another constant");
 			const kept = await quest("--root", s.repo, "review");
 			expect(kept.stdout).toContain("\nrisk high It ships tonight.\n");
-			// --effort changes only the pick, so a two-seat level still gets its second reviewer.
-			write(s.repo, "src/lib.ts", "export const x = 7;\n");
-			git(s.repo, "commit", "-qam", "a constant at a named effort");
-			const effort = await quest("--root", s.repo, "review", "--effort", "high");
-			expect(effort.code, effort.stderr).toBe(0);
-			expect(effort.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
-			expect(effort.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
 			// A riskier change than the one overridden ends it.
-			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
+			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "a riskier constant");
 			const grown = await quest("--root", s.repo, "review");
@@ -519,20 +464,6 @@ fakes(
 			expect((await quest("--root", s.repo, "review", "--override", "low")).stderr).toContain(
 				"--override and --reason go together",
 			);
-
-			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside, once no
-			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
-			// that same error.
-			rmSync(join(s.bin, "agy"));
-			write(s.repo, "src/lib.ts", "export const x = 5;\n");
-			git(s.repo, "commit", "-qam", "a constant for the outage");
-			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
-			stubEnv("FAKE_LIMITED", "reset");
-			stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			const out = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
-			expect(out.code).toBe(3);
-			expect(out.stderr).toContain("too few level M reviewers could run: claude-opus-5-5 medium (");
-			expect(out.stderr).not.toContain("gpt-6.2-sol");
 		} finally {
 			unstubAllGlobals();
 		}
@@ -569,7 +500,7 @@ fakes("a branch with no open PR posts nothing, and a later run settles none of w
 		expect(writes.posts).toHaveLength(1);
 		const [run] = writes.posts[0]!.runs;
 		expect(run).toMatchObject({ number: 8, head: git(s.repo, "rev-parse", "HEAD"), outcome: "passed" });
-		expect(run!.rounds.map((round) => round.round)).toEqual([2]);
+		expect(run!.rounds.map((round) => round.round)).toEqual([2, 2]);
 		// The first round reached no PR, so Kixel Quest never stored its finding, and an outcome for it would be refused.
 		expect(writes.posts[0]!.outcomes).toEqual([]);
 		expect(pulls[0]!.body).toBeNull();
@@ -598,8 +529,8 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		expect(alone.stdout).toContain(
 			"record skipped: no open PR from feature into main from acme or with a head this checkout holds: https://github.com/acme/widget/pull/13\n",
 		);
-		// Its size went unread: no size picks the default, M (M low = level S: Sol xhigh rather than XS low's medium).
-		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
+		// Its size went unread: no size picks the default, M (M low = level S: Sol high rather than XS low's medium).
+		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
 		expect(stranger.body).toBe("Stranger.\n\n## Models\n\n- Size: XS\n");
 
 		pulls.push(pull);

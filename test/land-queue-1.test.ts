@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
+import { enqueue } from "../packages/cli/src/land";
+import { GitHub } from "../packages/core/src/github/client";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,
@@ -16,14 +18,33 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { apply, parseResolution, pushCommand, resolutionSection } from "../packages/cli/src/land-apply";
-import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
-import { readRemoval } from "../packages/cli/src/land-watch";
+import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
+import { databaseId } from "./github";
+import {
+	git,
+	QUEST,
+	LAUNCH,
+	Forge,
+	fixerFixture,
+	fixedScript,
+	queued,
+	report,
+	shown,
+	queueSetup,
+	questOnPath,
+} from "./land-shared";
+import { queueReporter } from "../packages/cli/src/land-events";
+
+questOnPath();
+
+/** The own queue's build record, as `queue.json` holds it. */
+const readBuild = (state: string) =>
+	JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { started: string; lost?: unknown };
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
@@ -108,103 +129,13 @@ done
 	);
 }
 
-describe.skipIf(process.platform === "win32")("quest land apply", () => {
-	const PR = { owner: "upstream", repo: "project", number: 1 };
-	async function refused() {
-		const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
-		await fixture.finished;
-		refuseWorkflows(fixture.forge);
-		expect(await fixture.collect()).toEqual(["handback 1"]);
-		const comment = fixture.forge.comment(1)!;
-		expect(comment).toContain("without workflows permission");
-		expect(fixture.pull.head).toBe(fixture.head);
-		return { ...fixture, comment };
-	}
-
-	test("rebuilds the fixer's commit from a refused workflow push, for the maintainer to push", async () => {
-		const fixture = await refused();
-		expect(fixture.comment).toContain("`quest land apply 1`");
-		const resolution = parseResolution(fixture.comment)!;
-		expect(resolution).toMatchObject({ head: fixture.head, base: fixture.base });
-
-		// A maintainer's checkout whose own merge settings differ from the daemon's.
-		const checkout = fixture.forge.clone();
-		git(checkout, "config", "merge.conflictStyle", "zdiff3");
-		const applied = await apply(checkout, PR, await fixture.forge.deps());
-		expect(git(checkout, "rev-parse", `${applied.commit}^{tree}`)).toBe(resolution.tree);
-		expect(git(checkout, "show", "-s", "--format=%P", applied.commit)).toBe(
-			`${resolution.head} ${resolution.base}`,
-		);
-		expect(git(checkout, "show", `${applied.commit}:code.txt`)).toBe("one\nII and 2\nthree");
-		expect(git(checkout, "show", `${applied.commit}:.github/workflows/alert.yml`)).toBe("on: push");
-		expect(applied).toEqual({
-			commit: applied.commit,
-			remote: "https://github.com/upstream/project.git",
-			branch: "topic-1",
-		});
-		expect(git(checkout, "status", "--porcelain")).toBe("");
-		// The maintainer's push is no App's, so GitHub takes it as a fast-forward of the PR branch.
-		rmSync(join(fixture.forge.origin, "hooks", "pre-receive"));
-		git(checkout, "push", "--quiet", applied.remote, `${applied.commit}:refs/heads/${applied.branch}`);
-		expect(fixture.forge.ref("upstream/project", "refs/heads/topic-1")).toBe(applied.commit);
-	});
-
-	test("refuses a PR whose head moved since the handback", async () => {
-		const fixture = await refused();
-		git(fixture.forge.origin, "update-ref", "refs/heads/topic-1", fixture.base);
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow("head moved");
-	});
-
-	test("trusts only an App's resolution", async () => {
-		const fixture = await refused();
-		fixture.pull.comments = fixture.pull.comments!.map((item) => ({ ...item, author: "outsider" }));
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
-			"carries no quest land fixer resolution",
-		);
-	});
-
-	test("refuses a resolution whose tree the rebuild does not reach", async () => {
-		const fixture = await refused();
-		const resolution = parseResolution(fixture.comment)!;
-		const forged = fixture.comment.replace(`tree=${resolution.tree}`, `tree=${"0".repeat(40)}`);
-		fixture.pull.comments!.at(-1)!.body = forged;
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
-			"differs from the fixer's",
-		);
-	});
-
-	test("quotes a contributor's branch in the push command", () => {
-		const branch = "topic;echo${IFS}injected'x";
-		const command = pushCommand({ commit: "a".repeat(40), remote: "https://github.com/o/r.git", branch });
-		const echoed = execFileSync("sh", ["-c", `eval "set -- $1"; printf '%s\\n' "$@"`, "sh", command], {
-			encoding: "utf8",
-		});
-		expect(echoed).toBe(`git\npush\nhttps://github.com/o/r.git\n${"a".repeat(40)}:refs/heads/${branch}\n`);
-	});
-
-	test("hands back plainly when the resolution does not fit in a comment", () => {
-		const resolution = { head: "a".repeat(40), base: "b".repeat(40), tree: "c".repeat(40), patch: "x".repeat(100) };
-		const fits = resolutionSection(1, resolution, 1_000);
-		expect(parseResolution(fits)).toEqual(resolution);
-		const plain = resolutionSection(1, resolution, 300);
-		expect(parseResolution(plain)).toBeUndefined();
-		expect(plain).toContain("too large for a comment");
-	});
-
-	test("says why a resolution was handed back, and when it merges no base", () => {
-		const head = "a".repeat(40);
-		const pushed = resolutionSection(1, { head, base: "b".repeat(40), tree: "c".repeat(40), patch: "" }, 1_000);
-		expect(pushed).toContain("GitHub refused the fixer's push");
-		expect(pushed).toContain(`base \`${"b".repeat(40)}\``);
-		const edited = resolutionSection(
-			1,
-			{ head, base: head, tree: "c".repeat(40), patch: "", cause: "protected" },
-			1_000,
-		);
-		expect(edited).toContain("edits protected paths");
-		expect(edited).toContain("no base merge");
-		expect(parseResolution(edited)).toEqual({ head, base: head, tree: "c".repeat(40), patch: "" });
-	});
+test.skipIf(process.platform === "win32")("hands back a fix whose workflow push GitHub refuses", async () => {
+	const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
+	await fixture.finished;
+	refuseWorkflows(fixture.forge);
+	expect(await fixture.collect()).toEqual(["handback 1"]);
+	expect(fixture.forge.comment(1)).toContain("without workflows permission");
+	expect(fixture.pull.head).toBe(fixture.head);
 });
 
 describe("land fixer stop rules", () => {
@@ -245,14 +176,27 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts every unchanged re-enqueue toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("environment")];
+	test("counts flaky and base re-enqueues toward the limit, and names the last round's cause", () => {
+		const rounds = [round("base"), round("flaky")];
 		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
 		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
 		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
-		expect(stopReason("requeued", round("environment"))).toContain("the runner's environment fails it");
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+	});
+	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
+		expect(stopRule([], round("environment"))).toBeUndefined();
+		expect(stopRule([round("flaky")], round("environment"))).toBeUndefined();
+		// Runner rounds neither count toward nor break a flaky streak.
+		expect(stopRule([round("flaky"), round("environment")], round("flaky", "test b"))).toBeUndefined();
+		expect(stopRule([round("flaky"), round("environment"), round("flaky")], round("flaky"))).toBe("requeued");
+		// A second runner failure in the pick, even after other rounds, backs it off.
+		expect(stopRule([round("environment"), round("fixed", "test b")], round("environment"))).toBe("environment");
+		// A runner verdict on the step a fix just addressed is still the runner's, with its one retry.
+		expect(stopRule([round("fixed")], round("environment"))).toBeUndefined();
+		expect(stopReason("environment", round("environment", "Check / test: No space left on device"))).toBe(
+			"stop rule (runner environment): the runner's environment failed it again after one retry, last at Check / test: No space left on device",
+		);
 	});
 });
 
@@ -299,9 +243,29 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
-		const { forge, pass } = setup();
+		const { forge, queue, pass } = setup();
+		const events: string[] = [];
+		const candidates: string[] = [];
+		const warnings: string[] = [];
+		queue.report = queueReporter(
+			"upstream/project",
+			async () => 7,
+			"main",
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+			{
+				now: Date.now,
+				warn: (line) => warnings.push(line),
+				fetch: (async (_input, init) => {
+					const [event] = JSON.parse(String(init?.body)).events;
+					events.push(event.state);
+					candidates.push(`${event.number} ${event.state} ${event.candidate}`);
+					throw new Error("offline");
+				}) as typeof fetch,
+			},
+		);
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const twoHead = two.head;
 		const base = forge.main();
 		expect(await pass()).toEqual(["building 1"]);
 		const tested = queued(forge, 1)!;
@@ -330,6 +294,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(two.merged).toBe(true);
+		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
+		// Two landed through the queue's base merge, a new head, but its events name the head it was tested at.
+		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
+		expect(warnings.length).toBe(events.length);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 
@@ -389,6 +357,41 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(shown(forge)[1]).toBe("failure Removed from the queue");
 	});
 
+	test("ejects an unnamed reviewer before building and allows a new pick after a body-only edit", async () => {
+		const { forge, pass } = setup();
+		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
+		const head = pull.head!;
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(pull.landing).toBe(false);
+		const comment = forge.comment(1);
+		expect(comment).toContain("`## Caused by` line 5");
+		expect(comment).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
+		expect(comment).toContain("<!-- quest land: caused_by -->");
+
+		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
+		await enqueue(new GitHub(await forge.deps()), `PR_${databaseId(forge.repo, pull.number)}`, head, "squash");
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.head).toBe(head);
+	});
+
+	test("a held pick keeps its place while its reviewer attribution is fixed", async () => {
+		const { forge, pass } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
+		const pick = pull.autoMerge;
+		expect(await pass()).toEqual([]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("queued Held");
+		expect(forge.comment(1)).toBeUndefined();
+
+		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
+		pull.labels = [];
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.autoMerge).toEqual(pick);
+	});
+
 	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for the land fixer", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
@@ -419,6 +422,84 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass(30)).toEqual(["removed 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+	});
+
+	test("a run that comes within the grace period, or sits queued, waits out the timeout with no re-push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(LOST_PUSH_GRACE - 1)).toEqual([]);
+		report(forge, 1, null);
+		forge.repo.actionRuns![0].status = "queued";
+		expect(await pass(29)).toEqual([]);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 3 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(4)).toEqual([]);
+		// External CI reports a pending status with no Actions run: the build times out as usual.
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a status from an unrelated context does not hide a lost push", async () => {
+		const { forge, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "preview", conclusion: "SUCCESS", url: "https://ci.test/preview", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["repushing 1", "building 1"]);
+	});
+
+	test("a failed read of the runs is no lost push", async () => {
+		const { forge, queue, pass, intercept } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const first = queued(forge, 1);
+		intercept.push((url) =>
+			url.includes("/actions/runs?head_sha=") ? Promise.resolve(Response.json({}, { status: 500 })) : undefined,
+		);
+		await expect(pass(LOST_PUSH_GRACE)).rejects.toThrow();
+		expect(queued(forge, 1)).toBe(first);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+	});
+
+	test("a push with no workflow run is pushed again, then reported as a stall with no drop", async () => {
+		const { forge, queue, pass, warnings } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		let at = 0;
+		for (let push = 1; push <= LOST_PUSH_RETRIES; push++) {
+			at += LOST_PUSH_GRACE;
+			expect(await pass(at)).toEqual(["repushing 1", "building 1"]);
+			// Read back from queue.json, as a restarted watcher would.
+			const build = readBuild(queue.state);
+			expect(build.lost).toEqual({ pushes: push, stalled: false });
+			expect(Date.parse(build.started)).toBe(Date.parse("2026-11-07T12:00:00Z") + at * 60_000);
+		}
+		at += LOST_PUSH_GRACE;
+		expect(await pass(at)).toEqual(["stalled 1"]);
+		expect(warnings.join("\n")).toContain("GitHub Actions created no workflow run");
+		expect(shown(forge)[1]).toBe("in_progress Stalled: no workflow run");
+		// Past the timeout, with no run to blame, the pick stays and the fixer gets nothing.
+		expect(await pass(at + 120)).toEqual([]);
+		expect(warnings.filter((line) => line.includes("stalled"))).toHaveLength(1);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// A run that comes late gets its full timeout from then.
+		report(forge, 1, null);
+		expect(await pass(at + 121)).toEqual(["recovered 1"]);
+		expect(await pass(at + 150)).toEqual([]);
+		expect(await pass(at + 151)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
 	test("a moved base rebuilds the pick with no drop, and a pick that ends stops its build", async () => {
@@ -521,13 +602,13 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		);
 	});
 
-	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
+	test("drops a pick's list links to a quest the base finished and unlinks its prose ones, in the tested and the landed head", async () => {
 		const { forge, pass } = setup();
 		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
 		const pull = forge.pull("Plan c", {
 			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
 			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
-			"quest/m0/a.md": `${QUEST("A")}\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
+			"quest/m0/a.md": `${QUEST("A")}\n## Plan\n\nAfter [B](/quest/m0/b.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
 		});
 		const pin = pull.head!;
 		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
@@ -536,10 +617,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
-		// c is no longer blocked, and a keeps its other link.
+		// c is no longer blocked, and a keeps its other link and its prose's text.
 		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
-			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
+			`${QUEST("A")}\n## Plan\n\nAfter B.\n\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
 		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(

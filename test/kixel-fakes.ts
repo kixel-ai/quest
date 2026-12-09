@@ -1,14 +1,13 @@
 // A fake Kixel Quest serving a GitHub repository's reads: its PRs and review threads in memory, over the forge wire. It
 // parses every request with quest's own wire parsers, so a request the CLI shapes wrongly fails here as it would on
 // Kixel Quest, and answers refusals with 409 as Kixel Quest does.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
 	type Claim,
 	type ForgeCall,
-	FORGE_CALLS,
+	FORGE_READS,
 	type OpenPull,
 	type PostedReview,
 	forgeJson,
@@ -16,6 +15,8 @@ import {
 	parseForgeRequest,
 } from "../packages/core/src/core";
 import { tokensPath } from "../packages/cli/src/tokens";
+
+import { scratchDir } from "./state";
 
 export const KIXEL = "http://localhost:8787";
 export const KIXEL_TOKEN = "kq-token";
@@ -41,9 +42,9 @@ export interface KixelPull {
 	files: string[];
 }
 
-/** The env a CLI run reads: the fake's URL, and a config directory pairing its token with it. */
+/** The env a CLI run reads: the fake's URL, and a config directory, removed after the test, pairing its token with it. */
 export function kixelEnv(): Record<string, string> {
-	const config = mkdtempSync(join(tmpdir(), "quest-kixel-"));
+	const config = scratchDir("quest-kixel-");
 	writeTokens({ XDG_CONFIG_HOME: config }, { [KIXEL]: KIXEL_TOKEN });
 	return { QUEST_KIXEL_URL: KIXEL, XDG_CONFIG_HOME: config };
 }
@@ -104,7 +105,7 @@ export class FakeKixelQuest {
 			return Response.json({ error: "unknown token" }, { status: 401 });
 		if (url.pathname === "/forge") return Response.json({ login: "agent", repositories: this.served });
 		const call = /^\/forge\/(\w+)$/.exec(url.pathname)?.[1] as ForgeCall | undefined;
-		if (init?.method !== "POST" || call === undefined || !FORGE_CALLS.includes(call))
+		if (init?.method !== "POST" || call === undefined || !FORGE_READS.includes(call))
 			return Response.json({ error: "no such call" }, { status: 404 });
 		let request: any;
 		try {
@@ -223,6 +224,8 @@ export class FakeLogin {
 	readonly transcripts: unknown[] = [];
 	/** How many times a host asked for its token. */
 	polls = 0;
+	/** The deadline sent with each collection poll. */
+	readonly deadlines: number[] = [];
 	/** The tokens revoked at `/login/revoke`, as Kixel Quest records them. */
 	readonly revoked: string[] = [];
 	/** The status `/login/revoke` answers instead of revoking, to model a refusal. */
@@ -260,6 +263,9 @@ export class FakeLogin {
 			});
 		}
 		if (path === "/login/token") {
+			if (typeof body.deadline !== "number" || !Number.isSafeInteger(body.deadline))
+				return json({ error: "invalid_request" }, 400);
+			this.deadlines.push(body.deadline);
 			this.polls++;
 			if (!this.#approved.delete(String(body.device_code))) return json({ error: "authorization_pending" }, 400);
 			return json({ access_token: `issued-${++this.#issued}`, token_type: "Bearer" });

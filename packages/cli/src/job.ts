@@ -17,16 +17,17 @@
  *
  * The stub waits out console signals, which reach the command directly, so the command's own
  * handling runs. It exits with the command's status, or 127 when the command cannot start, as a
- * shell would, and 128 plus the signal's number for a command a signal stopped. Without a job it
- * warns and still runs the command, as `direct` would.
+ * shell would, and 128 plus the signal's number for a command a signal stopped. If job setup fails
+ * it exits before starting the command.
  *
  * Joined onto one line of single-quoted strings, so it stays one plain command-line argument.
  */
 export const STUB = [
 	"const { spawn } = require('node:child_process');",
-	"const { keep: original, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"const { keep: original, measure, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
 	"delete process.env.QUEST_GATE_JOB;",
 	"if (original === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = original;",
+	"let sample;",
 	"if (process.platform === 'win32') {",
 	"  const os = require('node:os');",
 	"  os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);",
@@ -36,6 +37,7 @@ export const STUB = [
 	"    const { symbols: kernel } = dlopen('kernel32.dll', {",
 	"      CreateJobObjectW: { args: [FFIType.ptr, FFIType.ptr], returns: handle },",
 	"      SetInformationJobObject: { args: [handle, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },",
+	"      ...(measure && { QueryInformationJobObject: { args: [handle, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 } }),",
 	"      AssignProcessToJobObject: { args: [handle, handle], returns: FFIType.i32 },",
 	"      GetCurrentProcess: { args: [], returns: handle },",
 	"      GetLastError: { args: [], returns: FFIType.u32 },",
@@ -48,8 +50,22 @@ export const STUB = [
 	"    const job = kernel.CreateJobObjectW(null, null);",
 	"    if (!job || !kernel.SetInformationJobObject(job, 9, ptr(limits), 144) || !kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()))",
 	"      throw new Error('Windows error ' + kernel.GetLastError());",
+	// Class 1 reports CPU in 100 ns ticks. Class 9's last field is the peak of the whole job, including this stub.
+	"    if (measure) sample = () => {",
+	"      const metrics = {};",
+	"      const accounting = new BigUint64Array(6);",
+	"      if (kernel.QueryInformationJobObject(job, 1, ptr(accounting), 48, null)) {",
+	"        metrics.cpuUserMs = Number(accounting[0]) / 10000;",
+	"        metrics.cpuSystemMs = Number(accounting[1]) / 10000;",
+	"        metrics.cpuMs = metrics.cpuUserMs + metrics.cpuSystemMs;",
+	"      }",
+	"      if (kernel.QueryInformationJobObject(job, 9, ptr(limits), 144, null))",
+	"        metrics.peakMemBytes = Number(limits[17]);",
+	"      return metrics;",
+	"    };",
 	"  } catch (error) {",
 	"    process.stderr.write('quest gate: cannot own descendants of the command: ' + error.message + String.fromCharCode(10));",
+	"    process.exit(1);",
 	"  }",
 	"}",
 	"for (const name of ['SIGINT', 'SIGBREAK', 'SIGHUP']) process.on(name, () => {});",
@@ -58,15 +74,47 @@ export const STUB = [
 	"  process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
 	"  process.exit(127);",
 	"});",
-	"child.once('exit', (code, signal) => process.exit(code ?? 128 + require('node:os').constants.signals[signal]));",
+	"child.once('exit', (code, signal) => {",
+	"  const status = code ?? 128 + require('node:os').constants.signals[signal];",
+	"  if (sample && process.send) process.send(sample(), () => process.exit(status));",
+	"  else process.exit(status);",
+	"});",
 ]
 	.map((line) => line.trim())
 	.join(" ");
 
+// An opted-in nested Linux gate uses the same stub protocol to recover peak RSS without a memory controller.
+// `Bun.spawn` without `env` passes the environment Bun started with, not `process.env`, so the restore passes it.
+const PEAK_STUB = [
+	"const { keep, command } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"delete process.env.QUEST_GATE_JOB;",
+	"if (keep === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = keep;",
+	"for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => {});",
+	"let child;",
+	"try { child = Bun.spawn(command, { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }); }",
+	"catch (error) {",
+	"process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
+	"process.exit(127);",
+	"}",
+	"child.exited.then((status) => {",
+	"const peak = child.resourceUsage()?.maxRSS;",
+	"if (peak !== undefined) require('node:fs').writeSync(3, peak + String.fromCharCode(10));",
+	"process.exit(status);",
+	"});",
+].join(" ");
+
 /** The stub's command line and environment for running `command` with `env` in a job of its own. */
-export function stubbed(command: string[], env: NodeJS.ProcessEnv): [string[], NodeJS.ProcessEnv] {
+export function stubbed(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	measure = false,
+	stub = STUB,
+): [string[], NodeJS.ProcessEnv] {
 	return [
-		[process.execPath, "--no-env-file", "-e", STUB],
-		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command }) },
+		[process.execPath, "--no-env-file", "-e", stub],
+		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command, measure }) },
 	];
 }
+
+/** Run a command and report Bun's peak RSS on descriptor 3. */
+export const withPeak = (command: string[], env: NodeJS.ProcessEnv) => stubbed(command, env, false, PEAK_STUB);

@@ -1,8 +1,55 @@
 // Launch a program that receives credentials by absolute path, never from the
 // directory it runs in, on POSIX and native Windows alike.
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+
+import { worktreePath } from "./worktree";
+
+// The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
+declare const Bun: {
+	spawn<In extends "pipe" | "ignore" | Blob>(
+		command: string[],
+		options: {
+			cwd?: string;
+			env: NodeJS.ProcessEnv;
+			stdin: In;
+			stdout: "pipe";
+			stderr: "pipe";
+			detached: boolean;
+			windowsHide: true;
+		},
+	): {
+		pid: number;
+		stdin: In extends "pipe" ? { end(): void } : null;
+		stdout: ReadableStream<Uint8Array> & { text(): Promise<string> };
+		stderr: ReadableStream<Uint8Array> & { text(): Promise<string> };
+		exited: Promise<number>;
+		exitCode: number | null;
+		kill(signal?: NodeJS.Signals): void;
+	};
+};
+
+/** Spawn with piped output and an exit promise that also settles for children that exit during spawn. */
+export function spawnPiped<In extends "pipe" | "ignore" | Blob>(
+	command: string[],
+	options: { cwd?: string; env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
+) {
+	return Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe", windowsHide: true });
+}
+
+/** Invoke the current Quest, whether it is compiled, a Bun bundle, or running from source. */
+export function questExecutable(entry: string[]): [string, ...string[]] {
+	const [script = "", executable = process.execPath] = entry;
+	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)) return [executable];
+	// Source imports the bundled Markdown as text, even when the child starts in another repository. The checkout's
+	// config sits beside this source, whichever of its scripts is the entry.
+	const config = script.endsWith(".ts")
+		? [`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`]
+		: [];
+	return [executable, "--no-env-file", ...config, script];
+}
 
 /** Arguments ready for `spawn` or `execFileSync`. */
 export interface Command {
@@ -50,20 +97,109 @@ function launchable(path: string, platform: NodeJS.Platform): boolean {
  */
 export function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
 	const platform = process.platform;
-	const path = platform === "win32" ? win32 : posix;
 	const extensions =
 		platform === "win32"
 			? (variable(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD")
 					.split(";")
 					.filter((ext) => LAUNCHABLE.test(ext))
 			: [""];
+	const found = findProgram(name, env, extensions);
+	return found === undefined ? undefined : realpathSync(found);
+}
+
+/** The executable on PATH, keeping its link so a service follows upgrades behind the link. */
+export function pathExecutable(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+	return findProgram(name, env, [platform === "win32" ? ".exe" : ""], platform);
+}
+
+function findProgram(
+	name: string,
+	env: NodeJS.ProcessEnv,
+	extensions: string[],
+	platform: NodeJS.Platform = process.platform,
+): string | undefined {
+	const path = platform === "win32" ? win32 : posix;
 	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform)) {
 		for (const ext of extensions) {
 			const candidate = path.join(directory(entry, platform), name + ext);
-			if (launchable(candidate, platform)) return realpathSync(candidate);
+			if (launchable(candidate, platform)) return candidate;
 		}
 	}
 	return undefined;
+}
+
+const NPM_HEADER = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
+const NPM_PATHEXT = String.raw`SET PATHEXT=%PATHEXT:;\.JS;=;%`;
+const NPM_END_LOCAL = String.raw`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & `;
+const NPM_NODE = new RegExp(
+	String.raw`^IF EXIST "%dp0%\\node\.exe" \(\nSET "_prog=%dp0%\\node\.exe"\n\) ELSE \(\nSET "_prog=node"` +
+		String.raw`(?:\n${NPM_PATHEXT}\n\)\n${NPM_END_LOCAL}|\n\)\n${NPM_END_LOCAL}${NPM_PATHEXT} & )` +
+		String.raw`"%_prog%" +"%dp0%\\([^"%]+)" +%\*$`,
+	"i",
+);
+const NPM_EXE = /^"%dp0%\\([^"%]+)" +%\*$/i;
+const PNPM_NODE_PATH =
+	/^@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=([^"%]+)"\n\) ELSE \(\n@SET "NODE_PATH=\1;%NODE_PATH%"\n\)\n/i;
+const PNPM_NODE =
+	/^@IF EXIST "%~dp0\\node\.exe" \(\n"%~dp0\\node\.exe" +(?:(--preserve-symlinks) +)?"([^"%]+|%~dp0\\[^"%]+)" +%\*\n\) ELSE \(\n@SET PATHEXT=%PATHEXT:;\.JS;=;%\nnode +\1 *"\2" +%\*\n\)$/i;
+const PNPM_PINNED_NODE = /^@"([^"%]+\\node\.exe)" +(?:(--preserve-symlinks) +)?"([^"%]+|%~dp0\\[^"%]+)" +%\*$/i;
+const PNPM_EXE = /^@"([^"%]+|%~dp0\\[^"%]+)" +%\*$/i;
+
+/** Resolve a native reviewer or a cmd-shim target without executing batch code. */
+export function directProgram(
+	program: string,
+	args: string[],
+	env: NodeJS.ProcessEnv,
+): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+	if (process.platform !== "win32" || !BATCH.test(program)) return { file: program, args, env };
+	const unsupported = () =>
+		new Error(program + " is not a supported npm or pnpm reviewer shim; use the reviewer's native installer");
+	if (!/\.cmd$/i.test(program)) throw unsupported();
+	const text = readFileSync(program, "utf8")
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.join("\n");
+	const dir = win32.dirname(program);
+	let target: string | undefined;
+	let node: string | undefined;
+	let nodeFlag: string | undefined;
+	if (text.startsWith(NPM_HEADER)) {
+		const body = text.slice(NPM_HEADER.length);
+		const script = NPM_NODE.exec(body);
+		if (script) node = win32.join(dir, "node.exe");
+		const path = script?.[1] ?? NPM_EXE.exec(body)?.[1];
+		if (path !== undefined && !win32.isAbsolute(path)) target = win32.resolve(dir, path);
+	} else if (text.startsWith("@SETLOCAL\n")) {
+		let body = text.slice("@SETLOCAL\n".length);
+		const nodePath = PNPM_NODE_PATH.exec(body);
+		if (nodePath) {
+			const old = variable(env, "NODE_PATH", "win32");
+			env = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "NODE_PATH"));
+			env.NODE_PATH = [nodePath[1], old].filter(Boolean).join(";");
+			body = body.slice(nodePath[0].length);
+		}
+		const script = PNPM_NODE.exec(body);
+		const pinned = PNPM_PINNED_NODE.exec(body);
+		node = script ? win32.join(dir, "node.exe") : pinned?.[1];
+		nodeFlag = script?.[1] ?? pinned?.[2];
+		const path = script?.[2] ?? pinned?.[3] ?? PNPM_EXE.exec(body)?.[1];
+		target = path?.startsWith("%~dp0\\") ? win32.resolve(dir, path.slice(6)) : path;
+		if (target !== undefined && !win32.isAbsolute(target)) throw unsupported();
+		if (pinned && (!win32.isAbsolute(node!) || !launchable(node!, "win32"))) throw unsupported();
+	}
+	if (target === undefined || !launchable(target, "win32")) throw unsupported();
+	if (node === undefined) {
+		if (!/\.exe$/i.test(target)) throw unsupported();
+		return { file: target, args, env };
+	}
+	if (!launchable(node, "win32")) {
+		const found = findProgram("node", env, [".exe"]);
+		node = found === undefined ? undefined : realpathSync(found);
+	}
+	if (node === undefined)
+		throw new Error(program + " needs node.exe; install Node.js or use the reviewer's native installer");
+	return { file: node, args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args], env };
 }
 
 /**
@@ -71,13 +207,18 @@ export function which(name: string, env: NodeJS.ProcessEnv): string | undefined 
  * then each directory the command changed to, to a launchable file. Each answer is cached, since one script often
  * names a program many times.
  */
-export function runs(env: NodeJS.ProcessEnv, cwd: string): (program: string, cd: string[]) => boolean {
+export function runs(
+	env: NodeJS.ProcessEnv,
+	cwd: string,
+): (program: string, cd: string[], worktree?: string) => boolean {
 	const platform = process.platform;
 	const paths = platform === "win32" ? win32 : posix;
 	const cache = new Map<string, boolean>();
-	return (program, cd) => {
+	return (program, cd, worktree) => {
 		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const path = named ? paths.resolve(cwd, ...cd, program) : program;
+		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env, cwd);
+		if (directory === null) return false;
+		const path = named ? paths.resolve(directory, ...cd, program) : program;
 		let found = cache.get(path);
 		if (found === undefined) {
 			found = named ? launchable(path, platform) : which(program, env) !== undefined;
@@ -95,10 +236,21 @@ export function requireProgram(name: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** A file in Windows' System32, found from SystemRoot rather than searched for. */
-function system32(env: NodeJS.ProcessEnv, file: string): string {
+export function system32(env: NodeJS.ProcessEnv, file: string): string {
 	const root = variable(env, "SYSTEMROOT", "win32") ?? "C:\\Windows";
 	if (!win32.isAbsolute(root)) throw new Error(`SystemRoot is not an absolute path: ${root}`);
 	return win32.join(root, "System32", file);
+}
+
+/** Run an inline script with the copy of Windows PowerShell that ships with Windows. */
+export function encodedPowerShell(env: NodeJS.ProcessEnv, script: string): [string, ...string[]] {
+	return [
+		system32(env, "WindowsPowerShell\\v1.0\\powershell.exe"),
+		"-NoProfile",
+		"-NonInteractive",
+		"-EncodedCommand",
+		Buffer.from(script, "utf16le").toString("base64"),
+	];
 }
 
 /** Characters cmd.exe treats specially outside quotes, each escaped with `^`. */

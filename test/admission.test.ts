@@ -1,5 +1,7 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { type AdmissionDependencies, PENDING_MS, admissionMode, admit } from "../packages/cli/src/admission";
+import { type AdmissionDependencies, PENDING_MS, admit, processAdmission } from "../packages/cli/src/admission";
 import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
@@ -93,13 +95,6 @@ test("agents start whatever the load and the gate's queue, while memory has room
 	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
 });
 
-test("only Linux bounds agents by memory alone, reading the user's background slice as the gate does", () => {
-	expect(admissionMode("linux", 1000)).toEqual({ load: false, uid: 1000 });
-	// macOS and Windows keep `room`, whose CPU count bounds pending agents and queued commands; neither has a slice.
-	expect(admissionMode("darwin", 501)).toEqual({ load: true });
-	expect(admissionMode("win32", undefined)).toEqual({ load: true });
-});
-
 test("on macOS, agents fill the load's headroom as the gate's callers would", async () => {
 	const { state, notices, atOnce } = host(true);
 	state.load = 5;
@@ -153,4 +148,42 @@ test("an agent dated in the future by a clock stepped backward counts from now, 
 	deps.agents.publish(deps.agents.ledger(), [{ id: "ahead", at: state.now + 12 * PENDING_MS }]);
 	await admit(deps, signal);
 	expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(PENDING_MS);
+});
+
+test.each([true, false])("pre-launch waits without a session respect hostMetrics=%s", async (enabled) => {
+	const root = tempDir();
+	const config = join(root, "quest");
+	mkdirSync(config);
+	writeFileSync(join(config, "config.json"), JSON.stringify({ telemetry: { hostMetrics: enabled } }));
+	const { state, deps } = host();
+	const env = { XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, QUEST_GATE_ADMITTED: "1" };
+	deps.waited = processAdmission(env, () => {}).waited;
+	const log = join(config, "host-runs");
+	await admit(deps, signal);
+	expect(existsSync(log)).toBe(false);
+	const start = state.now;
+	state.memory = 0;
+	deps.agents.sleep = async (ms) => {
+		state.now += ms;
+		state.memory = Infinity;
+	};
+	await admit(deps, signal);
+	if (!enabled) {
+		expect(existsSync(log)).toBe(false);
+		return;
+	}
+	const [file] = readdirSync(log);
+	expect(
+		readFileSync(join(log, file!), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line)),
+	).toEqual([
+		{
+			kind: "agent-admit",
+			start: new Date(start).toISOString(),
+			end: new Date(start + SETTLE_MS).toISOString(),
+			waitReason: "memory",
+		},
+	]);
 });

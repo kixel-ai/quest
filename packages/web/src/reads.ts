@@ -17,12 +17,13 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { GitHubDeadline, GitHubForge, type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-core/github";
 import { Access, holds } from "./access";
-import { doubted, reread, Unknown } from "./auth";
+import { doubted, refresh, Unknown } from "./auth";
 import { base64url, fromBase64, sha256 } from "./crypto";
 import * as fanout from "./fanout";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import { attributeWriters, type Bearer, bearer, type Written } from "./records";
+import * as rederive from "./rederive";
 import * as repos from "./repos";
 import { deps } from "./repository";
 import * as rounds from "./rounds";
@@ -35,8 +36,11 @@ import { VISIBLE } from "./visible";
 // claims on quest branches from the index the webhooks keep, and every read the index cannot answer from GitHub on the
 // repository's installation token, never the person's.
 
-/** The reads `quest/core` names that this does not answer from the index or GitHub: `writers`, which only {@link writers} answers, and `updated`, which GitHub does not support. */
-const OTHER = ["writers", "updated"] as const;
+/**
+ * The reads `quest/core` names that this does not answer from the index or GitHub: `writers` and `reviews`, which only
+ * {@link writers} and {@link reviews} answer.
+ */
+const OTHER = ["writers", "reviews"] as const;
 
 /** A read `quest` makes that the index or GitHub can answer, as its path names it. */
 export type Read = Exclude<(typeof FORGE_READS)[number], (typeof OTHER)[number]>;
@@ -59,11 +63,16 @@ export type Source = "index" | "github";
  * that its person cannot push to (or, for one a read reaches past it, read), a 429 a read refused by its person's
  * budget or the installation's reserve (except a watch from a cursor or point, which answers a later poll instead).
  */
-export type Outcome =
+export type Served =
 	| { status: 200; body: string; source: Source }
 	| { status: 400 | 401 | 404 | 409 | 502 | 504; error: string }
-	// 503 is no longer sent: it stays in the type for objects of the previous deploy, until a deploy after it.
-	| { status: 429 | 503; error: string; retryAfter: number };
+	| { status: 429; error: string; retryAfter: number };
+
+/**
+ * {@link Served}, or the 503 of a {@link reviews} read of a window holding a run the posts log's views no longer hold
+ * whole.
+ */
+export type Outcome = Served | { status: 503; error: string; retryAfter: number };
 
 const REFUSED = "This token was never issued here, or it was revoked.";
 
@@ -85,26 +94,42 @@ export async function info(
 ): Promise<{ status: 200; info: ForgeInfo } | { status: 401; error: string }> {
 	const asker = await bearer(env, authorization, now);
 	if (asker === null) return { status: 401, error: REFUSED };
-	const person = await env.DB.prepare("SELECT login, members_retry_at FROM people WHERE github_id = ?")
+	const person = await env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 		.bind(asker.githubId)
-		.first<{ login: string; members_retry_at: number | null }>();
+		.first<{ login: string }>();
 	// A token outlives no person: blocking one deletes their tokens.
 	if (person === null) return { status: 401, error: REFUSED };
 	const login = person.login;
 	// A listing missing an account GitHub could not confirm yet would have `quest` drop that account's queued records
-	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. Both are
-	// read in one batch, so a row a concurrent read removes is never missing from the listing alone.
-	if (person.members_retry_at !== null) await reread(env, asker.githubId, now - 1, now);
-	const [doubt, listing] = await env.DB.batch([
-		doubted(env, asker.githubId),
-		env.DB.prepare(
-			`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${holds(Access.write)}
-			ORDER BY name`,
-		).bind(asker.githubId),
-	]);
-	if ((doubt?.results.length ?? 0) > 0) throw new Unknown();
-	const writable = (listing?.results ?? []) as { name: string }[];
-	return { status: 200, info: { login, repositories: writable.map((row) => row.name) } };
+	// as unserved, so that account alone is asked again, once its backoff allows. One still on record lists as it stands.
+	// Both are read in one batch, so a row a concurrent read removes is never missing from the listing alone.
+	const list = () =>
+		env.DB.batch([
+			doubted(env, asker.githubId),
+			env.DB.prepare(
+				`SELECT lower(r.owner || '/' || r.name) AS name, r.slug FROM repositories r WHERE ${holds(Access.write)}
+				ORDER BY name`,
+			).bind(asker.githubId),
+			// An older Tokens object records a whole read only here, never in `membership_reads`.
+			env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND members_at > ?").bind(asker.githubId, now - 1),
+		]);
+	let [doubt, listing] = await list();
+	const unsure = (doubt?.results ?? []) as { account_id: number }[];
+	if (unsure.length > 0) {
+		await refresh(
+			env,
+			asker.githubId,
+			now - 1,
+			now,
+			unsure.map((row) => row.account_id),
+		);
+		let whole: D1Result | undefined;
+		[doubt, listing, whole] = await list();
+		if ((doubt?.results.length ?? 0) > 0 && (whole?.results.length ?? 0) === 0) throw new Unknown();
+	}
+	const writable = (listing?.results ?? []) as { name: string; slug: string | null }[];
+	const slugs = Object.fromEntries(writable.flatMap(({ name, slug }) => (slug === null ? [] : [[name, slug]])));
+	return { status: 200, info: { login, repositories: writable.map((row) => row.name), slugs } };
 }
 
 /** An indexed repository the asker can read, by the name a request gives it. */
@@ -138,7 +163,7 @@ async function lookup(
 	return env.DB.prepare(
 		`SELECT r.id, r.installation_id AS installationId, r.private, ${VISIBLE} AS visible,
 			${holds(Access.write)} AS writable
-		FROM repositories r WHERE ${where} AND r.id > 0`,
+		FROM repositories r WHERE ${where}`,
 	)
 		.bind(githubId, ...keys)
 		.first<Indexed & { visible: number; writable: number; private: number }>();
@@ -213,6 +238,50 @@ export async function writers(env: Env, asker: Bearer | null, body: string, _now
 	return { status: 200, body: forgeJson({ value: written.writers, asOf: null }), source: "index" };
 }
 
+/**
+ * How long a {@link reviews} read refused for a run not yet kept whole waits: a repository's object rebuilds its views
+ * of the posts log on its first read after a deploy changes what they derive, and tries a failed rebuild again this
+ * long after.
+ */
+const KEPT_RETRY = rederive.RETRY / 1000;
+
+/**
+ * `POST /forge/reviews`: a page of the posted review runs and finding outcomes of a window of a repository's pull
+ * requests, for anyone who can read it, from its object's views of the posts log alone.
+ */
+export async function reviews(env: Env, asker: Bearer | null, body: string): Promise<Outcome> {
+	if (asker === null) return { status: 401, error: REFUSED };
+	let request: ForgeCalls["reviews"]["request"];
+	let after = 0;
+	try {
+		request = parseForgeRequest("reviews", JSON.parse(body));
+		if (request.cursor !== null) {
+			if (!/^[1-9]\d{0,15}$/.test(request.cursor)) throw new Error(`malformed forge cursor: ${request.cursor}`);
+			after = Number(request.cursor);
+		}
+	} catch (err) {
+		return { status: 400, error: err instanceof Error ? err.message : String(err) };
+	}
+	const { owner, repo } = request.repository;
+	const target = await readable(env, asker.githubId, request.repository);
+	if (target === null) return unreadable(`${owner}/${repo}`);
+	// Derives any post the views lack, as one whose own replay failed after it was accepted, so the page holds every run
+	// and outcome accepted before it was asked for.
+	try {
+		await repos.repository(env, target.id).replayPosts();
+	} catch (err) {
+		console.error(`deriving the posts log for ${owner}/${repo}'s reviews read failed`, err);
+		return { status: 503, error: "The posts log is not yet derived here. Try again shortly.", retryAfter: 60 };
+	}
+	try {
+		const page = await rounds.postedPage(fanout.index(env, target.id), target.id, request.numbers, after);
+		return { status: 200, body: forgeJson({ value: page, asOf: null }), source: "index" };
+	} catch (err) {
+		if (err instanceof rounds.Unkept) return { status: 503, error: err.message, retryAfter: KEPT_RETRY };
+		throw err;
+	}
+}
+
 /** A read the index could not answer, for the repository's object to read from GitHub. */
 export interface Fallthrough {
 	call: Read;
@@ -228,7 +297,7 @@ export interface Fallthrough {
  * could read it, and reads on the person's own token only where it is private under another installation they do not
  * push to. An answer any part of which was served from memory is as old as that part.
  */
-export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthrough): Promise<Outcome> {
+export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthrough): Promise<Served> {
 	const { call, request, target, now } = read;
 	const named = repository(call, request);
 	// Only a watch waits on GitHub, so only it has a deadline; the reads `guard` makes on its behalf share it.
@@ -255,23 +324,9 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 		// Counted in the Worker's logs, so the reads that fall through most can be indexed next.
 		console.log(`forge ${call} read GitHub for ${named.owner}/${named.repo}`);
 		value = await live(forge, call, request, deadline);
-		// A status counts a writer's posted review as every other reader of the head's review does.
 		if (call === "status") {
 			const { pull } = request as ForgeCalls["status"]["request"];
-			const github = new GitHubReader(guarded.deps, deadline);
-			const base = async () => {
-				const response = await github.request(`/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`);
-				return (await response.json<{ base: { ref: string } }>()).base.ref;
-			};
-			const repo = { id: target.id, owner: pull.owner, name: pull.repo };
-			const counted = await rounds.counted(
-				db,
-				rounds.onGitHub(github, repo),
-				repo,
-				{ number: pull.number, base },
-				value.value as Status,
-			);
-			value = { ...value, value: counted.status };
+			value = { ...value, value: await rounds.storedStatus(db, target.id, pull.number, value.value as Status) };
 		}
 		// A read that went on past a refusal it tolerated, as a 404 it allows, may be wrong, so the whole is refused. What it
 		// reached before stands, as decided when it was reached.
@@ -316,7 +371,7 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 }
 
 /** A 404 for `repository`, as `owner/repo`, which is not indexed here or not readable by the read's sender. */
-function unreadable(repository: string): Outcome {
+function unreadable(repository: string): Served {
 	return { status: 404, error: `Not indexed here, or not readable by its sender: ${repository}.` };
 }
 
@@ -460,21 +515,10 @@ async function live(
 async function fromIndex(env: Env, repo: Indexed, pull: PullRequest, now: number): Promise<Answer<Status> | null> {
 	const row = await fanout
 		.index(env, repo.id)
-		.prepare(
-			`SELECT status, status_at, marked_at, CASE json_extract(review_record, '$.source')
-				WHEN 'body' THEN 1
-				WHEN 'post' THEN json_extract(review_record, '$.pushVerified') IS NOT 1
-				ELSE 0 END AS stale_review
-			FROM pulls WHERE repository_id = ? AND number = ?`,
-		)
+		.prepare(`SELECT status, status_at, marked_at FROM pulls WHERE repository_id = ? AND number = ?`)
 		.bind(repo.id, pull.number)
-		.first<{ status: string | null; status_at: number | null; marked_at: number | null; stale_review: number }>();
+		.first<{ status: string | null; status_at: number | null; marked_at: number | null }>();
 	if (row?.status == null || row.status_at === null) return null;
-	// An older Worker's status can still carry a review that would not count now.
-	if (row.stale_review === 1) {
-		await repos.repository(env, repo.id).reread({ pulls: [pull.number] });
-		return null;
-	}
 	if (row.marked_at !== null && row.marked_at >= row.status_at) return null;
 	if (now - row.status_at >= FRESH) {
 		await repos.repository(env, repo.id).reread({ pulls: [pull.number] });

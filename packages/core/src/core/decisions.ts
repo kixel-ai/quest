@@ -24,11 +24,11 @@ export type DecisionCategory = (typeof DECISION_CATEGORIES)[number];
 export const DECISION_ANSWERS = ["agreed", "other-option", "override"] as const;
 export type DecisionAnswer = (typeof DECISION_ANSWERS)[number];
 
-/** What became of a decision's work afterwards: reworked in later rounds, or reverted or named under `## Caused by`. */
+/** What became of a decision's work afterwards. Nothing produces it; a store still reads it from older posts. */
 export const DECISION_OUTCOMES = ["reworked", "reverted"] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
-/** The ruling that closed a dispute: a higher level's seat or the maintainer. */
+/** The ruling that closed a dispute: a higher level's seat or the maintainer. Nothing posts one; see `DecisionRecord.disputes`. */
 export const DISPUTE_RULERS = ["level", "maintainer"] as const;
 export type DisputeRuler = (typeof DISPUTE_RULERS)[number];
 
@@ -62,8 +62,8 @@ export interface DisputeOutcome {
 }
 
 /**
- * One decision. A resend under the same repository, actor harness, session, and index replaces it, so a store keeps
- * its outcome as later events settle it.
+ * One decision. A resend under the same repository, actor harness, session, surfacing, and index replaces it, so a
+ * session's asked and unasked decisions each number from 1 without replacing the other's.
  */
 export interface DecisionRecord {
 	repository: string;
@@ -83,13 +83,13 @@ export interface DecisionRecord {
 	/** The options the agent recommended and the person picked, as a prompt labels them; null where unasked. */
 	recommended: string | null;
 	picked: string | null;
-	/** Null for a decision nobody was asked or has not answered yet; kept apart from `outcome` so a rework cannot hide it. */
+	/** Null for a decision nobody was asked or has not answered yet. */
 	answer: DecisionAnswer | null;
-	/** Null until a later event is observed, and for a decision none touched. */
-	outcome: DecisionOutcome | null;
+	/** Nothing sets it but null, which the CLI still sends; absent from older posts. */
+	outcome?: DecisionOutcome | null;
 	load: MaintainerLoad;
-	/** The rulings on each refuted finding, exactly for a `review-dispute` decision. */
-	disputes: DisputeOutcome[];
+	/** The rulings on each refuted finding, exactly for a `review-dispute` decision; the CLI sends none, as an empty list. */
+	disputes?: DisputeOutcome[];
 	/** The rules the actor ran under, as its sender names them. */
 	rulesVersion: string;
 }
@@ -175,7 +175,6 @@ function decisionRecord(value: unknown): DecisionRecord {
 		],
 		"a decision",
 	);
-	if (!Array.isArray(value.disputes)) return fail("a decision's disputes");
 	const record: DecisionRecord = {
 		repository: repository(value.repository, "a decision's repository"),
 		number: value.number === null ? null : pull(value.number, "a decision's number"),
@@ -189,11 +188,16 @@ function decisionRecord(value: unknown): DecisionRecord {
 		recommended: maybe(value.recommended, "a decision's recommendation"),
 		picked: maybe(value.picked, "a decision's pick"),
 		answer: value.answer === null ? null : oneOf(value.answer, DECISION_ANSWERS, "a decision's answer"),
-		outcome: value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome"),
 		load: load(value.load),
-		disputes: value.disputes.map(dispute),
 		rulesVersion: text(value.rulesVersion, "a decision's rules version"),
 	};
+	if (value.outcome !== undefined)
+		record.outcome =
+			value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome");
+	if (value.disputes !== undefined) {
+		if (!Array.isArray(value.disputes)) return fail("a decision's disputes");
+		record.disputes = value.disputes.map(dispute);
+	}
 	if (
 		!record.surfaced &&
 		(record.recommended !== null ||
@@ -202,14 +206,14 @@ function decisionRecord(value: unknown): DecisionRecord {
 			record.load.answerMs !== null)
 	)
 		fail("an unasked decision has an answer");
-	if ((record.category === "review-dispute") !== record.disputes.length > 0)
+	if ((record.category === "review-dispute") !== (record.disputes ?? []).length > 0)
 		fail("a decision holds disputes exactly when its category is review-dispute");
 	return record;
 }
 
-/** The identity a store replaces a decision by. */
+/** The identity a store replaces a decision by: asked and unasked decisions number apart. */
 export const decisionKey = (d: DecisionRecord): string =>
-	JSON.stringify([d.repository, d.actor.harness, d.session, d.index]);
+	JSON.stringify([d.repository, d.actor.harness, d.session, d.surfaced, d.index]);
 
 /** A decision post's body, failing whole on any malformed decision or one sent twice. */
 export function parseDecisions(value: unknown): DecisionUpload {

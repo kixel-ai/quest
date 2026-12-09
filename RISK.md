@@ -27,52 +27,55 @@ Who relies on what here:
   starts keep a change from instructing its own reviewer or reaching a
   secret.
 
-A change is high when a mistake in it reaches them before anything catches
-it:
+Every change that ships behavior is high: a mistake in what a release, the
+Worker, the cache Worker, or the kixel.quest server (`packages/server/`,
+including its ClickHouse migrations and views) does reaches them before a check or a revert
+catches it, and a bug agents act on while its release is live is a risk every
+one of them carries. That includes a new or changed command or option or its
+output, a bug fix, a new export or a field existing consumers keep parsing, a
+dependency or pin bump, an edit to this repository's own agent instructions
+(`AGENTS.md`, `CONTRIBUTING.md`, and the rules and skills under `.claude/` and
+`.agents/`), and a change to what its CI or check scripts do, which ship in no
+release but are the gate every PR lands through; its workflows and actions
+are high, as every repository's are. It reaches them
+most directly when it:
 
-- It breaks a consumer of an export, a record, or that output: it removes or
+- Breaks a consumer of an export, a record, or that output: it removes or
   renames one, changes what an existing field or line means or how it is
   written, makes a reader refuse what the previous release wrote, or adds
   what a consumer must now supply. Such a change marks its title with `!`,
   though a `!` for a CLI flag alone is not this.
-- It changes when an agent may push, merge, post, or spend without asking,
+- Changes when an agent may push, merge, post, or spend without asking,
   or what `quest` plants in a repository or injects into an agent's context,
   such as hook context, skill stubs, and the reviewer's and classifier's
-  prompts. A command's output is not this.
-- It changes the reviewer's sandbox or the credentials an agent gets, or
-  sends a new kind of data off the host or into a public comment. New fields
-  in a record `quest` already sends are not this.
-
-Everything else that changes behavior is medium, which is most changes: a new
-or changed command or option, a bug fix, an export or field that existing
-consumers keep parsing, this repository's own agent instructions, its CI scripts, and a dependency
-or pin bump; its workflows and actions are high, as every repository's are. A bug agents act on while its
-release is live is a risk every one of them carries.
+  prompts.
+- Changes the reviewer's sandbox or the credentials an agent gets, or
+  sends a new kind of data off the host or into a public comment.
 
 Tests, documentation, and a change that only removes plans under `quest/`
 change nothing others rely on, so they are low. A change adding to those
-plans is at least medium, which `quest review` sets itself.
+plans is at least medium, which `quest review` sets itself. A change under
+the `## Low` patterns below is low only when it leaves behavior unchanged,
+such as a behavior-preserving refactor; one that changes what
+`packages/cli/**` or `scripts/**` does is high like any other.
 
-## Automatic
+## Low
 
 A low PR whose author has write access lands without the maintainer's pick
-when its whole diff falls in one class below, or in quest's built-in
-`quest` class for removing plans under `quest/`, judged by the diff alone:
-a PR title's commit type is only the author's claim. Only a PR the
-maintainer picks changes this list, proposed with `quest usage`'s numbers
-for the class: its PRs merged, the culprits among them, and their wait on a
+when every path it changes, both sides of a rename, falls under a pattern
+below or quest's built-in `quest/`; any other waits for a pick, a dependency
+or pin bump included. The tier, not the path, keeps a behavior change out: a
+pattern only says where a low change needs no person. Only a PR the
+maintainer picks changes this list, proposed with `quest usage`'s numbers for
+the pattern: its PRs merged, the culprits among them, and their wait on a
 person.
 
-- `test` (`test/**`, `scripts/*.test.sh`, `scripts/*-bench.sh`) - only
-  tests, their fixtures, or benchmarks change; the other check scripts stay
-  out, since the release workflows run them before or after publishing
-- `refactor` (`packages/cli/**`, `scripts/**`, `test/**`) - code changes that keep every behavior and output the same,
-  such as a rename inside a module, a simplification, or a comment-only
-  change
-- `chore` (`packages/cli/**`, `scripts/**`, `nix/**`, `flake.nix`, `flake.lock`, `package.json`, `bun.lock`) - a
-  CLI dependency or pin bump at any tier, or another change as small that is
-  not high, from any author. A shared lockfile change must leave the Worker's
-  resolved dependencies unchanged.
+- `test/**` - only tests, their fixtures, and benchmarks, which no release
+  ships
+- `packages/cli/**` - CLI code a low change leaves behaving the same, such as
+  a rename inside a module, a simplification, or a comment-only change
+- `scripts/**` - check and build scripts a low change leaves behaving the
+  same; the ones a release runs to publish are held high below
 
 ## High
 
@@ -90,6 +93,8 @@ person.
 - `scripts/release-lock.ts` - determines whether changed lockfile resolutions affect a CLI release
 - `justfile` - the production deploy entry point the workflow runs
 - `.github/workflows/deploy.yml` - runs the Worker deploy with production credentials
+- `packages/cache/wrangler.jsonc` - sets the cache Worker's routes, owner allowlist, and credential bindings
+- `packages/cache/src/` - admits cache readers and writers, mints storage credentials, and signs Nix paths
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations
 - `packages/web/migrations/` - D1 schema changes apply on deploy and do not roll back
 - `packages/web/wrangler.jsonc` - the bindings, routes, crons, and Durable Object migrations the deploy ships

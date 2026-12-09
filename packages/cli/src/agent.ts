@@ -30,20 +30,50 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import {
+	type Arm,
+	type Size,
+	type PassedReason,
+	type Routing,
+	isQuest,
+	normalize,
+	questBranch,
+} from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
-import { discoveryEnv, git } from "./git";
+import { GitError, discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
-import { LIMIT } from "./limit";
-import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { codexRouted } from "./codex-route";
+import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
+import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
+import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
+import {
+	Busy,
+	WORKSPACE,
+	Worktrees,
+	acquire,
+	branchCheckout,
+	canonical,
+	derivedDefaults,
+	mainCheckout,
+	save,
+	unlock,
+	waiting,
+	worktreeHome,
+	worktreePath,
+} from "./worktree";
 
-export const HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review and classify PRs; Antigravity never reviews. */
+export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+
+/** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
+export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** Everything a launch names on its command line. */
@@ -51,18 +81,50 @@ export interface Launch {
 	harness: HarnessName;
 	model: string;
 	effort: string;
-	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
+	/** Claude Code's `--permission-mode`, Codex's sandbox mode, or Antigravity's `--mode` / `dangerously-skip-permissions`. */
 	permissionMode: string;
 	worktree: string;
+	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
+	routing?: Routed;
+}
+
+/** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
+export interface Routed {
+	size: Size;
+	arm: Arm | null;
+	cohort: string | null;
+}
+
+/** Token counts one turn reported, for a CLI whose transcripts token-max cannot read, as `agy`'s. */
+export interface TurnUsage {
+	/** Every input token, cached ones included. */
+	input: number;
+	cached: number;
+	output: number;
+}
+
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and the record sender. */
+export interface SavedAgySession {
+	session: string;
+	cwd: string;
+	start: number;
+	branch: string | null;
+	untracked: TurnUsage & { model: string; effort: string; end: number };
 }
 
 /** What an agent run reports when its process exits. */
 export interface Result {
 	session?: string;
 	reply?: string;
+	/** Per-turn token counts when the CLI reports them on stdout, as `agy` does. */
+	usage?: TurnUsage;
 	/** The CLI reported its account's usage limit or credit spent. */
 	limited: boolean;
-	/** The CLI reported its login or credential missing or rejected. */
+	/**
+	 * The CLI reported its login or credential missing or rejected. Codex's reader leaves it unset when the provider
+	 * explicitly reported its usage limit or cooldown, which a credential error's pattern elsewhere in the output does
+	 * not outweigh.
+	 */
 	unauthorized: boolean;
 	/** The agent reported an error, whatever its exit status. */
 	failed: boolean;
@@ -95,6 +157,11 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
+	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
+	agy: {
+		command: "agy",
+		unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
+	},
 } as const satisfies Record<HarnessName, Login>;
 
 /** How one agent CLI is launched and read. The prompt always arrives on stdin. */
@@ -102,13 +169,18 @@ interface Harness {
 	/** Argv for a new session, given a session id to assign where the CLI accepts one. */
 	start(launch: Launch, session: string): string[];
 	resume(launch: Launch, session: string): string[];
-	/** A reader for one run's stdout, fed line by line so a long run is never held in memory. */
-	reader(): Reader;
+	/** Encode `prompt` for stdin; omitted when the CLI reads raw text. */
+	stdin?(prompt: string): string;
+	/**
+	 * A reader for one run's stdout, fed line by line so a long run is never held in memory. `routed` says whether
+	 * the run goes through a gateway or custom provider, if known.
+	 */
+	reader(routed?: boolean): Reader;
 }
 
 interface Reader {
-	/** Read one line of stdout, returning the session id if the line announces it. */
-	line(line: string): string | undefined;
+	/** Read one line of stdout, returning the session id if the line announces it, and whether it settles the run. */
+	line(line: string): { session?: string; end?: true };
 	/** The run's result, given the tail of its stderr. */
 	result(stderr: string): Result;
 }
@@ -135,7 +207,7 @@ const claude: Harness = {
 			line(line) {
 				const value = json(line);
 				if (value?.type === "result") result = value;
-				return undefined;
+				return {};
 			},
 			result(stderr) {
 				const reply = text(result?.result);
@@ -184,17 +256,18 @@ function claudeFlags(launch: Launch): string[] {
 const codex: Harness = {
 	start: (launch) => ["codex", "exec", "--json", ...codexFlags(launch), "-"],
 	resume: (launch, session) => ["codex", "exec", "resume", "--json", ...codexFlags(launch), session, "-"],
-	reader() {
+	reader(routed) {
 		let session: string | undefined;
 		let reply: string | undefined;
 		let error: string | undefined;
 		let turnFailed = false;
-		let limited = false;
+		let quota = false;
+		let throttled = false;
 		let unauthorized = false;
 		return {
 			line(line) {
 				const event = json(line);
-				if (event === undefined) return undefined;
+				if (event === undefined) return {};
 				const item = event.item as Record<string, unknown> | undefined;
 				if (event.type === "item.completed" && item?.type === "agent_message") reply = text(item.text) ?? reply;
 				// Codex also reports retryable stream errors, such as reconnects, as `error`
@@ -202,22 +275,37 @@ const codex: Harness = {
 				if (event.type === "turn.failed" || event.type === "error") {
 					const failure = event.error as Record<string, unknown> | undefined;
 					error = text(failure?.message) ?? text(event.message) ?? "";
-					limited ||= LIMIT.test(error);
+					quota ||= LIMIT.test(error);
 					unauthorized ||= LOGINS.codex.unauthorized.test(error);
 					turnFailed ||= event.type === "turn.failed";
+					// Behind a gateway or provider, the first 429 Codex gives up on is the pool's limit, and Codex would next
+					// sleep through the pool's Retry-After, which CLIProxyAPI sets to the reset, days away.
+					if (routed && RETRIED_429.test(error)) {
+						throttled = true;
+						turnFailed = true;
+						return { end: true };
+					}
 				}
-				if (event.type !== "thread.started") return undefined;
+				if (event.type !== "thread.started") return {};
 				session = text(event.thread_id) ?? session;
-				return session;
+				return { session };
 			},
-			result: (stderr) => ({
-				session,
-				// A turn that failed before replying reports why, as `claude -p` does.
-				reply: reply ?? error,
-				limited: limited || LIMIT.test(stderr),
-				unauthorized: unauthorized || LOGINS.codex.unauthorized.test(stderr),
-				failed: turnFailed || reply === undefined,
-			}),
+			result: (stderr) => {
+				// A provider's explicit usage limit or cooldown outranks a "401 Unauthorized" elsewhere in the output,
+				// as a proxy's 429 may carry; a bare retried 429 does not. The last error settles it first: a limit there,
+				// even one quoting a 401, else a credential refusal there, before any earlier attempt's message.
+				const last = error ?? "";
+				const limit = quota || LIMIT.test(stderr);
+				const explicit = LIMIT.test(last) || (limit && !LOGINS.codex.unauthorized.test(last));
+				return {
+					session,
+					// A turn that failed before replying reports why, as `claude -p` does.
+					reply: reply ?? error,
+					limited: limit || throttled || (routed === true && RETRIED_429.test(stderr)),
+					unauthorized: !explicit && (unauthorized || LOGINS.codex.unauthorized.test(stderr)),
+					failed: turnFailed || reply === undefined,
+				};
+			},
 		};
 	},
 };
@@ -242,7 +330,93 @@ function codexFlags(launch: Launch): string[] {
 	];
 }
 
-const HARNESS: Record<HarnessName, Harness> = { claude, codex };
+/** The execution modes `agy --mode` accepts, beside `dangerously-skip-permissions`. */
+const AGY_MODES = ["accept-edits", "auto", "plan"] as const;
+
+/** `agy -p --input-format stream-json --output-format stream-json` streams events: `init` names the conversation, `step_update` reports usage, `result` ends it. */
+const agy: Harness = {
+	start: (launch) => agyFlags(launch),
+	resume: (launch, session) => [...agyFlags(launch), "--resume", session],
+	stdin: (prompt) => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`,
+	reader() {
+		let session: string | undefined;
+		let result: Record<string, unknown> | undefined;
+		const steps = new Map<unknown, Record<string, unknown>>();
+		const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+		return {
+			line(line) {
+				const event = json(line);
+				if (event === undefined) return {};
+				if (event.event === "init") {
+					session = text(event.conversation_id) ?? session;
+					return { session };
+				}
+				if (event.event === "result" && typeof event.result === "object" && event.result !== null) {
+					result = event.result as Record<string, unknown>;
+				}
+				const step =
+					typeof event.step_update === "object" && event.step_update !== null
+						? (event.step_update as Record<string, unknown>)
+						: undefined;
+				if (step && typeof step.usage === "object" && step.usage !== null) {
+					steps.set(step.step_index, step.usage as Record<string, unknown>);
+				}
+				return {};
+			},
+			result(stderr) {
+				const error = text(result?.error);
+				const response = text(result?.response);
+				const denied = Array.isArray(result?.denied_actions) && result.denied_actions.length > 0;
+				const failure = `${error ?? ""}\n${stderr}`;
+				const ok = result !== undefined && result.status === "SUCCESS" && !denied;
+				const sum = (key: string) => [...steps.values()].reduce((total, u) => total + count(u[key]), 0);
+				const cached = sum("cache_read_tokens");
+				// Its input tokens leave out the cached ones; its output tokens include thinking.
+				const usage: TurnUsage | undefined =
+					steps.size > 0
+						? { input: sum("input_tokens") + cached, cached, output: sum("output_tokens") }
+						: undefined;
+				return {
+					session: text(result?.conversation_id) || session,
+					reply: ok ? response : (error ?? (response || undefined)),
+					...(usage && { usage }),
+					limited: AGY_LIMIT.test(failure) || LIMIT.test(failure),
+					unauthorized: LOGINS.agy.unauthorized.test(failure),
+					failed: !ok,
+				};
+			},
+		};
+	},
+};
+
+function agyFlags(launch: Launch): string[] {
+	const mode =
+		launch.permissionMode === "dangerously-skip-permissions"
+			? ["--dangerously-skip-permissions"]
+			: (AGY_MODES as readonly string[]).includes(launch.permissionMode)
+				? ["--mode", launch.permissionMode]
+				: undefined;
+	if (mode === undefined)
+		throw new AgentInputError(
+			`permission mode for agy must be one of ${AGY_MODES.join(", ")}, or dangerously-skip-permissions`,
+		);
+	return [
+		"agy",
+		"-p",
+		"",
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--model",
+		launch.model,
+		"--effort",
+		launch.effort,
+		...mode,
+	];
+}
+
+const HARNESS: Record<HarnessName, Harness> = { claude, codex, agy };
 
 /** A mistake in the arguments or environment, reported as a usage error. */
 export class AgentInputError extends Error {}
@@ -256,8 +430,7 @@ export class AgentInputError extends Error {}
  * are dropped too, with the mbx priority a priority gate sets. Each CLI keeps the
  * user's configuration directory. An Antigravity session hands its commands its
  * language server's address and token, which would put a launched `agy` in that
- * session, and `AGY_` variables route `agy` to a gateway or another account. `GROK_` variables pick `grok`'s sandbox,
- * config overlay, and features, and `XAI_API_KEY` replaces its stored login.
+ * session, and `AGY_` variables route `agy` to a gateway or another account.
  */
 const STRIPPED = [
 	/^CLAUDE(?!_CONFIG_DIR$)/,
@@ -266,8 +439,6 @@ const STRIPPED = [
 	/^OPENAI_API_KEY$/,
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
-	/^GROK_(?!HOME$)/,
-	/^XAI_/,
 	/^OP_/,
 	/^QUEST_GATE_(ADMITTED|PRIORITY)$/,
 ];
@@ -424,15 +595,27 @@ export interface AgentDependencies {
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
 	entry?: string[];
+	/** Queues an untracked `agy` agent session for the record sender; must not throw. */
+	queue?(session: {
+		harness: "agy";
+		session: string;
+		cwd: string;
+		start: number;
+		pull: null;
+		branch: string;
+		untracked: SavedAgySession["untracked"];
+	}): void;
 }
 
 export const processDependencies = (
 	out: Pick<AgentDependencies, "stdout" | "stderr">,
 	entry?: string[],
+	queue?: AgentDependencies["queue"],
 ): AgentDependencies => ({
 	env: process.env,
 	base: agentDirectory(),
 	entry,
+	...(queue && { queue }),
 	...out,
 	// A launch strips the gate's marks from the agent's environment (see `strippedEnvironment`), so its builds
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
@@ -502,7 +685,7 @@ export function boundedLines(limit: number, read: (line: string) => void) {
  * Check a launch before any agent state is written: its options, worktree, the Codex checkout's ownership and
  * supervision, and the agent CLI, found on PATH, never in the worktree. Returns what running it needs.
  */
-function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
+async function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
 	let worktree: string;
 	try {
 		worktree = realpathSync(launch.worktree);
@@ -510,11 +693,13 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	} catch {
 		throw new AgentInputError(`${launch.worktree} is not a directory`);
 	}
-	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
+	const checkouts = launch.harness === "codex" ? new Worktrees(worktreeHome(deps.env)) : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
-		checkout = checkouts.registered(worktree)?.id;
+		const root = checkoutRoot(worktree);
+		// Another checkout's creation holds the registry briefly, as a `--quest` batch does between its turns.
+		checkout = root === undefined ? undefined : (await waiting(() => checkouts.registered(root)))?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(
 				`Codex requires a registered Quest checkout; create it with \`quest worktree create\`: ${worktree}`,
@@ -523,8 +708,137 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	const harness = HARNESS[launch.harness];
 	const id = session ?? randomUUID();
 	const [name, ...args] = session === undefined ? harness.start(launch, id) : harness.resume(launch, id);
-	requireProgram(name!, deps.env);
+	try {
+		requireProgram(name!, deps.env);
+	} catch (error) {
+		if (session === undefined) passOver(launch, worktree, deps, "missing");
+		throw error;
+	}
 	return { worktree, checkouts, checkout, id, name: name!, args };
+}
+
+/**
+ * The canonical top level of the Git checkout holding `worktree`, which a launch below a nested quest root works
+ * inside; undefined outside any checkout.
+ */
+function checkoutRoot(worktree: string): string | undefined {
+	try {
+		return canonical(git(worktree, ["rev-parse", "--show-toplevel"]));
+	} catch (error) {
+		if (error instanceof GitError) return undefined;
+		throw error;
+	}
+}
+
+/**
+ * Where the entries a worktree's starts fell past wait for the start that runs: each routed start whose CLI was missing,
+ * or whose session was logged out or at its usage limit, in the order they fell, cleared once a turn there finishes.
+ */
+const passedPath = (deps: AgentDependencies, worktree: string) =>
+	join(spawnDirectory(deps.base, worktree), "passed", `${digest(worktree)}.json`);
+
+type Passed = Routing["passed"][number];
+
+/** The branch `worktree` has checked out, or null when its HEAD is detached. */
+function branchOf(worktree: string): string | null {
+	try {
+		return git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	} catch {
+		return null;
+	}
+}
+
+/** Where a clone keeps `agy` agent sessions' token usage, under its common Git directory. */
+const agySessionsDir = (root: string) =>
+	join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "quest", "agent-agy");
+
+/** Record or accumulate one `agy` turn's token spend for `session` in `worktree`. */
+function recordAgySession(
+	worktree: string,
+	launch: Launch,
+	session: string,
+	start: number,
+	end: number,
+	usage: TurnUsage | undefined,
+): SavedAgySession {
+	const dir = agySessionsDir(worktree);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const path = join(dir, `${digest(session)}.json`);
+	const prior = load<SavedAgySession>(path);
+	const branch = branchOf(worktree) ?? prior?.branch ?? null;
+	const kept: SavedAgySession = {
+		session,
+		cwd: prior?.cwd ?? worktree,
+		start: prior?.start ?? start,
+		branch,
+		untracked: {
+			model: launch.model,
+			effort: launch.effort,
+			input: (prior?.untracked.input ?? 0) + (usage?.input ?? 0),
+			cached: (prior?.untracked.cached ?? 0) + (usage?.cached ?? 0),
+			output: (prior?.untracked.output ?? 0) + (usage?.output ?? 0),
+			end: Math.max(prior?.untracked.end ?? start, end),
+		},
+	};
+	save(path, kept);
+	return kept;
+}
+
+/** The `agy` agent sessions saved in the clone at `root` that ended since `since`, epoch ms. */
+export function savedAgySessions(root: string, since: number): SavedAgySession[] {
+	const dir = agySessionsDir(root);
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const found: SavedAgySession[] = [];
+	for (const name of names) {
+		const kept = load<SavedAgySession>(join(dir, name));
+		if (kept && kept.untracked.end >= since) found.push(kept);
+	}
+	return found;
+}
+
+/**
+ * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
+ * size, as a quest dispatched again after it was resized, follows another ranking, and a start on another branch,
+ * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
+ * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
+ */
+function passedOver(deps: AgentDependencies, worktree: string, size: Size): Passed[] {
+	const kept = load<{ size: Size; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
+}
+
+/** Record that a routed start in `worktree` fell past its entry, for `reason`. */
+function passOver(launch: Launch, worktree: string, deps: AgentDependencies, reason: PassedReason): void {
+	if (launch.routing === undefined) return;
+	const path = passedPath(deps, worktree);
+	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, entry));
+	const kept =
+		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
+	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
+	save(path, { size: launch.routing.size, branch: branchOf(worktree), passed: kept });
+}
+
+const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
+	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
+
+/**
+ * The routing of a start's new session: its entry, and those starts in its worktree fell past before it. Starts fall
+ * down a ranking in order, so when its own entry fell before, only the entries that fell ahead of it rank above it.
+ */
+function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
+	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, picked));
+	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }
 
 /**
@@ -539,7 +853,7 @@ export async function runAgent(
 	session: string | undefined,
 	deps: AgentDependencies,
 ): Promise<number> {
-	const { worktree, checkouts, checkout, id, name, args } = prepare(launch, session, deps);
+	const { worktree, checkouts, checkout, id, name, args } = await prepare(launch, session, deps);
 	const harness = HARNESS[launch.harness];
 	const dir = spawnDirectory(deps.base, worktree);
 	// Waited out before the worktree is claimed, so a queued launch holds nothing.
@@ -550,7 +864,7 @@ export async function runAgent(
 	const program = requireProgram(name, deps.env);
 	const command = checkouts ? undefined : programCommand(program, args, deps.env);
 
-	const reader = harness.reader();
+	const reader = harness.reader(launch.harness === "codex" ? codexRouted(deps.env, codexFlags(launch)) : undefined);
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);
@@ -586,11 +900,30 @@ export async function runAgent(
 			terminate("SIGKILL");
 		}
 	};
+	const routing =
+		session === undefined && launch.routing
+			? routingOf({ ...launch, routing: launch.routing }, worktree, deps)
+			: undefined;
 	const announce = (value: string | undefined) => {
 		if (value === undefined || value === state.session) return;
 		state.session = value;
 		update();
 		deps.stdout(`session ${value}\n`);
+		// Its record is still sent without it, so the agent keeps running.
+		if (routing !== undefined)
+			try {
+				saveRouting(deps.env, launch.harness, value, routing);
+			} catch (error) {
+				deps.stderr(`quest: cannot keep this session's routing: ${(error as Error).message}\n`);
+			}
+	};
+
+	// A line that settles the run stops the agent as `stop` does, killing it after the grace period.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const settle = () => {
+		if (killing !== undefined) return;
+		terminate("SIGTERM");
+		killing = setTimeout(() => terminate("SIGKILL"), STOP_GRACE_MS);
 	};
 
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -601,7 +934,28 @@ export async function runAgent(
 	};
 	const handlers = signals.map((name) => [name, () => forward(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
+	const startedAt = Date.now();
 	try {
+		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
+			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
+		const root = checkoutRoot(worktree);
+		if (managed === undefined && root !== undefined && worktreePath(root, deps.env) !== null) {
+			const worktrees = new Worktrees(worktreeHome(deps.env));
+			let canSupervise = false;
+			try {
+				worktrees.check();
+				canSupervise = true;
+			} catch {
+				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
+			}
+			if (canSupervise) {
+				const owned = await waiting(() => worktrees.registered(root));
+				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
+				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
+					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
+				}
+			}
+		}
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
 		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
 			(resolve, reject) => {
@@ -612,7 +966,11 @@ export async function runAgent(
 					announce(known);
 					let out = "";
 					let err = "";
-					const lines = boundedLines(LINE_LIMIT, (line) => announce(reader.line(line)));
+					const lines = boundedLines(LINE_LIMIT, (line) => {
+						const read = reader.line(line);
+						announce(read.session);
+						if (read.end) settle();
+					});
 					agent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
 						out = tail(out + chunk);
 						lines.data(chunk);
@@ -625,7 +983,7 @@ export async function runAgent(
 						deps.stderr(chunk);
 					});
 					agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
-					agent.stdin.end(prompt);
+					agent.stdin.end(harness.stdin ? harness.stdin(prompt) : prompt);
 					agent.once("error", (error: NodeJS.ErrnoException) =>
 						reject(error.code === "ENOENT" ? new Error(`${name} is not installed`) : error),
 					);
@@ -639,16 +997,21 @@ export async function runAgent(
 				};
 				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
 				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
-				if (command === undefined) {
-					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
+				if (managed !== undefined) {
+					supervised = managed.worktrees.run(managed.id, [program, ...args], {
+						env,
+						spawned: connect,
+						keep: managed.keep,
+						directory: worktree,
+					});
 					supervised.catch(reject);
 				} else {
 					connect(
-						spawn(command.file, command.args, {
+						spawn(command!.file, command!.args, {
 							cwd: worktree,
 							env,
 							stdio: ["pipe", "pipe", "pipe"],
-							windowsVerbatimArguments: command.windowsVerbatimArguments,
+							windowsVerbatimArguments: command!.windowsVerbatimArguments,
 						}),
 					);
 				}
@@ -671,6 +1034,28 @@ export async function runAgent(
 						: result.limited
 							? "limited"
 							: "failed";
+		if (
+			launch.harness === "agy" &&
+			state.session !== undefined &&
+			(result.usage !== undefined || outcome === "finished")
+		) {
+			try {
+				const kept = recordAgySession(worktree, launch, state.session, startedAt, Date.now(), result.usage);
+				if (kept.branch !== null) {
+					deps.queue?.({
+						harness: "agy",
+						session: kept.session,
+						cwd: kept.cwd,
+						start: kept.start,
+						pull: null,
+						branch: kept.branch,
+						untracked: kept.untracked,
+					});
+				}
+			} catch (error) {
+				deps.stderr(`quest: cannot keep agy session usage: ${(error as Error).message}\n`);
+			}
+		}
 		if (dropped > 0) {
 			deps.stderr(`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`);
 		}
@@ -679,10 +1064,16 @@ export async function runAgent(
 		}
 		if (outcome === "logged-out")
 			deps.stderr(`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`);
+		// A routed start that could not run passes its entry to the next start in the worktree. Any turn there that
+		// finishes, a resume included, settles them; a failed or stopped one leaves them for the start that follows.
+		if (routing !== undefined && (outcome === "logged-out" || outcome === "limited"))
+			passOver(launch, worktree, deps, outcome);
+		if (outcome === "finished") rmSync(passedPath(deps, worktree), { force: true });
 		deps.stdout(`outcome ${outcome}\n`);
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
 	} finally {
+		clearTimeout(killing);
 		for (const [name, handler] of handlers) process.off(name, handler);
 		rmSync(stopPath(record), { force: true });
 		rmSync(record, { force: true });
@@ -781,9 +1172,54 @@ export async function stopAll(root: string, deps: AgentDependencies): Promise<vo
 	let stopped = false;
 	for (const record of records(dir)) stopped = (await stopRecord(record, deps)) || stopped;
 	stopped = (await stopRuns(dir, undefined, deps)) || stopped;
+	await waitersRead(dir);
 	rmSync(dir, { recursive: true, force: true });
 	if (!stopped) deps.stdout("no agent running\n");
 }
+
+/**
+ * Wait until no live `quest agent wait` still follows a run in `dir`, so each reads the outcome before the run is
+ * deleted. A wait polls, so it can be a poll behind the exit; one stuck longer than the stop grace loses the run.
+ */
+async function waitersRead(dir: string): Promise<void> {
+	const deadline = Date.now() + STOP_GRACE_MS;
+	const following = (path: string) => {
+		try {
+			const waiter = load<Runner>(path);
+			return (
+				waiter !== undefined &&
+				alive(waiter.pid) &&
+				(waiter.start === undefined || processStart(waiter.pid) === waiter.start)
+			);
+		} catch (error) {
+			// Windows can fail a read of a file its wait is removing; one gone since has finished.
+			if (existsSync(path)) throw error;
+			return false;
+		}
+	};
+	// A launch may retire a run between the listing and the check, carrying its waiters along, so both names count.
+	const followed = (run: string) =>
+		[run, `${run}${RETIRED}`].some((path) =>
+			entries(path).some(
+				(name) => name.startsWith(WAITER) && name.endsWith(".json") && following(join(path, name)),
+			),
+		);
+	const listed = () => [...runs(dir), ...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length))];
+	while (listed().some(followed) && Date.now() < deadline) await sleep(POLL_MS);
+}
+
+/** The names in `dir`, or none once it is gone. */
+function entries(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/** The prefix of the file each `quest agent wait` keeps in the run it follows, naming its process. */
+const WAITER = "wait.";
 
 /** What a detached run reads: the launch, its prompt or message, the session it resumes, and when it was started. */
 interface Turn {
@@ -884,11 +1320,7 @@ export const runner = {
 		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
-		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
-		// A compiled quest runs its script from its own virtual file system; a bundle or source file runs under Bun.
-		const self = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)
-			? [executable]
-			: [executable, "--no-env-file", script];
+		const self = questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]);
 		// The run's own failures, such as a crash, land beside the agent's stderr.
 		const err = openSync(join(run, "err"), "a", 0o600);
 		try {
@@ -911,18 +1343,18 @@ export const runner = {
  * Queue an agent turn, as `runAgent` runs it, in a detached process that outlives this one, and return at once:
  * `waitAgent` reports the session and outcome. A launch that cannot run is refused before anything is written.
  */
-export function startAgent(
+export async function startAgent(
 	launch: Launch,
 	prompt: string,
 	session: string | undefined,
 	deps: AgentDependencies,
-): number {
+): Promise<number> {
 	if (runner.enclosed(deps.env))
 		throw new AgentInputError(
 			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
 		);
 	// The run checks again once admitted.
-	const { worktree } = prepare(launch, session, deps);
+	const { worktree } = await prepare(launch, session, deps);
 	const dir = spawnDirectory(deps.base, worktree);
 	const parent = privateDirectory(join(dir, "runs"));
 	const release = reserve(parent, worktree);
@@ -936,6 +1368,98 @@ export function startAgent(
 }
 
 /**
+ * Whether a `quest agent` turn is queued or running in `checkout` or below it. A finished turn holds nothing:
+ * `agent wait` reads its record even once the checkout is gone.
+ */
+export function agentHeld(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	// A checkout that is gone holds nothing, so pruning drops its record.
+	if (!existsSync(checkout)) return false;
+	const root = realpathSync(checkout);
+	let dir: string;
+	try {
+		dir = spawnDirectory(agentDirectory(env), root);
+	} catch (error) {
+		if (error instanceof AgentInputError) return false;
+		throw error;
+	}
+	return runs(dir).some((run) => {
+		const at = load<Turn>(join(run, "turn.json"))?.launch.worktree;
+		return at !== undefined && (at === root || at.startsWith(root + sep)) && runState(run) === "running";
+	});
+}
+
+/** The canonical path a removed directory had: its nearest existing ancestor resolved, with the rest appended. */
+function gonePath(path: string): string {
+	const absolute = resolve(path);
+	const parent = dirname(absolute);
+	if (parent === absolute) return absolute;
+	return join(existsSync(parent) ? realpathSync(parent) : gonePath(parent), basename(absolute));
+}
+
+/** How each harness invokes an installed skill in a prompt. */
+const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy: "/" };
+
+/**
+ * Queue `/quest-start <quest>` for each quest in the given order, each in its own quest worktree checked out at
+ * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
+ * checked at that revision, and refused when its checkout already exists, before any worktree is made; below a
+ * nested quest root each agent starts at the same place. The first creation or start that fails stops the batch, leaving the turns
+ * already queued running. Worktree creation enforces the free-disk floor, pruning when short, and each queued
+ * turn waits for host admission.
+ */
+export async function startQuests(
+	launch: Omit<Launch, "worktree">,
+	quests: string[],
+	root: string,
+	worktrees: Worktrees,
+	deps: AgentDependencies,
+): Promise<number> {
+	if (runner.enclosed(deps.env))
+		throw new AgentInputError(
+			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
+		);
+	const paths = [...new Set(quests.map((quest) => normalize(quest)))];
+	const main = mainCheckout(root);
+	let ref: string;
+	try {
+		ref = git(main, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+	} catch {
+		throw new AgentInputError("origin has no default branch fetched; run `git remote set-head origin --auto`");
+	}
+	// A quest tree below the repository root is found at the same place in each new checkout.
+	const prefix = git(root, ["rev-parse", "--show-prefix"]);
+	const checkouts = paths.map((path) => {
+		let type = "";
+		try {
+			type = git(main, ["cat-file", "-t", `${ref}:${prefix}${path}`]);
+		} catch {
+			// Missing at the revision the checkouts start from.
+		}
+		if (!path.startsWith("quest/") || !isQuest(path) || type !== "blob")
+			throw new AgentInputError(`not a quest file at origin's default branch: ${prefix}${path}`);
+		return { path, name: branchCheckout(questBranch(path)) };
+	});
+	for (const { name } of checkouts)
+		if (await waiting(() => worktrees.registered(join(main, ".worktrees", name))))
+			throw new AgentInputError(
+				`a checkout for this quest already exists at ${join(main, ".worktrees", name)}; start in it with <worktree> <prompt>, or remove it first`,
+			);
+	const { reserve, scratch } = derivedDefaults(main);
+	for (const { path, name } of checkouts) {
+		const created = await worktrees.create(main, name, reserve, ref, scratch);
+		deps.stdout(`${path}: `);
+		const worktree = join(created.path, prefix);
+		await startAgent(
+			{ ...launch, worktree },
+			`${SKILL_PREFIX[launch.harness]}quest-start ${path}`,
+			undefined,
+			deps,
+		);
+	}
+	return 0;
+}
+
+/**
  * Hold the worktree's launch lock in `parent` until the returned release, so of two concurrent starts only one
  * queues a turn. It is the worktree registry's lock, which reclaims a dead holder's lock without ever removing a
  * later holder's.
@@ -944,7 +1468,7 @@ function reserve(parent: string, worktree: string): () => void {
 	const lock = join(parent, `.${digest(worktree)}.lock`);
 	let token: string;
 	try {
-		token = acquire(lock);
+		token = acquire(lock, "agent launch");
 	} catch (error) {
 		if (error instanceof Busy) throw new Error(`an agent is already starting in ${worktree}`);
 		throw error;
@@ -1053,13 +1577,22 @@ function newest(found: string[]): string | undefined {
  * The wait follows the turn it found even once a newer launch retires it.
  */
 export async function waitAgent(worktree: string, deps: AgentDependencies): Promise<number> {
+	let found: string | undefined;
 	let path: string;
-	try {
+	if (existsSync(worktree)) {
 		path = realpathSync(worktree);
-	} catch {
-		throw new AgentInputError(`${worktree} is not a directory`);
+		found = newest(runs(spawnDirectory(deps.base, path), path));
+	} else {
+		// A pruned checkout's finished turn is still recorded, under its repository's spawn directory.
+		path = gonePath(worktree);
+		// The same ownership checks as the checkout's own spawn directory, so another user's records are never read.
+		const base = privateDirectory(deps.base);
+		const spawns = readdirSync(base, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => privateDirectory(join(base, entry.name)));
+		found = newest(spawns.flatMap((dir) => runs(dir, path)));
+		if (found === undefined) throw new AgentInputError(`${worktree} is not a directory`);
 	}
-	const found = newest(runs(spawnDirectory(deps.base, path), path));
 	if (found === undefined) throw new Error(`no agent has run in ${path}`);
 	// Reads a file of the turn wherever it is, as a newer launch may retire it between reads: the run's own path
 	// first, then its retired one, which a rename only ever moves it to. Undefined when the turn has no such file.
@@ -1086,24 +1619,41 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	// A runner is checked against its start time when the wait first sees it, as start hands the run from itself
 	// to the detached process; polling then reads only whether its pid lives.
 	let bound: { runner: Runner; live: boolean } | undefined;
-	for (;;) {
-		const code = exit();
-		if (code !== undefined) return report(code);
-		const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
-		if (current !== undefined && current.runner.pid !== bound?.runner.pid)
-			bound = { runner: current.runner, live: lives(current.runner, current.path) };
-		const running =
-			bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
-		if (!running) {
-			const ended = exit();
-			if (ended !== undefined) return report(ended);
-			// Start may have handed the run to the detached runner since the read, or a stop may still be recording
-			// the outcome of a runner it killed: either way the turn is not lost yet.
-			const latest = attempt("runner", json<Runner>);
-			const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
-			const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
-			if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+	// Registers this wait, so `stop --all` deletes the run only once the wait has read its outcome.
+	const waiter = `${WAITER}${randomUUID()}.json`;
+	attempt(waiter, (path) => save(path, runnerOf(process.pid)));
+	try {
+		return await follow();
+	} finally {
+		for (const run of [found, `${found}${RETIRED}`]) {
+			try {
+				rmSync(join(run, waiter), { force: true });
+			} catch (error) {
+				// Windows refuses to remove a file `stop --all` is reading; it then sees this process gone instead.
+				if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
 		}
-		await sleep(POLL_MS);
+	}
+	async function follow(): Promise<number> {
+		for (;;) {
+			const code = exit();
+			if (code !== undefined) return report(code);
+			const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
+			if (current !== undefined && current.runner.pid !== bound?.runner.pid)
+				bound = { runner: current.runner, live: lives(current.runner, current.path) };
+			const running =
+				bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
+			if (!running) {
+				const ended = exit();
+				if (ended !== undefined) return report(ended);
+				// Start may have handed the run to the detached runner since the read, or a stop may still be recording
+				// the outcome of a runner it killed: either way the turn is not lost yet.
+				const latest = attempt("runner", json<Runner>);
+				const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
+				const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
+				if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+			}
+			await sleep(POLL_MS);
+		}
 	}
 }

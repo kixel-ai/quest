@@ -178,13 +178,38 @@ test("answers are kept apart by installation and by media type", async () => {
 	expect(github.sent.map((r) => r.status)).toEqual([200, 200, 304, 200]);
 });
 
+test("only the index reuses verified Git objects without asking GitHub", async () => {
+	const sha = "a".repeat(40);
+	const object = `/repos/o/r/git/trees/${sha}`;
+	const ref = "/repos/o/r/git/trees/refs/heads/main";
+	const kept = JSON.stringify({ sha, tree: [], truncated: false });
+	github.bodies.set(object, kept);
+	github.bodies.set(`${object}?recursive=1`, JSON.stringify({ sha, tree: [], truncated: true }));
+	github.bodies.set(ref, kept);
+	await cached(async (cache, get) => {
+		const index = (path: string, installation = INSTALLATION) =>
+			cache.fetch(installation, `${API}${path}`, { headers: { Accept: "application/vnd.github+json" } }, "index");
+		await index(object);
+		const reused = await index(object);
+		expect(await reused.text()).toBe(kept);
+		expect(reused.headers.get("x-ratelimit-used")).toBeNull();
+		await index(object, INSTALLATION + 1);
+		await get(object);
+		for (const path of [`${object}?recursive=1`, ref]) {
+			await index(path);
+			await index(path);
+		}
+	});
+	expect(github.sent.map((call) => call.status)).toEqual([200, 200, 200, 200, 200, 200, 304]);
+});
+
 test("past its size the least recently used answers are dropped, and one too large to store is answered unkept", async () => {
 	// Text gzip cannot shrink much, as a page of JSON can, so each of these is kept at about three quarters its length.
 	const noise = (length: number) =>
 		btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array((length * 3) / 4))));
 	for (let i = 0; i < 64; i++) github.bodies.set(`/r/${i}`, JSON.stringify({ i, pad: noise(4000) }));
 	github.bodies.set("/large", JSON.stringify({ pad: noise(8000) }));
-	const limits = { size: 100_000, entry: 4096 };
+	const limits = { size: 100_000, entry: 4096, whole: 1 << 20 };
 	const total = await cached(async (_, get, sql) => {
 		// /r/0 is used after each other, so it outlives every one older than the last.
 		for (let i = 1; i < 64; i++) {
@@ -207,6 +232,28 @@ test("past its size the least recently used answers are dropped, and one too lar
 		"/large 200",
 	]);
 	expect(total).toBeLessThanOrEqual(limits.size);
+});
+
+test("an answer too long to read whole streams through unbuffered and unkept, replacing the one kept", async () => {
+	const diff = (line: string) => `diff --git a/x b/x\n${`+${line}\n`.repeat(400)}`;
+	const accept = "application/vnd.github.diff";
+	github.bodies.set(`${accept} /repos/o/r/compare/main...h`, diff("short").slice(0, 900));
+	const limits = { size: 100_000, entry: 4096, whole: 1024 };
+	await cached(async (_, get, sql) => {
+		await get("/repos/o/r/compare/main...h", accept);
+		expect(sql.exec("SELECT key FROM cache").toArray()).toHaveLength(1);
+		github.bodies.set(`${accept} /repos/o/r/compare/main...h`, diff("long"));
+		const res = await get("/repos/o/r/compare/main...h", accept);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe(diff("long"));
+		expect(sql.exec("SELECT key FROM cache").toArray()).toHaveLength(0);
+		await get("/repos/o/r/compare/main...h", accept);
+	}, limits);
+	expect(github.sent.map((r) => [r.held !== null, r.status])).toEqual([
+		[false, 200],
+		[true, 200],
+		[false, 200],
+	]);
 });
 
 test("two reads of one answer at once both keep it, and an error from GitHub keeps what was kept", async () => {

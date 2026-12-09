@@ -3,6 +3,7 @@ import type { Child } from "hono/jsx";
 import * as cards from "../cards";
 import type { Queue } from "../inbox";
 import * as inbox from "../inbox";
+import { promptPath } from "../slugs";
 import type { Item, Past, Query, Tab } from "../triage";
 import * as triage from "../triage";
 import {
@@ -195,7 +196,7 @@ const formId = (prompt: inbox.Prompt) => `answer-${prompt.repositoryId}-${prompt
  * Any kind can be deferred, which hides it from the person until then or until its item changes. The first nine
  * choices answer to their number key in the deck.
  */
-export function PromptCard(props: { prompt: inbox.Prompt }) {
+export function PromptCard(props: { prompt: inbox.Prompt; permalink?: boolean }) {
 	const { prompt } = props;
 	const action = prompt.kind === "action";
 	// A fork's author wrote its `(Recommended)`, so it marks nothing as the choice to take.
@@ -209,6 +210,12 @@ export function PromptCard(props: { prompt: inbox.Prompt }) {
 			</div>
 			<p class="meta mt-2">
 				<About prompt={prompt} />
+				{props.permalink !== false && (
+					<>
+						{" "}
+						· <a href={promptPath(prompt.repositoryId, prompt.id)}>Prompt link</a>
+					</>
+				)}
 			</p>
 			<Markdown class="message my-2" text={inbox.question(prompt)} base={written(prompt)} />
 			{prompt.returned && <Callout tone="warning">{prompt.returned}</Callout>}
@@ -259,8 +266,13 @@ export function PromptCard(props: { prompt: inbox.Prompt }) {
 					<button type="submit">{action ? "Send note" : "Answer"}</button>
 					<span class="ml-auto flex flex-wrap items-center gap-2">
 						<DeferFor />
-						<button type="submit" formaction={`/inbox/${prompt.repositoryId}/${prompt.id}/defer`} class={BUTTON.ghost}>
-							{action ? "Not at my PC (defer)" : "Defer"}
+						<button
+							type="submit"
+							formaction={`/inbox/${prompt.repositoryId}/${prompt.id}/defer`}
+							data-key={action ? "s" : undefined}
+							class={BUTTON.ghost}
+						>
+							{action ? "Skip" : "Defer"}
 						</button>
 					</span>
 				</div>
@@ -436,8 +448,14 @@ function DeckBar(props: { items: Item[]; at: number; query: Query }) {
 				{at + 1} of {items.length}
 			</span>
 			{next ? (
-				// A prompt has no Skip of its own: moving on leaves it waiting.
-				<a href={next} rel="next" data-key={card ? "j" : "j s"} class={nav} aria-label="Next">
+				// Only a card and an action have a Skip of their own; moving on from any other prompt leaves it waiting.
+				<a
+					href={next}
+					rel="next"
+					data-key={card || prompt?.kind === "action" ? "j" : "j s"}
+					class={nav}
+					aria-label="Next"
+				>
 					<span class="max-sm:hidden">Next&nbsp;</span>›
 				</a>
 			) : (

@@ -10,10 +10,11 @@ import {
 	parseBreakage,
 	parseRecord,
 	parseUpload,
+	parseWorkerUpload,
 } from "../packages/core/src/core";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
-import type { Pull, Session } from "../packages/cli/src/usage";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/usage";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
@@ -62,6 +63,8 @@ const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
 		},
 	],
 	split: null,
+	routing: null,
+	rulesVersion: "v1.0.0",
 	...extra,
 });
 
@@ -80,8 +83,14 @@ describe("parseRecord", () => {
 		});
 	});
 
+	test("reads a record from a sender older than its rules version as unknown", () => {
+		const { rulesVersion: _, ...older } = record();
+		expect(parseRecord(older).rulesVersion).toBe("unknown");
+	});
+
 	test.each([
 		["an unknown field", { ...record(), extra: 1 }, "unknown field extra"],
+		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rules version"],
 		["an unknown role", record({ role: "lurking" as never }), "role"],
 		["a negative cost", record({ cost: -1 }), "cost"],
 		["a PR listed twice", record({ pulls: [10, 10] }), "twice"],
@@ -117,56 +126,17 @@ describe("parseRecord", () => {
 		["a mixed-case repository", record({ repository: "Acme/Proj" }), "lowercase"],
 		[
 			"a gated run admitted after it ended",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						admitted: "2026-11-06T10:31:00.000Z",
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, admitted: "2026-11-06T10:31:00.000Z" }] }),
 			"out of order",
 		],
 		[
 			"a gated run that never started but used CPU",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						admitted: null,
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, admitted: null }] }),
 			"never started",
 		],
 		[
 			"a gated command with its arguments",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						command: "gh pr view 1",
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, command: "gh pr view 1" }] }),
 			"program names alone",
 		],
 		["a shell group without calls", record({ shell: [{ calls: [], cpu: 1, shared: false }] }), "calls"],
@@ -194,13 +164,22 @@ describe("parseRecord", () => {
 		expect(() => parseRecord(value)).toThrow(message);
 	});
 
-	test("an upload fails whole on one bad record or a session sent twice", () => {
-		const upload = (records: unknown[]) => ({ records, breakages: [] });
+	test("an upload fails whole on one bad record, a session sent twice, or more than one repository", () => {
+		const upload = (records: unknown[]) => ({ repositoryId: 7, records, breakages: [] });
 		expect(parseUpload(upload([record(), record({ session: "s2" })])).records).toHaveLength(2);
 		expect(() => parseUpload(upload([record(), record({ session: "s2", cost: Number.NaN })]))).toThrow("cost");
 		expect(() => parseUpload(upload([record(), record()]))).toThrow("twice");
 		expect(() => parseUpload({ ...upload([]), more: true })).toThrow("unknown field");
-		expect(() => parseUpload({ records: [] })).toThrow("no breakage list");
+		expect(() => parseUpload({ repositoryId: 7, records: [] })).toThrow("no breakage list");
+		// The repository ID is the sender's resolution of the one repository the upload names.
+		expect(() => parseUpload({ records: [], breakages: [] })).toThrow("repository ID");
+		expect(() => parseUpload({ ...upload([]), repositoryId: 0 })).toThrow("repository ID");
+		expect(() => parseUpload(upload([record(), record({ session: "s2", repository: "acme/other" })]))).toThrow(
+			"more than one repository",
+		);
+		// The legacy Worker's body carries none.
+		expect(parseWorkerUpload({ records: [record()], breakages: [] }).records).toHaveLength(1);
+		expect(() => parseWorkerUpload(upload([]))).toThrow("unknown field repositoryId");
 		// A record may name no session, but no upload carries one, since the store replaces records by session.
 		expect(parseRecord(record({ session: null })).session).toBeNull();
 		expect(() => parseUpload(upload([record({ session: null })]))).toThrow("names no session");
@@ -234,6 +213,9 @@ describe("parseBreakage", () => {
 			breakage({ incident: "deploy 42" }),
 			// A leap day is a real one.
 			breakage({ at: "2024-02-29T10:00:00Z" }),
+			// What a line says past its finder, as the index reads it.
+			breakage({ found: "reviewer", reviewer: "Pullfrog", severity: "high", replaces: 4 }),
+			breakage({ reviewer: null, severity: null, replaces: null }),
 		])
 			expect(parseBreakage(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
 	});
@@ -252,6 +234,9 @@ describe("parseBreakage", () => {
 		],
 		["a mixed-case repository", breakage({ repository: "Acme/proj" }), "lowercase"],
 		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "when it was found"],
+		["an unknown severity", breakage({ severity: "huge" as never }), "its severity"],
+		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "no reviewer finder"],
+		["a fix in another repository", breakage({ fixRepository: "acme/app" } as never), "fixRepository"],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseBreakage(value)).toThrow(message);
 	});
@@ -260,14 +245,19 @@ describe("parseBreakage", () => {
 		const closed = breakage({ fix: null, incident: "i1" });
 		const open = breakage({ fix: null, incident: "i1", culprit: null });
 		expect(
-			parseUpload({ records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] }).breakages,
+			parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] })
+				.breakages,
 		).toHaveLength(3);
-		expect(() => parseUpload({ records: [], breakages: [breakage(), breakage()] })).toThrow("breakage twice");
-		expect(() => parseUpload({ records: [], breakages: [closed, open] })).toThrow("breakage twice");
-		// A fix closing the incident replaces it, so the two never travel together.
-		expect(() => parseUpload({ records: [], breakages: [open, breakage({ incident: "i1" })] })).toThrow(
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage()] })).toThrow(
 			"breakage twice",
 		);
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow(
+			"breakage twice",
+		);
+		// A fix closing the incident replaces it, so the two never travel together.
+		expect(() =>
+			parseUpload({ repositoryId: 7, records: [], breakages: [open, breakage({ incident: "i1" })] }),
+		).toThrow("breakage twice");
 	});
 });
 
@@ -370,16 +360,16 @@ describe("wait log", () => {
 const line = (value: object) => `${JSON.stringify(value)}\n`;
 
 describe("transcriptFacts", () => {
-	test("reads a Claude transcript's first quest skill and how long each question waited", () => {
+	test("reads a Claude transcript's quest skills in order and how long each question waited", () => {
 		const path = join(tempDir(), "s.jsonl");
-		const skill = (name: string, at: string) =>
+		const skill = (name: string, at: string, dir = "/x/.claude/skills/") =>
 			line({
 				type: "user",
 				isMeta: true,
 				isSidechain: true,
 				timestamp: at,
 				message: {
-					content: [{ type: "text", text: `Base directory for this skill: /x/.claude/skills/${name}` }],
+					content: [{ type: "text", text: `Base directory for this skill: ${dir}${name}` }],
 				},
 			});
 		writeFileSync(
@@ -388,6 +378,7 @@ describe("transcriptFacts", () => {
 				skill("simplify", "2026-11-06T10:00:00Z") +
 				skill("quest-start", "2026-11-06T10:01:00Z") +
 				skill("quest-review", "2026-11-06T10:02:00Z") +
+				skill("quest-run", "2026-11-06T10:02:30Z", "C:\\Users\\me\\.claude\\skills\\") +
 				line({
 					type: "assistant",
 					timestamp: "2026-11-06T10:03:00Z",
@@ -407,17 +398,23 @@ describe("transcriptFacts", () => {
 				}),
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
-			skill: "quest-start",
-			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
+			skills: ["quest-start", "quest-review", "quest-run"],
+			questions: [
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
+			],
+			turns: [],
 		});
 	});
 
-	test("reads Codex's blocking and asynchronous questions", () => {
+	test("times closed Codex turns and distinguishes asynchronous replies from blocking questions", () => {
 		const path = join(tempDir(), "rollout.jsonl");
 		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
+		const event = (at: string, type: string, turn_id: string) =>
+			line({ timestamp: `2026-11-06T${at}Z`, type: "event_msg", payload: { type, turn_id } });
 		writeFileSync(
 			path,
 			line({ timestamp: "2026-11-06T10:00:00Z", type: "session_meta", payload: { id: "t1" } }) +
+				event("10:00:01", "task_started", "turn-1") +
 				item("2026-11-06T10:00:01Z", {
 					type: "message",
 					role: "user",
@@ -457,15 +454,61 @@ describe("transcriptFacts", () => {
 							text: `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: JSON.stringify(["x", "c2", 0]), answer: "A" }])}</send_user_message_question_reply>`,
 						},
 					],
-				}),
+				}) +
+				event("10:09:01", "task_complete", "turn-1") +
+				event("10:09:03", "task_started", "turn-2") +
+				event("10:09:10", "turn_aborted", "turn-2") +
+				event("10:10:00", "task_started", "turn-3"),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
-			skill: "quest-iterate",
+			skills: ["quest-iterate"],
 			questions: [
-				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") },
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z") },
+				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z"), blocking: true },
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z"), blocking: false },
+			],
+			turns: [
+				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
+				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
 		});
+	});
+
+	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
+		const stop = (n: number) =>
+			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation: false });
+		writeFileSync(
+			path,
+			message(0, "prompt") +
+				line({
+					type: "user",
+					isMeta: true,
+					timestamp: at(1),
+					message: { content: "Stop hook feedback: background work is still running" },
+				}) +
+				stop(1) +
+				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
+				line({
+					type: "user",
+					queueTranscriptOnly: true,
+					timestamp: at(2),
+					message: { content: "queued follow-up" },
+				}) +
+				stop(3) +
+				message(8, "interrupted prompt") +
+				message(9, "[Request interrupted by user]") +
+				stop(10) +
+				message(11, "unfinished prompt") +
+				message(40, "resumed prompt") +
+				stop(41) +
+				message(42, "unfinished prompt"),
+		);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
+			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
+		]);
 	});
 });
 
@@ -558,6 +601,42 @@ describe("buildRecords", () => {
 		]);
 	});
 
+	test("a Codex session counts toward the PR of a branch its kept start noted after it started", () => {
+		// Its rollout names only the branch it started on; Quest's stop hook and `quest start` noted the rest.
+		const began = [{ name: "t3code/x", first: at("10:00:00"), last: at("10:00:00") }];
+		const writer = session("w", { harness: "codex", branches: began });
+		const planner = session("p", { harness: "codex", branches: began });
+		const p1 = pull(1, "quest/m0/a", "10:30:00");
+		const kept = (s: Session) => ({
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "t3code/x",
+			branches: [
+				...began,
+				{ name: s === writer ? "quest/m0/a" : "quest-plan/x", first: at("10:10:00"), last: at("10:50:00") },
+			],
+		});
+		const build = (started?: (harness: string, session: string) => ReturnType<typeof kept> | null) =>
+			sessionRecords({
+				repository: "acme/proj",
+				sessions: [writer, planner],
+				evidence: [writer, planner],
+				pulls: [p1],
+				waits: [],
+				calls: [],
+				emit: new Set([writer, planner]),
+				since: 0,
+				started,
+			});
+		const records = build((_harness, id) => kept(id === "w" ? writer : planner));
+		expect(records.get(writer)).toMatchObject({ pulls: [1], role: "implementing", branch: "quest/m0/a" });
+		expect(records.get(planner)).toMatchObject({ pulls: [], role: "planning", branch: "quest-plan/x" });
+		// Without them, neither names more than the branch it started on.
+		const without = build();
+		expect(without.get(writer)).toMatchObject({ pulls: [], branch: "t3code/x" });
+		expect(without.get(planner)).toMatchObject({ pulls: [], branch: "t3code/x" });
+	});
+
 	test("reviewers, skills, and the innermost of several sessions a wait names", () => {
 		const transcript = join(tempDir(), "t.jsonl");
 		writeFileSync(
@@ -601,6 +680,60 @@ describe("buildRecords", () => {
 		expect(records.get(reviewer)!.waits!.map((w) => w.kind)).toEqual(["gate-run"]);
 		expect(records.get(remote)!.waits).toBeNull();
 		for (const r of records.values()) expect(parseRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
+	});
+
+	test("brainstorm-only sessions stay out of iteration spend, while follow-on skills or new PRs take their workflow role", () => {
+		const dir = tempDir();
+		const writeSkills = (name: string, skills: string[]) => {
+			const file = join(dir, `${name}.jsonl`);
+			writeFileSync(
+				file,
+				skills
+					.map((skill, i) =>
+						line({
+							type: "user",
+							isMeta: true,
+							timestamp: `2026-11-06T10:0${i}:00Z`,
+							message: {
+								content: [{ type: "text", text: `Base directory for this skill: /s/${skill}` }],
+							},
+						}),
+					)
+					.join(""),
+			);
+			return file;
+		};
+		const readonly = session("ro", { start: at("10:00:00"), files: [writeSkills("ro", ["quest-brainstorm"])] });
+		const iterated = session("it", {
+			start: at("10:00:00"),
+			files: [writeSkills("it", ["quest-brainstorm", "quest-iterate"])],
+		});
+		const started = session("st", {
+			start: at("10:00:00"),
+			files: [writeSkills("st", ["quest-brainstorm", "quest-start"])],
+		});
+		const opened = session("op", { start: at("08:00:00"), files: [writeSkills("op", ["quest-brainstorm"])] });
+		const existing = pull(3, "quest/m0/c", "09:00:00");
+		const created = pull(4, "feat/spike", "09:00:00");
+		const records = buildRecords({
+			calls: [],
+			repository: "acme/proj",
+			sessions: [readonly, iterated, started, opened],
+			own: new Map([
+				[readonly, existing],
+				[iterated, existing],
+				[started, existing],
+				[opened, created],
+			]),
+			reviewers: new Set(),
+			classifiers: new Set(),
+			waits: [],
+			since: 0,
+		});
+		expect(records.get(readonly)!.role).toBe("planning");
+		expect(records.get(iterated)!.role).toBe("iterating");
+		expect(records.get(started)!.role).toBe("implementing");
+		expect(records.get(opened)!.role).toBe("implementing");
 	});
 
 	test("a sub-agent known to be in another repository keeps out of its parent's PR", () => {
@@ -676,7 +809,7 @@ describe("buildRecords", () => {
 		});
 		const sample = (time: string, usage: number) => ({ at: `2026-11-06T${time}.000Z`, cgroup: "/a.scope", usage });
 		const caller = (agent: string | null) => ({ harness: "claude", session: "s", agent });
-		const records = buildRecords({
+		const input: Parameters<typeof buildRecords>[0] = {
 			calls: [
 				{ kind: "start", ...caller(null), call: "1", command: "cargo build", ...sample("10:10:00", 1_000_000) },
 				{ kind: "start", ...caller("sub"), call: "2", command: "ls", ...sample("10:10:01", 1_000_500) },
@@ -696,7 +829,8 @@ describe("buildRecords", () => {
 			classifiers: new Set(),
 			waits: [gate("10:20:00", "10:21:00", "10:30:00", 1500), gate("10:40:00", null, "10:41:00", null)],
 			since: at("10:00:00"),
-		});
+		};
+		const records = buildRecords(input);
 		const of = (s: Session) => records.get(s)!;
 		expect(of(main).waits!.map((w) => [w.kind, w.start.slice(11, 16), w.end.slice(11, 16)])).toEqual([
 			["gate-queue", "10:20", "10:21"],
@@ -725,6 +859,7 @@ describe("buildRecords", () => {
 				calls: [{ command: "cargo build", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:10:30.000Z" }],
 				cpu: 8000,
 				shared: true,
+				groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
 			},
 		]);
 		expect(of(sub)).toMatchObject({
@@ -739,6 +874,9 @@ describe("buildRecords", () => {
 		});
 		expect(of(remote)).toMatchObject({ gated: null, shell: null });
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
+		const later = buildRecords({ ...input, emit: new Set([sub]), since: at("10:10:01") });
+		expect([...later.keys()]).toEqual([sub]);
+		expect(later.get(sub)?.shell).toEqual(of(sub).shell);
 	});
 
 	test("a person's wait is windowed, and an unreadable transcript leaves waits unknown", () => {
@@ -781,5 +919,34 @@ describe("buildRecords", () => {
 		// A line token-max read but quest cannot is a shape quest does not know.
 		const unknown = { ...skipped, skippedLines: 0 };
 		expect(() => buildRecords({ ...input, sessions: [unknown], own: new Map([[unknown, p]]) })).toThrow("not JSON");
+	});
+
+	test("a branch-only pin keeps planning, implementing, and iterating roles", () => {
+		const plan = session("plan", { harness: "agy", start: at("10:00:00") });
+		const impl = session("impl", { harness: "agy", start: at("10:00:00") });
+		const iter = session("iter", { harness: "agy", start: at("10:40:00") });
+		const pr = pull(10, "quest/m1/audit", "10:30:00");
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions: [plan, impl, iter],
+			own: new Map([
+				[impl, pr],
+				[iter, pr],
+			]),
+			pins: new Map([
+				["agy\0plan", { pull: null, branch: "quest-import/issue-1", origin: "acme/proj" }],
+				["agy\0impl", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+				["agy\0iter", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+			]),
+			reviewers: new Set(),
+			classifiers: new Set(),
+			waits: [],
+			calls: [],
+			emit: new Set([plan, impl, iter]),
+			since: 0,
+		});
+		expect(records.get(plan)).toMatchObject({ role: "planning", branch: "quest-import/issue-1" });
+		expect(records.get(impl)).toMatchObject({ role: "implementing", pulls: [10] });
+		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
 	});
 });

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isQuest, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
@@ -21,8 +21,31 @@ import type { WorkflowRun } from "@kixel-ai/quest-core/github/checks";
 import { appOf } from "@kixel-ai/quest-core/github/checks";
 import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github/status";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
-import type { Method } from "@kixel-ai/quest-core/core";
+import type { LandingReceipt, Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
+import { isolated } from "./resolve";
+
+const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
+	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
+	labels(first: 100) { nodes { name } }
+	headRepository { nameWithOwner }
+} } }`;
+
+/** Read the live pull request fields used by the landing watcher. */
+export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
+	return object((await github.graphql(PULL, { id })).node);
+}
+
+/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
+export const isHeld = (pull: ObjectValue): boolean =>
+	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+
+/** Why the live PR description blocks landing, or null if it passes. */
+export function causedByRefusal(pull: ObjectValue): string | null {
+	const body = pull.body;
+	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	return refused(body);
+}
 
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
 export type LandMethod = "squash" | "merge";
@@ -57,31 +80,9 @@ export interface Target {
 /**
  * Queue `head` for the gate: auto-merge with `method`, a method the base allows, whose commit body
  * pins it. The request only signals the queue, so its method never decides how the gate lands.
- * GitHub keeps an existing auto-merge request, and its old commit body, when asked to enable it
- * again, so an existing request is disabled first and the pin always names `head`.
  */
-export async function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<void> {
-	const current = object(
-		await github.graphql(
-			"query($id: ID!) { node(id: $id) { ... on PullRequest { autoMergeRequest { commitBody } } } }",
-			{
-				id,
-			},
-		),
-	);
-	const request = object(current.node).autoMergeRequest;
-	if (request !== null && request !== undefined) {
-		const body = object(request).commitBody;
-		if (pinned(typeof body === "string" ? body : "") === head) return;
-		await github.graphql(
-			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-			{ id },
-		);
-	}
-	await github.graphql(
-		"mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!, $body: String!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method, commitBody: $body }) { clientMutationId } }",
-		{ id, sha: head, method: method.toUpperCase(), body: pin(head) },
-	);
+export function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
+	return github.land({ action: "arm", id, head, method, body: pin(head) });
 }
 
 /** A queued PR, as the queue resolved it. */
@@ -147,7 +148,7 @@ const CONTEXTS = `pageInfo { hasNextPage endCursor }
 	nodes {
 		__typename
 		... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }
-		... on StatusContext { context state createdAt targetUrl }
+		... on StatusContext { context state description createdAt targetUrl }
 	}`;
 
 const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified: String!, $after: String) {
@@ -414,6 +415,7 @@ export async function resolveQueue(
 	for (const node of landing) {
 		const request = object(node.autoMergeRequest);
 		const head = string(node.headRefOid);
+		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
 		const entry: Entry = {
 			id: string(node.id),
 			number: Number(node.number),
@@ -421,21 +423,12 @@ export async function resolveQueue(
 			title: string(node.title),
 			enabledAt: string(request.enabledAt),
 			head,
-			approved: pinned(typeof request.commitBody === "string" ? request.commitBody : "") ?? head,
+			approved: approved ?? head,
 			maintainerCanModify: node.maintainerCanModify === true,
 			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
-		const eject = (reason: Reason, detail: string) =>
-			plan.eject.push({
-				id: entry.id,
-				number: entry.number,
-				url: entry.url,
-				enabledAt: entry.enabledAt,
-				reason,
-				detail,
-			});
-		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
 			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
 		} else if (approved !== head && !acceptHead?.(entry)) {
@@ -513,19 +506,22 @@ export async function contexts(
 }
 
 /**
- * The checks of `required` that commit `sha` failed, and those still pending or not yet reported. A queue
- * build's commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
+ * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
  */
 export async function requiredChecks(
 	github: GitHub,
 	repository: Repository,
 	sha: string,
 	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[] }> {
-	return checks((await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks, {
-		checks: required,
-		workflows: [],
+): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
+	const reported = current.some((context) => {
+		const name = classifyCheck(context).check.name;
+		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
+	return { ...checks(current, { checks: required, workflows: [] }), reported };
 }
 
 /**
@@ -591,7 +587,8 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. A link in prose stays, for `quest check` to report. Returns the documents it changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
+ * changed.
  */
 function prune(dir: string, head: string): string[] {
 	const since = git(dir, ["merge-base", "HEAD", head]);
@@ -638,7 +635,9 @@ export function mergeWorktree<T>(root: string, start: string, run: (dir: string,
 	// The driver runs from the git directory, not the chain's worktree, where a
 	// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
 	const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const driver = `d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' && quest resolve "$d"/%A "$d"/%O "$d"/%B`;
+	const driver =
+		`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
+		`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
 	// A crashed run can leave its worktree registered.
 	tryGit(root, ["worktree", "remove", "--force", dir]);
 	git(root, ["worktree", "prune"]);
@@ -659,7 +658,7 @@ export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
-): { head: string; tree: string } | { reason: "merge_conflict"; detail: string } {
+): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
@@ -672,16 +671,19 @@ export function mergeBase(
 			: "quest land: merge tested base\n";
 		const commit = git(dir, ["commit-tree", tree, "-p", head, "-p", base], {
 			input: message,
-			env: {
-				GIT_AUTHOR_NAME: "moq-bot",
-				GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
-				GIT_COMMITTER_NAME: "moq-bot",
-				GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
-			},
+			env: BOT,
 		});
-		return { head: commit, tree };
+		return { head: commit, tree, pruned };
 	});
 }
+
+/** The identity the land daemons author and commit as. */
+export const BOT = {
+	GIT_AUTHOR_NAME: "moq-bot",
+	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
+	GIT_COMMITTER_NAME: "moq-bot",
+	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
+};
 
 /** Remove `entry` from the queue for `reason`. */
 export function ejection(entry: Entry, reason: Reason, detail: string): Ejection {
@@ -742,6 +744,44 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
 	};
 }
 
+/**
+ * Settings the merge's conflicted result depends on, pinned so it never depends on the repository's own config.
+ * Attributes would pick merge drivers and conversions, so they come from the empty tree.
+ */
+function pinnedMerge(root: string): string[] {
+	const empty = git(root, ["mktree"], { input: "" });
+	return [
+		`--attr-source=${empty}`,
+		"-c",
+		"merge.default=text",
+		"-c",
+		"merge.conflictStyle=merge",
+		"-c",
+		"merge.renames=true",
+		"-c",
+		"merge.directoryRenames=conflict",
+		"-c",
+		"merge.renormalize=false",
+	];
+}
+
+/** The tree `git merge-tree` writes for merging `base` into `head`, conflict markers included. */
+export function conflicted(root: string, head: string, base: string): string {
+	const merged = tryGit(root, [
+		...pinnedMerge(root),
+		"merge-tree",
+		"--write-tree",
+		"--name-only",
+		"--no-messages",
+		head,
+		base,
+	]);
+	const tree = merged.stdout.split("\n")[0];
+	if ((merged.status !== 0 && merged.status !== 1) || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree))
+		throw new Error(`cannot merge ${base} into ${head}: ${merged.stderr.trim()}`);
+	return tree;
+}
+
 /** Run git without the repository's hooks, returning its status and output. */
 export function tryGit(
 	cwd: string,
@@ -772,4 +812,3 @@ export function git(
 
 /** A remote read is injected separately from local Git work, so credentials cannot reach child clones. */
 export type RemoteRead = (root: string, args: string[]) => Promise<string>;
-export const readRemote: RemoteRead = async (root, args) => git(root, args);

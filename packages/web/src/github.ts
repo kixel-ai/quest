@@ -90,11 +90,14 @@ export const EVENTS = [
 	"pull_request_review",
 	"pull_request_review_comment",
 	"push",
+	"delete",
 	// A repository going private, which hides it from signed-out pages at once. An App created before this event was
 	// added subscribes to it once in its settings; until a sweep sees it has, no repository shows as public.
 	"repository",
 	"status",
 	"workflow_job",
+	// Scheduled attempts are read from this delivery. Existing Apps need this subscription enabled in their settings.
+	"workflow_run",
 ];
 
 /** The permissions and events the whole plan needs, so the App is approved once. */
@@ -257,9 +260,9 @@ export class Api {
 	) {}
 
 	/** This installation's client, revalidating its GETs by ETag against the answers `cache` keeps. */
-	cached(cache: Cache): Cached {
+	cached(cache: Cache, mode?: "index"): Cached {
 		if (this.installation === null) throw new Error("only an installation's client keeps answers");
-		return new Cached(this.token, this.installation, cache);
+		return new Cached(this.token, this.installation, cache, mode);
 	}
 
 	/** `fetch`, charging a request on an installation's token to the caller in scope. */
@@ -359,12 +362,13 @@ export class Cached extends Api {
 		token: string,
 		installation: number,
 		readonly cache: Cache,
+		readonly mode?: "index",
 	) {
 		super(token, installation);
 	}
 
 	protected override transport(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-		return this.cache.fetch(this.installation, input, init);
+		return this.cache.fetch(this.installation, input, init, this.mode);
 	}
 
 	/** Like `all`, but null when every page's ETag is one of `etags`, the pages as last read, in order. */

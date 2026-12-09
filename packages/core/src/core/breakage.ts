@@ -3,6 +3,7 @@
 // default-branch runs are left to the store, which reads them from the forge itself.
 import { SIZES, type Size } from "./doc";
 import { parser } from "./parse";
+import { SEVERITIES, type Severity } from "./reviews";
 import { TIERS, type Tier } from "./risk";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
@@ -50,6 +51,12 @@ export interface BreakageRecord {
 	found: Finder | null;
 	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
 	at: string;
+	/** The reviewer a `reviewer` finder names, if the line names one. */
+	reviewer?: string | null;
+	/** How far the regression reached, as the line says; null or absent when it does not. */
+	severity?: Severity | null;
+	/** The earlier fix in the fix's repository, closed unmerged, that this one redoes; null or absent for none. */
+	replaces?: number | null;
 }
 
 const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository } = parser("breakage record");
@@ -82,7 +89,11 @@ function culprit(value: unknown): Culprit {
 /** `value` as a breakage, failing on any missing, extra, or ill-typed field, or one naming neither fix nor incident. */
 export function parseBreakage(value: unknown): BreakageRecord {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "culprit", "fix", "incident", "found", "at"], "the breakage");
+	exact(
+		value,
+		["repository", "culprit", "fix", "incident", "found", "at", "reviewer", "severity", "replaces"],
+		"the breakage",
+	);
 	const incident = maybe(value.incident, "the incident");
 	if (incident !== null && /[\r\n]/.test(incident)) fail("the incident spans lines");
 	const record: BreakageRecord = {
@@ -93,9 +104,18 @@ export function parseBreakage(value: unknown): BreakageRecord {
 		found: value.found === null ? null : oneOf(value.found, FINDERS, "how it was found"),
 		at: instant(value.at, "when it was found"),
 	};
+	// Each absent from a sender older than the field, and kept absent, so a record reads back as sent.
+	if (value.reviewer !== undefined) record.reviewer = maybe(value.reviewer, "the reviewer");
+	if (value.severity !== undefined)
+		record.severity = value.severity === null ? null : oneOf(value.severity, SEVERITIES, "its severity");
+	if (value.replaces !== undefined)
+		record.replaces = value.replaces === null ? null : pull(value.replaces, "the fix it replaces");
 	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
 	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
 	if (record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
+	const reviewer = record.reviewer ?? null;
+	if (reviewer !== null && /[\r\n]/.test(reviewer)) fail("the reviewer spans lines");
+	if (reviewer !== null && record.found !== "reviewer") fail("a reviewer names no reviewer finder");
 	return record;
 }
 
