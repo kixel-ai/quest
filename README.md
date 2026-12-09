@@ -2274,7 +2274,7 @@ a release tag's commit, never a branch:
 - `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
   Cargo shim on `PATH` against a remote cache, whose key every later step sees
   as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
-  `mbx-version` it installed. With `auth: oidc`, a job of a public repository
+  `mbx-version` it installed: the input's, or the latest when it is empty. With `auth: oidc`, a job of a public repository
   whose owner Kixel Quest's cache admits, granting `id-token: write`, trades
   its OIDC token at `https://kixel.quest/mbx/credentials` for a key to the
   shared public bucket that expires six hours after it is minted, writing only
