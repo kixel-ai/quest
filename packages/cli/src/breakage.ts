@@ -11,6 +11,7 @@ import {
 	SIZES,
 } from "@kixel-ai/quest-core/core";
 import { canonicalModel, recorded } from "./models-record";
+import type { PostedReview } from "./posted-reviews";
 import { parseReview } from "./review-record";
 import type { Pull } from "./usage";
 
@@ -64,19 +65,20 @@ export function culprits(body: string, repository: Repository): Cause[] {
 }
 
 /**
- * `pull` as a culprit. Its body is its author's text, so a record this version cannot read leaves the field empty
- * rather than stopping the records of every other PR.
+ * `pull` as a culprit, its tier and reviewers from its `posted` reviews where it has any. Its body is its author's
+ * text, so a record this version cannot read leaves the field empty rather than stopping the records of every other PR.
  */
-export function culpritOf(pull: Pull): Culprit {
+export function culpritOf(pull: Pull, posted?: PostedReview): Culprit {
 	const own = recorded(pull.body);
-	const risk = recordedRisk(pull.body);
+	const risk = posted?.risk ?? recordedRisk(pull.body);
 	const tier = risk === null || "malformed" in risk ? null : risk.tier;
-	let reviewers: Seat[] = [];
-	try {
-		reviewers = parseReview(pull.body);
-	} catch {
-		// Malformed: no reviewers.
-	}
+	let reviewers: Seat[] = posted?.review ?? [];
+	if (posted === undefined)
+		try {
+			reviewers = parseReview(pull.body);
+		} catch {
+			// Malformed: no reviewers.
+		}
 	return {
 		number: pull.number,
 		merged: pull.state === "merged" && pull.closed !== null ? new Date(pull.closed).toISOString() : null,

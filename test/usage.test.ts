@@ -574,9 +574,8 @@ describe("PR records", () => {
 				harness: "Codex",
 				model: "gpt-6.2-sol",
 				effort: "high",
-				shadow: false,
-				second: false,
-				session: THREAD,
+				seat: "pick",
+				sessions: [THREAD],
 				round: 3,
 				score: 7,
 				tally: {
@@ -594,9 +593,8 @@ describe("PR records", () => {
 				harness: "Codex",
 				model: "gpt-6.2-sol",
 				effort: "medium",
-				shadow: false,
-				second: true,
-				session: "thread-2",
+				seat: "second",
+				sessions: ["thread-2"],
 				round: 1,
 				score: 10,
 				tally: {
@@ -615,9 +613,8 @@ describe("PR records", () => {
 				harness: "Claude Code",
 				model: "m",
 				effort: "high",
-				shadow: false,
-				second: false,
-				session: CLAUDE,
+				seat: "pick",
+				sessions: [CLAUDE],
 				round: null,
 				score: null,
 				tally: {
@@ -887,6 +884,42 @@ describe("share", () => {
 	});
 });
 
+/** Kixel Quest's posted review rows, as `/api/query` answers each of `postedSql`'s statements. */
+interface Posted {
+	runs: object[];
+	rounds: object[];
+	findings: object[];
+}
+
+/** A query target answering `postedSql`'s statements with `posted`'s rows, logging each SQL to `queries`. */
+function postedQuery(posted: Posted, queries: string[] = []) {
+	const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+		const sql = String(init?.body);
+		queries.push(sql);
+		const rows = sql.includes("FROM review_runs")
+			? posted.runs
+			: sql.includes("FROM review_rounds")
+				? posted.rounds
+				: sql.includes("FROM review_findings")
+					? posted.findings
+					: null;
+		if (rows === null) return new Response(`unexpected SQL: ${sql}`, { status: 400 });
+		return new Response(
+			rows
+				.map(
+					(row) => `${JSON.stringify(row)}
+`,
+				)
+				.join(""),
+			{ status: 200 },
+		);
+	};
+	return {
+		env: { QUEST_QUERY_TOKEN: "read", QUEST_INGEST_URL: "https://kixel.test" },
+		fetch: fetch as typeof globalThis.fetch,
+	};
+}
+
 describe("usage", () => {
 	const RISK = [
 		"- Risk: high, `It rewrites the wire format.`",
@@ -911,7 +944,12 @@ describe("usage", () => {
 
 	/** The fixture repository and its PRs and sessions, with `more` PRs and exported sessions besides. */
 	function setup(
-		more: { pulls?: ReturnType<typeof pr>[]; sessions?: object[]; edits?: Record<number, object[]> } = {},
+		more: {
+			pulls?: ReturnType<typeof pr>[];
+			sessions?: object[];
+			edits?: Record<number, object[]>;
+			posted?: Posted;
+		} = {},
 	) {
 		const dir = tempDir();
 		const root = join(dir, "repo");
@@ -1100,6 +1138,7 @@ describe("usage", () => {
 			pr(8, "old", "", "2026-10-01T00:00:00Z", { updated_at: "2026-10-01T00:00:00Z" }),
 		];
 		const requests: string[] = [];
+		const queries: string[] = [];
 		const connection = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
 		const editPage = (number: number, after: boolean) => {
 			const edits =
@@ -1276,8 +1315,9 @@ describe("usage", () => {
 			},
 			waits: () => waits,
 			calls: () => [],
+			query: postedQuery(more.posted ?? { runs: [], rounds: [], findings: [] }, queries),
 		});
-		return { root, deps, sessions, calls, requests };
+		return { root, deps, sessions, calls, requests, queries };
 	}
 
 	test("counts sessions that recorded a transferred repository's former name under its current one", async () => {
@@ -1845,7 +1885,7 @@ exec sh -c "$*"
 		]);
 		// The routed Sol reviewer over #10, #5, #6, and #3, each branch's latest record, with its first rounds; its
 		// session and sub-agent price it on #10.
-		const sol = report.reviewers.find((r) => r.size === "L" && r.model === "gpt-6.2-sol" && !r.shadow)!;
+		const sol = report.reviewers.find((r) => r.size === "L" && r.model === "gpt-6.2-sol" && r.seat !== "shadow")!;
 		expect([sol.reviewed, sol.tally.rounds, sol.firstRounds, sol.spent.pulls, sol.spent.cost]).toEqual([
 			4,
 			9,
@@ -1853,7 +1893,9 @@ exec sh -c "$*"
 			1,
 			1.25,
 		]);
-		expect(report.reviewers.filter((r) => r.size === "L").map((r) => [r.model, r.effort, r.shadow])).toEqual([
+		expect(
+			report.reviewers.filter((r) => r.size === "L").map((r) => [r.model, r.effort, r.seat === "shadow"]),
+		).toEqual([
 			["claude-opus-5-5", "high", false],
 			["gpt-6.2-sol", "high", false],
 			["gpt-6.2-sol", "medium", true],
@@ -1900,7 +1942,7 @@ exec sh -c "$*"
 			"~$1.25 per PR reviewed over 1, ~$0.50 of it split with other seats\n",
 		);
 		sol.spent.split = 0;
-		expect(ten.review.map((r) => [r.effort, r.shadow])).toEqual([
+		expect(ten.review.map((r) => [r.effort, r.seat === "shadow"])).toEqual([
 			["high", false],
 			["high", false],
 			["high", false],
@@ -1976,6 +2018,137 @@ exec sh -c "$*"
 		expect(text).toContain(`  local  claude  ${GONE}  2 unreadable lines`);
 		expect(text).not.toContain("SECRET");
 		expect(JSON.stringify(report)).not.toContain("SECRET");
+	});
+
+	test("reads posted reviews over body records, for the window's PRs and the culprits its fixes name", async () => {
+		const REVIEWER = "55555555-0000-4000-8000-000000000001";
+		const THIRD = "55555555-0000-4000-8000-000000000002";
+		const CLASSIFIER = "55555555-0000-4000-8000-000000000003";
+		const branch = (name: string) => ({
+			branches: [{ name, first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:01:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+		});
+		const run = (number: number, fields: object = {}) => ({
+			number,
+			run: `codex:r${number}:1`,
+			head: "c".repeat(40),
+			tier: "high",
+			classified: "medium",
+			reason: "It moves money.",
+			riskFile: null,
+			classifier: null,
+			carried: 0,
+			...fields,
+		});
+		const round = (number: number, harness: string, session: string, seat: string, fields: object = {}) => ({
+			number,
+			run: `codex:r${number}:1`,
+			harness,
+			session,
+			round: 1,
+			model: harness === "codex" ? "gpt-6.2-sol" : "claude-opus-5-5",
+			effort: "high",
+			seat,
+			score: 7,
+			...fields,
+		});
+		const finding = (number: number, harness: string, session: string, severity: string, outcome: string) => ({
+			number,
+			harness,
+			session,
+			round: 1,
+			severity,
+			outcome,
+		});
+		const { root, deps, sessions, queries } = setup({
+			// #40 has no body record; only Kixel Quest holds its review.
+			pulls: [pr(40, "quest/m0/p", "Change.\n\n## Models\n\n- Size: XL\n", "2026-11-06T00:00:00Z")],
+			sessions: [
+				exported(REVIEWER, "gpt-6.2-sol", "high", 1, branch("quest/m0/p")),
+				exported(THIRD, "claude-opus-5-5", "high", 1, branch("quest/m0/p")),
+				exported(CLASSIFIER, "claude-haiku-5-5", "low", 1, branch("quest/m0/p")),
+			],
+			posted: {
+				runs: [
+					run(40, { classifier: CLASSIFIER, riskFile: "0123456789ab" }),
+					// #10's posted run stands over its body's record.
+					run(10, { tier: "low", classified: "low" }),
+					// #2, a culprit older than the window, was reviewed after posts began.
+					run(2, { tier: "medium", classified: "medium" }),
+				],
+				rounds: [
+					round(40, "codex", REVIEWER, "pick"),
+					round(40, "claude", THIRD, "third"),
+					round(10, "codex", THREAD, "pick", { score: 10 }),
+					round(2, "claude", "s2", "pick"),
+				],
+				findings: [
+					finding(40, "codex", REVIEWER, "high", "fixed"),
+					// A copy a later round replaced counts nowhere, a finding with no outcome stays open, and the
+					// maintainer's acceptance settles one.
+					finding(40, "codex", REVIEWER, "medium", "superseded"),
+					finding(40, "codex", REVIEWER, "low", ""),
+					finding(40, "claude", THIRD, "medium", "deferred"),
+				],
+			},
+		});
+		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		const forty = report.pulls.find((p) => p.number === 40)!;
+		expect(forty.risk).toMatchObject({ tier: "high", classified: "medium", session: CLASSIFIER });
+		expect(forty.review).toEqual([
+			{
+				harness: "Codex",
+				model: "gpt-6.2-sol",
+				effort: "high",
+				seat: "pick",
+				sessions: [REVIEWER],
+				round: 1,
+				score: 7,
+				tally: {
+					rounds: 1,
+					first: { high: 1, medium: 1, low: 1 },
+					findings: { high: 1, medium: 0, low: 1 },
+					fixed: 1,
+					refuted: 0,
+					settled: 0,
+					open: 1,
+				},
+				open: { high: 0, medium: 0, low: 1 },
+			},
+			expect.objectContaining({
+				harness: "Claude Code",
+				seat: "third",
+				tally: expect.objectContaining({ findings: { high: 0, medium: 1, low: 0 }, settled: 1, open: 0 }),
+			}),
+		]);
+		// The posted runs name the reviewers and the classifier, which no body names.
+		const role = (id: string) => forty.sessions.find((s) => s.session === id)?.role;
+		expect([role(REVIEWER), role(THIRD), role(CLASSIFIER)]).toEqual(["reviewing", "reviewing", "classifying"]);
+		// The third seat counts in the reviewer rollup.
+		const third = report.reviewers.find((r) => r.size === "XL" && r.seat === "third")!;
+		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
+		const ten = report.pulls.find((p) => p.number === 10)!;
+		expect([ten.posted, ten.risk?.tier, ten.review.map((r) => r.score)]).toEqual([true, "low", [10]]);
+		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);
+		// The out-of-window culprit's tier and reviewers come from its posted run, its body's garbled record aside.
+		expect(report.breakages.find((b) => b.culprit?.number === 2)!.culprit).toMatchObject({
+			tier: "medium",
+			reviewers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "high" }],
+		});
+		expect(queries).toHaveLength(3);
+		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND number IN \([^)]*\b2\b/);
+		expect(usageLines(report).join("\n")).toContain(
+			"  review: Claude Code, claude-opus-5-5, high effort, third; round 1, score 7/10; rounds 1, first round 1 (medium 1); findings 1 (medium 1): fixed 0, refuted 0, settled 1, open 0",
+		);
+	});
+
+	test("fails without a query token rather than leave posted reviews out", async () => {
+		const { root, deps, sessions } = setup();
+		const config = tempDir();
+		const query = { ...postedQuery({ runs: [], rounds: [], findings: [] }), env: { XDG_CONFIG_HOME: config } };
+		await expect(usage(root, { since: "2026-11-05" }, { ...deps(sessions), query })).rejects.toThrow(
+			"QUEST_QUERY_TOKEN is not set",
+		);
 	});
 
 	test("reports the part of a review record it cannot read on its PR and reads the rest", async () => {
