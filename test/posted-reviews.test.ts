@@ -12,6 +12,7 @@ const run = (run: string, fields: object = {}) => ({
 	reason: "r",
 	riskFile: null,
 	classifier: null,
+	classifierHarness: null,
 	carried: 0,
 	...fields,
 });
@@ -30,7 +31,13 @@ const round = (run: string, session: string, round: number, fields: object = {})
 
 test("a seat's round and score are null once the latest reviewed run leaves it out, a carried run aside", () => {
 	const posted = postedReviews(
-		parseRuns(lines(run("r1"), run("r2", { classifier: "k2" }), run("r3", { carried: 1, classifier: "k3" }))),
+		parseRuns(
+			lines(
+				run("r1"),
+				run("r2", { classifier: "k2", classifierHarness: "claude" }),
+				run("r3", { carried: 1, classifier: "k3", classifierHarness: "claude" }),
+			),
+		),
 		parseRounds(
 			lines(
 				round("r1", "s1", 1),
@@ -40,7 +47,15 @@ test("a seat's round and score are null once the latest reviewed run leaves it o
 			),
 		),
 		parseFindings(
-			lines({ number: 7, harness: "codex", session: "s1", round: 1, severity: "high", outcome: "refuted" }),
+			lines({
+				number: 7,
+				harness: "codex",
+				session: "s1",
+				round: 1,
+				severity: "high",
+				outcome: "refuted",
+				count: 2,
+			}),
 		),
 	).get(7)!;
 	expect(posted.review.map((r) => [r.harness, r.seat, r.effort, r.sessions, r.round, r.score])).toEqual([
@@ -49,17 +64,21 @@ test("a seat's round and score are null once the latest reviewed run leaves it o
 	]);
 	expect(posted.review[0]!.tally).toEqual({
 		rounds: 2,
-		first: { high: 1, medium: 0, low: 0 },
-		findings: { high: 1, medium: 0, low: 0 },
+		first: { high: 2, medium: 0, low: 0 },
+		findings: { high: 2, medium: 0, low: 0 },
 		fixed: 0,
-		refuted: 1,
+		refuted: 2,
 		settled: 0,
 		open: 0,
 	});
 	// The latest run, carried or not, sets the risk; every run's classifier counts.
 	expect(posted.risk).toMatchObject({ tier: "medium", classified: "low", session: "k3", riskFile: "none" });
-	expect(posted.classifiers).toEqual(["k2", "k3"]);
-	expect(posted.reviewers).toEqual(["s1", "c1", "s2"]);
+	expect(posted.classifiers.map((each) => each.session)).toEqual(["k2", "k3"]);
+	expect(posted.reviewers).toEqual([
+		{ harness: "codex", session: "s1" },
+		{ harness: "claude", session: "c1" },
+		{ harness: "codex", session: "s2" },
+	]);
 });
 
 test("the posted review query names only well-formed PRs, and its rows parse strictly", () => {
@@ -71,8 +90,9 @@ test("the posted review query names only well-formed PRs, and its rows parse str
 	expect(() => parseRuns(lines(run("r1", { tier: "dire" })))).toThrow('tier is "dire"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { seat: "fourth" })))).toThrow('seat is "fourth"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { score: "8" })))).toThrow("score is not a count");
-	const finding = { number: 7, harness: "codex", session: "s", round: 1, severity: "high", outcome: "" };
+	const finding = { number: 7, harness: "codex", session: "s", round: 1, severity: "high", outcome: "", count: 1 };
 	expect(parseFindings(lines(finding))[0]!.outcome).toBeNull();
 	expect(() => parseFindings(lines({ ...finding, outcome: "lost" }))).toThrow('outcome is "lost"');
 	expect(() => parseFindings(lines({ ...finding, severity: undefined }))).toThrow("has no severity");
+	expect(() => parseRuns(lines(run("r1", { classifier: "k" })))).toThrow("without its harness");
 });

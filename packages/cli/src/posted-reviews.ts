@@ -22,9 +22,15 @@ export interface PostedReview {
 	/** The latest run's risk. */
 	risk: RecordedRisk;
 	/** Every reviewing session the PR's rounds name. */
-	reviewers: string[];
+	reviewers: PostedSession[];
 	/** Every classifier session its runs name. */
-	classifiers: string[];
+	classifiers: PostedSession[];
+}
+
+/** A session a posted run names, by its harness's ID for the CLI and its own ID. */
+export interface PostedSession {
+	harness: string;
+	session: string;
 }
 
 /** The posted reviews of the PRs that have any, by PR number. */
@@ -38,7 +44,7 @@ interface RunRow {
 	classified: Tier;
 	reason: string;
 	riskFile: string | null;
-	classifier: string | null;
+	classifier: PostedSession | null;
 	carried: boolean;
 }
 
@@ -54,14 +60,16 @@ interface RoundRow {
 	score: number | null;
 }
 
+/** How many findings of one severity a round raised that share an effective outcome. */
 interface FindingRow {
 	number: number;
 	harness: string;
 	session: string;
 	round: number;
 	severity: (typeof SEVERITIES)[number];
-	/** Null where no outcome is recorded. */
+	/** Null while open. */
 	outcome: Settled | null;
+	count: number;
 }
 
 /** The `WHERE` clause naming `numbers` of `repository`, refusing a name or number it would have to escape. */
@@ -73,21 +81,20 @@ function where(repository: Repository, numbers: readonly number[]): string {
 	return `repository = '${name}' AND number IN (${numbers.join(", ")})`;
 }
 
-/** The SQL reading the runs, rounds, and findings with their outcomes of `numbers`, each oldest first. */
+/**
+ * The SQL reading the runs and rounds of `numbers`, each oldest first, and their findings counted by round, severity,
+ * and effective outcome, which `v_finding_outcomes` resolves from verdicts and supersessions alike.
+ */
 export function postedSql(repository: Repository, numbers: readonly number[]) {
 	const at = where(repository, numbers);
 	return {
 		runs: `SELECT number, run, head, tier, classified, risk_reason AS reason, risk_file AS riskFile,
-	classifier_session AS classifier, carried_from IS NOT NULL AS carried
+	classifier_harness AS classifierHarness, classifier_session AS classifier, carried_from IS NOT NULL AS carried
 FROM review_runs WHERE ${at} ORDER BY number, ingested_at, run`,
 		rounds: `SELECT number, run, harness, session, round, model, effort, seat, score
 FROM review_rounds WHERE ${at} ORDER BY number, ingested_at, harness, session, round`,
-		findings: `SELECT f.number AS number, f.harness AS harness, f.session AS session, f.round AS round,
-	f.severity AS severity, o.outcome AS outcome
-FROM (SELECT * FROM review_findings WHERE ${at} AND NOT note) AS f
-LEFT JOIN (SELECT * FROM finding_outcomes WHERE ${at}) AS o
-	ON o.number = f.number AND o.harness = f.harness AND o.session = f.session AND o.round = f.round
-	AND o.finding = f.finding`,
+		findings: `SELECT number, harness, session, round, severity, outcome, toUInt32(count()) AS count
+FROM v_finding_outcomes WHERE ${at} GROUP BY number, harness, session, round, severity, outcome`,
 	};
 }
 
@@ -131,7 +138,13 @@ export const parseRuns = (json: string): RunRow[] =>
 		classified: one(TIERS, field("classified"), "classified tier"),
 		reason: text(field("reason"), "risk reason"),
 		riskFile: optional(field("riskFile"), "risk file"),
-		classifier: optional(field("classifier"), "classifier session"),
+		classifier: (() => {
+			const session = optional(field("classifier"), "classifier session");
+			const harness = optional(field("classifierHarness"), "classifier harness");
+			if ((session === null) !== (harness === null))
+				throw new Error("a posted review row names a classifier session without its harness");
+			return session === null ? null : { harness: harness!, session };
+		})(),
 		carried: field("carried") === true || field("carried") === 1,
 	}));
 
@@ -157,11 +170,19 @@ export const parseFindings = (json: string): FindingRow[] =>
 		session: text(field("session"), "session"),
 		round: count(field("round"), "round"),
 		severity: one(SEVERITIES, field("severity"), "severity"),
-		// The read-only server keeps ClickHouse's default join, which fills a missing outcome with "".
+		// `v_finding_outcomes` names an open finding's outcome "".
 		outcome: field("outcome") === "" ? null : one(SETTLED, field("outcome"), "outcome"),
+		count: count(field("count"), "count"),
 	}));
 
 const severities = () => ({ high: 0, medium: 0, low: 0 });
+
+/** Each session once, first named first. */
+const distinct = (sessions: readonly PostedSession[]): PostedSession[] => [
+	...new Map(
+		sessions.map(({ harness, session }) => [JSON.stringify([harness, session]), { harness, session }]),
+	).values(),
+];
 
 /**
  * Each PR's posted reviews from its rows. A seat is a harness in one seat role, whose latest round names its model,
@@ -202,16 +223,16 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 			};
 			const open = severities();
 			for (const round of seat)
-				for (const finding of found.get(roundId(round)) ?? []) {
-					if (round === seat[0]) tally.first[finding.severity]++;
-					if (finding.outcome === "superseded") continue;
-					tally.findings[finding.severity]++;
-					if (finding.outcome === "fixed") tally.fixed++;
-					else if (finding.outcome === "refuted") tally.refuted++;
-					else if (finding.outcome === "deferred") tally.settled++;
+				for (const { severity, outcome, count } of found.get(roundId(round)) ?? []) {
+					if (round === seat[0]) tally.first[severity] += count;
+					if (outcome === "superseded") continue;
+					tally.findings[severity] += count;
+					if (outcome === "fixed") tally.fixed += count;
+					else if (outcome === "refuted") tally.refuted += count;
+					else if (outcome === "deferred") tally.settled += count;
 					else {
-						tally.open++;
-						if (round === last) open[finding.severity]++;
+						tally.open += count;
+						if (round === last) open[severity] += count;
 					}
 				}
 			return {
@@ -233,13 +254,14 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 				reason: latest.reason,
 				classified: latest.classified,
 				by: latest.classifier === null ? "paths" : "model",
-				session: latest.classifier,
+				session: latest.classifier?.session ?? null,
 				head: latest.head,
+				// A posted run names only the tier after any override, so a change from the classifier's has no known source.
 				overridden: null,
 				riskFile: latest.riskFile ?? "none",
 			},
-			reviewers: [...new Set(posted.map((round) => round.session))],
-			classifiers: [...new Set(own.flatMap((run) => (run.classifier === null ? [] : [run.classifier])))],
+			reviewers: distinct(posted),
+			classifiers: distinct(own.flatMap((run) => (run.classifier === null ? [] : [run.classifier]))),
 		});
 	}
 	return result;

@@ -3204,7 +3204,10 @@ findings across every round, marked `shadow`, `second`, or `third` for those sea
 reviewer and classifier sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
 read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
 them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
-the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A PR reviewed before
+the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
+only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch,
+and a posted tier that differs from the classifier's reads as changed by a reviewer or the maintainer, since a
+post names only the tier after any override. A PR reviewed before
 runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs

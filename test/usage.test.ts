@@ -900,7 +900,7 @@ function postedQuery(posted: Posted, queries: string[] = []) {
 			? posted.runs
 			: sql.includes("FROM review_rounds")
 				? posted.rounds
-				: sql.includes("FROM review_findings")
+				: sql.includes("FROM v_finding_outcomes")
 					? posted.findings
 					: null;
 		if (rows === null) return new Response(`unexpected SQL: ${sql}`, { status: 400 });
@@ -1979,8 +1979,8 @@ exec sh -c "$*"
 		);
 		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.
 		expect(report.tiers).toEqual([
-			{ tier: "high", pulls: 1, merged: 1, raised: 1, overridden: 0, culprits: 1, person: 0 },
-			{ tier: null, pulls: 9, merged: 3, raised: 0, overridden: 0, culprits: 0, person: 0 },
+			{ tier: "high", pulls: 1, merged: 1, raised: 1, overridden: 0, changed: 0, culprits: 1, person: 0 },
+			{ tier: null, pulls: 9, merged: 3, raised: 0, overridden: 0, changed: 0, culprits: 0, person: 0 },
 		]);
 		expect(text).toContain(
 			"By risk tier:\n   high  1 PRs, 1 merged, 1 raised by a reviewer, 0 overridden, 1 later fixed; waited on a person 0s\n   -     9 PRs, 3 merged, 0 raised by a reviewer, 0 overridden, 0 later fixed; waited on a person 0s",
@@ -2037,6 +2037,7 @@ exec sh -c "$*"
 			reason: "It moves money.",
 			riskFile: null,
 			classifier: null,
+			classifierHarness: null,
 			carried: 0,
 			...fields,
 		});
@@ -2059,18 +2060,24 @@ exec sh -c "$*"
 			round: 1,
 			severity,
 			outcome,
+			count: 1,
 		});
+		// A review run from a detached checkout reaches no branch, so only its posted run ties it to its PR.
+		const detached = {
+			branches: [{ name: "HEAD", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:01:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+		};
 		const { root, deps, sessions, queries } = setup({
 			// #40 has no body record; only Kixel Quest holds its review.
 			pulls: [pr(40, "quest/m0/p", "Change.\n\n## Models\n\n- Size: XL\n", "2026-11-06T00:00:00Z")],
 			sessions: [
 				exported(REVIEWER, "gpt-6.2-sol", "high", 1, branch("quest/m0/p")),
-				exported(THIRD, "claude-opus-5-5", "high", 1, branch("quest/m0/p")),
-				exported(CLASSIFIER, "claude-haiku-5-5", "low", 1, branch("quest/m0/p")),
+				exported(THIRD, "claude-opus-5-5", "high", 1, detached),
+				exported(CLASSIFIER, "claude-haiku-5-5", "low", 1, detached),
 			],
 			posted: {
 				runs: [
-					run(40, { classifier: CLASSIFIER, riskFile: "0123456789ab" }),
+					run(40, { classifier: CLASSIFIER, classifierHarness: "claude", riskFile: "0123456789ab" }),
 					// #10's posted run stands over its body's record.
 					run(10, { tier: "low", classified: "low" }),
 					// #2, a culprit older than the window, was reviewed after posts began.
@@ -2121,12 +2128,18 @@ exec sh -c "$*"
 				tally: expect.objectContaining({ findings: { high: 0, medium: 1, low: 0 }, settled: 1, open: 0 }),
 			}),
 		]);
-		// The posted runs name the reviewers and the classifier, which no body names.
+		// The posted runs name the reviewers and the classifier, which no body names, and pin those that reached no branch.
 		const role = (id: string) => forty.sessions.find((s) => s.session === id)?.role;
 		expect([role(REVIEWER), role(THIRD), role(CLASSIFIER)]).toEqual(["reviewing", "reviewing", "classifying"]);
 		// The third seat counts in the reviewer rollup.
 		const third = report.reviewers.find((r) => r.size === "XL" && r.seat === "third")!;
 		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
+		// A posted run names only the tier after any override, so its change has no known source.
+		const high = report.tiers.find((t) => t.tier === "high")!;
+		expect([high.pulls, high.raised, high.overridden, high.changed]).toEqual([1, 0, 0, 1]);
+		expect(usageLines(report).join("\n")).toContain(
+			"  risk: high, It moves money.; changed from medium by a reviewer or the maintainer\n",
+		);
 		const ten = report.pulls.find((p) => p.number === 10)!;
 		expect([ten.posted, ten.risk?.tier, ten.review.map((r) => r.score)]).toEqual([true, "low", [10]]);
 		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);

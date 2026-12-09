@@ -268,6 +268,11 @@ interface TierRow {
 	raised: number;
 	/** PRs whose tier the maintainer overrode, a reading of how often the tier is wrong. */
 	overridden: number;
+	/**
+	 * PRs whose posted runs name a tier other than the classifier's, which a reviewer or the maintainer set: a posted
+	 * run names only the tier after any override, so neither `raised` nor `overridden` counts them.
+	 */
+	changed: number;
 	/** PRs a later PR names under `## Caused by`. */
 	culprits: number;
 	/** Milliseconds their sessions waited on a person's answer, a shared session's in its share. */
@@ -1385,9 +1390,15 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	const posted = sources.posted ?? new Map<number, PostedReview>();
 	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
 	// version cannot parse.
-	const reviewers = new Set(pulls.flatMap((pull) => posted.get(pull.number)?.reviewers ?? reviewSessions(pull.body)));
+	const reviewers = new Set(
+		pulls.flatMap(
+			(pull) => posted.get(pull.number)?.reviewers.map((each) => each.session) ?? reviewSessions(pull.body),
+		),
+	);
 	const classifiers = new Set(
-		pulls.flatMap((pull) => posted.get(pull.number)?.classifiers ?? classifierSessions(pull.body)),
+		pulls.flatMap(
+			(pull) => posted.get(pull.number)?.classifiers.map((each) => each.session) ?? classifierSessions(pull.body),
+		),
 	);
 	return buildRecords({
 		repository,
@@ -1404,6 +1415,32 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		rulesVersion,
 		started: (s) => startOf(s, started),
 	});
+}
+
+/**
+ * Pins for the sessions the window's posted runs name as reviewing or classifying one PR, so a review run from a
+ * detached checkout, whose branch token-max never saw, still counts on its PR. A session posted on several PRs, as
+ * when one branch had several, stays to the branch it reached.
+ */
+function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins {
+	const named = new Map<string, { pull: Pull; role: "reviewing" | "classifying" }[]>();
+	for (const pull of pulls) {
+		const review = posted.get(pull.number);
+		if (review === undefined) continue;
+		for (const [sessions, role] of [
+			[review.reviewers, "reviewing"],
+			[review.classifiers, "classifying"],
+		] as const)
+			for (const { harness, session } of sessions) {
+				const id = `${harness} ${session}`;
+				named.set(id, [...(named.get(id) ?? []), { pull, role }]);
+			}
+	}
+	const pins: Pins = new Map();
+	for (const [id, on] of named)
+		if (on.length === 1)
+			pins.set(id, { pull: on[0]!.pull.url, branch: on[0]!.pull.branch, role: on[0]!.role, origin });
+	return pins;
 }
 
 /** A row of a session with no ID, by its host and transcript files, which no two sessions share. */
@@ -1844,9 +1881,14 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 				merged: rows.filter((each) => each.state === "merged").length,
 				raised: rows.filter(
 					(each) =>
-						each.risk !== null && riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
+						!each.posted &&
+						each.risk !== null &&
+						riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
 				).length,
 				overridden: rows.filter((each) => each.risk?.overridden != null).length,
+				changed: rows.filter(
+					(each) => each.posted && each.risk !== null && each.risk.tier !== each.risk.classified,
+				).length,
 				culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 				person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
 			},
@@ -1925,8 +1967,13 @@ export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<numb
 	});
 }
 
-/** How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both. */
-function riskNote(risk: RecordedRisk): string {
+/**
+ * How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both; or,
+ * from `posted` runs, which name only the tier after any override, a change by either.
+ */
+function riskNote(risk: RecordedRisk, posted: boolean): string {
+	if (posted)
+		return risk.tier === risk.classified ? "" : `; changed from ${risk.classified} by a reviewer or the maintainer`;
 	const reviewed = risk.overridden ?? risk.tier;
 	return [
 		...(reviewed === risk.classified ? [] : [`raised from ${risk.classified} by a reviewer`]),
@@ -2139,7 +2186,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
 		const agentAgy = savedAgySessions(top, since);
-		const pins: Pins = new Map(advised.pins);
+		const pins: Pins = new Map([...postedPins(all, posted, origin), ...advised.pins]);
 		const agyAgentSessions: Session[] = [];
 		for (const each of agentAgy) {
 			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
@@ -2382,7 +2429,7 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}`);
+		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2506,7 +2553,7 @@ export function usageLines(report: Usage): string[] {
 			report.tiers.map((t) => [
 				" ",
 				t.tier ?? "-",
-				`${t.pulls} PRs, ${t.merged} merged, ${t.raised} raised by a reviewer, ${t.overridden} overridden, ${t.culprits} later fixed; waited on a person ${duration(t.person)}`,
+				`${t.pulls} PRs, ${t.merged} merged, ${t.raised} raised by a reviewer, ${t.overridden} overridden, ${t.changed ? `${t.changed} changed by a reviewer or the maintainer, ` : ""}${t.culprits} later fixed; waited on a person ${duration(t.person)}`,
 			]),
 		),
 	);
