@@ -2,7 +2,7 @@
 
 ## Goal
 
-kixel-ai/quest's `quest/m0/` holds only real breakage, the `kixel.quest` cutover (`visibility/`), and this quest. The remaining non-cutover epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `telemetry/`, `insight/`, plus [stall detection's sender](/quest/m0/advise-stop-sender.md) (with [its rollout](/quest/m0/advise-stop-rollout.md), which it requires) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
+kixel-ai/quest's `quest/m0/` holds only real breakage, the `kixel.quest` cutover (`visibility/`), and this quest. The remaining non-cutover epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `telemetry/`, `insight/`, plus [stall detection's sender](/quest/m0/advise-stop-sender.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
 
 ## Plan
 
