@@ -2,7 +2,7 @@
 
 ## Goal
 
-Consume Antigravity (`agy`) session records from `token-max sessions` in `quest usage` and `quest send` (adding `agy` session attribution hooks and deduplicating against `agent-agy` / `advise` untracked records) so T3-delegated and native Antigravity sessions report complete spend for `l-neon-writer` and `xl-neon-writer` arm-B PRs instead of `or more` lower bounds.
+Consume Antigravity (`agy`) session records from `token-max sessions` in `quest usage` and `quest send` (adding `agy` session attribution hooks and deduplicating against `agent-agy` / `advise` untracked records) so that once `token-max sessions` emits priced `agy` records, T3-delegated and native Antigravity sessions are attributed and counted for `l-neon-writer` and `xl-neon-writer` arm-B PRs. Live complete spend (no `or more` lower bound) is verified by [token-max-agy-pin.md](/quest/m1/token-max-agy-pin.md).
 
 Non-goals: changing `l-neon-writer` or `xl-neon-writer` cohort assignments, building a separate Antigravity hook-only usage parser (local `transcript.jsonl` files already record `model`, `input_tokens`, `cache_read_tokens`, and `output_tokens` per `PLANNER_RESPONSE` step, so `token-max` is the single accounting path), or treating a routing record or model name alone as complete spend.
 
@@ -17,14 +17,11 @@ Antigravity writes local JSONL transcripts per conversation (`<appDataDir>/brain
 - Deduplicate `token-max` `agy` sessions against `agent-agy` / `advise` untracked records (`packages/cli/src/agent.ts`) so `quest agent start --harness agy` runs are never double-counted.
 - Preserve the lower-bound (`or more`) indicator whenever spend for a routed `agy` session is genuinely missing or unpriced (`complete: false`); never mark spend complete from a route record or model name alone.
 - Test direct `quest agent --harness agy`, T3-delegated, native child/nested sessions, dedup, and missing-pricing cases.
-- Verification: `just check` and `just test` pass against `token-max sessions`-shaped `agy` fixtures.
+- Shape the `agy` fixtures on the record format [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) specifies (or its open PR); where it is unsettled, mirror `token-max sessions`' `claude`/`codex` records with `harness: "agy"` and the `ANTIGRAVITY_CONVERSATION_ID` value as the session ID, and name the assumed fields in the PR.
+- Verification: `just check` and `just test` pass against those fixtures.
 
-Decided 2026-12-08 (maintainer, `/quest-run`): [token-max-agy-pin.md](/quest/m1/token-max-agy-pin.md) is Related, not Required, so the quest-side parsing, hooks, and dedup land now against fixtures while [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) is open; the live check that a real delegated `agy` session's spend reconciles to its PR in `quest usage` moves to token-max-agy-pin.md (rejected: keep waiting on the pin).
+Decided 2026-12-08 (maintainer, `/quest-run`): [token-max-agy-pin.md](/quest/m1/token-max-agy-pin.md) no longer gates this quest, so the quest-side parsing, hooks, and dedup land now against fixtures while [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) is open; the pin quest now Requires this one and owns the live check and [#1655](https://github.com/kixel-ai/quest/issues/1655) (rejected: keep waiting on the pin).
 
 ## Related
 
-- [Bump token-max for Antigravity (agy) transcript support](/quest/m1/token-max-agy-pin.md) - provides priced `agy` records from `token-max sessions`
-
-## Closes
-
-- [#1655](https://github.com/kixel-ai/quest/issues/1655)
+- [Bump token-max for Antigravity (agy) transcript support](/quest/m1/token-max-agy-pin.md) - provides priced `agy` records from `token-max sessions`, verifies live spend, and closes [#1655](https://github.com/kixel-ai/quest/issues/1655)
