@@ -18,7 +18,8 @@ type Unsent = { reviews: "carried" };
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
  * holds but no sender emits: a value a server accepts before its senders emit it, one every sender stopped emitting
- * before the server drops it, and one a cross-field parser rule refuses. A variant must leave these out, so as with `Unsent`, drop a value from here in
+ * before the server drops it, and one a parser rule refuses in every body (a value only some bodies refuse gets another
+ * base body in its variant instead). A variant must leave these out, so as with `Unsent`, drop a value from here in
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {

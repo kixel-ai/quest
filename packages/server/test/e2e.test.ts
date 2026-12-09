@@ -1,4 +1,4 @@
-// The whole pipeline in one pass: the canonical payloads the server-skew check holds both trees to, posted through the
+// The whole pipeline in one pass: the canonical payloads server-skew varies per enum value, posted through the
 // CLI's own clients where one posts a whole body, then HTTP, the real routes, live migrations and curated views, read
 // back with `quest query`'s client as the read-only user, so a sender, parser, schema, auth, or view that drifts from
 // the rest fails here before it deploys.
