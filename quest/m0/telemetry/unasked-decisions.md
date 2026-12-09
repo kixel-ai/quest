@@ -16,7 +16,7 @@ The store keys a decision by `[repository, harness, session, surfaced, index]` (
 Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
 
 - Key? ✅ Add `surfaced` to the decision key, so a session numbers its unasked entries 1, 2, ... by introduction apart from its asked ones. The key change lands expand-then-contract ([decision schema](/quest/m0/telemetry/decision-schema.md)) (rejected: one index sequence shared with asked decisions, which renumbers those already sent; keying by PR and entry, with the actor read from `Implementer:` lines planned to leave PR bodies; dropping the quest).
-- Consent? ✅ Unasked decision records, like asked ones, are sent only under the default-off opt-in (rejected: leaving them outside the opt-in). Amended 2026-12-01 in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258): once `quest login` and transcript uploads are retired, this default-off opt-in lives in `$XDG_CONFIG_HOME/quest/config.json` (`decisions`, configured via `quest setup --decisions` / `--no-decisions`) rather than `login.json.transcripts`.
+- Consent? ✅ Unasked decision records, like asked ones, are sent only under the default-off opt-in (rejected: leaving them outside the opt-in). Amended 2026-12-01 in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258): once `quest login` and its signed-in transcript uploads are retired, this default-off opt-in lives in `$XDG_CONFIG_HOME/quest/config.json` (`decisions`, configured via `quest setup --decisions` / `--no-decisions`) rather than `login.json.transcripts`.
 
 Agent's choices:
 

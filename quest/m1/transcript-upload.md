@@ -26,8 +26,9 @@ Sender:
 - Upload each file as append-only chunks from a per-file cursor: only complete lines past the cursor, never the whole file again. A line over the endpoint's limit is dropped with a note and the cursor passes it. A file shorter than its cursor is reported once and skipped, never re-sent from the start.
 - Bind cursors and pending uploads to the origin they were queued for. They never move to another origin, and an opt-in elsewhere drops them.
 - Recheck consent before each chunk, inside the lock the opt-out's purge takes, as host metrics does, so no chunk leaves after an opt-out returns.
-- Transcripts never hold back records. A server without the endpoint (404) leaves them pending, said once, and a later pass uploads them once it has one. A failure that may pass leaves the chunk pending for a later pass; a refused body drops that chunk with a note; a refused token or repository stops as its record's refusal does.
-- Keep it apart from the legacy `transcripts.ts`, so the Worker retirement deletes that module whole.
+- Transcripts never hold back records. A server without the endpoint (404) leaves them pending, said once, and a later pass uploads them once it has one. A failure that may pass leaves the chunk pending for a later pass; a refused body drops that chunk with a note; a repository the server does not admit drops its sessions' pending uploads with a note; a refused token stops as its record's refusal does.
+- Keep the sender and its setup question apart from the legacy `transcripts.ts` and `login.ts`, so the Worker retirement deletes the signed-in path without touching this one.
+- Move the endpoint from `Unposted` to `PAYLOADS` in `packages/server/test/wire.ts`, since this is the PR whose sender starts posting.
 
 Update `README.md` and `quest setup --help`, which say transcripts stay local under ingest.
 
