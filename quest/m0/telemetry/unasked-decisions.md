@@ -27,10 +27,7 @@ Agent's choices:
 
 Tests: an entry counts once across sessions that rewrite the body; a reworded entry adds none; `quest usage --json` reports the surfaced share per category and seat with N and its interval.
 
-## Required
-
-- [Drop unproduced decision fields](/quest/m0/telemetry/decision-schema.md) - waits on ClickHouse `POST /ingest/decisions` keying decisions by `surfaced`, so an unasked entry never replaces an asked decision of the same index, and stops sending the fields an unasked entry would otherwise carry
-
 ## Related
 
+- [Drop unproduced decision fields](/quest/m0/telemetry/decision-schema.md) - its expand steps key decisions by `surfaced` and stop `quest` sending `outcome` and `disputes`; the contract step only tightens the parser
 - [Dispute rulings](/quest/m0/telemetry/dispute-rulings.md) - the other decision category the asked capture leaves out
