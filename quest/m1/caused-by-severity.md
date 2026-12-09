@@ -23,6 +23,3 @@ Agent's choices:
 
 Tests: `culprits()` reads a severity with and without a finder and an incident around it, and a line without one still parses, with severity null; a breakage whose culprit's review exists only as posted runs reports its tier beside its severity.
 
-## Required
-
-- [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - `quest usage` reads posted review runs, which hold the culprit's tier

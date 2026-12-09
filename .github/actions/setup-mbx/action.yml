@@ -31,13 +31,13 @@ inputs:
       scopes to trusted refs passes true; every other job reads.
     default: "false"
   mbx-version:
-    description: The mbx version to install, which the mbx-version output repeats.
-    default: 2.0.0
+    description: The mbx version to install, or empty for the mbx already on PATH, else the latest release.
+    default: ""
 
 outputs:
   mbx-version:
     description: The mbx version installed, for cache keys.
-    value: ${{ steps.configure.outputs.version }}
+    value: ${{ steps.mbx.outputs.mbx-version }}
 
 runs:
   using: composite
@@ -53,16 +53,16 @@ runs:
         KEY_ID: ${{ inputs.mbx-access-key-id }}
         SECRET: ${{ inputs.mbx-secret-access-key }}
         WRITE: ${{ inputs.mbx-write }}
-        VERSION: ${{ inputs.mbx-version }}
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: bash "$GITHUB_ACTION_PATH/configure.sh"
 
     # mbx keys each compilation on its compiler, target, and inputs, so one bucket serves every toolchain; the
     # namespace splits it per platform so each one's misses read off its own prefix.
     - name: Install mbx
+      id: mbx
       uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
       with:
-        version: ${{ steps.configure.outputs.version }}
+        version: ${{ inputs.mbx-version }}
         backend: remote
         remote-url: ${{ steps.configure.outputs.remote }}
         namespace: ${{ runner.os }}-${{ runner.arch }}

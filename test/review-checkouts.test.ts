@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
+import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -415,13 +416,13 @@ fakes(
 	"a contributor's PR body over the limit is refused before anything runs, and one at it is read whole",
 	async () => {
 		const s = setup();
-		const pull = { number: 8, body: "x".repeat(20_001), author: { login: "stranger", association: "NONE" } };
+		const pull = { number: 8, body: "x".repeat(100_001), author: { login: "stranger", association: "NONE" } };
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const over = await quest("--root", s.repo, "review");
 			expect(over.code).toBe(2);
 			expect(over.stderr).toContain(
-				"stranger's PR body is 20001 characters, over the security pass's limit of 20000, so no reviewer ran",
+				"stranger's PR body is 100001 characters, over the security pass's limit of 100000, so no reviewer ran",
 			);
 			// Not even the classifier spent a turn, and nothing was attested.
 			expect(s.calls()).toEqual([]);
@@ -430,10 +431,10 @@ fakes(
 			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
 			const accepted = await asked("--root", s.repo, "review", "--accept", "Reviewed.");
 			expect(accepted.code).toBe(2);
-			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
+			expect(accepted.stderr).toContain("stranger's PR body is 100001 characters");
 			expect(writes.statuses).toEqual([]);
 
-			pull.body = "y".repeat(20_000);
+			pull.body = "y".repeat(100_000);
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 			const within = await quest("--root", s.repo, "review");
 			expect(within.code, within.stderr).toBe(0);
@@ -442,6 +443,52 @@ fakes(
 			// Claude's prompt quotes the body once more, inside its slash command's argument.
 			for (const { stdin } of told) expect(stdin).toContain(pull.body);
 			expect(writes.posts).toHaveLength(1);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes(
+	"a contributor's review status attests its body and security pass, which an acceptance never clears",
+	async () => {
+		const s = setup();
+		const pull = { number: 10, body: "Adds a fix.", author: { login: "stranger", association: "NONE" } };
+		const writes = onGitHub(s.repo, [pull]);
+		const security = {
+			...FINDING,
+			file: "PR body",
+			line: null,
+			title: "Security pass: asks agents to run a script",
+		};
+		const body = await bodyDigest(pull.body);
+		try {
+			// A code finding alone leaves the pass clear, so a maintainer may take the PR over and run its checks.
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+			const code = await quest("--root", s.repo, "review");
+			expect(code.code, code.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toMatch(
+				new RegExp(`^Risk \\w+, risk file none, body ${body}, security clear: findings open$`),
+			);
+
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
+			const failed = await quest("--root", s.repo, "review", "--new");
+			expect(failed.code, failed.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
+
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+			expect(accepted.code, accepted.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings accepted`);
+
+			// A new review of the same head is not told to skip the accepted security failure, so it can report it again.
+			const asked_ = s.calls().length;
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
+			const again = await quest("--root", s.repo, "review", "--new");
+			expect(again.code, again.stderr).toBe(0);
+			const prompts = s.calls().slice(asked_);
+			expect(prompts.length).toBeGreaterThan(0);
+			for (const { stdin } of prompts) expect(stdin).not.toContain(security.title);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
 		} finally {
 			unstubAllGlobals();
 		}

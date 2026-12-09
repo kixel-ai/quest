@@ -35,15 +35,11 @@ Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid finding
 [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, and the level floor, held per PR, in `packages/cli/src/models.ts` and `packages/cli/src/review.ts`; [kixel-ai/quest#1441](https://github.com/kixel-ai/quest/pull/1441) replaced its fallthrough and first-model exploration arm with two seats on every level and a `±1` rung draw (`reviewShift`), which the report and `--json` print as `explored`. What remains:
 
 - `packages/cli/src/review-record.ts`: send `level`, which `ReviewRun` has carried since [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006), from `Reviewed` once kixel.quest stores it; its strict parser rejects a run carrying it until then.
-- `packages/cli/src/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:
+- `packages/cli/src/usage.ts`, on the reader of posted runs in `packages/cli/src/posted-reviews.ts`:
   - each seat's unique valid findings: findings on a multi-seat head that no other seat raised and that a later round fixed rather than refuted. Agent's recommendation: two seats raised the same finding when they name the same file and their lines lie within 3 of each other.
   - per level, by the model and effort that actually reviewed each seat: first-round findings, fix rate, 7-day escapes, and cost. Count every run, one a fallthrough seated, one a `--harness`, `--model`, or `--effort` override named, and one by an older release alike, since each posted round names the model and effort that ran; recompute no arm and leave no run out, as the 25% skip only gives the level's other models samples ([maintainer, 2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)).
 
 Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports each level's results by the model and effort that reviewed, a fallthrough's and an override's included.
-
-## Required
-
-- [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs into `quest usage`
 
 ## Related
 

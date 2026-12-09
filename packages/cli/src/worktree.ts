@@ -82,9 +82,23 @@ export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
 }
 
 /** Git that may wait on the network, run without blocking concurrent hooks and commands. */
-function gitAsync(root: string, args: string[]): Promise<unknown> {
-	return promisify(execFile)("git", ["-C", root, ...args], { env: discoveryEnv(), maxBuffer: 64 * 1024 * 1024 });
+function gitAsync(root: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<unknown> {
+	return promisify(execFile)("git", ["-C", root, ...args], {
+		env: { ...discoveryEnv(), ...env },
+		maxBuffer: 64 * 1024 * 1024,
+	});
 }
+/**
+ * Arguments that initialize every submodule recursively. On Git for Windows `git submodule` is a shell script
+ * whose MSYS forks each cost as much as a whole Git command, so a nested update took over 30 s; there it runs the
+ * builtin the script ends in (Git 2.38 and later), marking .gitmodules URLs as not from the user as the script
+ * does, so `protocol.<name>.allow=user` still refuses them. Elsewhere the public command is fast and works on
+ * older Git.
+ */
+const SUBMODULE_UPDATE: [string[], NodeJS.ProcessEnv] =
+	process.platform === "win32"
+		? [["submodule--helper", "update", "--init", "--recursive", "--"], { GIT_PROTOCOL_FROM_USER: "0" }]
+		: [["submodule", "update", "--init", "--recursive"], {}];
 /** Write `value` as JSON, user-only, replacing `path` atomically. */
 export function save(path: string, value: unknown): void {
 	saveText(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -824,8 +838,7 @@ export class Worktrees {
 		});
 		try {
 			// Cloning can need the network; the record stays reserved without holding the shared lock.
-			if (gitlinks(record.path).length)
-				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
+			if (gitlinks(record.path).length) await gitAsync(record.path, ...SUBMODULE_UPDATE);
 			for (const module of submodules(record.path)) {
 				const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
 				const fetch = (refs: string[]) =>

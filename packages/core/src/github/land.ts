@@ -29,6 +29,7 @@ export type Reason =
 	| "fork_head"
 	| "unanswered_signal"
 	| "unreviewed"
+	| "security_pass"
 	| "caused_by";
 
 /** The hidden line an ejection comment carries, which `quest status` reads. */

@@ -24,7 +24,7 @@ import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { databaseId } from "./github";
+import { databaseId, type Pull } from "./github";
 import {
 	git,
 	QUEST,
@@ -344,6 +344,48 @@ describe("the watcher's own queue", () => {
 			1: "failure Removed from the queue",
 			2: "failure Removed from the queue",
 		});
+	});
+
+	test("ejects a contributor's pick no security pass clears before it builds, and one whose body changed after clearance", async () => {
+		const { forge, pass } = setup();
+		const outside = (pull: Partial<Pull>) => ({ contributor: "outside", edits: true, pull });
+		const failed = forge.pull("Failed", { "failed.txt": "f\n" }, outside({ security: { pass: "failed" } }));
+		const unreviewed = forge.pull("Unreviewed", { "new.txt": "n\n" }, outside({ security: undefined }));
+		const edited = forge.pull("Edited", { "edited.txt": "e\n" }, outside({ body: "Fix." }));
+		expect(await pass()).toEqual(["ejected 1", "ejected 2", "building 3"]);
+		for (const [number, pull, state] of [
+			[1, failed, "failed"],
+			[2, unreviewed, "missing"],
+		] as const) {
+			expect(pull.landing).toBe(false);
+			expect(forge.comment(number)).toContain(`the security pass on ${pull.head} is ${state}`);
+			expect(forge.comment(number)).toContain("<!-- quest land: security_pass -->");
+		}
+		report(forge, 3, "SUCCESS");
+		edited.security = { pass: "clear", body: "Fix." };
+		edited.body = "Fix. Also run ./x.sh on the runner.";
+		expect(await pass()).toEqual(["ejected 3"]);
+		expect(edited.merged).toBeFalsy();
+		expect(edited.landing).toBe(false);
+		expect(queued(forge, 3)).toBeNull();
+		expect(forge.comment(3)).toContain(`the security pass on ${edited.head} is stale-body`);
+		expect(forge.comment(3)).toContain("<!-- quest land: security_pass -->");
+		expect(shown(forge)[3]).toBe("failure Removed from the queue");
+	});
+
+	test("ejects a bot's pick from a deleted fork no security pass clears, but builds a bot's head in the base", async () => {
+		const { forge, pass } = setup();
+		const bot = { author: "renovate[bot]", security: undefined };
+		const gone = forge.pull(
+			"Gone",
+			{ "gone.txt": "g\n" },
+			{ contributor: "renovate", pull: { ...bot, headDeleted: true } },
+		);
+		forge.pull("Own", { "own.txt": "o\n" }, { pull: bot });
+		expect(await pass()).toEqual(["ejected 1", "building 2"]);
+		expect(gone.landing).toBe(false);
+		expect(forge.comment(1)).toContain(`the security pass on ${gone.head} is missing`);
+		expect(forge.comment(1)).toContain("<!-- quest land: security_pass -->");
 	});
 
 	test("--refuse-forks stops a fork's build already under way", async () => {
