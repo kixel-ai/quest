@@ -1,18 +1,22 @@
-# [XS] Make test/routing-remote.test.ts's fake ssh run on native Windows
+# [XS] Fix the remote routing test on Windows
 
 ## Goal
 
-Make "a remote host's unparseable routing is skipped, not fatal to the report" in `test/routing-remote.test.ts` pass on native Windows.
-
-Non-goals: changing `readRemoteState`'s real SSH invocation.
+`bun test test/routing-remote.test.ts` passes natively on Windows without skipping its assertions.
 
 ## Plan
 
-The test writes an extensionless `#!/bin/sh` `ssh` stub into a temp `PATH` directory; on `win32`, `spawnSync("ssh")` in `packages/cli/src/routing.ts` resolves the system OpenSSH instead, which fails with `Could not resolve hostname box`. Found running `just test` on native Windows for [kixel-ai/quest#1665](https://github.com/kixel-ai/quest/pull/1665).
+Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690), whose `just test` on a Windows host failed "a remote host's unparseable routing is skipped, not fatal to the report" on code it does not touch.
 
-- Give the stub a form Windows resolves (such as an `ssh.cmd` wrapper invoking `sh`, as other Windows test stubs in `test/` do) or inject the ssh command into `readRemoteState`.
-- Verification: `bun test test/routing-remote.test.ts` and `just test` pass on native Windows.
+The test puts a `#!/bin/sh` script named `ssh` first on `PATH`. Windows does not run it, so `readRemoteState` reaches the real `ssh`, which fails with `Could not resolve hostname box`.
+
+- `readRemoteState` in `packages/cli/src/routing.ts` runs `spawnSync("ssh", ...)` without a shell, so a `.cmd` shim on `PATH` is not found either. Give the test a stand-in that call resolves on Windows, or pass the test its own process call, keeping the same assertions on every OS.
+- Verification: the test on native Windows, plus `just check` and `just test` on Linux.
 
 ## Hosts
 
-- windows - the failure only reproduces on `win32`
+- windows - reproduce and verify natively
+
+## Closes
+
+- [#1700](https://github.com/kixel-ai/quest/issues/1700)

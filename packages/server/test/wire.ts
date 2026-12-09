@@ -12,7 +12,8 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // `quest review --carry` posts `carried` once this server has deployed.
-type Unsent = { reviews: "carried" };
+// Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
@@ -323,10 +324,7 @@ export const PAYLOADS = {
 					recommended: "Keep it",
 					picked: "Keep it",
 					answer: "agreed",
-					// What the CLI sends for every asked decision.
-					outcome: null,
 					load: { prompts: 1, waiting: 0, answerMs: 1000 },
-					disputes: [],
 					rulesVersion: "v0.37.0",
 				},
 			],
