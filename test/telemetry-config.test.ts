@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
-import { hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { hostMetricsConsent, hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
 import { loginFor, tokenFor, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import { onTestEnd, tempDir } from "./fixture";
 
@@ -328,4 +328,31 @@ test("setup flags persist host-wide decision consent independently of transcript
 	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(true);
 	await configure(env, { decisions: false });
 	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(false);
+});
+
+test("repeating a decisions choice keeps a captured host-metrics consent, and a host-metrics opt-out voids it", async () => {
+	const env = user();
+	await configure(env, { hostMetrics: true });
+	/** Whether a consent captured now still lets its record through after `rerun`. */
+	const survives = async (rerun: () => Promise<unknown>) => {
+		const consent = hostMetricsConsent(env)!;
+		await rerun();
+		let wrote = false;
+		await consent(() => void (wrote = true));
+		return wrote;
+	};
+	for (const decisions of [false, true]) {
+		// The first explicit choice is a change, an unset one included; only its repeat must leave the file alone.
+		await configure(env, { decisions });
+		expect(await survives(() => configure(env, { decisions }))).toBe(true);
+		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({
+			telemetry: { hostMetrics: true, decisions },
+		});
+	}
+	expect(
+		await survives(async () => {
+			await configure(env, { hostMetrics: false });
+			await configure(env, { hostMetrics: true });
+		}),
+	).toBe(false);
 });
