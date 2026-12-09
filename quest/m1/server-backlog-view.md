@@ -20,13 +20,12 @@ Implementation notes:
 - **Initial seeding (`packages/server/src/shared/sync-tree.ts`):**
   - Seed open issues, PR `auto_merge`, and GitHub native merge-queue membership (`mergeQueueEntry`) during `quest sync-tree` without adding any periodic reconcile cron (`quest/m0/visibility/README.md`).
 - **Queries & UI (`packages/server/dashboards/`):**
-  - Expose the per-repository Backlog summary (untriaged open issues without the `quest` label, plus mutually exclusive Draft / Ready / Merging PR counts) and drill-down lists as a plain `ui_*` view rendered in the provisioned Grafana Overview dashboard (amended 2026-12-07 per [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md)), replacing the retired custom Hono cache/UI.
+  - Expose the per-repository Backlog summary (untriaged open issues without the `quest` label, plus mutually exclusive Draft / Ready / Merging PR counts) and drill-down lists as a plain `ui_*` view rendered in the provisioned Grafana Overview dashboard (amended 2026-12-07 per [kixel-ai/quest#1665](https://github.com/kixel-ai/quest/pull/1665)), replacing the retired custom Hono cache/UI.
 - **Verification:** test counts and drill-downs agree across issue open/reopen/label/unlabel/close, repo rename, PR draft/ready toggles, `auto_merge`, and `quest land` `queue_events` transitions, and spot-check a real repository against GitHub.
 
 ## Required
 
 - [Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing](/quest/m0/visibility/retire-cf-worker.md) - runs post-cutover per 2026-12-06 decision
-- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - hosts the Overview Grafana dashboard where the Backlog panel lives
 
 ## Closes
 
