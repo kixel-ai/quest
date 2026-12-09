@@ -95,7 +95,7 @@ beforeAll(async () => {
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: {
 				readonly: { url: clickhouse.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE },
 				tokens: tokenDigests(digest),

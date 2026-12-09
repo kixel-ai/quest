@@ -4,7 +4,7 @@ import { NO_HISTORY } from "../coverage";
 // The pieces every page is built from. Colors come only from the semantic tokens in app.css, so each piece follows
 // the theme on its own. Every class is written out in full here, where Tailwind's scan finds it.
 
-/** A status color: green is good, amber needs attention, red is bad, blue informs, violet flags a follow-up. */
+/** A status color: green is good, amber needs attention, red is bad, blue informs, violet flags. */
 export type Tone = "neutral" | "success" | "warning" | "danger" | "info" | "accent";
 
 const SOFT: Record<Tone, string> = {
@@ -94,7 +94,7 @@ export function ReviewBadge(props: { outcome: Outcome | null; children: string }
 	);
 }
 
-/** A boxed note in a tone, such as an error, a health alert, or a card's follow-ups. */
+/** A boxed note in a tone, such as an error or a health alert. */
 export function Callout(props: { tone: Tone; title?: Child; children?: Child; id?: string }) {
 	return (
 		<div id={props.id} class={`my-3 rounded-lg border px-3.5 py-3 text-sm wrap-anywhere ${SOFT[props.tone]}`}>

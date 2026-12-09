@@ -204,7 +204,7 @@ async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<
 		base_hits: string;
 	};
 	const [[remote], [host]] = await Promise.all([
-		// Anonymous public lookups miss for reasons builds never see, as the `/ops` panels' default filter assumes.
+		// Anonymous public lookups miss for reasons builds never see, as the remote task cache panels' default filter assumes.
 		select<Row>(
 			readonly,
 			`SELECT ${windows("lookups", "hits")} FROM task_cache_events WHERE authenticated AND ${range}`,

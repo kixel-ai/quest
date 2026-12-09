@@ -33,7 +33,7 @@ beforeAll(async () => {
 		port: 0,
 		// A delivery the server fails to apply answers 500, as GitHub sees it.
 		error: () => new Response(null, { status: 500 }),
-		fetch: routes({
+		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
 				db,
