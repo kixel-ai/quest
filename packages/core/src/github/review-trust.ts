@@ -35,6 +35,9 @@ export interface Security {
 	pass: "clear" | "failed";
 }
 
+/** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
+export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
+
 /**
  * The status description `quest review` sets: the head's risk, the base's risk file it was set against, a contributor
  * PR's security pass, and its outcome. At most 124 characters, within GitHub's 140.

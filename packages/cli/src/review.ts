@@ -107,6 +107,7 @@ import {
 	ruled,
 	tiebreakPrompt,
 } from "./tiebreak";
+import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -4092,12 +4093,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const handedBack = handBack(tiebreaks, head, mergeBase);
 		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
+		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
+		// the same head reports it again rather than attesting a clear pass.
 		const accepted = last.flatMap((round) =>
-			openFindings(round).map((finding) => ({
-				...finding,
-				disposition: "accepted" as const,
-				reason: options.accept!,
-			})),
+			openFindings(round)
+				.filter((finding) => !securityFinding(finding.title))
+				.map((finding) => ({
+					...finding,
+					disposition: "accepted" as const,
+					reason: options.accept!,
+				})),
 		);
 		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
 		const kept = [...past, ...accepted.filter((each) => !past.some(same(each)))];

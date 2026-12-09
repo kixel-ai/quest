@@ -22,6 +22,7 @@ import {
 	attestation,
 	bodyDigest,
 	reviewTarget,
+	securityFinding,
 } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
@@ -763,7 +764,7 @@ export async function recordRounds(
 export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
 	if (reviewed.body === undefined) return undefined;
 	const failed = reviewed.rounds.some((round) =>
-		openFindings(round).some((finding) => /^security pass:/i.test(finding.title.trim())),
+		openFindings(round).some((finding) => securityFinding(finding.title)),
 	);
 	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
 }
