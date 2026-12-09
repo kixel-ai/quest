@@ -4442,7 +4442,10 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
  * neither seat holds a finding.
  */
 async function crossCheck(
-	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
+	shared: Pick<
+		Shared,
+		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "dir" | "env" | "queued"
+	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
 		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
@@ -4457,7 +4460,11 @@ async function crossCheck(
 	);
 	if (lists.every((list) => list.length === 0)) return undefined;
 	const { root, change } = shared;
-	const context = [scope(change), ...rulesParts(shared.rules)];
+	const context = [
+		scope(change),
+		...rulesParts(shared.rules),
+		...(shared.contributor === null ? [] : [contributorPrompt(shared.contributor)]),
+	];
 	const instructions = instructionsPrompt(shared.base.sha, shared.files);
 	// One read-only question, its diff written to a directory of its own, since the two cross-checks run at once.
 	const question = async <T>(
