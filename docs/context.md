@@ -39,7 +39,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 ## Pull requests & Quests
 
-- Before pushing, run the checks your changes affect locally (PRs run no CI; the merge queue is the gate) and confirm the PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
+- While iterating, run the narrowest check covering each edit, widening early only for shared dependencies, feature flags, or wire contracts; keep a broad run's output to read instead of rerunning it, and after a failure rerun only what failed. Before pushing, run the checks your changes affect locally, not the full suite (PRs run no CI; the merge queue is the gate), and confirm the PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
 - In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. Follow-ups are never session tasks. Add each in-repo one as a quest in the PR that finds it, per `quest guide` Creation (an issue where there is no `quest/`; with no PR of your own, report it), and file cross-repo ones as GitHub issues. First verify each against the code, `quest/`, and open PRs, and drop speculative ones ("when a user asks", unrequested parity, unverified nice-to-haves). Search open issues before filing; file in this repository's owner's repositories or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
 
 ## Checked
