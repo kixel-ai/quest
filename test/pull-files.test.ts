@@ -39,8 +39,8 @@ function checkout(url: string): string {
 	return work;
 }
 
-// Every git process is slow to start on Windows, so each case runs `quest pr list` once, and the git each process
-// spawns only once, for the checkout template and the variables discovery drops, runs before any case's timeout.
+// Every git process is slow to start on Windows, so each case runs `quest pr list` once, and this builds the checkout
+// template and caches discoveryEnv's `git rev-parse --local-env-vars` outside any case's timeout.
 beforeAll(() => {
 	discoveryEnv();
 	initRepository();
