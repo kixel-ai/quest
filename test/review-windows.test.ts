@@ -159,7 +159,13 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 			socket.setEncoding("utf8");
 			socket.on("data", (chunk) => (body += chunk));
 			socket.once("error", reject);
-			socket.once("end", () => resolve(JSON.parse(body) as number[]));
+			socket.once("end", () => {
+				try {
+					resolve(JSON.parse(body) as number[]);
+				} catch (error) {
+					reject(error);
+				}
+			});
 		});
 	});
 	await new Promise<void>((resolve, reject) => {
