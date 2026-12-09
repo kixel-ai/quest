@@ -184,16 +184,18 @@ function word(next: (n: number) => number): string {
 }
 
 describe("merge", () => {
-	test("matches git merge-file --diff3 on random edits", async () => {
-		const cases = Array.from({ length: 300 }, (_, i) => {
-			const next = random(i + 1);
-			const base = Array.from({ length: next(25) }, () => word(next));
-			return [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))] as const;
+	// 300 seeds in three tests, each with its own timeout, since each seed costs one `git merge-file` spawn.
+	for (const first of [1, 101, 201])
+		test(`matches git merge-file --diff3 on random edits, seeds ${first}-${first + 99}`, async () => {
+			const cases = Array.from({ length: 100 }, (_, i) => {
+				const next = random(first + i);
+				const base = Array.from({ length: next(25) }, () => word(next));
+				return [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))] as const;
+			});
+			const merged = await gitMerges(cases);
+			for (const [i, [o, b, t]] of cases.entries())
+				expect(render(merge(o, b, t), 7, true), `seed ${first + i}`).toBe(merged[i]!);
 		});
-		const merged = await gitMerges(cases);
-		for (const [i, [o, b, t]] of cases.entries())
-			expect(render(merge(o, b, t), 7, true), `seed ${i + 1}`).toBe(merged[i]!);
-	});
 
 	test("merges as git's histogram merge does on random edits, and differs from merge-file where git does", async () => {
 		const cases = Array.from({ length: 1500 }, (_, i) => {
