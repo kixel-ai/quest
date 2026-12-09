@@ -10,6 +10,7 @@ Found by [kixel-ai/quest#1705](https://github.com/kixel-ai/quest/pull/1705): on 
 
 - Measure first, alone on an idle Windows host: its wall time and how many processes it spawns. The test body makes only a few dozen `git` calls, so find where the rest of the time goes before changing anything: `gitRoutes` in `test/git-history.ts` spawns one `git` or more per GitHub request it answers, and the test repeats its history reads across its cases.
 - Cut what the measurement names, in the fixture when it is the fixture, so the other tests on `gitRoutes` gain too. Record the before and after numbers in the PR.
+- Likely cause, per [kixel-ai/quest#1692](https://github.com/kixel-ai/quest/pull/1692): `gitRoutes` answers each mocked request with fresh `git` processes (two per commit read, one per tree or blob, five or more per comparison), and a loaded Windows host spends about 1 s per spawn. If the measurement confirms it, serve commits, trees, and blobs from the persistent `git cat-file --batch` reader `gitHistory` already holds (`objects(dir)`), and `status`, `ahead_by`, `behind_by`, and `merge_base_commit` from its in-memory ancestry, keeping `git diff` only for the diff media type.
 
 ## Hosts
 
