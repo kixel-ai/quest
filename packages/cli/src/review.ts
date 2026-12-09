@@ -3055,7 +3055,7 @@ const modelDiff = (root: string, empty: string, args: string[]) =>
  * The paths under {@link PLANS} that `range` adds a line to, a rename's new side included, read as a model reads the
  * diff so the head's attributes cannot hide one.
  */
-export function addedPlans(root: string, empty: string, range: string): string[] {
+function addedPlans(root: string, empty: string, range: string): string[] {
 	return modelDiff(root, empty, ["--numstat", "--no-renames", "-z", range, "--", PLANS])
 		.split("\0")
 		.flatMap((line) => {

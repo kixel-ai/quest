@@ -3079,15 +3079,15 @@ requirement.
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-`--carry <reviewed-sha> --reason <why>` carries a passing review to a head
-whose commits since are trivial, such as formatting, typos, comment wording, a
+`--carry <reviewed-sha> --reason <why>` carries only a high review: a passing
+high review, to a head whose commits since are trivial, such as formatting, typos, comment wording, a
 one-line mechanical fix, or `quest check --fix`, running no reviewer or
 classifier:
 
 ```console
 $ quest review --carry 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a --reason "fix a typo in a comment"
 carried 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a to 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f: fix a typo in a comment
-risk medium, passed
+risk high, passed
 record https://github.com/acme/widget/pull/7
 next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a
 ```
@@ -3095,9 +3095,9 @@ next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of
 The reviewed commit must be an ancestor of `HEAD` whose diff a writer's passing
 `quest review` status covers against the base's current `RISK.md`, as the land
 gate counts it. Only a writer carries, on a PR into the base repository whose
-author can push too, so a contributor's head always gets its own security pass,
-and a carry whose commits touch a path `RISK.md` holds high, or add to
-`quest/`, refuses when that raises the reviewed tier. It sets the head's
+author can push too, so a contributor's head always gets its own security pass.
+It refuses a `low` or `medium` review, since the land gate holds only `high`
+heads and no edit can raise a tier above `high`. It sets the head's
 `quest review` status with the reviewed tier and outcome and `, carried from
 <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest
 stores a run with no rounds naming the carried head and reason, then success.

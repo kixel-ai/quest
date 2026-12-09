@@ -952,17 +952,13 @@ async function collect(
 			}
 			// Replayed only when the gate refuses the head, so an ordinary requeue checks nothing out; a head an earlier
 			// round regenerated is replayed again, since no status records it.
-			const regenerate = () => {
-				const replayed = regeneratedFrom(context.root, head);
-				if ("parent" in replayed) {
-					job.regenerated = replayed.parent;
-					save(path, job);
-				}
-				return replayed;
-			};
 			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
 				carried: carriedBy(state, number, head),
-				regenerate,
+				regenerate: () => regeneratedFrom(context.root, head),
+				covered: (parent) => {
+					job.regenerated = parent;
+					save(path, job);
+				},
 			});
 			save(path, job);
 		} catch (failure) {
@@ -1047,7 +1043,16 @@ async function requeue(
 	base: string,
 	dropped: string,
 	queue: QueueMode,
-	{ carried, regenerate }: { carried?: Carried; regenerate?: () => ReturnType<typeof regeneratedFrom> } = {},
+	{
+		carried,
+		regenerate,
+		covered,
+	}: {
+		carried?: Carried;
+		regenerate?: () => ReturnType<typeof regeneratedFrom>;
+		/** Called with the replayed parent once its review covers the head. */
+		covered?: (parent: string) => void;
+	} = {},
 ): Promise<LandingReceipt["outcome"]> {
 	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
 	let pull = await readPull(github, id);
@@ -1067,10 +1072,11 @@ async function requeue(
 	let unreviewed = held.signals.length > 0 ? null : await unreviewedHigh(github, pr, head);
 	if (unreviewed !== null && regenerate !== undefined) {
 		const replayed = regenerate();
-		unreviewed =
-			"parent" in replayed
-				? await unreviewedHigh(github, pr, head, replayed.parent)
-				: `${unreviewed}; ${replayed.not}`;
+		if (!("parent" in replayed)) unreviewed = `${unreviewed}; ${replayed.not}`;
+		else {
+			unreviewed = await unreviewedHigh(github, pr, head, replayed.parent);
+			if (unreviewed === null) covered?.(replayed.parent);
+		}
 	}
 	if (held.signals.length > 0 || unreviewed !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.

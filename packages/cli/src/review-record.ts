@@ -9,10 +9,8 @@ import {
 	type ReviewUpload,
 	type RunOutcome,
 	parseReviews,
-	riskier,
 	reviewSection,
 	riskFileId,
-	type Tier,
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
@@ -760,7 +758,7 @@ export async function recordRounds(
 	return status === null ? sent : { ...sent, status };
 }
 
-/** What `quest review --carry` read from the checkout: the head, the reviewed head it carries, and the edits' tier floor. */
+/** What `quest review --carry` read from the checkout: the head and the reviewed head it carries. */
 export interface Carry {
 	baseRef: string;
 	branch: string;
@@ -769,20 +767,16 @@ export interface Carry {
 	from: string;
 	mergeBase: string;
 	reason: string;
-	/** The risk file of the fetched base the floor was read against, as {@link riskFileId} names it. */
-	riskFile: string;
-	/** The least tier the edits since `from` hold `head` at, by paths alone, and why; null when they raise none. */
-	floor: { tier: Tier; reason: string } | null;
 }
 
 /** A recorded carry: the PR's URL, the pass it carried, and why no status was set, if none was. */
 export type CarryRecord = { url: string; attested: Attested; status?: Unattested | Superseded };
 
 /**
- * Carry the passing review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a writer,
- * on the PR of an author who can push, from a pass the land gate itself counts, whose tier the edits since raise no
- * higher by paths alone. Sets the `quest review` status on the head naming the carried commit, failing and unrecorded
- * until the carry's run is stored on Kixel Quest, then success, as {@link recordRounds} does. Any refusal throws.
+ * Carry the passing high review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a
+ * writer, on the PR of an author who can push, from a pass the land gate itself counts. Sets the `quest review` status
+ * on the head naming the carried commit, failing and unrecorded until the carry's run is stored on Kixel Quest, then
+ * success, as {@link recordRounds} does. Any refusal throws.
  */
 export async function recordCarry(
 	root: string,
@@ -821,14 +815,10 @@ export async function recordCarry(
 	);
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
-	// The floor read the fetched base's risk file, which must be the one the land gate holds the review to.
-	if (carry.riskFile !== attested.riskFile)
+	// Only a high head is held at landing, so a high pass is the only one worth carrying, and no edit can raise its tier.
+	if (attested.tier !== "high")
 		throw new Error(
-			`${carry.baseRef}'s risk file is ${carry.riskFile}, but ${pull.repository}'s ${pull.base} has ${attested.riskFile}; fetch it, then carry again`,
-		);
-	if (carry.floor !== null && riskier(carry.floor.tier, attested.tier))
-		throw new Error(
-			`the edits since ${carry.from} raise its ${attested.tier} tier to at least ${carry.floor.tier}, since ${carry.floor.reason}; review the head instead`,
+			`${carry.from}'s reviewed tier is ${attested.tier}, not high, and only high heads are held at landing; skip the round for trivial edits per /quest-review step 3, or run a normal round`,
 		);
 	const outcome = attested.outcome;
 	const risk = { tier: attested.tier, riskFile: attested.riskFile };

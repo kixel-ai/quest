@@ -11,7 +11,7 @@ import {
 } from "../packages/core/src/github/review-trust";
 import { commit, gitRoutes, repository } from "./git-history";
 import { git, quest, setup, write } from "./review-fakes";
-import { OVERRIDDEN, moveBase, onGitHub, riskFile } from "./review-shared";
+import { OVERRIDDEN, onGitHub } from "./review-shared";
 import { A, B, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -24,7 +24,7 @@ describe("quest review --carry", () => {
 	/** A PR whose head passed review, then gained `edit` as a later commit; returns both heads and GitHub's writes. */
 	function passed(
 		edit: (repo: string) => void,
-		description = "Risk medium, risk file none: passed",
+		description = "Risk high, risk file none: passed",
 		state = "success",
 	) {
 		const s = setup();
@@ -54,15 +54,15 @@ describe("quest review --carry", () => {
 		expect(run.code).toBe(0);
 		expect(run.stdout.split("\n")).toEqual([
 			`carried ${reviewed} to ${head}: comment only`,
-			"risk medium, passed",
+			"risk high, passed",
 			"record https://github.com/acme/widget/pull/7",
 			`next done: ${head} carries the passed review of ${reviewed}`,
 			"",
 		]);
 		const carried = `carried from ${reviewed.slice(0, 12)}`;
 		expect(writes.statuses.slice(1).map(({ sha, state, description }) => [sha, state, description])).toEqual([
-			[head, "failure", `Risk medium, risk file none: passed, ${carried}, unrecorded`],
-			[head, "success", `Risk medium, risk file none: passed, ${carried}`],
+			[head, "failure", `Risk high, risk file none: passed, ${carried}, unrecorded`],
+			[head, "success", `Risk high, risk file none: passed, ${carried}`],
 		]);
 		expect(writes.statuses[2]!.target_url).toBe(reviewTarget({ owner: "acme", repo: "widget" }, mergeBase, head));
 		expect(writes.posts).toHaveLength(1);
@@ -72,14 +72,14 @@ describe("quest review --carry", () => {
 			head,
 			outcome: "passed",
 			rounds: [],
-			risk: { tier: "medium", riskFile: "none", classifier: null },
+			risk: { tier: "high", riskFile: "none", classifier: null },
 			carried: { from: reviewed, reason: "comment only" },
 			status: "SC_2",
 		});
 	});
 
 	test("refuses a reviewed head no writer's passing status covers", async () => {
-		const failing = passed(typo, "Risk medium, risk file none: findings open", "failure");
+		const failing = passed(typo, "Risk high, risk file none: findings open", "failure");
 		let run = await quest("--root", failing.s.repo, "review", "--carry", failing.reviewed, "--reason", "typo");
 		expect(run.code).toBe(1);
 		expect(run.stderr).toContain(`no passing review of ${failing.reviewed} carries`);
@@ -98,60 +98,17 @@ describe("quest review --carry", () => {
 		expect(stranger.writes.statuses).toHaveLength(1);
 	});
 
-	test("refuses edits whose paths raise the reviewed tier", async () => {
-		const { s, writes, reviewed } = passed(
-			(repo) => write(repo, "quest/new.md", "# [S] New\n\n## Goal\n\nWork.\n"),
-			"Risk low, risk file none: passed",
-		);
-		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
-		expect(run.code).toBe(1);
-		expect(run.stderr).toContain("raise its low tier to at least medium, since it adds to quest/new.md");
-		expect(writes.statuses).toHaveLength(1);
-	});
-
-	test("counts a mode change alone on a high path", async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/run.sh` - it runs on hosts"])));
-		git(s.repo, "fetch", "-q", "origin");
-		write(s.repo, "src/run.sh", "echo hi\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "script");
-		const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: S\n" }]);
-		writes.pushAccess = { "acme/widget": true };
-		writes.permissions = { acme: "admin" };
-		const reviewed = git(s.repo, "rev-parse", "HEAD");
-		const from = git(s.repo, "merge-base", "origin/main", reviewed);
-		const risk = git(s.repo, "rev-parse", "origin/main:RISK.md").slice(0, 12);
-		writes.statuses.push({
-			sha: reviewed,
-			state: "success",
-			context: "quest review",
-			description: `Risk medium, risk file ${risk}: passed`,
-			target_url: reviewTarget({ owner: "acme", repo: "widget" }, from, reviewed),
-		});
-		git(s.repo, "update-index", "--chmod=+x", "src/run.sh");
-		git(s.repo, "commit", "-qm", "executable");
-		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "mode");
-		expect(run.stderr).toContain("raise its medium tier to at least high, since it changes src/run.sh");
-		expect(run.code).toBe(1);
-		expect(writes.statuses).toHaveLength(1);
-	});
-
-	test("counts only the PR's own edits, not what a merge of the base brought in", async () => {
-		const { s, writes, reviewed } = passed((repo) => {
-			git(repo, "checkout", "-q", "main");
-			write(repo, "quest/new.md", "# [S] New\n\n## Goal\n\nWork.\n");
-			git(repo, "add", ".");
-			git(repo, "commit", "-qm", "plan");
-			git(repo, "push", "-q", "origin", "refs/heads/main:refs/heads/main");
-			git(repo, "checkout", "-q", "feature");
-			git(repo, "merge", "-q", "--no-edit", "main");
-			typo(repo);
-		}, "Risk low, risk file none: passed");
-		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
-		expect(run.stderr).toBe(OVERRIDDEN);
-		expect(run.code).toBe(0);
-		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
+	test("refuses a low or medium pass, which the land gate does not hold", async () => {
+		for (const tier of ["low", "medium"]) {
+			const { s, writes, reviewed } = passed(typo, `Risk ${tier}, risk file none: passed`);
+			const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
+			expect(run.code).toBe(1);
+			expect(run.stderr).toContain(`${reviewed}'s reviewed tier is ${tier}, not high`);
+			expect(writes.statuses).toHaveLength(1);
+			expect(writes.posts).toEqual([]);
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
 	});
 
 	test("refuses a contributor's PR, which needs a security pass on every head", async () => {
