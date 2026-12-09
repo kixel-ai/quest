@@ -33,7 +33,7 @@ run() {
     : >"$work/env"
     : >"$work/output"
     env -i PATH="$PATH" SETUP_MBX_TEST_LOG="$SETUP_MBX_TEST_LOG" GITHUB_ENV="$work/env" GITHUB_OUTPUT="$work/output" \
-        AUTH= REMOTE= ENDPOINT= REGION= KEY_ID= SECRET= WRITE=false VERSION=2.0.0 RUNNER_ENVIRONMENT=github-hosted \
+        AUTH= REMOTE= ENDPOINT= REGION= KEY_ID= SECRET= WRITE=false RUNNER_ENVIRONMENT=github-hosted \
         "$@" bash "$configure" >"$work/stdout" 2>"$work/stderr"
 }
 
@@ -89,25 +89,22 @@ has env MBX_SHARED_INCREMENTAL=false
 has env MBX_REMOTE_MODE=read-only
 lacks env MBX_REMOTE_TRUST_WRITES
 has output remote=s3://mbx-moq-dev
-has output version=2.0.0
 [[ ! -e $SETUP_MBX_TEST_LOG ]] || {
     echo "static auth called curl" >&2
     exit 1
 }
 
-# A static writer trusts its own writes, and a non-B2 endpoint keeps conditional writes; the version passes through.
-passes "${static[@]}" WRITE=true ENDPOINT=https://s3.example.com VERSION=2.1.0
+# A static writer trusts its own writes, and a non-B2 endpoint keeps conditional writes.
+passes "${static[@]}" WRITE=true ENDPOINT=https://s3.example.com
 has env MBX_REMOTE_MODE=read-write
 has env MBX_REMOTE_TRUST_WRITES=true
 lacks env CONDITIONAL_WRITES
-has output version=2.1.0
 
 fails "needs mbx-remote" "${static[@]}" REMOTE=
 fails "needs both mbx-access-key-id and mbx-secret-access-key" "${static[@]}" SECRET=
 fails "mbx-write must be true or false" "${static[@]}" WRITE=yes
 fails "for GitHub-hosted runners" "${static[@]}" RUNNER_ENVIRONMENT=self-hosted
 fails "auth must be oidc or static" "${static[@]}" AUTH=
-fails "needs an mbx-version" "${static[@]}" VERSION=
 
 oidc=(AUTH=oidc ACTIONS_ID_TOKEN_REQUEST_URL='https://token.example/?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=request)
 creds() {

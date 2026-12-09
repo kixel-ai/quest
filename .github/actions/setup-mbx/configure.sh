@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup-mbx's configuration step: checks the inputs, resolves the cache's credentials by AUTH, and exports mbx's
-# environment to GITHUB_ENV and the remote and version to GITHUB_OUTPUT. A run file, not inline YAML, so
+# environment to GITHUB_ENV and the remote to GITHUB_OUTPUT. A run file, not inline YAML, so
 # scripts/setup-mbx.test.sh can exercise both modes offline.
 set -euo pipefail
 
@@ -21,7 +21,6 @@ fail() {
 if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
     fail "setup-mbx is for GitHub-hosted runners; a self-hosted runner keeps its own cache"
 fi
-[ -n "$VERSION" ] || fail "setup-mbx needs an mbx-version"
 case "$WRITE" in true | false) ;; *) fail "mbx-write must be true or false, not '$WRITE'" ;; esac
 
 case "$AUTH" in
@@ -87,7 +86,4 @@ esac
         echo "MBX_REMOTE_MODE=read-only"
     fi
 } >>"$GITHUB_ENV"
-{
-    echo "remote=$REMOTE"
-    echo "version=$VERSION"
-} >>"$GITHUB_OUTPUT"
+echo "remote=$REMOTE" >>"$GITHUB_OUTPUT"
