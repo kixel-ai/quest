@@ -11,7 +11,9 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-type Unsent = { decisions: "outcome" | "disputes" };
+// `quest review --carry` posts `carried` once this server has deployed.
+// Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender

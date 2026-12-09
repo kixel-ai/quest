@@ -87,6 +87,40 @@ test.each([
 	"ls test",
 ])("%j is no command name", (name) => expect(isCommandName(name)).toBe(false));
 
+// The validator takes labels a later CLI release will emit, so a server deployed first does not reject them.
+test.each([
+	"lake env",
+	"lake build",
+	"go env",
+	"uv env",
+	"nix develop ?",
+	"nix shell ?",
+	"nix-shell ?",
+	"cd; nix develop ?; lake build",
+])("%j is a command name before the CLI emits it", (name) => expect(isCommandName(name)).toBe(true));
+
+test.each([
+	"lake password",
+	"lake build x",
+	"ls env",
+	"cd env",
+	"nix develop ? x",
+	"nix build ?",
+	"nix develop x",
+	"nix-shell x",
+	"cargo ?",
+	"lake ?",
+])("%j is no command name yet", (name) => expect(isCommandName(name)).toBe(false));
+
+// Temporary: delete when the CLI starts emitting `lake <verb>` and `nix develop ?`.
+test("the formatters still emit the labels the deployed validator already took", () => {
+	const all = () => true;
+	expect(argvName(["go", "env"], all)).toBe("go");
+	expect(argvName(["lake", "build"], all)).toBe("lake");
+	expect(commandName("lake env lean x", all)).toBe("lake");
+	expect(argvName(["nix", "develop", "-c", "cargo", "check"], (program) => program === "nix")).toBe("nix develop");
+});
+
 // Windows finds a program by its extension rather than a mode bit.
 test.skipIf(process.platform === "win32")(
 	"a host runs a name on PATH or a path to a launchable file, from its directory",

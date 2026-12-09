@@ -90,7 +90,14 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 }
 
 // Only the fields `askedDecisions` reads.
-const record = (role: Role, pulls: number[], rulesVersion = "v1") => ({ role, pulls, rulesVersion }) as SessionRecord;
+/** A session's record, routed in writer A/B `arm` when it names one. */
+const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rulesVersion = "v1") =>
+	({
+		role,
+		pulls,
+		rulesVersion,
+		routing: arm === null ? null : { arm, cohort: "advisor-2026-11" },
+	}) as SessionRecord;
 
 const pull = (number: number, body: string): Pull => ({
 	number,
@@ -116,7 +123,6 @@ const BODY = [
 	"## Models",
 	"",
 	"- Size: M",
-	"- Implementer: Claude Code, claude-opus-5-5, high effort (arm A, cohort advisor-2026-11)",
 ].join("\n");
 
 function transcript(...records: object[]): string {
@@ -139,7 +145,7 @@ function build(
 		: askedDecisions({
 				repository: "acme/proj",
 				session: s,
-				record: record(role, [7], rulesVersion),
+				record: record(role, [7], "A", rulesVersion),
 				answers,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
@@ -287,7 +293,7 @@ describe("askedDecisions", () => {
 				[
 					{
 						at: at("2026-11-06T08:00:00Z"),
-						body: "## Models\n\n- Implementer: Claude Code, claude-opus-5-5, high effort (arm B)\n",
+						body: "## Models\n\n- Size: M\n",
 					},
 					{ at: at("2026-11-06T09:30:00Z"), body: BODY },
 					{ at: at("2026-11-06T09:40:00Z"), body: "" },
@@ -299,17 +305,18 @@ describe("askedDecisions", () => {
 			"implementing",
 			{ branches },
 			{
-				record: record("implementing", [8]),
+				record: record("implementing", [8], "B"),
 				pulls: [pull(7, ""), { ...pull(8, BODY), branch: "quest/m0/b" }],
 				history,
 			},
 		);
+		// The writer's arm is its routing's, on every PR it answered on.
 		expect(found.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm])).toEqual([
 			[7, 1, 0, "B"],
-			[8, 1, 2, "A"],
-			[8, 2, 2, "A"],
+			[8, 1, 2, "B"],
+			[8, 2, 2, "B"],
 			// A branch heading no PR names none.
-			[null, 1, 0, null],
+			[null, 1, 0, "B"],
 		]);
 	});
 
@@ -506,7 +513,12 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		...asked("q2", "2026-11-06T10:01:00Z", 1_000, [question("B?", "B", ["y (Recommended)"])], { "B?": "y" }),
 	);
-	const resend = build([later], "implementing", {}, { pulls: [pull(7, "")], rulesVersion: "v2" });
+	const resend = build(
+		[later],
+		"implementing",
+		{},
+		{ record: record("implementing", [7], null, "v2"), pulls: [pull(7, "")] },
+	);
 	// Read without keeping changes nothing on disk.
 	expect(firstSent(resend, dir, false)[1]).toMatchObject({ load: { waiting: 0 }, rulesVersion: "v2" });
 	const resent = firstSent(resend, dir, true);

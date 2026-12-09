@@ -214,6 +214,7 @@ export function reviews(
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
 		const classifier = r.risk.classifier;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
+		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
 		rows.review_runs!.push({
 			repository: r.repository,
 			...named,
@@ -222,7 +223,7 @@ export function reviews(
 			run,
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
-			level: r.level ?? null,
+			level: reviewed?.level ?? null,
 			tier: r.risk.tier,
 			classified: r.risk.classified,
 			risk_reason: r.risk.reason,
@@ -233,7 +234,9 @@ export function reviews(
 			classifier_session: classifier?.session ?? null,
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
-			disputes: JSON.stringify(r.disputes ?? []),
+			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			carried_from: carried?.from ?? null,
+			carry_reason: carried?.reason ?? null,
 			host: sender.host,
 		});
 		for (const round of r.rounds) {

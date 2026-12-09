@@ -11,7 +11,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { bound, rebind } from "./rpc";
 import { wrangler } from "./wrangler";
 
@@ -120,7 +120,8 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 		if (cache.output.trim()) paths.push("packages/cache/src");
 		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, ...paths);
 		if (archive.status !== 0) throw failed(`git archive ${ref}`, archive);
-		const unpacked = await run(staging, "tar", "-xf", tar);
+		// Relative, since GNU tar reads a Windows drive's colon as a remote host.
+		const unpacked = await run(staging, "tar", "-xf", basename(tar));
 		if (unpacked.status !== 0) throw failed(`extracting ${ref}`, unpacked);
 		rmSync(tar);
 		// Use each archived commit's workspace sources, since shared types can alter a Durable Object's RPC surface.
