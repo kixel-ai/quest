@@ -79,12 +79,10 @@ describe("skew", () => {
 			if (parsed.events.some((e) => e.reason === null)) throw new Error("a reason is required");
 			return parsed;
 		};
-		// The canonical event and each of its state variants.
-		expect(skew(head, wire({ parsers: { ...PARSERS, queue: tightened } }))).toEqual(
-			[1, 2, 3, 4, 5].map(
-				(i) => `the new server refuses the old sender's /ingest/queue payload ${i}: a reason is required`,
-			),
-		);
+		const canonical = wire({ payloads: CANONICAL });
+		expect(skew(canonical, wire({ parsers: { ...PARSERS, queue: tightened }, payloads: CANONICAL }))).toEqual([
+			"the new server refuses the old sender's /ingest/queue payload 1: a reason is required",
+		]);
 	});
 
 	test("passes a server dropping a field only once the old sender no longer posts it", () => {

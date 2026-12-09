@@ -16,9 +16,9 @@ import type { Body, Endpoint } from "../src/wire";
 type Unsent = { reviews: "carried" };
 
 /**
- * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's parser
- * takes but no sender emits: a value a server accepts before its senders emit it, and one every sender stopped
- * emitting before the server drops it. A variant must leave these out, so as with `Unsent`, drop a value from here in
+ * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
+ * holds but no sender emits: a value a server accepts before its senders emit it, one every sender stopped emitting
+ * before the server drops it, and one a cross-field parser rule refuses. A variant must leave these out, so as with `Unsent`, drop a value from here in
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
@@ -56,8 +56,9 @@ type Enums<T, P extends string = ""> = T extends readonly (infer U)[]
 		: never;
 type Enum<V, P extends string> = [V] extends [string] ? (string extends V ? never : `${P}=${V}`) : Enums<V, `${P}.`>;
 
-/** The enum values an endpoint's senders emit. */
-type Emitted<K extends Endpoint> = Exclude<Enums<Body<K>>, K extends keyof Unemitted ? Unemitted[K] : never>;
+/** The enum values an endpoint's senders emit, and those listed under `Unemitted`. */
+type Withheld<K extends Endpoint> = Extract<Enums<Body<K>>, K extends keyof Unemitted ? Unemitted[K] : never>;
+type Emitted<K extends Endpoint> = Exclude<Enums<Body<K>>, Withheld<K>>;
 type FieldOf<E> = E extends `${infer F}=${string}` ? F : never;
 type ValueOf<E, F extends string> = E extends `${F}=${infer V}` ? V : never;
 
@@ -66,7 +67,9 @@ type ValueOf<E, F extends string> = E extends `${F}=${infer V}` ? V : never;
  * replaces, or null for the endpoint's first canonical body (another where a cross-field rule refuses it there).
  */
 export type Variants<K extends Endpoint> = {
-	[F in FieldOf<Emitted<K>>]: { [V in ValueOf<Emitted<K>, F>]: Body<K> | null };
+	[F in FieldOf<Emitted<K>>]: { [V in ValueOf<Emitted<K>, F>]: Body<K> | null } & {
+		[V in ValueOf<Withheld<K>, F>]?: never;
+	};
 };
 
 /** The receipt time the payloads are dated against, epoch ms. */
@@ -754,7 +757,7 @@ const ENUMS = {
 	"task-cache": {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
-/** `body` with its `path` field set to `value` wherever it holds one; fails where it holds none. */
+/** `body` with its `path` field set to `value` in every element holding one; fails when none does. */
 function vary<T>(body: T, path: string, value: string): T {
 	let found = false;
 	const walk = (node: unknown, [key, ...rest]: string[]): unknown => {
