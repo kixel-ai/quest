@@ -11,8 +11,4 @@ Found by the review of [kixel-ai/quest#1084](https://github.com/kixel-ai/quest/p
 - Add an optional `overridden` tier to `PostedRisk` (`packages/core/src/core/reviews.ts`), a nullable `overridden` column on `review_runs` (`packages/server/migrations`), and its ingest. Deploy the server before releasing a sender that posts it.
 - `packages/cli/src/posted-reviews.ts` reads it into `RecordedRisk.overridden`. `quest usage` then counts posted PRs under `raised` and `overridden` again, and keeps `changed` only for runs posted before the field.
 
-## Waiting
-
-- Maintainer: Add `overridden` to the review post's wire format and the `review_runs` schema so posted runs record the maintainer's tier override?
-  - Add it (Recommended) - an optional field and a nullable column, deployed server first; restores the raise-versus-override split the risk readouts and `quest usage` report
-  - Leave it out - posted PRs keep reporting a tier change with no known source, and override rates stay unmeasured for posted reviews
+Decided 2026-12-08 (maintainer, `/quest-run`): ✅ add the optional `overridden` tier to the review post's wire format and a nullable `overridden` column on `review_runs`, deploying the server before a sender posts it (rejected: leave it out).
