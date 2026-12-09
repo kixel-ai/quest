@@ -31,7 +31,7 @@ inputs:
       scopes to trusted refs passes true; every other job reads.
     default: "false"
   mbx-version:
-    description: The mbx version to install, or empty for the latest.
+    description: The mbx version to install, or empty for the mbx already on PATH, else the latest release.
     default: ""
 
 outputs:
