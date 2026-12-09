@@ -61,8 +61,8 @@ export interface PushIO {
 export const RESEND_DELAYS = [1000, 5000];
 
 /**
- * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path, six at a
- * time and about a second each, so a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path (each
+ * resent up to twice after a B2 `429`, `500`, or `503`), six at a time and about a second each, so without resends a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
  * timeout, where its bound of 1000 took longer.
  */
 const HASH_BATCH = 100;

@@ -295,10 +295,13 @@ async function managed() {
 	vi.spyOn(hostScopes, "run").mockImplementation(
 		(_unit, cwd, command, options) =>
 			new Promise((resolve, reject) => {
-				const child = spawn(command[0], command.slice(1), {
+				// A Windows `.cmd` shim runs through cmd.exe, which Node refuses to start directly.
+				const run = programCommand(command[0], command.slice(1), options?.env ?? process.env);
+				const child = spawn(run.file, run.args, {
 					cwd,
 					env: options?.env,
 					stdio: ["pipe", "pipe", "pipe"],
+					windowsVerbatimArguments: run.windowsVerbatimArguments,
 				});
 				options!.spawned!(child);
 				child.once("error", reject);

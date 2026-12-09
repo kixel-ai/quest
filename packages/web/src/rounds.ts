@@ -488,8 +488,7 @@ interface Unread {
  * The one lookup of a PR's review, from posted runs alone: nothing here reads the PR body. Of the gating posted runs
  * {@link candidates} lists, the newest that applies to the live head counts: one for the base and merge base it read, on
  * that head or on one whose diff from the base is the same. With none that applies, a run whose diff GitHub would not
- * serve, newest head first; else a stale review: on a commit of a card's answers, the newest run on the diff the tap
- * saw; else the newest head's run. A run with findings open counts for none wherever it falls, and one that applies is
+ * serve, newest head first; else the newest head's run, as a stale review. A run with findings open counts for none wherever it falls, and one that applies is
  * reported withdrawn. A head that only cleanly merged the base since a run's head has that run's diff, as quest's
  * `BaseMerges` judges it; such a carried pass yields to a newer failing `quest review` status the forge counts for the
  * head, which withdraws it, and a newer passing one dates it. `base` is the PR's base branch, asked for only when a
@@ -538,9 +537,7 @@ export async function counted<S extends Reviewed>(
 	// One walk per head, so its chain is read once.
 	const merges = new BaseMerges(reads.history, status.head);
 	const relate = (then: string) => relation(status.head, then, reads, () => carries(status.head, merges, then));
-	// A run carried to a card's answers stands for their commit as one on its head would, so with findings open it too
-	// takes back the review the tap carried.
-	const review = ({ posted, state, carried = false }: Weighed, tapped = false): HeadReview<S> => ({
+	const review = ({ posted, state, carried = false }: Weighed): HeadReview<S> => ({
 		status:
 			posted.outcome === "findings open"
 				? { ...status, reviewRecord: null, risk: null }
@@ -556,8 +553,8 @@ export async function counted<S extends Reviewed>(
 					},
 		source: "post",
 		at: posted.at,
-		reviewed: tapped || state === "current" || state === "diff-identical" ? posted.head : null,
-		withdrawn: posted.outcome === "findings open" && (tapped || state === "current" || state === "diff-identical"),
+		reviewed: state === "current" || state === "diff-identical" ? posted.head : null,
+		withdrawn: posted.outcome === "findings open" && (state === "current" || state === "diff-identical"),
 		carried,
 		// `standing` already found any risk file it names to be the base's.
 		bound: state === "current" || (carried && posted.riskFile !== null),
@@ -605,7 +602,7 @@ export async function counted<S extends Reviewed>(
 		const state = await standing(status, posted, reads, relate);
 		if (state === null) continue;
 		if (state === "moved") {
-			fallbacks.push({ posted, state: "stale", moved: true, order });
+			fallbacks.push({ posted, state: "stale", order });
 			// Findings stand whichever risk file set the tier, so open ones on this code, or on code whose diff is unknown,
 			// still withdraw every older run's review; those on another diff do not.
 			if (posted.outcome === "findings open" && (await relate(posted.head)) !== "other") break;
@@ -620,39 +617,14 @@ export async function counted<S extends Reviewed>(
 	fallbacks.sort((a, b) => a.order - b.order);
 	const unknown = fallbacks.find((f) => f.state === "unknown");
 	if (unknown !== undefined) return review(unknown);
-	// A card's answers carry the review of the diff their tap saw, so only the runs on that diff stand for a commit of
-	// them, the newest counting; otherwise the newest head's.
-	const tapped = await db
-		.prepare("SELECT card_head FROM card_answers WHERE repository_id = ? AND number = ? AND head = ?")
-		.bind(repo.id, pr.number, status.head)
-		.first<string>("card_head");
-	let stale: Weighed | undefined;
-	if (tapped !== null) {
-		const seen = await reads.diff(tapped);
-		const fromTap = new BaseMerges(reads.history, tapped);
-		for (const f of fallbacks)
-			if (
-				f.state === "stale" &&
-				// The answers changed the diff, not the risk file the run's tier came from.
-				!f.moved &&
-				(stale === undefined ||
-					f.posted.at > stale.posted.at ||
-					(f.posted.at === stale.posted.at && f.posted.id > stale.posted.id)) &&
-				(f.posted.head === tapped ||
-					(seen !== null && (await reads.diff(f.posted.head)) === seen) ||
-					(await carries(tapped, fromTap, f.posted.head)))
-			)
-				stale = f;
-	} else stale = fallbacks.find((f) => f.state === "stale");
-	return stale === undefined ? none() : review(stale, tapped !== null);
+	const stale = fallbacks.find((f) => f.state === "stale");
+	return stale === undefined ? none() : review(stale);
 }
 
 /** A posted run and how it stands for the live head. */
 interface Weighed {
 	posted: Posted;
 	state: NonNullable<Status["reviewRecord"]>["state"];
-	/** Whether it is stale for naming a risk file other than the base's. */
-	moved?: boolean;
 	/** Whether it counts because the head only cleanly merged the base since its head. */
 	carried?: boolean;
 }

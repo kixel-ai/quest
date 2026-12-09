@@ -315,30 +315,33 @@ export function reviews(
 /** A decision post's decisions. */
 export function decisions(upload: DecisionUpload): Rows {
 	return {
-		decisions: upload.decisions.map((d) => ({
-			repository: d.repository,
-			number: d.number === null ? null : u32(d.number, "a decision's number"),
-			harness: d.actor.harness,
-			session: d.session,
-			surfaced: d.surfaced,
-			ordinal: u16(d.index, "a decision's index"),
-			at: instant(d.at, "a decision's time"),
-			title: d.title,
-			role: d.actor.role,
-			model: d.actor.model,
-			effort: d.actor.effort,
-			arm: d.actor.arm,
-			cohort: d.actor.cohort,
-			category: d.category,
-			recommended: d.recommended,
-			picked: d.picked,
-			answer: d.answer,
-			prompts: u32(d.load.prompts, "the load's prompts"),
-			waiting: u32(d.load.waiting, "the load's waiting items"),
-			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
-			disputes: JSON.stringify(d.disputes ?? []),
-			rules_version: d.rulesVersion,
-		})),
+		decisions: upload.decisions.map((d) => {
+			// The table no longer stores rulings, and nothing produces one, so refuse any rather than drop it.
+			if (d.disputes?.length) throw new Unfit("a decision's disputes are no longer stored");
+			return {
+				repository: d.repository,
+				number: d.number === null ? null : u32(d.number, "a decision's number"),
+				harness: d.actor.harness,
+				session: d.session,
+				surfaced: d.surfaced,
+				ordinal: u16(d.index, "a decision's index"),
+				at: instant(d.at, "a decision's time"),
+				title: d.title,
+				role: d.actor.role,
+				model: d.actor.model,
+				effort: d.actor.effort,
+				arm: d.actor.arm,
+				cohort: d.actor.cohort,
+				category: d.category,
+				recommended: d.recommended,
+				picked: d.picked,
+				answer: d.answer,
+				prompts: u32(d.load.prompts, "the load's prompts"),
+				waiting: u32(d.load.waiting, "the load's waiting items"),
+				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+				rules_version: d.rulesVersion,
+			};
+		}),
 	};
 }
 

@@ -138,7 +138,7 @@ Read the root instructions with the new line in place:
 
 If the repository's CI runs checks on pull requests, recommend moving them into
 the merge queue's build, then dropping that trigger: agents run the checks
-locally before pushing, and the merge queue is the only synchronous gate. Check
+locally before marking a PR ready, and the merge queue is the only synchronous gate. Check
 first that the queue's build runs every check the base requires, and that each
 context the base requires still reports on the PR's head, since GitHub's merge
 queue and the watcher's own queue both wait for those before building: keep a

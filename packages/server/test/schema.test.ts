@@ -11,7 +11,7 @@ import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, migrations, setPassword, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
@@ -61,7 +61,7 @@ beforeAll(async () => {
 	http = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: { readonly: reader, tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`) },
 			// An ingest token is not a query token.
 			ingest: {
@@ -155,6 +155,58 @@ test("the read-only user can neither write, change its limits, nor reach outside
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
 	]);
+});
+
+test("Grafana's user reads within its bounds, can set only what they allow, and repeats a read from the query cache", async () => {
+	await setPassword(db, GRAFANA_USER, "grafana");
+	const grafana: Connection = { ...reader, user: GRAFANA_USER, password: "grafana" };
+	const refused = async (sql: string, params: Record<string, string> = {}) => {
+		const error = await exec(grafana, sql, params).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ClickHouseError);
+		return (error as ClickHouseError).body;
+	};
+	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
+		/READONLY|ACCESS_DENIED/,
+	);
+	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
+	// The data source sends its own 10 s timeout, which the bounds admit, and nothing past them.
+	expect(await rows(grafana, "SELECT 1 AS one", { max_execution_time: "10" })).toEqual([{ one: 1 }]);
+	for (const [name, value] of [
+		["max_execution_time", "11"],
+		["max_execution_time", "0"],
+		["max_memory_usage", "0"],
+		["max_result_rows", "0"],
+		["max_result_bytes", "0"],
+		["readonly", "0"],
+		["final", "0"],
+		["result_overflow_mode", "break"],
+	])
+		expect(await refused("SELECT 1", { [name]: value }), name).toMatch(/SETTING_CONSTRAINT_VIOLATION|READONLY/);
+	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
+	const settings = await rows<{ name: string; value: string }>(
+		grafana,
+		`SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'final', 'join_algorithm',
+			'use_query_cache', 'query_cache_ttl') ORDER BY name`,
+	);
+	expect(settings).toEqual([
+		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
+		{ name: "max_execution_time", value: "10" },
+		{ name: "query_cache_ttl", value: "60" },
+		{ name: "readonly", value: "2" },
+		{ name: "use_query_cache", value: "1" },
+	]);
+	// A view read calling now64() is cached, so the repeat returns the first read's instant.
+	const sql = "SELECT now64(6) AS at, count() AS sessions FROM v_sessions";
+	const first = await rows(grafana, sql);
+	await Bun.sleep(5);
+	expect(await rows(grafana, sql)).toEqual(first);
+	expect(await rows(grafana, sql, { use_query_cache: "0" })).not.toEqual(first);
+	// `quest query`'s user keeps its own limits and no cache.
+	expect(await read("SELECT value FROM system.settings WHERE name = 'use_query_cache'")).toEqual([{ value: "0" }]);
+	// Starting without the secret revokes the password it set before.
+	await setPassword(db, GRAFANA_USER, null);
+	expect(await refused("SELECT 1")).toMatch(/AUTHENTICATION_FAILED|REQUIRED_PASSWORD/);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
