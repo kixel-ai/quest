@@ -1,14 +1,13 @@
 // `quest pr list`: each open PR's changed paths, read through a fake Kixel Quest, from GitHub's GraphQL and REST
 // answers, and the wire they travel in.
-import { execFileSync } from "node:child_process";
-
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { discoveryEnv } from "../packages/cli/src/git";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { openPullFiles } from "../packages/core/src/github/files";
-import { tempDir } from "./fixture";
+import { configure, initRepository, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -33,28 +32,37 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 	return { code, stdout, stderr };
 }
 
-/** A checkout whose origin is `url`. */
+/** A checkout whose origin is `url`, copied from a template rather than spawning git, whose start-up dominates on Windows. */
 function checkout(url: string): string {
-	const work = tempDir();
-	const run = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
-	run("init", "-q");
-	run("remote", "add", "origin", url);
+	const work = initRepository();
+	configure(work, { "remote.origin.url": url });
 	return work;
 }
 
+// Every git process is slow to start on Windows, so each case runs `quest pr list` once, and this builds the checkout
+// template and caches discoveryEnv's `git rev-parse --local-env-vars` outside any case's timeout.
+beforeAll(() => {
+	discoveryEnv();
+	initRepository();
+});
+
 describe("quest pr list off GitHub", () => {
-	test("outside a checkout, or with an origin on another forge, Kixel Quest's included, fails", async () => {
+	test("outside a checkout fails", async () => {
 		expect((await cli("--root", tempDir(), "pr", "list")).code).toBe(1);
-		for (const url of ["https://example.com/example/project.git", `${KIXEL}/example/project.git`]) {
-			const elsewhere = checkout(url);
-			expect(await cli("--root", elsewhere, "pr", "list")).toEqual({
+		expect(kixel.requests).toEqual([]);
+	});
+
+	test.each(["https://example.com/example/project.git", `${KIXEL}/example/project.git`])(
+		"with an origin on another forge, Kixel Quest's included, fails: %s",
+		async (url) => {
+			expect(await cli("--root", checkout(url), "pr", "list")).toEqual({
 				code: 2,
 				stdout: "",
 				stderr: "quest: origin does not name a github.com repository\n",
 			});
-		}
-		expect(kixel.requests).toEqual([]);
-	});
+			expect(kixel.requests).toEqual([]);
+		},
+	);
 });
 
 describe("quest pr list in a fork on GitHub", () => {
@@ -74,7 +82,8 @@ describe("quest pr list in a fork on GitHub", () => {
 		};
 	};
 
-	test("lists the parent's PRs, not the fork's, while the parent keeps quests", async () => {
+	/** A fork of a parent that keeps quests with PR #7 open, on GitHub read with the person's own token; returns what GitHub was asked. */
+	function fork(): { work: string; asked: string[] } {
 		stubEnv("GH_TOKEN", "token");
 		stubEnv("XDG_CACHE_HOME", tempDir());
 		const asked: string[] = [];
@@ -120,8 +129,11 @@ describe("quest pr list in a fork on GitHub", () => {
 			}
 			throw new Error(`unexpected request ${url.pathname}`);
 		});
-		const work = checkout("https://github.com/me/project.git");
+		return { work: checkout("https://github.com/me/project.git"), asked };
+	}
 
+	test("lists the parent's PRs, not the fork's, while the parent keeps quests", async () => {
+		const { work, asked } = fork();
 		expect(await cli("--root", work, "pr", "list")).toEqual({
 			code: 0,
 			stdout: "file https://github.com/example/project/pull/7 quest/m0/a.md\n",
@@ -130,8 +142,14 @@ describe("quest pr list in a fork on GitHub", () => {
 		expect(asked).toContain("graphql example/project");
 		expect(asked).not.toContain("graphql me/project");
 		expect(kixel.requests).toEqual(["GET /forge"]);
+	});
 
+	test("lists the parent's PRs with their triage state as JSON", async () => {
+		const { work, asked } = fork();
 		const listed = await cli("--root", work, "pr", "list", "--json");
+		// The exit status and stderr explain a failure that would otherwise surface as a JSON parse error.
+		expect(listed).toMatchObject({ code: 0, stderr: "" });
+		expect(asked).not.toContain("graphql me/project");
 		expect(JSON.parse(listed.stdout)).toEqual([
 			{
 				number: 7,
