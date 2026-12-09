@@ -18,20 +18,19 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Server environment: the App's webhook secret, App ID, and private key (for redelivery and tree fetches), each from the secrets manager; plan their deployment in the host-configuration repository.
 - Verified 2026-12-05 (`/quest-run`): `gh api /apps/kixel-quest --jq .events` lists `delete` and `repository`, so the App already delivers branch deletions, renames, and transfers.
 
-Verified live 2026-12-09 (`/quest-start`, read-only, `quest query` against `https://kixel.quest`): the cutover itself already happened. `quest.app_repositories` holds 128 admitted repositories; `pull_events` rows arrive about two seconds after their GitHub event (hundreds per hour, so the signed deliveries verify against the server's secret); `quest_trees` gained a row on each `main` push touching `quest/` (281 trees, all for admitted repositories but two whose `quest sync-tree` left no row); `claim_branches` holds 63 deletion tombstones, the latest minutes old. `kixel.quest` serves `/api/query` and `/webhooks/github` (401 unsigned, no Access redirect) from the self-hosted server, while `/forge` still answers from the legacy Worker. The host-configuration module on `main` sets `QUEST_QUEUE_SENDER`, `QUEST_INTERNAL_OWNERS`, and `GITHUB_APP_ID`, and nothing sets `GITHUB_WEBHOOK_FORWARD_URL`. Not checkable from the Windows host, which cannot SSH to the server host and holds no App credentials (the App's key and secret live only in the server host's `/var/lib/secrets`, not in Bitwarden Secrets Manager): the running service's environment and the App's own delivery history.
+Verified live 2026-12-08 (`/quest-start`, read-only, `quest query` against `https://kixel.quest`): the cutover itself already happened. `quest.app_repositories` holds 128 admitted repositories; `pull_events` rows arrive about two seconds after their GitHub event (hundreds per hour, so the signed deliveries verify against the server's secret); `quest_trees` gained a row on each `main` push touching `quest/` (281 trees, all for admitted repositories but two whose `quest sync-tree` left no row); `claim_branches` holds 63 deletion tombstones, the latest minutes old. `kixel.quest` serves `/api/query` and `/webhooks/github` (401 unsigned, no Access redirect) from the self-hosted server, while `/forge` still answers from the legacy Worker. The host-configuration module on `main` sets `QUEST_QUEUE_SENDER`, `QUEST_INTERNAL_OWNERS`, and `GITHUB_APP_ID`, and nothing sets `GITHUB_WEBHOOK_FORWARD_URL`. Not checkable from the Windows host, which cannot SSH to the server host and holds no App credentials (the App's key and secret live only in the server host's `/var/lib/secrets`, not in Bitwarden Secrets Manager): the running service's environment and the App's own delivery history.
 
-Once the waits below clear, a PR deletes this quest.
+Decided 2026-12-08 ([maintainer](https://github.com/kixel-ai/quest/pull/1708#issuecomment-7541971204), `/quest-run`): ✅ drop this quest's requirement on [r2-backfill.md](/quest/m0/visibility/r2-backfill.md), since the cutover is already live (rejected: keeping the requirement, which would block the quest until the backfill merges).
+
+Once the wait below clears, a PR deletes this quest.
 
 ## Waiting
 
 - Maintainer (action): on the server host, confirm the deployed service matches the module and the App delivers to it, then delete this item. Run `systemctl show kixel-quest -p Environment` and check that `GITHUB_WEBHOOK_FORWARD_URL` is absent and `QUEST_QUEUE_SENDER`, `QUEST_INTERNAL_OWNERS`, and `GITHUB_APP_ID` are set. In the App's settings (Advanced, Recent Deliveries) check that the webhook URL is `https://kixel.quest/webhooks/github` and recent `pull_request`, `push`, and `delete` deliveries show 2xx. Run `quest sync-tree kixel-ai/rust2-std-swift` and `quest sync-tree kixelated/skills`, the two admitted repositories with no `quest_trees` row (check with `SELECT count() FROM quest_trees WHERE repository_id IN (1483260474, 1439304415)` through `quest query`; both repositories may simply hold no `quest/` tree).
-- Maintainer: the cutover went live ahead of [r2-backfill.md](/quest/m0/visibility/r2-backfill.md) (still an open draft, [kixel-ai/quest#1523](https://github.com/kixel-ai/quest/pull/1523)), which this quest requires to finish first, so `quest start` refuses it. Should this quest still wait for the backfill?
-  - Drop the requirement (Recommended) - webhook cutover is already live, so ordering no longer matters; the backfill keeps its own gate on [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md)
-  - Keep the requirement - the quest stays blocked until the backfill merges
 
-## Required
+## Related
 
-- [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - R2 parity and initial production import complete before DNS and webhook cutover
+- [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - the cutover went live ahead of it; it keeps its own gate on [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md)
 
 ## Closes
 
