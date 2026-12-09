@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { type Connection, exec, rows } from "./shared/clickhouse";
 
@@ -19,7 +20,8 @@ export const READONLY_USER = "quest_ro";
 /** The read-only user Grafana connects as, whose settings profile bounds its queries and enables ClickHouse's query cache. */
 export const GRAFANA_USER = "quest_grafana";
 
-const DIRECTORY = join(import.meta.dir, "..", "migrations");
+// A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
+const DIRECTORY = fileURLToPath(new URL("../migrations", import.meta.url));
 
 /** One migration file. */
 interface Migration {

@@ -148,10 +148,33 @@ export const tunnel: WebSocketHandler<Tunnel> = {
 	},
 };
 
+/** Methods that change state, which a browser sends with an `Origin` header. */
+const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/**
+ * Whether a state-changing request comes from a page on the server's own public host. Access's cookie rides along on a
+ * cross-site request, so the Access check alone would let another site's form or fetch act as the signed-in human;
+ * browsers always send `Origin` on these methods, so a missing one is refused too. Only the host is compared, since
+ * the public scheme is Cloudflare's, not this hop's.
+ */
+function sameOrigin(request: Request): boolean {
+	if (!UNSAFE.has(request.method)) return true;
+	const origin = request.headers.get("origin");
+	if (origin === null || origin === "null") return false;
+	try {
+		return new URL(origin).host === request.headers.get("host");
+	} catch {
+		return false;
+	}
+}
+
 const text = (body: string, status: number) =>
 	new Response(body + "\n", { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 
-/** Proxy one request to Grafana once Access verifies it, or answer 401 (no human) or 503 (verification outage). */
+/**
+ * Proxy one request to Grafana once Access verifies it, or answer 401 (no human), 403 (a cross-site state change), or
+ * 503 (verification outage).
+ */
 export function proxy(config: ProxyConfig) {
 	return async (request: Request, server: Server<Tunnel>): Promise<Response | undefined> => {
 		let user: string | null;
@@ -162,6 +185,7 @@ export function proxy(config: ProxyConfig) {
 			return text("Access verification unavailable.", 503);
 		}
 		if (user === null) return text("A valid Cloudflare Access application token is required.", 401);
+		if (!sameOrigin(request)) return text("A state-changing request must come from this site.", 403);
 		const url = new URL(request.url);
 		// Set piecewise, since resolving a path such as `//host` against the origin would leave it.
 		const target = new URL(config.upstream);

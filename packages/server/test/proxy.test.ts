@@ -212,6 +212,7 @@ test("a verified request reaches Grafana as its verified user, with no spoofed i
 			Cookie: "CF_Authorization=jwt; grafana_session=a",
 			Authorization: "Basic YWRtaW46YWRtaW4=",
 			Host: "kixel.quest",
+			Origin: "https://kixel.quest",
 		},
 	});
 	expect(response.status).toBe(207);
@@ -241,6 +242,34 @@ test("a verified request reaches Grafana as its verified user, with no spoofed i
 	const unchanged = await get("/public/app.js", token, { headers: { "If-None-Match": '"a"' } });
 	expect(unchanged.status).toBe(304);
 	expect(unchanged.headers.get("etag")).toBe('"a"');
+});
+
+test("a state-changing request from another site, or with no Origin, never reaches Grafana", async () => {
+	const send = (method: string, origin?: string) =>
+		get("/api/dashboards/db", token, {
+			method,
+			body: method === "GET" ? undefined : "{}",
+			headers: { Host: "kixel.quest", ...(origin === undefined ? {} : { Origin: origin }) },
+		});
+	for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+		for (const origin of [
+			"https://evil.example",
+			"https://kixel.quest.evil.example",
+			"null",
+			"not a url",
+			undefined,
+		]) {
+			seen = undefined;
+			const response = await send(method, origin);
+			expect(response.status).toBe(403);
+			expect(seen).toBeUndefined();
+		}
+		expect((await send(method, "https://kixel.quest")).status).toBe(207);
+		expect(seen?.method).toBe(method);
+	}
+	// Reads need no Origin: a cross-site page can trigger them but not read their answers.
+	expect((await send("GET", "https://evil.example")).status).toBe(207);
+	expect((await send("GET")).status).toBe(207);
 });
 
 test("Grafana being down is a bad gateway", async () => {
