@@ -750,7 +750,7 @@ export interface Reviewed {
 	accepted?: string;
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
 	checkpoint: { round: number; until: number };
-	/** What the Round 2+ cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
+	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
@@ -4241,10 +4241,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
 	const round = checkpoint.round + (ran.some((each) => !each.unchanged) ? 1 : 0);
-	// Round 1 stays independent and fast; from Round 2, each seat judges the findings its peer holds, and the tiebreaker
-	// rules on those it refutes. A lone --harness run has no peer.
+	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
+	// --harness run has no peer.
 	const tiebreak =
-		auto && done.length === 2 && round >= 2 && ran.some((each) => !each.unchanged)
+		auto && done.length === 2 && ran.some((each) => !each.unchanged)
 			? await crossCheck(
 					{
 						...shared,
@@ -4437,7 +4437,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 }
 
 /**
- * The Round 2+ cross-check: each seat, in a fresh read-only turn of its own model, judges the open findings its peer
+ * The cross-check: each seat, in a fresh read-only turn of its own model, judges the open findings its peer
  * holds, both at once, anonymized; then, when either refuted any, the level's tiebreaker rules on those. Undefined when
  * neither seat holds a finding.
  */

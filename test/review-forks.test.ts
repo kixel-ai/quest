@@ -1267,7 +1267,8 @@ fakes("accepting a round posted on a since-replaced PR defers its findings on bo
 	]);
 });
 
-const reviewed = (calls: { stdin: string }[]) => calls.filter((call) => call.stdin.includes("<shared-review-rules>"));
+const reviewed = (calls: { stdin: string }[]) =>
+	calls.filter((call) => call.stdin.includes("<shared-review-rules>") && !call.stdin.includes("<peer-findings>"));
 
 fakes("a reviewer of a contributor's PR is told its author cannot push, and shown the body as data", async () => {
 	const s = setup();

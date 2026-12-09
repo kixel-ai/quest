@@ -245,6 +245,10 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"",
 			"2. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
+			"",
+			// Both seats hold the finding, so neither disputes it.
+			"crosscheck codex gpt-6.2-sol xhigh agreed 1 refuted 0",
+			"crosscheck claude claude-opus-5-5 medium agreed 1 refuted 0",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
 			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
@@ -485,7 +489,11 @@ fakes(
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
 			const again = await quest("--root", s.repo, "review", "--new");
 			expect(again.code, again.stderr).toBe(0);
-			const prompts = s.calls().slice(asked_);
+			// The cross-check lists the run's own findings, so only the reviews' prompts count.
+			const prompts = s
+				.calls()
+				.slice(asked_)
+				.filter((call) => !call.stdin.includes("<peer-findings>"));
 			expect(prompts.length).toBeGreaterThan(0);
 			for (const { stdin } of prompts) expect(stdin).not.toContain(security.title);
 			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
