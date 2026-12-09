@@ -2859,7 +2859,8 @@ export class Repository extends DurableObject<Env> {
 		]);
 		if ((gone?.meta.changes ?? 0) > 0) this.#changed = true;
 		await this.#recorded(pull, fetched, false);
-		await this.ctx.storage.delete([`checks:${number}`, `pull:${number}`]);
+		// `follow-ups:` is no longer written, but an object may still hold one for a PR open before.
+		await this.ctx.storage.delete([`checks:${number}`, `follow-ups:${number}`, `pull:${number}`]);
 	}
 
 	/**

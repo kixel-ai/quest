@@ -864,7 +864,7 @@ export class Pass {
 
 	/**
 	 * Why a pick merging on its own no longer may, as GitHub has it now rather than as the index last read it, or null
-	 * when it still may: its body, base, and head, and `status` read just before with the review that counts for it. The
+	 * when it still may: its base and head, and `status` read just before with the review that counts for it. The
 	 * index judges its files against the low paths.
 	 */
 	async #unmerging(entry: Entry, status: Status): Promise<string | null> {

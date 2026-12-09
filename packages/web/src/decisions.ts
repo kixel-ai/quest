@@ -49,15 +49,12 @@ export function record(
 	return rejected(texts, edited, paths) ?? edited;
 }
 
-/** Each document an edit writes, as its new text, or null to delete it. */
-export type Edits = Map<string, string | null>;
-
 /**
  * Why `quest check` rejects the edits, or null when they add no finding. Only what they add counts, so a tree that
  * already fails, as one still linking a quest another PR just finished, still takes answers; its own findings are its
  * own PRs' to fix.
  */
-export function rejected(texts: Texts, edits: Edits, paths: ReadonlySet<string> | null): string | null {
+function rejected(texts: Texts, edits: Texts, paths: ReadonlySet<string> | null): string | null {
 	// Both checks read every document the edits leave alone, so each is parsed once.
 	const unedited = new Map<string, Doc>();
 	const before = new Map<string, number>();
@@ -79,15 +76,13 @@ export function rejected(texts: Texts, edits: Edits, paths: ReadonlySet<string> 
  */
 function findings(
 	texts: Texts,
-	edits: Edits,
+	edits: Texts,
 	paths: ReadonlySet<string> | null,
 	unedited: Map<string, Doc>,
 ): Finding[] {
 	const docs = [...new Set([...texts.keys(), ...edits.keys()])].flatMap((path) => {
-		if (edits.has(path)) {
-			const text = edits.get(path);
-			return text === null || text === undefined ? [] : [parse(path, text)];
-		}
+		const edited = edits.get(path);
+		if (edited !== undefined) return [parse(path, edited)];
 		const text = texts.get(path);
 		if (text === undefined) return [];
 		const doc = unedited.get(path) ?? parse(path, text);
@@ -98,7 +93,6 @@ function findings(
 		const quest = path === "quest" || path.startsWith("quest/");
 		// The repository root always exists.
 		if (path === "") return true;
-		if (edits.get(path) === null) return false;
 		if (paths !== null && (quest || !path.includes("/"))) return paths.has(path);
 		return !quest || docs.some((doc) => doc.path === path || doc.path.startsWith(`${path}/`));
 	};

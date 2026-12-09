@@ -2050,7 +2050,8 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", member, async 
 		head: card.head,
 		base: card.base,
 		shown: cards.shown(card),
-		// No answers, which an object a deploy back still reads and this one ignores.
+		// No answers, which an object a deploy back still reads and this one ignores. Such an object also refuses the tap as
+		// a changed card, since this deploy's `shown` lacks its follow-ups, until it moves to this deploy.
 		answered: [],
 	};
 	const token = await auth.userToken(c.env, me.githubId, now);

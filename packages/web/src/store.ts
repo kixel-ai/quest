@@ -215,6 +215,8 @@ CREATE TABLE IF NOT EXISTS pulls (
 	signals INTEGER NOT NULL DEFAULT 0,
 	summary TEXT,
 	review TEXT,
+	-- Unused; kept so a rollback to code that reads it, and the copy of D1's rows, still find it.
+	follow_ups TEXT,
 	status TEXT,
 	status_at INTEGER,
 	marked_at INTEGER,
@@ -1179,8 +1181,6 @@ export function open(storage: DurableObjectStorage): boolean {
 	)
 		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
-	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('pulls') WHERE name = 'follow_ups'").toArray().length > 0)
-		storage.sql.exec("ALTER TABLE pulls DROP COLUMN follow_ups");
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
 

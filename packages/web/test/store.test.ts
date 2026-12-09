@@ -267,18 +267,16 @@ test("an object made before the measurements moved drops the retired tables and 
 	expect(await rows(id, "SELECT id FROM judged_runs")).toEqual([{ id: 1 }]);
 });
 
-test("an object made while merge cards answered follow-ups drops their answers and the follow-ups each PR read", async () => {
+test("an object made while merge cards answered follow-ups drops their answers", async () => {
 	const id = await seeded();
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
 	const left = () =>
-		runInDurableObject(object, (_, state) => [
-			...state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'card_answers'").toArray(),
-			...state.storage.sql.exec("SELECT name FROM pragma_table_info('pulls') WHERE name = 'follow_ups'").toArray(),
-		]);
+		runInDurableObject(object, (_, state) =>
+			state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'card_answers'").toArray(),
+		);
 	expect(await left()).toEqual([]);
 	await runInDurableObject(object, (_, state) => {
 		state.storage.sql.exec("CREATE TABLE card_answers (repository_id INTEGER NOT NULL, head TEXT NOT NULL)");
-		state.storage.sql.exec("ALTER TABLE pulls ADD COLUMN follow_ups TEXT");
 		expect(store.open(state.storage)).toBe(false);
 	});
 	expect(await left()).toEqual([]);
