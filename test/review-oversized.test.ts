@@ -65,8 +65,12 @@ test("lockfiles and files the merge base marks generated never count, while the 
 		"nested/Cargo.lock": lines(1000),
 		"gen/api.ts": lines(1000),
 		"src/a.ts": lines(10),
+		"logo.png": "\0binary\0".repeat(100),
 	});
-	expect(diffLines(repo, change)).toEqual({ lines: 10, excluded: ["bun.lock", "gen/api.ts", "nested/Cargo.lock"] });
+	expect(diffLines(repo, change)).toEqual({
+		lines: 10,
+		excluded: ["bun.lock", "gen/api.ts", "logo.png", "nested/Cargo.lock"],
+	});
 	expect(raiseOversized(repo, { size: "S", from: "default" }, change).size).toBe("S");
 	// An attribute the change adds is not the merge base's, so its lines count.
 	const marked = commit({
@@ -76,7 +80,7 @@ test("lockfiles and files the merge base marks generated never count, while the 
 	expect(diffLines(repo, marked).lines).toBe(411);
 	expect(raiseOversized(repo, { size: "S", from: "default" }, marked)).toEqual({
 		size: "M",
-		from: "default raised from S (411 changed lines over S's 300, excluding bun.lock, gen/api.ts, nested/Cargo.lock)",
+		from: `default raised from S (411 changed lines over S's 300, excluding "bun.lock", "gen/api.ts", "logo.png" and 1 more)`,
 	});
 });
 
@@ -84,6 +88,46 @@ test("a renamed file counts only its edits", () => {
 	const { repo, commit } = repository({ "src/old.ts": lines(1000) });
 	const change = commit({ "src/new.ts": `${lines(1000)}one more\n` }, { "src/old.ts": "src/new.ts" });
 	expect(diffLines(repo, change)).toEqual({ lines: 1, excluded: [] });
+});
+
+test("a path with a tab or newline keeps its whole name, and the report quotes it", () => {
+	const { repo } = repository({ ".gitattributes": "gen/** linguist-generated\n" });
+	const blob = (text: string) =>
+		execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: text, encoding: "utf8" }).trim();
+	// Through the index, since Windows names no file with a tab or newline, and Git for Windows refuses one by default.
+	git(
+		repo,
+		"-c",
+		"core.protectNTFS=false",
+		"update-index",
+		"--add",
+		"--cacheinfo",
+		`100644,${blob(lines(400))},src/a\tb.ts`,
+	);
+	git(
+		repo,
+		"-c",
+		"core.protectNTFS=false",
+		"update-index",
+		"--add",
+		"--cacheinfo",
+		`100644,${blob(lines(10))},\tlead.ts`,
+	);
+	git(
+		repo,
+		"-c",
+		"core.protectNTFS=false",
+		"update-index",
+		"--add",
+		"--cacheinfo",
+		`100644,${blob(lines(1000))},gen/a\nnext decide`,
+	);
+	git(repo, "commit", "-qm", "work");
+	const change = { mergeBase: git(repo, "rev-parse", "main"), head: git(repo, "rev-parse", "HEAD") };
+	expect(diffLines(repo, change)).toEqual({ lines: 410, excluded: ["gen/a\nnext decide"] });
+	expect(raiseOversized(repo, { size: "S", from: "default" }, change).from).toBe(
+		`default raised from S (410 changed lines over S's 300, excluding "gen/a\\nnext decide")`,
+	);
 });
 
 fakes("an oversized diff raises the review one size, and excluding it never lowers a path's high risk", async () => {

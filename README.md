@@ -2639,7 +2639,7 @@ caused fixes as often as the next size's PRs did, and the `size` line says
 `raised from` with the line count; the lines leave out lockfiles (such as
 `bun.lock`, `Cargo.lock`, `flake.lock`, `mise.lock`, and `uv.lock`), files the
 merge base's `.gitattributes` marks `linguist-generated`, and binary files,
-which the line names, and a rename counts only its edits. The first reviewer whose
+which the line names, quoted, up to three, and a rename counts only its edits. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it. The writers are every model Kixel Quest records the open PR's implementing

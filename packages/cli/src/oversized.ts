@@ -29,7 +29,10 @@ export const LOCKFILES: readonly string[] = [
 	"yarn.lock",
 ];
 
-/** The lines a change's diff adds and removes outside lockfiles and generated files, and the paths it left out. */
+/** How many excluded paths a raised size names. */
+const SHOWN = 3;
+
+/** The lines a change's diff adds and removes outside lockfiles, generated files, and binary files, and the paths it left out. */
 export interface DiffLines {
 	lines: number;
 	excluded: string[];
@@ -53,20 +56,21 @@ export function diffLines(root: string, change: { mergeBase: string; head: strin
 		"--ignore-submodules=none",
 		`${change.mergeBase}..${change.head}`,
 	]).split("\0");
-	const counted: { path: string; lines: number }[] = [];
+	const counted: { path: string; lines: number | null }[] = [];
 	for (let i = 0; i < fields.length;) {
 		const stat = fields[i]!;
 		if (stat === "") {
 			i++;
 			continue;
 		}
-		const [added, removed, path] = stat.split("\t");
+		// Only the first two tabs separate, since Git leaves a path's own tabs unescaped under `-z`.
+		const [, added, removed, path] = /^(-|\d+)\t(-|\d+)\t([^]*)$/.exec(stat)!;
 		// A rename's stat ends in an empty path, its two sides following as fields of their own.
 		const renamed = path === "";
 		counted.push({
 			path: renamed ? fields[i + 2]! : path!,
 			// Binary files show `-`, and have no lines.
-			lines: (Number(added) || 0) + (Number(removed) || 0),
+			lines: added === "-" ? null : Number(added) + Number(removed),
 		});
 		i += renamed ? 3 : 1;
 	}
@@ -81,10 +85,10 @@ export function diffLines(root: string, change: { mergeBase: string; head: strin
 			if (out[i + 2] === "set" || out[i + 2] === "true") generated.add(out[i]!);
 	}
 	const excluded = counted.filter(
-		(each) => generated.has(each.path) || LOCKFILES.includes(each.path.split("/").at(-1)!),
+		(each) => each.lines === null || generated.has(each.path) || LOCKFILES.includes(each.path.split("/").at(-1)!),
 	);
 	return {
-		lines: counted.filter((each) => !excluded.includes(each)).reduce((sum, each) => sum + each.lines, 0),
+		lines: counted.filter((each) => !excluded.includes(each)).reduce((sum, each) => sum + each.lines!, 0),
 		excluded: excluded.map((each) => each.path),
 	};
 }
@@ -100,7 +104,10 @@ export function raiseOversized<T extends { size: Size; from: string }>(
 	const { lines, excluded } = diffLines(root, change);
 	if (lines <= limit) return sized;
 	const size = shifted(sized.size, 1);
-	const left = excluded.length === 0 ? "" : `, excluding ${excluded.join(", ")}`;
+	// Quoted, so no path can break the report's lines, and capped, so a regenerated tree cannot swamp it.
+	const named = excluded.slice(0, SHOWN).map((path) => JSON.stringify(path));
+	const more = excluded.length > SHOWN ? ` and ${excluded.length - SHOWN} more` : "";
+	const left = excluded.length === 0 ? "" : `, excluding ${named.join(", ")}${more}`;
 	return {
 		...sized,
 		size,
