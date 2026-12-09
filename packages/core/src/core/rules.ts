@@ -42,6 +42,9 @@ import { comparePaths, join } from "./path";
 import { MAINTAINER, WAITING, readWait } from "./waiting";
 import { issueOwners } from "./issues";
 
+/** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
+export const DANGLING = "link does not resolve";
+
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
  * literally, so a typo turns a blocked quest ready and fails nowhere else: the
@@ -355,7 +358,7 @@ function links(found: Finding[], exists: (path: string) => boolean, known: Set<s
 		// a sibling worktree) could make a broken link pass.
 		const path = resolve(doc.path, target);
 		if (path === null || !exists(path)) {
-			found.push({ path: doc.path, line: link.line, message: `link does not resolve: ${link.target}` });
+			found.push({ path: doc.path, line: link.line, message: `${DANGLING}: ${link.target}` });
 			continue;
 		}
 

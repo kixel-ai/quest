@@ -37,7 +37,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
-import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
+import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -62,6 +62,7 @@ import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/githu
 import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Counts,
+	HARNESSES,
 	type ReviewSummary,
 	classifierSessions,
 	findingsText,
@@ -348,9 +349,12 @@ export interface UsageDependencies extends ClaimDependencies {
 	waits(since: number): LoggedWait[];
 	/** The shell calls sampled on this host around an instant, epoch ms (see `readCalls`). */
 	calls(since: number): CallLine[];
-	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
-	routing?(harness: string, session: string): Routing | null;
-	/** Load the requested hosts' start records for the exported sessions. */
+	/**
+	 * What `quest` routed a session for, as the host that ran it kept it (`host` null for this one), read once
+	 * {@link started} has loaded the requested hosts; by default, none.
+	 */
+	routing?(harness: string, session: string, host?: string | null): Routing | null;
+	/** Load the requested hosts' start and routing records for the exported sessions. */
 	started?(sessions: Session[], ssh: string[]): StartedOf;
 }
 
@@ -979,6 +983,54 @@ export async function escapes(
 	return result;
 }
 
+/**
+ * Add each writing session to `row`'s implementers, oldest first, so a PR keeps its writer A/B arm and every writer
+ * once its sessions stop writing `Implementer:` lines. Each names the model and effort the session spent most on, as
+ * such a line did, with `unknown` for an effort it never recorded, and its routing's size, arm, and cohort. A session
+ * an `Implementer:` line already names, as across the cutover, takes that line's place one for one, matched without
+ * size, which a line tags only on an iterate. On a PR with no such line, a top session never routed, as one a
+ * person ran a skill in directly, counts too, with the PR's size and no arm, so it continues off the arm; an unrouted
+ * sub-agent is its parent's helper. A PR with lines named every writer in them, which no unrouted session's spend
+ * matches reliably, so its unrouted sessions add none.
+ */
+function sessionWriters(row: PullRow): void {
+	const id = (each: { harness: string; model: string; effort: string; arm: string | null; cohort: string | null }) =>
+		JSON.stringify([each.harness, canonicalModel(each.model), each.effort, each.arm, each.cohort]);
+	const lines = row.implementers.map(id);
+	const unrouted = lines.length === 0;
+	const writing = row.sessions
+		.filter(
+			(session) =>
+				(session.role === "implementing" || session.role === "iterating") &&
+				(session.routing || (unrouted && session.parent === null)),
+		)
+		.sort((a, b) => a.start.localeCompare(b.start));
+	for (const { harness, routing, models } of writing) {
+		const top = models.reduce<(typeof models)[number] | undefined>(
+			(a, b) => (b.model !== null && (a === undefined || b.cost > a.cost) ? b : a),
+			undefined,
+		);
+		const picked = top ? { model: top.model!, effort: top.effort ?? "unknown" } : routing?.picked;
+		// An unrouted session that priced no model names no writer.
+		if (picked === undefined) continue;
+		const each = {
+			harness: HARNESSES[harness as keyof typeof HARNESSES] ?? harness,
+			model: canonicalModel(picked.model),
+			effort: picked.effort,
+			size: routing ? sized(routing.size) : null,
+			arm: routing?.arm ?? null,
+			cohort: routing?.cohort ?? null,
+			advisor: null,
+		};
+		const line = lines.indexOf(id(each));
+		if (line !== -1) {
+			lines[line] = "";
+			continue;
+		}
+		row.implementers.push(each);
+	}
+}
+
 /** `each`'s record, given the merged PRs that name each culprit as `fixedBy`, and its escapes. */
 function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["escaped"]): PullRow {
 	const own = recorded(each.body);
@@ -1286,8 +1338,8 @@ export interface RecordSources {
 	since: number;
 	/** The sessions `quest review` started, whose branch and role stand over what is inferred. */
 	pins?: Pins;
-	/** What `quest` routed a session on this host for, or null. */
-	routing?: (harness: string, session: string) => Routing | null;
+	/** What `quest` routed a session for, as the host that ran it kept it, or null. */
+	routing?: (session: Session) => Routing | null;
 	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
 	rulesVersion?: (session: Session) => string;
 	/** Where a session started on the host that exported it, or null. */
@@ -1704,9 +1756,25 @@ async function armRows(
 	);
 }
 
+const HARNESS_BY_NAME = new Map<string, string>(
+	Object.entries(HARNESSES).flatMap(([id, name]) => [
+		[id, id],
+		[name.toLowerCase(), id],
+	]),
+);
+
 /** Add a PR's cost, divided among the culprits when it is a shared fix. Missing sessions leave a lower bound. */
 function addPullCost(to: ArmRow["mergedSpend"], pull: PullRow, shares: number) {
-	to.complete &&= pull.sessions.length > 0 && pull.sessions.every((session) => session.complete);
+	const writing = new Set(
+		pull.sessions
+			.filter((session) => session.role === "implementing" || session.role === "iterating")
+			.map((session) => session.harness),
+	);
+	const covered = pull.implementers.every((impl) => {
+		const harness = HARNESS_BY_NAME.get(impl.harness.toLowerCase());
+		return harness === undefined || writing.has(harness);
+	});
+	to.complete &&= pull.sessions.length > 0 && covered && pull.sessions.every((session) => session.complete);
 	for (const session of pull.sessions) for (const spent of shareOf(session)) to.cost += spent.cost / shares;
 }
 
@@ -2049,7 +2117,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			waits: deps.waits(since),
 			calls: deps.calls(since),
 			since,
-			routing: deps.routing,
+			routing: (s) => (s.id === null ? null : (deps.routing?.(s.harness, s.id, s.host) ?? null)),
 			started,
 		});
 		const attributed: Session[] = [];
@@ -2065,6 +2133,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
+		for (const row of allRows) sessionWriters(row);
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.
@@ -2478,17 +2547,28 @@ export function usageLines(report: Usage): string[] {
 
 /** The dependencies `quest usage` runs with. */
 export function usageDependencies(github: ClaimDependencies): UsageDependencies {
+	// Each requested host's starts and routing, read in one SSH call when the report loads its starts.
+	let remote = new Map<string, RemoteState>();
 	return {
 		...github,
 		sessions: runTokenMax,
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
-		routing: (harness, session) => readRouting(process.env, harness, session),
-		started: usageStarts,
+		routing: (harness, session, host = null) =>
+			host === null
+				? readRouting(process.env, harness, session)
+				: (remote.get(host)?.routing(harness, session) ?? null),
+		started: (sessions, ssh) => {
+			remote = remoteStates(sessions, ssh);
+			return (harness, session, host = null) =>
+				host === null
+					? readStarted(process.env, harness, session)
+					: (remote.get(host)?.started(harness, session) ?? null);
+		},
 	};
 }
 
-function usageStarts(sessions: Session[], ssh: string[]): StartedOf {
+function remoteStates(sessions: Session[], ssh: string[]): Map<string, RemoteState> {
 	const requested = new Set(ssh);
 	const byHost = new Map<string, { harness: string; id: string }[]>();
 	for (const { host, harness, id } of sessions) {
@@ -2499,7 +2579,5 @@ function usageStarts(sessions: Session[], ssh: string[]): StartedOf {
 		if (group === undefined) byHost.set(host, [{ harness, id }]);
 		else group.push({ harness, id });
 	}
-	const remote = new Map([...byHost].map(([host, group]) => [host, readRemoteStarts(host, group)]));
-	return (harness, session, host = null) =>
-		host === null ? readStarted(process.env, harness, session) : (remote.get(host)?.(harness, session) ?? null);
+	return new Map([...byHost].map(([host, group]) => [host, readRemoteState(host, group)]));
 }

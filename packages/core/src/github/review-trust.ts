@@ -12,6 +12,7 @@ import {
 	highReason,
 	riskFileId,
 } from "../core";
+import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history } from "./history";
 
@@ -60,15 +61,16 @@ const WRITE = ["admin", "maintain", "write"];
 /** The most files GitHub's compare API lists. */
 const FILE_LIMIT = 300;
 
+/** A page of a PR's commits, each with its `quest review` status. */
+const TIERS_PAGE = `pageInfo { hasPreviousPage startCursor }
+			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
+				id state description targetUrl createdAt creator { __typename login }
+			} } } }`;
+
 /** The `quest review` statuses on a PR's commits, a page at a time from the newest page. */
 const TIERS_QUERY = `query ReviewTiers($owner: String!, $repo: String!, $number: Int!, $before: String) {
 	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-		commits(last: 100, before: $before) {
-			pageInfo { hasPreviousPage startCursor }
-			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
-				id state description targetUrl createdAt creator { __typename login }
-			} } } }
-		}
+		commits(last: 100, before: $before) { ${TIERS_PAGE} }
 	} }
 }`;
 
@@ -288,19 +290,45 @@ export async function countedReview(
  * The `quest review` statuses on `pr`'s commits, the most recently set first, since a checkout may review an older
  * commit after a newer one; GitHub lists at most 250 commits, so three pages.
  */
-export async function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+export function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+	return statusesFrom(github, pr);
+}
+
+/**
+ * {@link reviewStatuses} of each of `pulls`, in order, their newest pages batched as {@link eachPull} reads them; only
+ * a PR past 100 commits reads its older pages alone.
+ */
+export async function reviewStatusesOf(github: GitHubReader, pulls: PullRequest[]): Promise<ReviewStatus[][]> {
+	const newest = await eachPull(github, pulls, {
+		operation: "ReviewTierPages",
+		select: () => `{ commits(last: 100) { ${TIERS_PAGE} } }`,
+	});
+	const found: ReviewStatus[][] = [];
+	for (const [index, pull] of newest.entries())
+		found.push(await statusesFrom(github, pulls[index]!, object(pull.commits)));
+	return found;
+}
+
+/** {@link reviewStatuses}, from `newest`, the newest page of `pr`'s commits, when the caller already read it. */
+async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: ObjectValue): Promise<ReviewStatus[]> {
 	const found: ReviewStatus[] = [];
-	for (let before: string | null = null, more = true; more;) {
-		const data = await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before });
-		const commits = object(object(object(data.repository).pullRequest).commits);
+	for (let commits = newest, before: string | null = null; ; commits = undefined) {
+		commits ??= object(
+			object(
+				object(
+					(await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before }))
+						.repository,
+				).pullRequest,
+			).commits,
+		);
 		for (const node of array(commits.nodes).reverse()) {
 			const commit = object(node.commit);
 			const status = commit.status == null ? null : object(commit.status).context;
 			if (status != null) found.push({ oid: string(commit.oid).toLowerCase(), status: object(status) });
 		}
 		const page = object(commits.pageInfo);
-		more = page.hasPreviousPage === true;
-		before = more ? string(page.startCursor) : null;
+		if (page.hasPreviousPage !== true) break;
+		before = string(page.startCursor);
 	}
 	const set = (each: ReviewStatus) => Date.parse(string(each.status.createdAt));
 	return found.sort((a, b) => set(b) - set(a));

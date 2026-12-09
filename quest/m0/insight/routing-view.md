@@ -23,10 +23,10 @@ The maintainer first set these measurement rules on 2026-11-22. Later decisions 
 - Read outcomes from `v_finding_outcomes`, and exclude `superseded` findings from reviewer precision and ROI numerators and denominators. Keep findings with no recorded outcome visible separately, including on merged PRs.
 - No review-score axis, as the review scores quest (the earlier change) decided.
 
-Agent's choices (aligned with the 2026-12-01 visibility reset):
+Agent's choices (aligned with the 2026-12-07 Grafana switch in [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md)):
 
-- Serve `/routing` in the thin ClickHouse visibility web app (`packages/server`), querying `v_model_cells` and `v_pr_cost` with a lightweight client charting library (plus every plotted number in a table below the chart and a copyable `quest query` command) and repo/window filters (`?days=`, `?repo=`).
-- Compute bootstrap intervals and power in `packages/server` from ClickHouse view rows, with no model call. Seed the bootstrap per page, so a reload gives the same interval.
+- Render the routing cost-vs-quality scatter/frontier plots, experiment tallies, coverage breakdown, and drill-down tables as provisioned **Grafana** panels on the Cost & Routing dashboard (`packages/server/dashboards/`), filtered via ClickHouse template variables (`$days` limited to `1, 7, 30` and `$repo`).
+- Because stock Grafana XY charts do not render error bars natively, plot each cell's mean cost vs. quality on the XY chart (with cell PR count and thin-cell label/series separation) and pair it directly with a companion table panel showing the deterministic 95% bootstrap interval, median, sample size, and thin-cell flag from the same ClickHouse SQL view (computed deterministically in SQL so Grafana and `quest query` read identical numbers without server-side page computation).
 - Take each closed PR's writers, and whether an advisor ran, from its `sessions` rows in ClickHouse; charge its fixes' total cost to its writers' cells by their writing sessions' shares (via `v_pr_cost`), with an advisor's spend in the advised writer's cell.
 
 Agent's choices:
@@ -41,8 +41,11 @@ Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day e
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
 
+Amended 2026-12-07 (maintainer, `/quest-plan`): ✅ render the routing cost-vs-quality scatter/frontier charts, experiment tallies, and tables as provisioned **Grafana** panels in `packages/server/dashboards/` via [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md) (superseding the custom ECharts/Hono UI plan). Keep bootstrap interval and sample-size/power computations in ClickHouse SQL views (or a read-only ClickHouse query) so both Grafana panels and `quest query` read the same numbers.
+
 For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape
+- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - provides the typed Grafana dashboard generator and ClickHouse SQL validation harness

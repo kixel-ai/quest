@@ -26,7 +26,7 @@ let culprits: Lookups;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
-	await migrate(server.admin, "reader");
+	await server.phase("migrate", () => migrate(server.admin, "reader"));
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	culprits = lookups(db, async (repository, number) => {
 		const key = `${repository}#${number}`;
@@ -855,7 +855,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {
 	const calls: string[] = [];
 	const attempt = (guid: string, id: number, status: string) => ({ guid, id, status, delivered_at: old });
-	await redeliver(async (path, method) => {
+	const sweep = await redeliver(async (path, method) => {
 		calls.push(method + " " + path);
 		if (method === "POST") return new Response(null, { status: 202 });
 		if (path === "page2") return Response.json([attempt("recovered", 2, "Failed"), attempt("broken", 1, "Failed")]);
@@ -868,4 +868,5 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 		"GET page2",
 		"POST /app/hook/deliveries/4/attempts",
 	]);
+	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
 });

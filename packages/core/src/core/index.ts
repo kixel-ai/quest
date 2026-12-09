@@ -69,6 +69,8 @@ export {
 	heldHigh,
 	highHits,
 	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	matches,
 	PLANS,
 	parseRiskFile,
@@ -100,14 +102,16 @@ export {
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
-export { type Finding, ROOT, check, formatFinding } from "./rules";
+export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
 	type Draft,
+	type Gate,
 	type RankedQuest,
 	type WaitingCheck,
 	type WaitingQuest,
+	gating,
 	ranking,
 	unblocked,
 	waiting,
@@ -148,6 +152,7 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
+	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -229,7 +234,9 @@ export {
 	parseDecisions,
 } from "./decisions";
 export {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,
@@ -240,6 +247,7 @@ export {
 	RUN_OUTCOMES,
 	type RulingVerdict,
 	type ReviewRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type WorkerReviewUpload,
 	type RunOutcome,

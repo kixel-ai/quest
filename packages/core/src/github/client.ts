@@ -80,9 +80,11 @@ export function mutates(query: string): boolean {
 	return false;
 }
 
-/** A 200 answer to a GET, kept to serve when GitHub answers its ETag with a 304. */
+/** A 200 answer to a GET, kept to serve when GitHub answers its ETag with a 304, or unasked within a read's `ttl`. */
 export interface CachedResponse {
 	etag: string;
+	/** When GitHub last sent or confirmed it, epoch milliseconds. */
+	cachedAt: number;
 	headers: [string, string][];
 	body: string;
 }
@@ -147,7 +149,20 @@ export interface RequestOptions {
 	 * answer of any size, such as a diff, holds constant memory.
 	 */
 	read?: "text" | "digest";
+	/**
+	 * How long a cached answer serves without asking GitHub, in milliseconds; only for advisory reads such as
+	 * {@link METADATA_TTL}'s, never for one that authorizes, which must see a revocation at once.
+	 */
+	ttl?: number;
 }
+
+/**
+ * How long a repository's own metadata (`GET /repos/:owner/:repo`) serves from the cache unasked where a command only
+ * finds its upstream: its name, ID, parent, and default branch. Each command reads it, so revalidating every time cost
+ * most of quest's REST requests. The body also carries the token's permissions and merge settings, so a read acting
+ * on those, such as recording a review or landing, revalidates instead.
+ */
+export const METADATA_TTL = 15 * 60_000;
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
@@ -161,7 +176,7 @@ function limited(response: Response, body: string): boolean {
 }
 
 /** How {@link GitHubReader.request} reads: a GET, so it takes neither method nor body. */
-export type ReadOptions = Pick<RequestOptions, "allow" | "accept">;
+export type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 
 /**
  * Authenticated REST GETs and GraphQL queries that wait out rate limits, bounded by an optional deadline. It
@@ -191,7 +206,7 @@ export class GitHubReader {
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
 	 */
 	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451] });
+		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: METADATA_TTL });
 		if (!response.ok) return null;
 		const body = object(await response.json());
 		return `${string(object(body.owner).login)}/${string(body.name)}`.toLowerCase();
@@ -251,6 +266,12 @@ export class GitHubReader {
 		const digest = options.read === "digest";
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const cached = key === undefined ? undefined : await this.cached(() => cache!.get(key));
+		if (cached && options.ttl !== undefined) {
+			const age = this.deps.now() - cached.cachedAt;
+			// A clock set back leaves an age below zero, which proves nothing about freshness.
+			if (age >= 0 && age < options.ttl)
+				return new Response(cached.body, { status: 200, headers: cached.headers });
+		}
 		let limits = 0;
 		let failures = 0;
 		for (;;) {
@@ -288,6 +309,10 @@ export class GitHubReader {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
+					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
+					// unasked spares the disk write.
+					if (options.ttl !== undefined)
+						await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
 				// A rate limit is waited out even when the caller allows its status, such as a 403 refusal.
@@ -304,7 +329,14 @@ export class GitHubReader {
 						etag &&
 						(digest || settled(response, url, read.text))
 					)
-						await this.cached(() => cache!.set(key, { etag, headers: [...headers], body: read.text }));
+						await this.cached(() =>
+							cache!.set(key, {
+								etag,
+								cachedAt: this.deps.now(),
+								headers: [...headers],
+								body: read.text,
+							}),
+						);
 					if ("text" in read)
 						return new Response(NULL_BODY.includes(status) ? null : read.text, {
 							status,

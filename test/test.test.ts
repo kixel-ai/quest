@@ -170,7 +170,9 @@ async function runIn(
 		{
 			stdout: (text) => void (stdout += text),
 			stderr: (text) => void (stderr += text),
-			env: { PATH: `${bin}:${process.env.PATH}`, ...env },
+			// The test's own config home, since Bun's homedir() ignores the HOME test/state.ts sets: the host's
+			// config, such as its host metrics consent, would change the commands a run starts.
+			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
 			now: () => 0,
 			entry,
 		},
@@ -1829,9 +1831,9 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 
 test.if(posix)("a pass survives a mid-run opt-out and re-enable", async () => {
 	const { state, entry, env } = optedIn();
+	// The task gets no HOME of the test's: Quest carries only the env runIn passes, which names none.
 	const setup = [
-		`CLAUDE_CONFIG_DIR=${quote(join(state, "claude"))}`,
-		`CODEX_HOME=${quote(join(state, "codex"))}`,
+		`HOME=${quote(join(state, "home"))}`,
 		quote(join(realQuest(), "quest")),
 		"setup --no-transcripts",
 	].join(" ");

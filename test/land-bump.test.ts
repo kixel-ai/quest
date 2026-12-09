@@ -1,7 +1,7 @@
 // The pin bump pass against a fake GitHub and a local target repository, with the host's Nix and quest faked.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
@@ -15,11 +15,13 @@ import {
 	type BumpTools,
 	bumpBody,
 	bumpPass,
+	DISK_ATTEMPTS,
 	latestRelease,
 	discoverTargets,
 	hostTools,
 	latestRuns,
 	pullRequestTriggered,
+	requestRegate,
 	unpin,
 } from "../packages/cli/src/land-bump";
 import { questInput } from "../packages/cli/src/quest-pins";
@@ -162,6 +164,7 @@ function deps(world: World): GitHubDependencies {
 				const listed = world.suites[suites[1]] ?? [];
 				return json({ total_count: listed.length, check_suites: listed });
 			}
+			if (url.pathname.startsWith(`${path}/compare/`)) return json({ status: "diverged" });
 			if (url.pathname === `${path}/branches/main`) return json({ protection: { enabled: false } });
 			if (url.pathname === `${path}/rules/branches/main`) {
 				if (world.rules === "free")
@@ -249,6 +252,7 @@ function context(world: World, faked = tools(), gate?: string): BumpContext {
 		state: tempDir(),
 		reader: async () => "reader",
 		tools: faked,
+		free: () => Number.MAX_SAFE_INTEGER,
 		connect: () => ({ remote: world.remote, deps: deps(world), token: async () => "push", read: readRemote }),
 	};
 }
@@ -1102,6 +1106,173 @@ describe.skipIf(process.platform === "win32")("bumpPass with a gate", () => {
 		);
 		expect(target.comments).toEqual([]);
 		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+	});
+
+	/** A landed hook that, pushing, fails as a full disk does while `flag` exists, and passes otherwise. */
+	const diskHook = (flag: string) =>
+		`#!/bin/sh\npushing=\nwhile read -r ref sha remote_ref remote_sha; do pushing=1; done\n[ -n "$pushing" ] || exit 0\nif [ -f "${flag}" ]; then echo "error: writing target/: No space left on device (os error 28)"; exit 101; fi\necho ok\n`;
+
+	/** The target's recorded bump. */
+	const recorded = (ctx: BumpContext) =>
+		JSON.parse(readFileSync(join(ctx.state, "bump.json"), "utf8"))["moq-dev/widget"] as Record<string, unknown>;
+
+	/** An ungated target whose landed hook fails as a full disk until its flag goes, with the bump pushed and its first gate run read. */
+	async function deferred() {
+		const flag = join(tempDir(), "full");
+		writeFileSync(flag, "");
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": diskHook(flag) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			"bump deferred moq-dev/widget 7: exit 101 with No space left on device",
+		]);
+		expect(recorded(ctx)).toMatchObject({ status: "checking", retry: { attempts: 1 } });
+		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+		return { flag, target, ctx, head };
+	}
+
+	test("a gate run that ran out of disk re-gates the same head once the host recovers, and lands", async () => {
+		const { flag, target, ctx, head } = await deferred();
+		rmSync(flag);
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(head);
+		expect(target.comments).toEqual([]);
+		expect(landed).toHaveBeenCalledWith(
+			{ ...target.target, number: 7 },
+			expect.objectContaining({ sha: head }),
+			expect.anything(),
+		);
+	});
+
+	test("a failed run on a host short of disk counts as the host's, though its log names no full disk", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(3) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const done = finished(ctx, target);
+		await bumpPass(ctx, release(NEW));
+		await done;
+		ctx.free = () => 1024;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			expect.stringMatching(
+				/^bump deferred moq-dev\/widget 7: exit 3 with 1024 bytes free, under the \d+-byte floor$/,
+			),
+		]);
+		expect(target.comments).toEqual([]);
+	});
+
+	test("a timed-out run stays the hook's verdict, though its log names a full disk", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, {
+			".githooks/pre-push": `#!/bin/sh\nread -r line\necho "No space left on device"\nexit 124\n`,
+		});
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const done = finished(ctx, target);
+		await bumpPass(ctx, release(NEW));
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump failed moq-dev/widget 7"]);
+		expect(target.comments[0]).toContain("timed out (exit 124)");
+	});
+
+	test("a head someone else pushed during the backoff gets no stale verdict", async () => {
+		const { flag, target, ctx } = await deferred();
+		rmSync(flag);
+		target.pulls[0].head = "3".repeat(40);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(recorded(ctx).status).toBe("done");
+		expect(target.comments).toEqual([]);
+		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("the backoff survives a restart of the watcher", async () => {
+		const { target, ctx } = await deferred();
+		// A new daemon on the same state, whose first pass falls within the recorded backoff.
+		const restarted = { ...context(target, tools(), ctx.gate), state: ctx.state };
+		expect(await bumpPass(restarted, release(NEW))).toEqual([]);
+		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+		expect(recorded(ctx)).toMatchObject({ retry: { attempts: 1 } });
+	});
+
+	/** An ungated bump whose host stays short of disk until it ends `failed`, the gate never started. */
+	async function exhausted() {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		ctx.free = () => 0;
+		let clock = 0;
+		const passes: string[][] = [];
+		ctx.now = () => (clock += 86_400_000);
+		for (let attempt = 0; attempt < DISK_ATTEMPTS; attempt++) passes.push(await bumpPass(ctx, release(NEW)));
+		ctx.now = () => (clock += 60_000);
+		return { target, ctx, head, passes };
+	}
+
+	test("a host that stays short of disk ends the bump failed after the bound, naming the host fault", async () => {
+		const { target, ctx, head, passes } = await exhausted();
+		expect(passes.slice(0, -1)).toEqual(
+			Array(DISK_ATTEMPTS - 1).fill([
+				expect.stringMatching(/^bump deferred moq-dev\/widget 7: not started with 0 bytes free/),
+			]),
+		);
+		expect(passes.at(-1)).toEqual(["bump failed moq-dev/widget 7"]);
+		expect(target.comments).toEqual([
+			expect.stringContaining(
+				`hit a host disk fault ${DISK_ATTEMPTS} times in a row on its head ${head} (last: not started with 0 bytes free`,
+			),
+		]);
+		expect(target.comments[0]).toContain(`quest land regate moq-dev/widget 7 ${head}`);
+		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
+		target.requests.length = 0;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(target.requests).toEqual([]);
+	});
+
+	test("a regate request runs the gate again on a failed bump's exact head, with no push", async () => {
+		const { target, ctx, head } = await exhausted();
+		ctx.free = () => Number.MAX_SAFE_INTEGER;
+		requestRegate(ctx.state, { target: { owner: "MOQ-dev", repo: "widget" }, pr: 7, head });
+		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump regate moq-dev/widget 7 ${head}`]);
+		// Watched once the pass recreated the gate directory; a run already finished is seen at once.
+		await finished(ctx, target);
+		expect(existsSync(join(ctx.state, "bump", "regate"))).toBe(true);
+		expect(readdirSync(join(ctx.state, "bump", "regate"))).toEqual([]);
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(head);
+	});
+
+	test("a regate request is refused for another head, a moved PR head, or a superseded release", async () => {
+		const { target, ctx, head } = await exhausted();
+		const other = "3".repeat(40);
+		requestRegate(ctx.state, { target: target.target, pr: 7, head: other });
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			`bump regate refused moq-dev/widget 7 ${other}: its bump is PR 7 at ${head}`,
+		]);
+		target.pulls[0].head = other;
+		requestRegate(ctx.state, { target: target.target, pr: 7, head });
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			`bump regate refused moq-dev/widget 7 ${head}: PR 7's head is ${other}`,
+		]);
+		target.pulls[0].head = head;
+		requestRegate(ctx.state, { target: target.target, pr: 7, head });
+		const third = "4".repeat(40);
+		const output = await bumpPass(ctx, { tag: "v1.1.0", sha: third });
+		expect(output[0]).toBe(
+			`bump regate refused moq-dev/widget 7 ${head}: its bump is for ${NEW}, not the release ${third}`,
+		);
+		expect(readdirSync(join(ctx.state, "bump", "regate"))).toEqual([]);
+		expect(recorded(ctx).sha).toBe(third);
 	});
 
 	test("with no landed hook, an app's check suite the rollup does not show yet is waited for", async () => {

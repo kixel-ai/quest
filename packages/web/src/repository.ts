@@ -3088,7 +3088,7 @@ export class Repository extends DurableObject<Env> {
 			// Taken before the read, or before its base's shared requirements or `pull` itself were, so a webhook during any
 			// leaves the row stale rather than passing for newer.
 			readAt = Math.min(this.#tick(), fetched, shared?.at ?? Number.POSITIVE_INFINITY);
-			status = await pullRequestStatus(pr, deps(client), shared?.needs);
+			status = await pullRequestStatus(pr, deps(client), shared === undefined ? {} : { base: shared.needs });
 		} catch (err) {
 			// As when a lost delivery left `pull` on a base it has since left, whose requirements are refused or gone; the
 			// whole read it falls back to fails again if the failure was not that.

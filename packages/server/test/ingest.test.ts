@@ -39,7 +39,7 @@ let jwksReads = 0;
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader-secret");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -567,6 +567,31 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 	expect(
 		await select("SELECT name FROM system.columns WHERE table = 'review_runs' AND name LIKE 'escalation%'"),
 	).toEqual([]);
+});
+
+test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 10,
+		head: sha(11),
+		base: { ref: "main", sha: sha(1) },
+		risk: {
+			tier: "high",
+			reason: `carried from ${sha(10)}`,
+			classified: "high",
+			classifier: null,
+			riskFile: "none",
+		},
+		outcome: "passed",
+		rounds: [],
+		rulesVersion: "quest 2.0.0",
+		carried: { from: sha(10), reason: "fix a typo" },
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
+	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
+	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {

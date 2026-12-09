@@ -231,7 +231,17 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
-			if (request.query.includes("p1: pullRequest(number: 1)")) {
+			// A batch reads every PR's first page of state at once, as the next state read would.
+			if (request.query.includes("query PullStates(")) {
+				queries.push(request.variables);
+				texts.push(request.query);
+				const body = bodies.shift() as typeof last;
+				if (body === undefined) throw new Error("unexpected request");
+				last = body;
+				return Response.json({ data: { repository: { p1: body.data.repository.pullRequest } } });
+			}
+			const batch = /query (HoldOwnerships|ReviewTierPages)\(/.test(request.query);
+			if (!batch && request.query.includes("p1: pullRequest(number: 1)")) {
 				if (!last) throw new Error("signals read before PR state");
 				const head = last.data.repository.pullRequest.headRefOid;
 				const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
@@ -261,7 +271,8 @@ export function setup(
 				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
 				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
 			}
-			if (request.query.includes("query ReviewTiers(")) {
+			const tiers = request.query.includes("query ReviewTierPages(");
+			if (tiers || request.query.includes("query ReviewTiers(")) {
 				// A later entry was set later, unless the status names its own time.
 				const nodes = Object.entries(options.statuses ?? {})
 					.filter(([, status]) => status !== null)
@@ -276,17 +287,11 @@ export function setup(
 							},
 						},
 					}));
-				return Response.json({
-					data: {
-						repository: {
-							pullRequest: {
-								commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
-							},
-						},
-					},
-				});
+				const commits = { commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes } };
+				return Response.json({ data: { repository: tiers ? { p1: commits } : { pullRequest: commits } } });
 			}
-			if (request.query.includes("query HoldOwnership(")) {
+			const holds = request.query.includes("query HoldOwnerships(");
+			if (holds || request.query.includes("query HoldOwnership(")) {
 				holdQueries.push(request.variables);
 				if (!last) throw new Error("ownership read before PR state");
 				const row = last.data.repository.pullRequest;
@@ -295,13 +300,8 @@ export function setup(
 						String(event.__typename),
 					),
 				);
-				return Response.json({
-					data: {
-						repository: {
-							pullRequest: { ...row, timelineItems: { nodes: events }, ...options.holdFields },
-						},
-					},
-				});
+				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
+				return Response.json({ data: { repository: holds ? { p1: read } : { pullRequest: read } } });
 			}
 			queries.push(request.variables);
 			texts.push(request.query);

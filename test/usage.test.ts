@@ -11,7 +11,8 @@ import { classifierSessions, parseReview, reviewSessions } from "../packages/cli
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
-import { reachBranch, saveStarted } from "../packages/cli/src/routing";
+import { reachBranch, saveRouting, saveStarted } from "../packages/cli/src/routing";
+import type { Routing, Size } from "../packages/core/src/core";
 import {
 	type Pull,
 	type Session,
@@ -1436,6 +1437,14 @@ describe("usage", () => {
 				branch,
 				transcript,
 			});
+			// The remote host routed its writer in arm B, which the report reads over the same SSH call.
+			saveRouting({ XDG_STATE_HOME: remote }, "claude", recovered, {
+				size: "M",
+				picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+				arm: "B",
+				cohort: "m-writer-effort",
+				passed: [],
+			});
 			saveStarted({ XDG_STATE_HOME: local }, "claude", recovered, {
 				origin: "other/repo",
 				repositories: ["other/repo"],
@@ -1474,6 +1483,9 @@ exec sh -c "$*"
 				]);
 				expect(report.pulls[0]!.sessions.find((s) => s.session === copied)?.host).toBeNull();
 				expect(report.pulls[0]!.sessions.some((s) => s.session === neighbor)).toBe(false);
+				expect(report.pulls[0]!.implementers).toContainEqual(
+					expect.objectContaining({ arm: "B", cohort: "m-writer-effort" }),
+				);
 			} finally {
 				unstubAllEnvs();
 			}
@@ -2346,6 +2358,88 @@ exec sh -c "$*"
 		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
 	});
 
+	test("keeps a PR enrolled by its Implementer line in its arm through sessions known only by their routing", async () => {
+		const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+		const id = (number: number) => `00000000-aaaa-bbbb-cccc-0000000000${number}`;
+		const line = "- Implementer: Claude Code, claude-opus-5-5, medium effort (arm B, cohort m-writer-effort)";
+		const body = (...lines: string[]) => ["## Models", "", "- Size: M", ...lines, ""].join("\n");
+		const spent = (number: number, effort = "medium", branch = number) =>
+			exported(id(number), "claude-opus-5-5", effort, 1, {
+				branches: [{ name: `quest/m0/arm-${branch}`, first: at(6), last: at(6) }],
+				start: at(6),
+				end: at(6),
+				cwd: `/arm-${branch}`,
+			});
+		const routed = (effort: string, size: Size = "XS"): Routing => ({
+			size,
+			picked: { harness: "claude", model: "claude-opus-5-5", effort },
+			arm: "B",
+			cohort: "m-writer-effort",
+			passed: [],
+		});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				// Enrolled by its start's line; its iterate wrote no line.
+				pr(50, "quest/m0/arm-50", body(line), at(6)),
+				// Started after the cutover: routing alone enrolls it.
+				pr(51, "quest/m0/arm-51", body(), at(6)),
+				// An iterate routed at another effort keeps its PR in its arm, continued off it.
+				pr(52, "quest/m0/arm-52", body(line), at(6)),
+				// A coordinator's routed sub-agent enrolls it; a person's unrouted iterate continues off the arm.
+				pr(54, "quest/m0/arm-54", body(), at(6)),
+			],
+			// 52's iterate spent most at high, whatever its routing picked.
+			// 53 started 51 at M, before its XS iterate.
+			// 54's coordinator wrote only through its sub-agent 58, whose unrouted helper 56 is no writer; 55 is a top
+			// session on 54's branch that was never routed.
+			sessions: [
+				spent(50),
+				spent(53, "medium", 51),
+				spent(51),
+				spent(52, "high"),
+				exported(id(57), "claude-opus-5-5", "high", 1, { branches: [], start: at(6), end: at(6), cwd: "/c" }),
+				{ ...spent(58, "medium", 54), parent: id(57) },
+				{ ...spent(56, "low", 54), parent: id(58) },
+				spent(55, "high", 54),
+			],
+		});
+		const routing = new Map([
+			[id(50), routed("medium")],
+			[id(51), routed("medium")],
+			[id(52), routed("medium")],
+			[id(53), routed("medium", "M")],
+			[id(58), routed("medium", "M")],
+		]);
+		const report = await usage(
+			root,
+			{ since: "2026-11-05" },
+			{ ...deps(sessions), routing: (_harness: string, session: string) => routing.get(session) ?? null },
+		);
+		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls, row.offArm])).toEqual([
+			["m-writer-effort", "M", "B", "medium", 4, 2],
+		]);
+		expect(
+			report.pulls.find((pull) => pull.number === 54)!.implementers.map((each) => [each.effort, each.arm]),
+		).toEqual([
+			["medium", "B"],
+			["high", null],
+		]);
+		// A resized iterate on the start's arm, model, and effort counts in its own size.
+		expect(report.pulls.find((pull) => pull.number === 51)!.implementers.map((each) => each.size)).toEqual([
+			"M",
+			"XS",
+		]);
+		expect(report.pulls.find((pull) => pull.number === 51)!.implementers[1]).toEqual({
+			harness: "Claude Code",
+			model: "claude-opus-5-5",
+			effort: "medium",
+			size: "XS",
+			arm: "B",
+			cohort: "m-writer-effort",
+			advisor: null,
+		});
+	});
+
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {
 		const { root, deps } = setup();
 		// On `box`, a deleted checkout's only repository evidence is a copy that folds into this host's costlier one.
@@ -2419,5 +2513,70 @@ exec sh -c "$*"
 			[6, 0],
 		]);
 		expect(quest.pulls[0]!.review.map((r) => r.score)).toEqual([9, 8, null, null]);
+	});
+
+	test("marks an armed PR's merged spend as a lower bound when its writer harness has no writing session", async () => {
+		const body = [
+			"## Models",
+			"",
+			"- Size: L",
+			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-neon-writer)",
+			"",
+			"## Review",
+			"",
+			"Rewritten by `quest review` after each round.",
+			"",
+			"- Reviewer: Codex, gpt-6.2-sol, xhigh effort",
+			"- Score: 9/10, `Ok.`",
+			"- Rounds: 1; first round 0; findings 0: fixed 0, refuted 0, open 0",
+		].join("\n");
+		const merged = pr(50, "quest/m0/neon-arm", body, "2026-11-06T00:00:00Z", {
+			merged_at: "2026-11-07T00:00:00Z",
+			closed_at: "2026-11-07T00:00:00Z",
+		});
+		const review = exported(THREAD, "gpt-6.2-sol", "xhigh", 2, {
+			review: true,
+			branches: [{ name: "quest/m0/neon-arm", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:05:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+			end: "2026-11-06T12:05:00Z",
+		});
+		const { root, deps, sessions } = setup({ pulls: [merged], sessions: [review] });
+		const missingWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(missingWriter.arms).toMatchObject([
+			{
+				cohort: "l-neon-writer",
+				size: "L",
+				arm: "B",
+				harness: "Antigravity",
+				model: "gemini-4-neon",
+				mergedSpend: { pulls: 1, cost: 2, complete: false },
+			},
+		]);
+		expect(usageLines(missingWriter).join("\n")).toContain("~$2.00 or more per merged PR incl. fixes over 1/1");
+
+		// Once an agy writing session is recorded for that branch, the merged cost is complete.
+		const dir = join(root, ".git", "quest", "agent-agy");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "conv-1.json"),
+			JSON.stringify({
+				session: "conv-1",
+				cwd: root,
+				start: Date.parse("2026-11-06T10:00:00Z"),
+				branch: "quest/m0/neon-arm",
+				untracked: {
+					model: "gemini-4-neon",
+					effort: "high",
+					input: 1_000_000,
+					cached: 0,
+					output: 100_000,
+					end: Date.parse("2026-11-06T11:00:00Z"),
+				},
+			}),
+		);
+		const withWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(withWriter.arms[0]!.mergedSpend.complete).toBe(true);
+		expect(withWriter.arms[0]!.mergedSpend.cost).toBeCloseTo(6.5, 5);
+		expect(usageLines(withWriter).join("\n")).toContain("~$6.50 per merged PR incl. fixes over 1/1");
 	});
 });
