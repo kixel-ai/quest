@@ -53,12 +53,15 @@ const app = (health: Partial<HealthConfig> = {}, connection = readonly) =>
 		ingest: { db, tokens: [], oidc: null, now: Date.now },
 	});
 
-const get = (handler: ReturnType<typeof routes>, path: string, token: string | null = TOKEN) =>
-	handler(
-		new Request(`http://server${path}`, {
-			headers: token === null ? {} : { Authorization: `Bearer ${token}` },
-		}),
-	);
+const get = async (handler: ReturnType<typeof routes>, path: string, token: string | null = TOKEN) => {
+	const request = new Request(`http://server${path}`, {
+		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+	});
+	// Only proxied WebSocket upgrades use the server, and these routes are the server's own.
+	const response = await handler.fetch(request, undefined as never);
+	if (!response) throw new Error(`${path} answered nothing`);
+	return response;
+};
 
 test("/healthz answers ok without authentication, and unavailable with no details when ClickHouse is down", async () => {
 	const up = await get(app(), "/healthz", null);

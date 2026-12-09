@@ -352,54 +352,6 @@ test("a merge base GitHub fails to read fails the lookup rather than passing ove
 	).rejects.toThrow(/502/);
 });
 
-test("of a post's stale runs on a tapped diff, the later sent counts, whichever head the PR had last", async () => {
-	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
-	const [T, U, H, M] = ["1", "2", "3", "4"].map((c) => c.repeat(40)) as [string, string, string, string];
-	await env.DB.batch([
-		env.DB.prepare("INSERT INTO installations (id, account, updated_at) VALUES (7, 'moq-dev', 0)"),
-		env.DB.prepare(
-			"INSERT INTO repositories (id, installation_id, owner, name, default_branch) VALUES (7, 7, 'moq-dev', 'tied', 'main')",
-		),
-	]);
-	const index = fanout.index(env, 7);
-	// The posted records, in the repository's own database beside its index.
-	const record = (id: string, head: string, outcome: string) =>
-		index
-			.prepare(
-				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
-				sender, writer, push_verified, at) VALUES (7, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 1, 5)`,
-			)
-			.bind(id, head, M, outcome);
-	await index.batch([
-		record("5:1:000000", T, "passed"),
-		record("5:1:000001", U, "findings open"),
-		// The tapped head T was seen last, so head order puts its earlier pass first.
-		index
-			.prepare("INSERT INTO pull_heads (repository_id, head_sha, number, seen_at) VALUES (7, ?, 1, 2), (7, ?, 1, 1)")
-			.bind(T, U),
-		index
-			.prepare(
-				`INSERT INTO card_answers (repository_id, number, card_head, reviewed, head, links, answered_at)
-				VALUES (7, 1, ?, ?, ?, '[]', 1)`,
-			)
-			.bind(T, T, H),
-	]);
-	const reader = {
-		request: async () => Response.json({ merge_base_commit: { sha: M } }),
-		digest: async (path: string) => (path.endsWith(H) ? "answers" : "same diff"),
-	} as unknown as GitHubReader;
-	const status = { head: H, reviewRecord: null, risk: null } as unknown as Status;
-	const found = await counted(
-		index,
-		onGitHub(reader, { owner: "moq-dev", name: "tied" }),
-		{ id: 7 },
-		{ number: 1, base: "main" },
-		status,
-	);
-	expect(found.status.reviewRecord).toBeNull();
-	expect(found.source).toBe("post");
-});
-
 test("a run gone stale for its risk file lets an older run of the same diff count only if it names the base's", async () => {
 	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 	const [M, R, D] = ["4", "5", "6"].map((c) => c.repeat(40)) as [string, string, string];

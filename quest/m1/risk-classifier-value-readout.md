@@ -14,7 +14,7 @@ Decided 2026-12-07 (maintainer, `/quest-plan` of evals and pipeline confidence):
 
 What to measure and report:
 
-- **Classifier-free baseline tier:** Define each PR's deterministic classifier-free tier explicitly from `packages/core/src/core/risk.ts`: `high` if any changed path matches `heldHigh(riskFile)` (`ALWAYS_HIGH` + `RISK.md` `## High`), `low` if every changed path is covered by `lowCovering(lowPaths(riskFile), heldHigh(riskFile), paths)` and `!addsPlans(files)` (respecting `NEVER_LOW` and the built-in instruction-file medium floor), and **`medium` otherwise** (the unshifted fallback). Apply diff-size escalation ([review-level-oversized-diffs.md](/quest/m1/review-level-oversized-diffs.md)) separately to effective size when comparing actual versus classifier-free review levels (`reviewLevel(effectiveSize, tier)`).
+- **Classifier-free baseline tier:** Define each PR's deterministic classifier-free tier explicitly from `packages/core/src/core/risk.ts`: `high` if any changed path matches `heldHigh(riskFile)` (`ALWAYS_HIGH` + `RISK.md` `## High`), `low` if every changed path is covered by `lowCovering(lowPaths(riskFile), heldHigh(riskFile), paths)` and `!addsPlans(files)` (respecting `NEVER_LOW` and the built-in instruction-file medium floor), and **`medium` otherwise** (the unshifted fallback). Apply diff-size escalation (`packages/cli/src/oversized.ts`) separately to effective size when comparing actual versus classifier-free review levels (`reviewLevel(effectiveSize, tier)`).
 - Query posted `review_runs` (`risk.classified`, final `risk.tier`, `risk.classifier`, `level`) joined with merged PR diff size, that deterministic classifier-free baseline tier, and mature 7-day `## Caused by` escapes with `severity` (`low` / `medium` / `high`).
 - Isolate every PR where Haiku's recorded `risk.classified` differs from the deterministic baseline tier (including `low -> medium` and `low -> high` lifts on `lowCovering` paths, `medium -> high` lifts, and `medium -> low` drops on non-`NEVER_LOW` paths). Report share of PRs shifted by direction, added or saved review cost per PR, 7-day escape rate, and realized `high`/`medium`/`low` severity distribution with uncertainty bounds (Wilson 95% intervals and likelihood-ratio or Fisher test controlling for diff size and deterministic tier).
 - Put the decision to the maintainer with the readout: keep Haiku classification as-is, restrict it to a narrower subset, or delete the LLM classifier call and rely on deterministic path + diff-size tiering.
@@ -30,7 +30,6 @@ What to measure and report:
 ## Required
 
 - [Caused by lines carry a severity](/quest/m1/caused-by-severity.md) - records realized breakage blast radius beside the culprit's risk tier
-- [Raise or flag review level when a diff outgrows its size label](/quest/m1/review-level-oversized-diffs.md) - establishes deterministic diff-size escalation before measuring LLM-only shifts
 
 ## Related
 

@@ -91,6 +91,7 @@ import {
 } from "./models";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
+import { raiseOversized } from "./oversized";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -3924,7 +3925,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	}
 	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
 	// Accepting keeps the sizes its rounds saved, which already hold the planned floor, and reads no diff.
-	const sized = options.accept === undefined ? floorPlanned(root, resolved, change) : resolved;
+	const sized =
+		options.accept === undefined ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
 	// are checked before the classifier spends a turn, at the medium tier's level, or another tier's when only it can

@@ -15,13 +15,18 @@ import { override } from "../src/breakage-override";
 import { lookups } from "../src/culprits";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { panelRead } from "../src/ui/panels";
 import { DATABASE, migrate, migrations, statements } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
+import { queries } from "../dashboards/queries";
 import { startClickHouse, type TestServer } from "./clickhouse";
+import { ALL, interpolate } from "./grafana";
 import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
+
+/** A dashboard query as Grafana sends it over the last 7 days, filtered to `repo` or All. */
+const panelSql = (id: "drops" | "shellExits" | "promptCache", repo?: string) =>
+	interpolate(queries[id].sql, { days: "7", host: ALL, repo: repo ?? ALL });
 
 let server: TestServer;
 let db: Connection;
@@ -67,7 +72,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
 		error: () => new Response(null, { status: 500 }),
-		fetch: routes({
+		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
 				db,
@@ -1360,7 +1365,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		duration_ms: null,
 		reason: null,
 	});
-	// Two IDs no evidence names, posting one name nobody holds, never share a label the /ops panels group by.
+	// Two IDs no evidence names, posting one name nobody holds, never share a label the dashboards group by.
 	await insert(db, "queue_events", [
 		queued("kq/hopped", ID.unnamed),
 		queued("kq/hopped", ID.hopper),
@@ -1380,7 +1385,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.alsoUnnamed, repository: `kq/nobody (id ${ID.alsoUnnamed})`, events: 1 },
 	]);
 
-	// The /ops queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
+	// The queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
 	// before kq/hopped's holder took the name stays unresolved (ID 0), marked apart from that holder's under the same name.
 	const dropped = (repository: string, repository_id: number, at: number, reason: string) => ({
 		...queued(repository, repository_id),
@@ -1395,13 +1400,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		dropped("kq/hopped", 0, now - 4 * DAY, "hop-drop"),
 	]);
 	const drops = async (repo?: string) =>
-		(
-			await rows<{ repository: string; reason: string; drops: number }>(
-				db,
-				panelRead("drops", new URLSearchParams({ days: "7", ...(repo ? { repo } : {}) })).sql,
-				numbers,
-			)
-		)
+		(await rows<{ repository: string; reason: string; drops: number }>(db, panelSql("drops", repo), numbers))
 			.filter(({ reason }) => reason === "hop-drop")
 			.map(({ repository, drops }) => ({ repository, drops }))
 			.sort((a, b) => a.repository.localeCompare(b.repository) || a.drops - b.drops);
@@ -1417,7 +1416,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
 	]);
 
-	// The session-backed /ops panels key the same way.
+	// The session-backed dashboard panels key the same way.
 	const hopSession = (name: string, repository: string, repository_id: number, at: number) =>
 		session({
 			session: name,
@@ -1462,7 +1461,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 				model?: string;
 				calls?: number;
 				cache_read_tokens?: number;
-			}>(db, panelRead(id, new URLSearchParams({ days: "7", ...(repo ? { repo } : {}) })).sql, numbers)
+			}>(db, panelSql(id, repo), numbers)
 		)
 			.filter(({ command, model }) => command === "hop-cmd" || model === "hop-model")
 			.map(({ repository, calls, cache_read_tokens }) => ({ repository, count: calls ?? cache_read_tokens }))

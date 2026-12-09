@@ -18,7 +18,3 @@ Decided 2026-11-26 (maintainer, /quest-run): ✅ keep it (rejected: drop it, lea
 - Agent's recommendation (amended 2026-12-01 in [visibility epic](/quest/m0/visibility/README.md)): read posted review runs and outcomes through ClickHouse's read-only query endpoint (`POST /api/query` with `QUEST_QUERY_TOKEN`), failing loud without it, as the instructions audit and routing readouts depend on these numbers.
 
 Tests: a PR with a posted run and no body record reports its tier, reviewers, findings, and outcomes; its reviewer's session counts as reviewing; and a PR with only a body record reads as before.
-
-## Waiting
-
-- ClickHouse ingest rollout: [the ingest server](https://github.com/kixel-ai/quest/pull/1258) writes a repository's posted review runs and outcomes into the `review_runs`, `review_rounds`, `review_findings`, and `finding_outcomes` tables that `quest query` reads (replacing the retired `/forge` proxy).
