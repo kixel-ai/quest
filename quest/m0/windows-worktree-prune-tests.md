@@ -12,17 +12,16 @@ Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690), who
 
 `processDirectories()` in `packages/cli/src/worktree.ts` reads `/proc` on Linux and `lsof` on macOS and returns `undefined` elsewhere, so on Windows `prune()` removes nothing and `prune({ repository })` throws `cannot tell which processes use a checkout on win32`.
 
+- Decided 2026-12-08 (maintainer, /quest-run): ✅ test the Windows behavior as it is (rejected: a native process-directory probe so Windows prunes too). Run the four cases where the host can tell which processes use a checkout, and assert on Windows that pruning keeps every checkout and that `--all` refuses. No new production path.
 - Verification: the four cases on native Windows, plus `just check` and `just test` on Linux.
 
 ## Hosts
 
 - windows - reproduce and verify natively
 
-## Waiting
+## Closes
 
-- Maintainer: Windows cannot tell which processes work in a checkout, so `quest` never auto-prunes there and four `pruning` tests in `test/worktree.test.ts` fail. Should Windows learn to prune, or should the tests stop expecting it?
-  - Test the Windows behavior as it is (Recommended) - run the four cases where the host can tell, and assert on Windows that pruning keeps every checkout and `--all` refuses; small, and no new production path
-  - Detect in-use checkouts on Windows - Windows hosts reclaim idle checkouts too, at the cost of a new native process-directory probe to build and trust
+- [#1699](https://github.com/kixel-ai/quest/issues/1699)
 
 ## Related
 

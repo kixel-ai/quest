@@ -16,3 +16,7 @@ The test puts a `#!/bin/sh` script named `ssh` first on `PATH`. Windows does not
 ## Hosts
 
 - windows - reproduce and verify natively
+
+## Closes
+
+- [#1700](https://github.com/kixel-ai/quest/issues/1700)
