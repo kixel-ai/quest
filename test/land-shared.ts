@@ -4,7 +4,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beforeEach, expect } from "bun:test";
@@ -34,14 +34,17 @@ export const MERGE: Target = { method: "merge" };
 /**
  * Puts a fake `quest` running this checkout's CLI first on PATH for each test of the calling file, as the merge
  * driver runs `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
- * loads would bind only to the first file importing it in a shared `bun test` process.
+ * loads would bind only to the first file importing it in a shared `bun test` process. On Windows, Git's `sh` runs
+ * the merge driver through the shell script while Bun's spawn finds the `.cmd` beside it.
  */
 export function questOnPath(): void {
 	beforeEach(() => {
 		const tools = tempDir();
 		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
-		stubEnv("PATH", `${tools}:${process.env.PATH}`);
+		if (process.platform === "win32")
+			writeFileSync(join(tools, "quest.cmd"), `@"${process.execPath}" --config="${bunfig}" "${bin}" %*\r\n`);
+		stubEnv("PATH", `${tools}${delimiter}${process.env.PATH}`);
 	});
 }
 

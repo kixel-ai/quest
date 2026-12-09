@@ -1,7 +1,7 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
 import { renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
@@ -24,7 +24,7 @@ import {
 
 questOnPath();
 
-describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	// moq-dev/quest#342: GitHub already showed the queue's base merge as the head, but still called it
 	// conflicting from the pin's mergeability.
@@ -150,7 +150,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		await pass();
 		report(forge, 1, "SUCCESS");
 		// After the build, the driver resolves differently than it did for the build.
-		const quest = join(process.env.PATH!.split(":")[0], "quest");
+		const quest = join(process.env.PATH!.split(delimiter)[0], "quest");
 		renameSync(quest, `${quest}.real`);
 		writeFileSync(
 			quest,
