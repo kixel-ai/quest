@@ -17,4 +17,4 @@ Found by [kixel-ai/quest#1705](https://github.com/kixel-ai/quest/pull/1705): on 
 
 ## Related
 
-- [Merge and resolve property tests](/quest/m0/windows-merge-resolve-property-speed.md) - the same wall timeout, from per-case `git` spawns
+- [Merge and resolve property tests](https://github.com/kixel-ai/quest/pull/1692) - the same wall timeout, from per-case `git` spawns (finished)
