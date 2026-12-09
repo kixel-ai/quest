@@ -16,7 +16,7 @@ import {
 	skew,
 } from "../scripts/skew";
 import { PARSERS, PATHS } from "../src/wire";
-import { NOW, PAYLOADS } from "./wire";
+import { CANONICAL, NOW, PAYLOADS, type Variants } from "./wire";
 
 /** A tree's wire from endpoint-keyed tables, by default this tree's. */
 const wire = ({
@@ -27,7 +27,7 @@ const wire = ({
 
 const head = wire();
 
-const [queue] = PAYLOADS.queue;
+const [queue] = CANONICAL.queue;
 const [event] = queue.events;
 /** The queue payload with its event carrying `fields`. */
 const queueWith = (fields: Record<string, unknown>) => ({ ...queue, events: [{ ...event, ...fields }] });
@@ -79,9 +79,12 @@ describe("skew", () => {
 			if (parsed.events.some((e) => e.reason === null)) throw new Error("a reason is required");
 			return parsed;
 		};
-		expect(skew(head, wire({ parsers: { ...PARSERS, queue: tightened } }))).toEqual([
-			"the new server refuses the old sender's /ingest/queue payload 1: a reason is required",
-		]);
+		// The canonical event and each of its state variants.
+		expect(skew(head, wire({ parsers: { ...PARSERS, queue: tightened } }))).toEqual(
+			[1, 2, 3, 4, 5].map(
+				(i) => `the new server refuses the old sender's /ingest/queue payload ${i}: a reason is required`,
+			),
+		);
 	});
 
 	test("passes a server dropping a field only once the old sender no longer posts it", () => {
@@ -118,6 +121,65 @@ describe("skew", () => {
 			"the new sender posts to /ingest/beacon, which the old server does not serve",
 		]);
 		expect(skew(serverFirst, posted)).toEqual([]);
+	});
+});
+
+describe("enum values", () => {
+	/** A queue parser that also takes `state`, reading it as `queued`, as a server that expanded to it does. */
+	const taking =
+		(state: string): Parse =>
+		(body) => {
+			const { events, ...rest } = body as typeof queue;
+			return PARSERS.queue({
+				...rest,
+				events: events.map((e) => (e.state === state ? { ...e, state: "queued" } : e)),
+			});
+		};
+	/** This tree's queue payloads plus one event in `state`, as a sender emitting it posts. */
+	const emitting = (state: string) => ({ ...PAYLOADS, queue: [...PAYLOADS.queue, queueWith({ state })] });
+
+	test("passes a value a new server takes before any sender emits it", () => {
+		// Its value listed under `Unemitted`, the new tree has no variant for it.
+		expect(skew(head, wire({ parsers: { ...PARSERS, queue: taking("parked") } }))).toEqual([]);
+	});
+
+	test("flags a value a new sender emits before the old server takes it", () => {
+		const parsers = { ...PARSERS, queue: taking("parked") };
+		const payloads = emitting("parked");
+		expect(skew(head, wire({ parsers, payloads }))).toEqual([
+			`the old server refuses the new sender's /ingest/queue payload ${payloads.queue.length}: malformed queue post: an event's state`,
+		]);
+		// Once the old server takes it, the sender passes.
+		expect(skew(wire({ parsers }), wire({ parsers, payloads }))).toEqual([]);
+	});
+
+	test("flags a new server retiring a value only a variant carries while the old sender emits it", () => {
+		// No canonical body carries the value, so the check caught nothing before the variants.
+		expect(CANONICAL.queue.flatMap((body) => body.events.map((e): string => e.state))).not.toContain("dropped");
+		const retired: Parse = (body) => {
+			const parsed = PARSERS.queue(body);
+			if (parsed.events.some((e) => e.state === "dropped")) throw new Error("an event's state");
+			return parsed;
+		};
+		const dropped = PAYLOADS.queue.findIndex((body) => body.events.some((e) => e.state === "dropped"));
+		expect(skew(head, wire({ parsers: { ...PARSERS, queue: retired } }))).toEqual([
+			`the new server refuses the old sender's /ingest/queue payload ${dropped + 1}: an event's state`,
+		]);
+		// Once the old senders stopped emitting it, listing it under `Unemitted`, the new server may drop it.
+		const unemitted = wire({
+			payloads: { ...PAYLOADS, queue: PAYLOADS.queue.filter((_, i) => i !== dropped) },
+		});
+		expect(skew(unemitted, wire({ parsers: { ...PARSERS, queue: retired } }))).toEqual([]);
+	});
+
+	test("tsc demands a variant for each emitted value and refuses any other", () => {
+		const tables: Variants<"queue">[] = [
+			// @ts-expect-error A table missing an emitted value.
+			{ "events.state": { landed: null, queued: null, testing: null } },
+			// @ts-expect-error A table naming a value the parser refuses.
+			{ "events.state": { dropped: null, landed: null, queued: null, testing: null, parked: null } },
+		];
+		expect(tables).toHaveLength(2);
 	});
 });
 

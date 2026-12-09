@@ -20,7 +20,7 @@ import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { type Endpoint, PATHS } from "../src/wire";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { NOW, PAYLOADS, REPOSITORY_ID } from "./wire";
+import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
 const QUERY_SECRET = "query-token";
@@ -92,7 +92,7 @@ async function read<T = Record<string, unknown>>(sql: string, token = QUERY_SECR
 test("every payload lands through the CLI's clients and the server, and reads back through quest query", async () => {
 	const deps = { fetch, now: () => NOW, sleep: async () => {} };
 	// The CLI's own clients, each posting a whole body as its sender builds one.
-	for (const upload of PAYLOADS.records) {
+	for (const upload of CANONICAL.records) {
 		const { response, oversized, refused } = await postIngest(
 			fetch,
 			origin + INGEST.records.path,
@@ -105,7 +105,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			refused: undefined,
 		});
 	}
-	for (const upload of PAYLOADS.reviews)
+	for (const upload of CANONICAL.reviews)
 		expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload)).toBeNull();
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
 	const answered = Promise.withResolvers<{ status: number; body: unknown }>();
@@ -135,14 +135,14 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
 	const direct = ["decisions", "quota", "heartbeats", "ci", "queue", "host-metrics"] as const;
 	for (const endpoint of direct)
-		for (const body of PAYLOADS[endpoint]) {
+		for (const body of CANONICAL[endpoint]) {
 			const response = await post(endpoint, body, INGEST_SECRET);
 			expect({ endpoint, status: response.status, body: await response.text() }).toMatchObject({
 				endpoint,
 				status: 200,
 			});
 		}
-	for (const event of PAYLOADS["task-cache"])
+	for (const event of CANONICAL["task-cache"])
 		expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
@@ -168,7 +168,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ resource: "graphql", used: 0 },
 	]);
 	expect(await read("SELECT host, ended FROM heartbeats")).toEqual([
-		{ host: "laptop", ended: PAYLOADS.heartbeats[0].ended },
+		{ host: "laptop", ended: CANONICAL.heartbeats[0].ended },
 	]);
 	expect(await read("SELECT run_id, status FROM ci_runs")).toEqual([{ run_id: 1, status: "success" }]);
 	expect(await read("SELECT test, status FROM junit_results")).toEqual([{ test: "x", status: "failed" }]);
@@ -212,9 +212,9 @@ test("every curated view runs as the read-only user over the landed rows", async
 });
 
 test("each endpoint refuses a token issued for another", async () => {
-	expect((await post("records", PAYLOADS.records[0], "not-a-token")).status).toBe(401);
-	expect((await post("records", PAYLOADS.records[0], CACHE_SECRET)).status).toBe(401);
-	expect((await post("task-cache", PAYLOADS["task-cache"][0], INGEST_SECRET)).status).toBe(401);
-	expect((await post("records", PAYLOADS.records[0], QUERY_SECRET)).status).toBe(401);
+	expect((await post("records", CANONICAL.records[0], "not-a-token")).status).toBe(401);
+	expect((await post("records", CANONICAL.records[0], CACHE_SECRET)).status).toBe(401);
+	expect((await post("task-cache", CANONICAL["task-cache"][0], INGEST_SECRET)).status).toBe(401);
+	expect((await post("records", CANONICAL.records[0], QUERY_SECRET)).status).toBe(401);
 	await expect(read("SELECT 1", INGEST_SECRET)).rejects.toThrow(`${QUERY_PATH}?format=json answered HTTP 401`);
 });

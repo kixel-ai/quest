@@ -1,7 +1,8 @@
 // Canonical bodies for every endpoint src/wire.ts covers, as their senders post them: the first of each fills every
 // optional field its senders post, so a field a sender gains fails tsc here until a payload carries it to the
 // server-skew check; the rest leave optional fields out. A payload names only what its tree's core exports, so the
-// check can load a merge base's copy beside this one. Payloads cover fields, not every value of an enum field.
+// check can load a merge base's copy beside this one. Beside them, one variant per value of each enum field varies that
+// field alone, so a value one tree emits and the other's parser refuses fails the check too.
 
 import type { Body, Endpoint } from "../src/wire";
 
@@ -13,6 +14,19 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // `quest review --carry` posts `carried` once this server has deployed.
 type Unsent = { reviews: "carried" };
+
+/**
+ * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's parser
+ * takes but no sender emits: a value a server accepts before its senders emit it, and one every sender stopped
+ * emitting before the server drops it. A variant must leave these out, so as with `Unsent`, drop a value from here in
+ * the PR whose sender starts emitting it, and add it in the one whose senders stop.
+ */
+type Unemitted = {
+	// The parser refuses a note above low severity.
+	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
+	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
+	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
+};
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
@@ -31,6 +45,29 @@ type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infe
 
 /** An endpoint's first payload: every field its senders post. */
 type Full<K extends Endpoint> = Complete<Body<K>, K extends keyof Unsent ? Unsent[K] : never>;
+
+type Present<V> = Exclude<V, null | undefined>;
+
+/** Each value of each enum field `T` holds at any depth, as `path=value`. */
+type Enums<T, P extends string = ""> = T extends readonly (infer U)[]
+	? Enums<U, P>
+	: T extends object
+		? { [K in keyof T & string]-?: Enum<Present<T[K]>, `${P}${K}`> }[keyof T & string]
+		: never;
+type Enum<V, P extends string> = [V] extends [string] ? (string extends V ? never : `${P}=${V}`) : Enums<V, `${P}.`>;
+
+/** The enum values an endpoint's senders emit. */
+type Emitted<K extends Endpoint> = Exclude<Enums<Body<K>>, K extends keyof Unemitted ? Unemitted[K] : never>;
+type FieldOf<E> = E extends `${infer F}=${string}` ? F : never;
+type ValueOf<E, F extends string> = E extends `${F}=${infer V}` ? V : never;
+
+/**
+ * An endpoint's variants: each emitted value of each enum field, mapped to the body whose field at every depth it
+ * replaces, or null for the endpoint's first canonical body (another where a cross-field rule refuses it there).
+ */
+export type Variants<K extends Endpoint> = {
+	[F in FieldOf<Emitted<K>>]: { [V in ValueOf<Emitted<K>, F>]: Body<K> | null };
+};
 
 /** The receipt time the payloads are dated against, epoch ms. */
 export const NOW = Date.parse("2030-03-04T12:30:00Z");
@@ -80,8 +117,8 @@ const command = {
 	psiIoMs: 13,
 };
 
-/** Each endpoint's bodies: one with every optional field, then any without them. */
-export const PAYLOADS = {
+/** Each endpoint's canonical bodies: one with every optional field, then any without them. */
+export const CANONICAL = {
 	records: [
 		{
 			repositoryId: REPOSITORY_ID,
@@ -610,3 +647,140 @@ export const PAYLOADS = {
 		},
 	],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
+
+const [records, unfound] = CANONICAL.records;
+const [record] = records.records;
+/** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
+const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
+const [reviews, unreviewed] = CANONICAL.reviews;
+/** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
+const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
+const SIZES = { XS: null, S: null, M: null, L: null, XL: null } as const;
+const TIERS = { low: null, medium: null, high: null } as const;
+const ROLES = {
+	advising: null,
+	auditing: null,
+	classifying: null,
+	coordinating: null,
+	implementing: null,
+	iterating: null,
+	merging: null,
+	planning: null,
+	reviewing: null,
+} as const;
+const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
+const HARNESSES = { claude: null, codex: null } as const;
+
+/** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
+const ENUMS = {
+	records: {
+		"records.role": ROLES,
+		"records.routing.arm": { A: null, B: null },
+		"records.routing.passed.reason": { limited: null, "logged-out": null, missing: null },
+		"records.routing.size": SIZES,
+		"records.waits.kind": {
+			"gate-queue": unended,
+			"gate-run": unended,
+			"merge-queue": null,
+			person: unended,
+			pull: null,
+		},
+		"breakages.culprit.size": SIZES,
+		"breakages.culprit.tier": TIERS,
+		// Only a reviewer finder names its reviewer, as the first does.
+		"breakages.found": {
+			canary: unfound,
+			check: unfound,
+			customer: unfound,
+			person: unfound,
+			queue: unfound,
+			reviewer: null,
+		},
+		"breakages.severity": TIERS,
+	},
+	reviews: {
+		"runs.level": SIZES,
+		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at low risk.
+		"runs.outcome": {
+			"findings accepted": null,
+			"findings open": null,
+			passed: refuted,
+			"passed with no local reviewer": unreviewed,
+		},
+		"runs.risk.classified": TIERS,
+		"runs.risk.tier": TIERS,
+		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
+		"runs.rounds.findings.severity": TIERS,
+		"runs.rounds.notes.severity": { low: null },
+		"runs.disputes.ruling.verdict": { dismiss: null, uphold: null },
+		"outcomes.outcome": { deferred: null, fixed: null, refuted: null, superseded: null },
+	},
+	decisions: {
+		"decisions.actor.role": ROLES,
+		"decisions.answer": { agreed: null, "other-option": null, override: null },
+		"decisions.category": {
+			architecture: null,
+			"follow-up": null,
+			"local-choice": null,
+			"merge-pick": null,
+			plan: null,
+			"public-api": null,
+			"review-accept": null,
+			scope: null,
+		},
+	},
+	quota: { "samples.resource": { core: null, graphql: null } },
+	heartbeats: {},
+	ci: {
+		"run.status": { cancelled: null, failure: null, skipped: null, success: null },
+		"tests.status": { failed: null, flaky: null, passed: null, skipped: null },
+	},
+	queue: { "events.state": { dropped: null, landed: null, queued: null, testing: null } },
+	"host-metrics": {
+		"gateRuns.kind": { gate: null },
+		"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
+		"gateRuns.harness": HARNESSES,
+		"gateRuns.waitReason": WAIT_REASONS,
+		"admitWaits.kind": { "agent-admit": null },
+		"admitWaits.harness": HARNESSES,
+		"admitWaits.waitReason": WAIT_REASONS,
+		"cacheSavings.kind": { run: null },
+		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null },
+		"cacheSavings.units.baselineProvenance": { local: null, remote: null },
+		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran: null, "skipped-diff": null },
+		"cacheScrapes.kind": { scrape: null },
+		"cacheScrapes.source": { mbx: null, nix: null },
+	},
+	"task-cache": {},
+} satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
+
+/** `body` with its `path` field set to `value` wherever it holds one; fails where it holds none. */
+function vary<T>(body: T, path: string, value: string): T {
+	let found = false;
+	const walk = (node: unknown, [key, ...rest]: string[]): unknown => {
+		if (Array.isArray(node)) return node.map((n) => walk(n, [key!, ...rest]));
+		if (typeof node !== "object" || node === null || !(key! in node)) return node;
+		const field = (node as Record<string, unknown>)[key!];
+		if (rest.length === 0) found = true;
+		return { ...node, [key!]: rest.length === 0 ? value : walk(field, rest) };
+	};
+	const varied = walk(body, path.split(".")) as T;
+	if (!found) throw new Error(`no ${path} field to set to ${value}`);
+	return varied;
+}
+
+/**
+ * Each endpoint's bodies the skew check posts: the canonical ones, then one per emitted enum value, varying that field
+ * alone so the variants grow with the values rather than their product.
+ */
+export const PAYLOADS = Object.fromEntries(
+	Object.entries(CANONICAL).map(([endpoint, bodies]) => [
+		endpoint,
+		[
+			...bodies,
+			...Object.entries(ENUMS[endpoint as Endpoint] as Record<string, Record<string, unknown>>).flatMap(
+				([path, values]) => Object.entries(values).map(([value, base]) => vary(base ?? bodies[0], path, value)),
+			),
+		],
+	]),
+) as { [K in Endpoint]: Body<K>[] };
