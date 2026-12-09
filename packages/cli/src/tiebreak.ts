@@ -283,9 +283,11 @@ export function tiebreakPrompt(input: {
 			"`dismiss` when the refutation holds. Set `irreversible` when the finding, if real, is an irreversible loss " +
 			"as the review rules define it: data, money, secrets, a security boundary breached, or a bad merge.\n\n" +
 			"2. **Explore alternatives and simplifications for the PR as a whole:** step back from the individual findings, " +
-			"read the diff and the branch's commits against the quest's goal, and actively look for a simpler or cleaner " +
-			"way to achieve it — deleting code, dropping defensive machinery or extra state, collapsing indirection, or " +
-			"taking a different direction, especially where earlier rounds piled on workarounds. Put the strongest concrete " +
+			"read the diff and the branch's commits against the quest's goal, and prioritize the best long-term architectural " +
+			"direction and simplicity: deleting code, dropping defensive machinery or extra state, collapsing indirection, or " +
+			"taking a different direction, especially where earlier rounds piled on workarounds. You may challenge settled " +
+			"maintainer decisions when the real code clashes with them or a meaningfully simpler long-term alternative exists " +
+			"(call that out explicitly). Put the strongest concrete " +
 			"simplification or alternative approach (what changes, what it removes, and why it is simpler) in " +
 			"`recommendation` (non-blocking; never repeat individual finding fixes; set `null` only if the diff is already " +
 			"minimal with no meaningfully simpler design). Set `redesign.needed` only when the current approach is broken, " +

@@ -133,7 +133,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
-import { AdviseBusyError, advise, adviceLines } from "./advise";
+import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
 import {
 	AGY_HOOKS,
 	AGY_HOOK_NAME,
@@ -783,10 +783,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models} objects, where hosts lists the operating systems " +
+				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
-				"(code by default, or advice from ## Role or ## Audit), and models ranks the {harness, model, effort} " +
-				"entries that run the quest (quest models --role lists them), which quest agent start --size records. While a writer A/B runs, arm is A or B for " +
+				"(code by default, or advice from ## Role or ## Audit), models ranks the {harness, model, effort} " +
+				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of L/XL, 25% of M, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort with quest records route.\n\n" +
@@ -2991,33 +2992,33 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("advise")
-		.summary("Ask a stronger model, read-only, about a PR decision or a stuck branch")
+		.summary(
+			"Ask a stronger model, read-only, about a PR decision, a stuck branch, or a quest plan before starting",
+		)
 		.description(
-			"Ask a stronger model about a PR decision or a fresh approach to the checkout's committed branch " +
-				"when work stalls, such as a review that keeps raising findings. It is not for " +
-				"routine work or a broken environment. The maintainer asks for it, as /quest-advice; no quest command " +
-				"or skill runs it on its own, and nothing it says is applied for the asker. State the choices and constraints, " +
-				"or what was tried and where it is stuck. - reads the question from stdin. The advisor also gets the quest file the branch " +
-				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
-				"place of the checkout's, and is asked to compare two or three approaches, such as patching, redesigning, " +
-				"or dropping the change, and recommend one. The verdict is keep to retain the current design when no " +
-				"findings are open, revise to change it, accept to accept open findings, or drop to close the PR. " +
-				"--limit passes an explicit limit the caller's request states, " +
-				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
-				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
-				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +
+			"Ask a stronger model about a PR decision, a fresh approach to the checkout's committed branch when work stalls, " +
+				"or (with --quest <path>) a pre-start critique of a quest plan against the current base codebase before implementation begins. " +
+				"Focuses on the best long-term architectural direction and simplicity, and may challenge settled maintainer decisions when " +
+				"reality in the codebase clashes with them or a meaningfully simpler alternative exists. Nothing it says is applied automatically. " +
+				"State the choices and constraints, or what was tried and where it is stuck (optional extra focus with --quest). - reads the question from stdin. " +
+				"On a branch, the advisor also gets the quest file the branch names, the open PR's body, the review rounds saved for the branch, " +
+				"and the base's agent instructions in place of the checkout's, and compares two or three approaches with verdict keep, revise, accept, or drop; " +
+				"--limit passes an explicit request limit and the advisor reports whether its recommendation goes past it. " +
+				"With --quest <path>, the advisor reads the quest and its epic README from the base branch against the base tree and returns verdict proceed, revise, or drop, " +
+				"whether it challenges a settled decision, concrete risks with code evidence, and proposed plan changes.\n\n" +
+				"The advisor is the first model that can run on the PR's review level (or the quest's size with --quest), as quest review holds it, or the " +
 				"level its size gives at medium risk until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests and oversized diffs included: " +
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
 				"--effort replaces them, and passes it over to none. Each runs read-only: Claude Code and Codex as `quest review` runs its reviewers, " +
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
-				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
+				"an export of the head (or base with --quest) and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
 				"rules case-sensitively, so a host whose path to that directory matches names case-insensitively, as " +
 				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
-				"One call runs on a branch at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
+				"One call runs on a branch (or quest) at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
 				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
 				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
 				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
@@ -3025,15 +3026,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"error, and 3 when no advisor could run.",
 		)
 		.argument(
-			"<question...>",
-			"The choices and constraints, or what you tried and where you are stuck. - reads stdin.",
+			"[question...]",
+			"The choices and constraints, or what you tried and where you are stuck (optional with --quest). - reads stdin.",
 		)
+		.option("--quest <path>", "Critique a quest plan on the base before starting work, instead of a branch")
 		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
 		.option(
 			"--branch <name>",
 			"Branch whose quest, PR, and saved rounds the checkout's HEAD stands for, instead of the checked-out one or its upstream",
 		)
 		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
+		.option("--json", "Print the advice as JSON")
 		.addOption(
 			new Option("--harness <name>", "The only advisor to ask, at the PR's level").choices([
 				...new Set(SIZES.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
@@ -3045,12 +3048,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(
 				words: string[],
 				options: {
+					quest?: string;
 					base?: string;
 					branch?: string;
 					harness?: HarnessName;
 					model?: string;
 					effort?: string;
 					limit?: string;
+					json?: boolean;
 				},
 			) => {
 				const question = words.length === 1 && words[0] === "-" ? readFileSync(0, "utf8") : words.join(" ");
@@ -3060,48 +3065,75 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
-				pending = advise(
-					{ ...options, root: root(), question },
-					{
-						env: process.env,
-						pull: (dir, base, branch) => pullBody(dir, base, branch, github),
-						merged: (pull) => pullMerged(pull, github),
-						signal: interrupted.signal,
-						queue: (session) => {
-							// Only the dashboard loses a session that is not queued, so it never fails the call.
-							try {
-								for (const notice of queue(session, process.env).notices)
-									warn(notice.replace(/^quest: /, ""));
-							} catch (error) {
-								warn(
-									`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-								);
-							}
-						},
-					},
-				)
-					.then(
-						(advised) => {
-							for (const line of adviceLines(advised)) print(line);
-							return 0;
-						},
-						(error) => {
-							if (error instanceof AdviseBusyError) {
-								out.stderr(`error: ${error.message}\n`);
-								return 1;
-							}
-							if (error instanceof ReviewerUnavailableError) {
-								out.stderr(`error: ${error.message}\n`);
-								return 3;
-							}
-							// Every advisor ran but none answered usably: a failure, not a usage error.
-							if (error instanceof UnansweredError) {
-								warn(error.message);
-								return 1;
-							}
-							return reviewFailure(error);
-						},
-					)
+				const enqueue = (session: Parameters<typeof queue>[0]) => {
+					// Only the dashboard loses a session that is not queued, so it never fails the call.
+					try {
+						for (const notice of queue(session, process.env).notices) warn(notice.replace(/^quest: /, ""));
+					} catch (error) {
+						warn(
+							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+				};
+				const run =
+					options.quest !== undefined
+						? (() => {
+								if (options.branch !== undefined)
+									return Promise.reject(
+										new ReviewInputError("--quest critiques a quest on the base, not a branch"),
+									);
+								if (options.limit !== undefined)
+									return Promise.reject(
+										new ReviewInputError("--limit applies to branch advice, not --quest"),
+									);
+								return adviseQuest(
+									{
+										root: root(),
+										quest: options.quest,
+										...(question.trim() !== "" && { question }),
+										...(options.base !== undefined && { base: options.base }),
+										...(options.harness !== undefined && { harness: options.harness }),
+										...(options.model !== undefined && { model: options.model }),
+										...(options.effort !== undefined && { effort: options.effort }),
+									},
+									{ env: process.env, signal: interrupted.signal, queue: enqueue },
+								).then((advised) => {
+									if (options.json) print(JSON.stringify({ ...advised.call, entry: advised.entry }));
+									else for (const line of planAdviceLines(advised)) print(line);
+									return 0;
+								});
+							})()
+						: advise(
+								{ ...options, root: root(), question },
+								{
+									env: process.env,
+									pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+									merged: (pull) => pullMerged(pull, github),
+									signal: interrupted.signal,
+									queue: enqueue,
+								},
+							).then((advised) => {
+								if (options.json) print(JSON.stringify({ ...advised.call, entry: advised.entry }));
+								else for (const line of adviceLines(advised)) print(line);
+								return 0;
+							});
+				pending = run
+					.catch((error) => {
+						if (error instanceof AdviseBusyError) {
+							out.stderr(`error: ${error.message}\n`);
+							return 1;
+						}
+						if (error instanceof ReviewerUnavailableError) {
+							out.stderr(`error: ${error.message}\n`);
+							return 3;
+						}
+						// Every advisor ran but none answered usably: a failure, not a usage error.
+						if (error instanceof UnansweredError) {
+							warn(error.message);
+							return 1;
+						}
+						return reviewFailure(error);
+					})
 					.finally(() => {
 						for (const name of signals) process.off(name, stop);
 					});

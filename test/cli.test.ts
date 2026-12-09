@@ -124,7 +124,7 @@ test("init and uninstall print each changed path and nothing else", () => {
 	expect(init.code).toBe(0);
 	expect(init.stdout).toMatch(/^(\S+\n)+$/);
 	expect(init.stdout).toContain(
-		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
+		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\nquest/m1/audit-brainstorm.md\n",
 	);
 	expect(run("--root", root, "init").stdout).toBe("");
 	expect(run("--root", root, "uninstall").stdout).toMatch(/^(\S+\n)+$/);
@@ -164,16 +164,17 @@ test("skill rejects an unknown name", () => {
 
 test("audit lists the pack, and prints a definition with how every run plans the next", () => {
 	expect(run("audit").stdout).toBe(
-		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
+		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\nbrainstorm - [L] Brainstorm simplifications and bold bets\n",
 	);
 	const out = run("audit", "deps");
 	expect(out.code).toBe(0);
 	expect(out.stdout).toMatch(/^# Dependency audit\n[\s\S]*\n# Running an audit\n[\s\S]*\n## Next run\n/);
 	expect(run("audit", "ci").stdout).toMatch(/^# CI audit\n[\s\S]*\n# Running an audit\n/);
+	expect(run("audit", "brainstorm").stdout).toMatch(/^# Brainstorm audit\n[\s\S]*\n# Running an audit\n/);
 	const missing = run("audit", "perf");
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toBe(
-		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants)\n",
+		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants, brainstorm)\n",
 	);
 });
 
@@ -227,7 +228,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}],"advise":false}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");

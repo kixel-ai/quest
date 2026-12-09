@@ -231,6 +231,7 @@ ci - [M] Audit scheduled CI and cold builds
 docs - [M] Audit the docs
 instructions - [XL] Audit agent instructions
 invariants - [L] Audit invariants
+brainstorm - [L] Brainstorm simplifications and bold bets
 ```
 
 `deps` reviews new releases, upstream health, held-back majors, and
@@ -240,9 +241,11 @@ step, test, build second, and artifact byte against what it earns; `ci` trims
 nightly, release-gate, and dispatched jobs to essential signal and fixes every
 cold build a cache should cover; `docs` checks claims, examples, links, and
 exports against the code; `invariants` checks the assumptions whose violation
-would cost the most; and `instructions` cuts, consolidates, and rewrites the
+would cost the most; `instructions` cuts, consolidates, and rewrites the
 files agents load against each harness's and model's official guidance and how
-agents followed them. `quest audit <name>` prints
+agents followed them; and `brainstorm` steps back across code, `quest/`, and
+telemetry to surface deletions, simplifications, undercut decisions, and bold
+spikes (like all `## Audit` quests, it runs on the `advice` ladder, Neon first). `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
 one.
 
@@ -3089,10 +3092,16 @@ exiting 1.
 
 ## Ask for advice
 
-`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
-approach when a branch is stuck. The maintainer requests it with `/quest-advice`
-from a PR decision, a stalled review, or a disputed merge pick. The maintainer
-decides whether to act on its advice.
+`quest advise` asks a stronger model, read-only, about a PR decision, a fresh
+approach when a branch is stuck, or (with `--quest <path>`) a pre-start
+critique of a quest plan against the current base codebase before coding starts.
+It prioritizes the best long-term architectural direction and simplicity, and
+may challenge settled maintainer decisions when codebase reality clashes with
+them or a meaningfully simpler alternative exists. The maintainer requests
+branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
+pre-start `quest advise --quest <path>` on ready `code` quests marked
+`advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
+`L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3103,15 +3112,30 @@ recommendation Key the cache by content hash
 ...
 ```
 
-State the choices and constraints, or what was tried and where it is stuck.
-`-` reads the question from stdin. The advisor also reads the change, the quest
-file its branch names, the open PR's body, the saved review rounds, and the base's
-`AGENTS.md` and `REVIEW.md`. It compares two or three approaches and recommends
-one. The verdict is `keep` to retain the current design when no findings are
-open, `revise` to change the PR (including scope or architecture), `accept` to
-accept the review's open findings, or `drop` to close the PR.
-`--limit` passes an explicit limit the request states, such as "fix the
-packaging only", and the advisor says whether its recommendation goes past it.
+```console
+$ quest advise --quest quest/m1/foo.md
+level L
+advisor agy gemini-4-neon high
+verdict revise
+challenge_settled_decision false
+headline Tighten the cross-crate contract before coding
+...
+```
+
+State the choices and constraints, or what was tried and where it is stuck
+(optional extra focus with `--quest`). `-` reads the question from stdin, and
+`--json` prints the advice as JSON. On a branch, the advisor also reads the
+change, the quest file its branch names, the open PR's body, the saved review
+rounds, and the base's `AGENTS.md` and `REVIEW.md`. It compares two or three
+approaches and recommends one. The verdict is `keep` to retain the current
+design when no findings are open, `revise` to change the PR (including scope or
+architecture), `accept` to accept the review's open findings, or `drop` to
+close the PR. `--limit` passes an explicit limit the request states, such as
+"fix the packaging only", and the advisor says whether its recommendation goes
+past it. With `--quest <path>`, the advisor reads the quest and its epic README
+against the base tree and returns `proceed`, `revise`, or `drop`, whether it
+challenges a settled decision, concrete risks with code evidence, and proposed
+plan changes.
 
 One model advises, chosen by the PR's review level: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached

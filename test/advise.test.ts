@@ -7,11 +7,15 @@ import {
 	type Advice,
 	type Advising,
 	AdviseBusyError,
+	type PlanAdvice,
 	advise,
+	adviseQuest,
 	adviceLines,
 	adviseFile,
 	advisors,
 	parseAdvice,
+	parsePlanAdvice,
+	planAdviceLines,
 	priced,
 	keptSessions,
 	savedAdvice,
@@ -20,7 +24,7 @@ import {
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
 import { SIZES } from "../packages/core/src/core";
-import { ADVICE as LADDER } from "../packages/cli/src/models";
+import { ADVICE as LADDER, preStartAdvice } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -491,4 +495,95 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	expect(run.stdout).toContain("recommendation Redesign");
 	writeFileSync(path, "{");
 	expect((await quest("--root", s.repo, "advise", "again")).code).toBe(2);
+});
+
+const PLAN_ADVICE: PlanAdvice = {
+	verdict: "revise",
+	challenge_settled_decision: true,
+	headline: "Cut the legacy glue layer before coding",
+	risks: [
+		{
+			kind: "settled_decision_clash",
+			summary: "The 2026-11-01 shim conflicts with current track state",
+			evidence: "src/lib.ts:2",
+			impact: "High: forces multi-round rework",
+		},
+	],
+	proposed_changes: "Drop the legacy shim and update callers directly.",
+	rationale: "Deleting the shim removes the race outright.",
+};
+
+test("parsePlanAdvice validates every required field and enum", () => {
+	expect(parsePlanAdvice(PLAN_ADVICE)).toEqual(PLAN_ADVICE);
+	expect(parsePlanAdvice({ ...PLAN_ADVICE, verdict: "proceed", proposed_changes: null, risks: [] })).toMatchObject({
+		verdict: "proceed",
+		proposed_changes: null,
+	});
+	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, verdict: "keep" })).toThrow("schema");
+	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, challenge_settled_decision: "yes" })).toThrow("schema");
+	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, risks: [{ ...PLAN_ADVICE.risks[0]!, kind: "bogus" }] })).toThrow(
+		"schema",
+	);
+});
+
+test("preStartAdvice draws 75% on L/XL, 25% on M, and 0% on XS/S and advice quests", () => {
+	const paths = Array.from({ length: 400 }, (_, i) => `quest/m1/item-${i}.md`);
+	expect(paths.some((p) => preStartAdvice(p, "XS", "code"))).toBe(false);
+	expect(paths.some((p) => preStartAdvice(p, "S", "code"))).toBe(false);
+	expect(paths.some((p) => preStartAdvice(p, "L", "advice"))).toBe(false);
+	expect(paths.some((p) => preStartAdvice(p, "XL", "advice"))).toBe(false);
+	const mRate = paths.filter((p) => preStartAdvice(p, "M", "code")).length / paths.length;
+	const lRate = paths.filter((p) => preStartAdvice(p, "L", "code")).length / paths.length;
+	const xlRate = paths.filter((p) => preStartAdvice(p, "XL", "code")).length / paths.length;
+	expect(mRate).toBeGreaterThan(0.15);
+	expect(mRate).toBeLessThan(0.35);
+	expect(lRate).toBeGreaterThan(0.65);
+	expect(lRate).toBeLessThan(0.85);
+	expect(xlRate).toBe(lRate);
+});
+
+agyFakes("quest advise --quest critiques a base quest plan against the base tree and prints text or JSON", async () => {
+	const s = setup();
+	// Put a sized quest and epic README on origin/main.
+	git(s.repo, "checkout", "main");
+	write(s.repo, "quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nEpic goal.\n");
+	write(s.repo, "quest/m1/epic/big.md", "# [L] Big refactor\n\n## Goal\n\nSimplify the cache.\n");
+	git(s.repo, "add", "quest/m1/epic/README.md", "quest/m1/epic/big.md");
+	git(s.repo, "commit", "-m", "plan big refactor");
+	git(s.repo, "push", "origin", "main");
+
+	stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
+	const queued: Advising[] = [];
+	const advised = await adviseQuest(
+		{ root: s.repo, quest: "/quest/m1/epic/big.md", question: "Check legacy callers." },
+		{ env: process.env, queue: (session) => queued.push(session), now: () => Date.parse("2026-12-09T10:00:00Z") },
+	);
+	expect(advised.entry).toEqual(LADDER.L.models[0]);
+	expect(advised.call.branch).toBe("quest/m1/epic/big");
+	expect(advised.call.pull).toBeNull();
+	expect(advised.call.advice).toEqual(PLAN_ADVICE);
+	expect(queued[0]).toMatchObject({ harness: "agy", role: "advising", branch: "quest/m1/epic/big", pull: null });
+	expect(planAdviceLines(advised).join("\n")).toContain("challenge_settled_decision true");
+
+	const turn = s.calls().find((call) => call.argv[0] !== "models")!;
+	expect(turn.stdin).toContain('<quest path="quest/m1/epic/big.md">');
+	expect(turn.stdin).toContain('<epic-readme path="quest/m1/epic/README.md">');
+	expect(turn.stdin).toContain("Challenge settled maintainer decisions freely");
+	expect(turn.stdin).toContain("Check legacy callers.");
+
+	const cli = await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--json");
+	expect(cli.code, cli.stderr).toBe(0);
+	expect(JSON.parse(cli.stdout)).toMatchObject({
+		level: "L",
+		branch: "quest/m1/epic/big",
+		advice: PLAN_ADVICE,
+	});
+
+	// Flag and path validation.
+	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--branch", "foo")).code).toBe(
+		2,
+	);
+	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--limit", "x")).code).toBe(2);
+	expect((await quest("--root", s.repo, "advise", "--quest", "../escape.md")).code).toBe(2);
+	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/missing.md")).code).toBe(2);
 });
