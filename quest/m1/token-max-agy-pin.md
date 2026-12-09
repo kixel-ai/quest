@@ -10,7 +10,7 @@ Non-goals: changing `quest`'s session parsing or hooks (covered by [agy-delegate
 
 - Run `nix flake update token-max` once [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) merges on `kixel-ai/token-max`.
 - Update `mise.toml` / `mise.lock` if `quest mise --check` reports drift.
-- Verification: `just check` and `just test` pass.
+- Verification: `just check` and `just test` pass, and a real delegated `agy` session's spend reconciles cleanly to its PR in `quest usage` (moved here from agy-delegated-spend.md on 2026-12-08).
 
 ## Waiting
 

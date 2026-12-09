@@ -17,9 +17,11 @@ Antigravity writes local JSONL transcripts per conversation (`<appDataDir>/brain
 - Deduplicate `token-max` `agy` sessions against `agent-agy` / `advise` untracked records (`packages/cli/src/agent.ts`) so `quest agent start --harness agy` runs are never double-counted.
 - Preserve the lower-bound (`or more`) indicator whenever spend for a routed `agy` session is genuinely missing or unpriced (`complete: false`); never mark spend complete from a route record or model name alone.
 - Test direct `quest agent --harness agy`, T3-delegated, native child/nested sessions, dedup, and missing-pricing cases.
-- Verification: `just check` and `just test` pass, and a real delegated `agy` session's spend reconciles cleanly to its PR in `quest usage`.
+- Verification: `just check` and `just test` pass against `token-max sessions`-shaped `agy` fixtures.
 
-## Required
+Decided 2026-12-08 (maintainer, `/quest-run`): [token-max-agy-pin.md](/quest/m1/token-max-agy-pin.md) is Related, not Required, so the quest-side parsing, hooks, and dedup land now against fixtures while [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) is open; the live check that a real delegated `agy` session's spend reconciles to its PR in `quest usage` moves to token-max-agy-pin.md (rejected: keep waiting on the pin).
+
+## Related
 
 - [Bump token-max for Antigravity (agy) transcript support](/quest/m1/token-max-agy-pin.md) - provides priced `agy` records from `token-max sessions`
 
