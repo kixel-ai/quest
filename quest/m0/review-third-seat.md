@@ -41,10 +41,6 @@ Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid finding
 
 Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports each level's results by the model and effort that reviewed, a fallthrough's and an override's included.
 
-## Waiting
-
-- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that a review run carrying `level` is stored and read back cleanly.
-
 ## Required
 
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs into `quest usage`
