@@ -240,7 +240,7 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 	expect(carriedBy(state, 5, "h")).toBeUndefined();
 });
 
-describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
 		const { forge, queue, pass } = setup();
