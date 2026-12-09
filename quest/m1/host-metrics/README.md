@@ -4,7 +4,7 @@
 
 Add explicit default-off opt-in consent in `quest setup` (host-wide `hostMetrics` in `config.json`), expand host and command telemetry to capture real commands (unwrapping `nix develop`, `bash`, `quest gate`, `just` recipes, and `quest test` tasks/crates), compute, RAM, wait reasons, I/O, PSI stalls, network bytes, and cache CPU savings (`quest test`, plus configured local cache `/metrics` and Nix substitutions) across agent and non-agent runs, and ingest and summarize them in `kixel.quest` (ClickHouse + the provisioned Grafana Ops dashboards) so every infrastructure, caching, and hardware decision is backed by measured cost and savings.
 
-Non-goals: live WebSocket host dashboards or remote job execution, server-side transcript uploads (transcripts stay local on hosts), GPU metrics, Linux RAPL power counters, Prometheus/Netdata sidecars, 5-second per-PID `comm` tick sampling (misses short-lived compiler processes and risks leaking task names), host-specific service provisioning (owned outside this repository), or changing Quest's single shipped model ladder.
+Non-goals: live WebSocket host dashboards or remote job execution, transcript uploads (their [own opt-in](/quest/m1/transcript-upload.md)), GPU metrics, Linux RAPL power counters, Prometheus/Netdata sidecars, 5-second per-PID `comm` tick sampling (misses short-lived compiler processes and risks leaking task names), host-specific service provisioning (owned outside this repository), or changing Quest's single shipped model ladder.
 
 ## Plan
 
