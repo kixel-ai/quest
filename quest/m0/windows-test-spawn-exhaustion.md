@@ -17,7 +17,3 @@ Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690). Its
 ## Hosts
 
 - windows - reproduce and verify natively
-
-## Related
-
-- [Fix Windows hang in worktree nested-submodule initialization](/quest/m0/windows-worktree-submodule-hang.md) - other Windows cases at the 300 s wall
