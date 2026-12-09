@@ -1,7 +1,17 @@
 // Pin bumps: the source repository's watcher keeps each target repository's flake input on the source at the
 // source's latest release, through one bot PR per target that lands like any other PR there.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statfsSync,
+	writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
 	checksState,
@@ -15,13 +25,13 @@ import {
 	GitHub,
 	type GitHubDependencies,
 	object,
-	type ObjectValue,
 	requirements,
 	string,
 	workflowRuns,
 } from "@kixel-ai/quest-core/github/client";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { highReason, RISK_FILE, type Repository } from "@kixel-ai/quest-core/core";
 import { land } from "./hold";
+import { parseSums, questInput, questInputs, rewritePin, workflowPins } from "./quest-pins";
 import { BOT, commandEnvironment, contexts, git, type RemoteRead, tryGit } from "./land";
 import { push, remoteHead } from "./land-head";
 import { Refusal } from "@kixel-ai/quest-core/core";
@@ -44,18 +54,24 @@ interface Bump {
 	pr?: number;
 	/** The head the bump pushed. */
 	head?: string;
+	/** A head pushed before its PR update finished, which the next bump still counts as the watcher's own. */
+	pushing?: string;
 	/** When the push of `head` and its PR's creation or update finished. */
 	pushed?: number;
 	/** The pull request event the push raised: `opened` for a new PR, `synchronize` for an open one. */
 	event?: "opened" | "synchronize";
 	/**
 	 * `done`: the target pins `sha`, or its PR is in the target's queue and the target's own gate and fixer
-	 * take it from here. `waiting`: findings `quest check --fix` cannot resolve, left for a maintainer.
+	 * take it from here. `waiting`: findings `quest check --fix` cannot resolve or pins the bump cannot rewrite,
+	 * or a branch carrying someone else's commits, left for a maintainer. `review`: the bump changes a path the
+	 * target holds high, so it waits for a maintainer's `quest review` and pick rather than landing unreviewed.
 	 * `checking`: no check is required on the target's base, so the bump waits for every check on its
 	 * head, and the gate where there is one, to pass before landing. `failed`: such a check or the gate
 	 * failed, or nothing gates the bump, left for a maintainer.
 	 */
-	status: "done" | "waiting" | "checking" | "failed";
+	status: "done" | "waiting" | "review" | "checking" | "failed";
+	/** Gate runs on `head` the host ran out of disk for, and the earliest time the next may start. */
+	retry?: { attempts: number; next: number };
 }
 
 /** The commands a bump runs outside this process. */
@@ -66,6 +82,8 @@ export interface BumpTools {
 	quest(sha: string, token: string): string;
 	/** Run `quest` with `args` on the repository at `checkout`. */
 	run(quest: string, checkout: string, args: string[]): { status: number | null; output: string };
+	/** The source release `tag`'s `SHA256SUMS` asset, read with `token`; undefined when the release or asset does not exist. */
+	sums(tag: string, token: string): Promise<string | undefined>;
 }
 
 /** One target's GitHub access: API calls, pushes, and authenticated fetches, each with a token for that target alone. */
@@ -94,6 +112,14 @@ export interface BumpContext {
 	 * `quest land watch --gate` describes; without one, an ungated bump waits for pull-request checks alone.
 	 */
 	gate?: string;
+	/** The free bytes on the filesystem holding `path`. */
+	free: (path: string) => number;
+}
+
+/** The free bytes on the filesystem holding `path`, as the daemon reads them. */
+export function freeSpace(path: string): number {
+	const { bavail, bsize } = statfsSync(path);
+	return Number(bavail) * Number(bsize);
 }
 
 /** The installation permissions a target's bump API calls need: `land` reads the base's protection, and an ungated bump the head's checks and workflow runs. */
@@ -111,44 +137,6 @@ export const BUMP_PERMISSIONS = {
 const PASSING = ["success", "neutral", "skipped"];
 
 const name = (repository: Repository) => `${repository.owner}/${repository.repo}`;
-
-/** Every root input of `lock` that locks `source` on GitHub, and its locked and URL-pinned revisions. */
-function questInputs(lock: ObjectValue, source: Repository): { input: string; locked: string; pinned?: string }[] {
-	const nodes = object(lock.nodes);
-	const inputs = object(object(nodes[string(lock.root)]).inputs ?? {});
-	return Object.entries(inputs).flatMap(([input, node]) => {
-		// A follows path names another node's input, not a lock of its own.
-		if (typeof node !== "string") return [];
-		const entry = object(nodes[node]);
-		const locked = object(entry.locked ?? {});
-		const original = object(entry.original ?? {});
-		const same = (value: unknown, expected: string) =>
-			typeof value === "string" && value.toLowerCase() === expected.toLowerCase();
-		if (locked.type !== "github" || !same(locked.owner, source.owner) || !same(locked.repo, source.repo)) return [];
-		return [
-			{
-				input,
-				locked: string(locked.rev),
-				// A tag or branch in the URL is recorded as `ref`, which a later `nix flake update` would resolve again.
-				...(typeof original.rev === "string"
-					? { pinned: original.rev }
-					: typeof original.ref === "string"
-						? { pinned: original.ref }
-						: {}),
-			},
-		];
-	});
-}
-
-/** The root input of `lock` that locks `source` on GitHub, and its locked and URL-pinned revisions. */
-export function questInput(lock: ObjectValue, source: Repository): { input: string; locked: string; pinned?: string } {
-	const matches = questInputs(lock, source);
-	if (matches.length !== 1)
-		throw new Error(
-			`flake.lock has ${matches.length} root inputs locking github:${name(source)}, where a bump needs exactly one`,
-		);
-	return matches[0];
-}
 
 /**
  * The repositories, other than the source, across every installation whose default branch's `flake.lock`
@@ -267,7 +255,7 @@ export function contained(checkout: string): void {
 	}
 }
 
-/** The bump PR's body, with a `## Waiting` item for findings. */
+/** The bump PR's body, with a `## Waiting` item for findings and one for a high diff. */
 export function bumpBody(options: {
 	source: Repository;
 	input: string;
@@ -275,10 +263,15 @@ export function bumpBody(options: {
 	to: string;
 	tag: string;
 	unpinned: boolean;
+	/** The workflow files whose `QUEST_TAG` and `QUEST_SHA256` pins the bump moved to `tag`. */
+	pins: string[];
 	changed: string[];
 	findings?: string;
+	/** Why the diff is high on the target's base, which then needs a `quest review` before it lands. */
+	high?: string;
 }): string {
 	const { source, input, from, to, tag } = options;
+	const code = (paths: string[]) => paths.map((path) => `\`${path}\``).join(", ");
 	const lines = [
 		`Bumps the \`${input}\` input, github:${name(source)}, from \`${from.slice(0, 7)}\` to release ${tag} (\`${to.slice(0, 7)}\`): https://github.com/${name(source)}/releases/tag/${encodeURIComponent(tag)}`,
 		"",
@@ -286,29 +279,138 @@ export function bumpBody(options: {
 	];
 	if (options.unpinned)
 		lines.push("", "It drops the revision or tag from the input's URL in flake.nix, so flake.lock alone pins it.");
-	const extra = options.changed.filter((path) => path !== "flake.lock" && path !== "flake.nix");
+	if (options.pins.length > 0)
+		lines.push(
+			"",
+			`It moves the \`QUEST_TAG\` and \`QUEST_SHA256\` pins in ${code(options.pins)} to ${tag} and the digest its SHA256SUMS lists for the same asset.`,
+		);
+	const extra = options.changed.filter(
+		(path) => path !== "flake.lock" && path !== "flake.nix" && !options.pins.includes(path),
+	);
 	lines.push(
 		"",
 		extra.length === 0
 			? "`quest init` and `quest check --fix` with the new quest changed nothing else."
-			: `\`quest init\` and \`quest check --fix\` with the new quest changed ${extra.map((path) => `\`${path}\``).join(", ")}.`,
+			: `\`quest init\` and \`quest check --fix\` with the new quest changed ${code(extra)}.`,
 	);
+	if (options.findings !== undefined || options.high !== undefined) lines.push("", "## Waiting");
 	if (options.findings !== undefined)
 		lines.push(
 			"",
-			"## Waiting",
-			"",
-			"- Maintainer (action): `quest check` with the new quest reports findings `--fix` cannot resolve. Fix them on this branch and land it; the next bump replaces this branch's tree.",
+			"- Maintainer (action): the bump found problems it cannot resolve, below. Fix them on this branch and land it; the watcher then leaves this branch to you.",
 			"",
 			`<pre>${excerpt(options.findings.trimEnd())}</pre>`,
 		);
+	if (options.high !== undefined)
+		lines.push(
+			"",
+			`- Maintainer (action): this bump is high, since ${options.high}, so it lands only after a recorded \`quest review\` round and a maintainer's pick; the watcher does not land it.`,
+		);
 	lines.push(
 		"",
-		"The watcher lands it with no review once the repository's gate passes, its CI or, where the base requires no check, its landed pre-push hook, since no repository code changed; a maintainer's fix on this branch needs a `quest review` round.",
-		"",
-		"Opened by `quest land watch`, which replaces this branch with each newer bump.",
+		...(options.high === undefined
+			? [
+					"The watcher lands it with no review once the repository's gate passes, its CI or, where the base requires no check, its landed pre-push hook, since it changes no path the repository holds high; a maintainer's fix on this branch needs a `quest review` round.",
+					"",
+				]
+			: []),
+		"Opened by `quest land watch`, which moves this branch to each newer release until someone else pushes to it.",
 	);
 	return `${lines.join("\n")}\n`;
+}
+
+/** A maintainer's request, from `quest land regate`, to gate a `failed` bump's exact head again. */
+export interface Regate {
+	target: Repository;
+	pr: number;
+	head: string;
+}
+
+const regateDirectory = (state: string) => join(state, "bump", "regate");
+
+/**
+ * Leave `request` for the watcher whose state directory is `state`, which applies it on its next pass. The running
+ * watcher owns `bump.json`, so a request is a file of its own, one per target, PR, and head.
+ */
+export function requestRegate(state: string, request: Regate): string {
+	if (!existsSync(join(state, "bump.json")))
+		throw new Error(`${state} holds no bump.json: no watcher has bumped from it`);
+	const directory = regateDirectory(state);
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	const path = join(
+		directory,
+		`${encodeURIComponent(`${name(request.target).toLowerCase()}#${request.pr}@${request.head}`)}.json`,
+	);
+	save(path, request);
+	return path;
+}
+
+/**
+ * Apply each pending regate request: a target's `failed` bump for `release`, on the requested PR and head, which is
+ * still the PR's live head, goes back to `checking` with no retries counted. Any other request is refused in `output`.
+ * Each request applied or refused is deleted; one whose PR cannot be read stays for the next pass.
+ */
+async function applyRegates(
+	context: BumpContext,
+	bumps: Record<string, Bump>,
+	release: Release,
+	output: string[],
+	failures: string[],
+): Promise<void> {
+	const directory = regateDirectory(context.state);
+	if (!existsSync(directory)) return;
+	let changed = false;
+	for (const file of readdirSync(directory).filter((each) => each.endsWith(".json"))) {
+		const path = join(directory, file);
+		let request: Regate;
+		try {
+			const read = object(JSON.parse(readFileSync(path, "utf8")));
+			const target = object(read.target);
+			request = {
+				target: { owner: string(target.owner), repo: string(target.repo) },
+				pr: Number(read.pr),
+				head: string(read.head),
+			};
+		} catch (error) {
+			output.push(`bump regate refused ${file}: ${error instanceof Error ? error.message : String(error)}`);
+			rmSync(path, { force: true });
+			continue;
+		}
+		// GitHub names are case-insensitive; the recorded key keeps GitHub's own case.
+		const wanted = name(request.target);
+		const key = Object.keys(bumps).find((each) => each.toLowerCase() === wanted.toLowerCase());
+		const label = `${key ?? wanted} ${request.pr} ${request.head}`;
+		const recorded = key === undefined ? undefined : bumps[key];
+		let refusal: string | undefined;
+		if (recorded === undefined) refusal = "no bump is recorded for it";
+		else if (recorded.sha !== release.sha)
+			refusal = `its bump is for ${recorded.sha}, not the release ${release.sha}`;
+		else if (recorded.status !== "failed") refusal = `its bump is ${recorded.status}, not failed`;
+		else if (recorded.pr !== request.pr || recorded.head !== request.head)
+			refusal = `its bump is PR ${recorded.pr} at ${recorded.head}`;
+		else
+			try {
+				const [owner, repo] = key!.split("/");
+				const github = new GitHub(context.connect({ owner, repo }).deps);
+				const pull = object(await (await github.request(`/repos/${key}/pulls/${request.pr}`)).json());
+				const live = string(object(pull.head).sha);
+				if (pull.state !== "open") refusal = `PR ${request.pr} is ${String(pull.state)}`;
+				else if (live !== request.head) refusal = `PR ${request.pr}'s head is ${live}`;
+			} catch (error) {
+				failures.push(`regate ${label}: ${error instanceof Error ? error.message : String(error)}`);
+				continue;
+			}
+		if (refusal === undefined) {
+			const { retry: _, ...rest } = recorded!;
+			bumps[key!] = { ...rest, status: "checking" };
+			const [owner, repo] = key!.split("/");
+			dropGate(context.state, { owner, repo });
+			changed = true;
+			output.push(`bump regate ${label}`);
+		} else output.push(`bump regate refused ${label}: ${refusal}`);
+		rmSync(path, { force: true });
+	}
+	if (changed) save(join(context.state, "bump.json"), bumps);
 }
 
 function readBumps(state: string): Record<string, Bump> {
@@ -339,6 +441,7 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 	const started = context.now();
 	const output: string[] = [];
 	const failures: string[] = [];
+	await applyRegates(context, bumps, release, output, failures);
 	let targets = context.discovered?.sha === sha ? context.discovered.targets : undefined;
 	if (!targets) {
 		const missed = failures.length;
@@ -354,7 +457,11 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 			// Each step is recorded before the next, so a failed landing never pushes the bump again.
 			if (bumps[key]?.sha !== sha) {
 				dropGate(context.state, target);
-				const pushed = await bump(context, target, release, connection, output);
+				const pending = (commit: string) => {
+					bumps[key] = { ...(bumps[key] ?? { sha: "", status: "done" }), pushing: commit };
+					save(join(context.state, "bump.json"), bumps);
+				};
+				const pushed = await bump(context, target, release, connection, output, bumps[key], pending);
 				// Timed once the PR shows the head, however long the bump took to prepare.
 				bumps[key] = { ...pushed, pushed: context.now() };
 				save(join(context.state, "bump.json"), bumps);
@@ -382,6 +489,9 @@ async function bump(
 	release: Release,
 	connection: BumpConnection,
 	output: string[],
+	recorded: Bump | undefined,
+	/** Records `commit` before it is pushed, so a failure after the push never reads it as someone else's. */
+	pending: (commit: string) => void,
 ): Promise<Bump> {
 	const { sha, tag } = release;
 	const github = new GitHub(connection.deps);
@@ -436,6 +546,28 @@ async function bump(
 		const previous = open ? string(object(open.head).sha) : "";
 		const lease = previous || ((await remoteHead(checkout, remote, ref, connection.read)) ?? "");
 		if (lease) await connection.read(cache, ["fetch", "--quiet", "--no-tags", remote, `+${lease}:refs/bump/lease`]);
+		// Someone else's commit on an open bump, a maintainer's fix or the target's fixer's, is theirs to land: the
+		// watcher stops moving the branch rather than replace their tree.
+		const foreign = open
+			? othersCommits(
+					cache,
+					previous,
+					baseSha,
+					recorded?.pr === Number(open.number)
+						? [recorded.head, recorded.pushing].filter((head) => head !== undefined)
+						: [],
+				)
+			: undefined;
+		if (open && foreign !== undefined) {
+			const number = Number(open.number);
+			await github.request(`${path}/issues/${number}/comments`, {
+				body: {
+					body: `quest land watch: this branch carries ${foreign}, so the bump to ${tag} (${sha}) leaves it as it is rather than replace its tree. Land or close it; once it is gone, the next release opens a fresh bump.`,
+				},
+			});
+			output.push(`bump held ${name(target)} ${number}`);
+			return { sha, tag, pr: number, status: "waiting" };
+		}
 
 		const reader = await context.reader();
 		if (found.pinned !== undefined) {
@@ -451,15 +583,26 @@ async function bump(
 			throw new Error(
 				`locking ${found.input} left it at ${locked.locked}${locked.pinned ? ", pinned in flake.nix" : ""}`,
 			);
+		const pins = await movePins(context, checkout, tag, reader);
 		const quest = context.tools.quest(sha, reader);
 		const init = context.tools.run(quest, checkout, ["init"]);
 		if (init.status !== 0) throw new Error(`quest init failed: ${init.output.trim()}`);
 		const check = context.tools.run(quest, checkout, ["check", "--fix"]);
-		const findings = check.status === 0 ? undefined : check.output;
+		const problems = [...pins.problems, ...(check.status === 0 ? [] : [check.output.trimEnd()])];
+		const findings = problems.length === 0 ? undefined : problems.join("\n");
 
 		git(checkout, ["add", "--all"]);
 		const tree = git(checkout, ["write-tree"]);
-		const changed = git(checkout, ["diff", "--cached", "--name-only", baseSha]).split("\n").filter(Boolean);
+		// Both sides of a rename, as the land gate classifies a diff.
+		const changed = git(checkout, ["diff", "--cached", "--name-only", "--no-renames", baseSha])
+			.split("\n")
+			.filter(Boolean);
+		// The base's risk file, as the land gate reads it, so a bump never claims a tier the gate then refuses.
+		const risk =
+			tryGit(checkout, ["cat-file", "-e", `${baseSha}:${RISK_FILE}`]).status === 0
+				? git(checkout, ["show", `${baseSha}:${RISK_FILE}`])
+				: null;
+		const high = highReason(risk, changed) ?? undefined;
 		const title = `chore: bump quest to ${tag}`;
 		// A newer bump merges the open PR's head with the base, with the fresh bump as its tree, so the
 		// branch only moves forward and the squash lands just the bump.
@@ -481,6 +624,7 @@ async function bump(
 					`bump PR ${Number(open.number)} closed while the bump was prepared; the next pass starts over`,
 				);
 		}
+		pending(commit);
 		const pushed = await push(github, checkout, {
 			remote,
 			from: baseSha,
@@ -498,10 +642,14 @@ async function bump(
 			to: sha,
 			tag,
 			unpinned: found.pinned !== undefined,
+			pins: pins.moved,
 			changed,
 			findings,
+			high,
 		});
-		const draft = findings !== undefined;
+		const status = findings !== undefined ? "waiting" : high !== undefined ? "review" : "checking";
+		// A high bump opens ready with its `## Waiting` item, since GitHub Free's private repositories have no drafts.
+		const draft = status === "waiting";
 		let number: number;
 		if (open) {
 			number = Number(open.number);
@@ -519,18 +667,91 @@ async function bump(
 			});
 			number = Number(object(await pull.json()).number);
 		}
-		output.push(`bump ${name(target)} ${number} ${tag} ${sha}${draft ? " waiting" : ""}`);
+		output.push(`bump ${name(target)} ${number} ${tag} ${sha}${status === "checking" ? "" : ` ${status}`}`);
 		return {
 			sha,
 			tag,
 			pr: number,
 			head: commit,
 			event: open ? "synchronize" : "opened",
-			status: draft ? "waiting" : "checking",
+			status,
 		};
 	} finally {
 		rmSync(checkout, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Who else committed to the open bump at `head`, or undefined when only the watcher did: a head other than the ones
+ * the watcher recorded pushing to this PR, or a commit since `base` that the bot neither wrote nor committed.
+ */
+function othersCommits(cache: string, head: string, base: string, watcher: string[]): string | undefined {
+	if (watcher.length > 0 && !watcher.includes(head))
+		return `${head}, not ${watcher.join(" or ")}, the head the watcher pushed`;
+	const bot = `${BOT.GIT_AUTHOR_NAME} <${BOT.GIT_AUTHOR_EMAIL}>`;
+	const others = git(cache, ["log", "--format=%H %an <%ae>%x00%cn <%ce>", head, "--not", base])
+		.split("\n")
+		.filter(Boolean)
+		.filter((line) => {
+			const [author, committer] = line.slice(41).split("\0");
+			return author !== bot || committer !== bot;
+		})
+		.map((line) => line.slice(0, 40));
+	return others.length === 0 ? undefined : `commits the watcher did not make (${others.join(", ")})`;
+}
+
+/**
+ * Move every `QUEST_TAG` and `QUEST_SHA256` pin in the checkout's workflows to `tag` and the digest its SHA256SUMS lists
+ * for the asset the old digest names in the old tag's SHA256SUMS. A pin of an unknown shape, or whose asset the
+ * release lists no digest for, is left as it is and reported in `problems`, since rewriting it would be a guess.
+ */
+async function movePins(
+	context: BumpContext,
+	checkout: string,
+	tag: string,
+	token: string,
+): Promise<{ moved: string[]; problems: string[] }> {
+	const scan = workflowPins(checkout);
+	const problems = [...scan.problems];
+	const moved = new Set<string>();
+	if (scan.pins.length === 0) return { moved: [], problems };
+	const read = new Map<string, Map<string, string> | undefined>();
+	const sums = async (release: string) => {
+		if (!read.has(release)) {
+			const text = await context.tools.sums(release, token);
+			read.set(release, text === undefined ? undefined : parseSums(text));
+		}
+		return read.get(release);
+	};
+	const fresh = await sums(tag);
+	if (fresh === undefined) throw new Error(`release ${tag} of github:${name(context.source)} has no SHA256SUMS yet`);
+	for (const pin of scan.pins) {
+		const at = `${pin.file}:${pin.line}`;
+		const old = await sums(pin.tag);
+		if (old === undefined) {
+			problems.push(
+				`${at}: QUEST_TAG ${pin.tag} is no release of github:${name(context.source)} with a SHA256SUMS`,
+			);
+			continue;
+		}
+		const assets = [...old].filter(([, digest]) => digest === pin.sha256).map(([asset]) => asset);
+		if (assets.length !== 1) {
+			problems.push(
+				`${at}: QUEST_SHA256 matches ${assets.length} assets in ${pin.tag}'s SHA256SUMS, where the bump needs exactly one to know which asset it pins`,
+			);
+			continue;
+		}
+		const digest = fresh.get(assets[0]);
+		if (digest === undefined) {
+			problems.push(`${at}: ${tag}'s SHA256SUMS lists no ${assets[0]}, the asset QUEST_SHA256 pins`);
+			continue;
+		}
+		if (pin.tag === tag && pin.sha256 === digest) continue;
+		const file = join(checkout, pin.file);
+		writeFileSync(file, rewritePin(readFileSync(file, "utf8"), pin, tag, digest));
+		moved.add(pin.file);
+	}
+	return { moved: [...moved], problems };
 }
 
 /** The target's bare cache of fetched commits, created on first use. */
@@ -647,8 +868,19 @@ async function settle(
 			// Checks that do report still count beside the gate.
 			const waiting = running || unreported.length > 0 || (found.length > 0 && state === "PENDING");
 			if (tryGit(cache, ["cat-file", "-e", `${tip}:${HOOK}`]).status === 0) {
+				if (record.retry !== undefined && started < record.retry.next) return record;
 				const verdict = await gate(context, target, connection, { head, branch, tip, cache });
-				if (verdict === undefined) return record;
+				if (verdict.kind === "running") return record;
+				if (verdict.kind === "full") {
+					const attempts = (record.retry?.attempts ?? 0) + 1;
+					if (attempts >= DISK_ATTEMPTS)
+						return fail(
+							`the host running the landed pre-push gate, ${HOOK} on ${branch}, hit a host disk fault ${attempts} times in a row on its head ${head} (last: ${verdict.why}); once it has room, \`quest land regate ${name(target)} ${pr} ${head}\` gates it again`,
+							verdict.log,
+						);
+					output.push(`bump deferred ${name(target)} ${pr}: ${verdict.why}`);
+					return { ...record, retry: { attempts, next: started + SETTLE_DELAY * 2 ** (attempts - 1) } };
+				}
 				if (verdict.status !== "0")
 					return fail(
 						`the landed pre-push gate, ${HOOK} on ${branch}, ${verdict.status === "124" ? "timed out" : "failed"} (exit ${verdict.status}) on its head ${head}`,
@@ -688,6 +920,21 @@ const SETTLE_DELAY = 60_000;
 /** The pre-push hook a target's default branch lands, which its gate runs. */
 const HOOK = ".githooks/pre-push";
 
+/** The free space a gate checkout and its `just ci` need, below which a run is not started and a failed run counts as the host's. */
+export const DISK_FLOOR = 4 * 1024 ** 3;
+
+/** Host-fault gate attempts on one head, backing off one pass and doubling, before the bump is left `failed`. */
+export const DISK_ATTEMPTS = 6;
+
+/** A log line saying a write found the disk full: the libc message, as Node's `ENOSPC` error also prints it, and Rust's `os error 28`. */
+const DISK_FULL = /no space left on device|os error 28/i;
+
+/** A gate run on one head: still `running`, a hook's `verdict`, or a run the host's `full` disk stopped or kept from starting. */
+type Gate =
+	| { kind: "running" }
+	| { kind: "verdict"; status: string; log: string }
+	| { kind: "full"; why: string; log?: string };
+
 /** A target's gate run on one bump head, kept across passes and restarts. */
 interface GateJob extends Process {
 	head: string;
@@ -711,7 +958,9 @@ function dropGate(state: string, target: Repository): void {
 }
 
 /**
- * The gate's verdict on `head`, its exit status and log, or undefined while it runs. The first call starts it
+ * The gate's run on `head`: its verdict, its exit status and log; a host fault when the state directory's filesystem
+ * was below {@link DISK_FLOOR} at launch, or the run failed with a disk-full line in its log or that filesystem short
+ * when its exit was read; or running. The first call starts it
  * in the background, so a long `just ci` never holds up the watcher's pass: the launcher gets a checkout of
  * the head with `base` and `origin/<branch>` at the default branch's `tip`, Git's pre-push arguments, and the
  * branch-update record on stdin, without which landed hooks pass at once. A run a restart lost starts again.
@@ -721,9 +970,14 @@ async function gate(
 	target: Repository,
 	connection: BumpConnection,
 	at: { head: string; branch: string; tip: string; cache: string },
-): Promise<{ status: string; log: string } | undefined> {
+): Promise<Gate> {
 	const directory = gateDirectory(context.state, target);
 	const path = join(directory, "job.json");
+	// The state directory holds the gate's checkout and log, so its filesystem is the one a full disk fails.
+	const short = () => {
+		const free = context.free(context.state);
+		return free < DISK_FLOOR ? `${free} bytes free, under the ${DISK_FLOOR}-byte floor` : undefined;
+	};
 	if (existsSync(path)) {
 		const job = JSON.parse(readFileSync(path, "utf8")) as GateJob;
 		if (job.head === at.head) {
@@ -732,16 +986,38 @@ async function gate(
 				const fault = status === "0" ? undefined : wrapperError(path);
 				// A restart stops the daemon's unit, gate included, which is no verdict on the head: run it again.
 				const restarted = status !== "0" && job.daemon !== undefined && job.daemon !== identity(process.pid);
-				if (fault === undefined && !restarted) return { status, log: outputTail(path) };
+				if (fault === undefined && !restarted) {
+					const log = outputTail(path);
+					// A timeout stays the hook's verdict, whatever its log says.
+					if (status === "0" || status === "124") return { kind: "verdict", status, log };
+					// The run's own checkout and build output go first, so they never count against the floor; a full
+					// disk can swallow the hook's last lines, so a filesystem still short alone also confirms it.
+					dropGate(context.state, target);
+					const full = DISK_FULL.exec(log)?.[0] ?? short();
+					return full === undefined
+						? { kind: "verdict", status, log }
+						: { kind: "full", why: `exit ${status} with ${full}`, log };
+				}
 				dropGate(context.state, target);
 				// The launcher's own failure is the host's to fix, not the PR's: the pass reports it and retries.
 				if (fault !== undefined) throw new Error(`the gate launcher failed: ${fault}`);
 			}
 			// Without a launch identity (an unreadable /proc), only its exit status ends the run.
-			else if (!job.identity || identity(job.pid!) === job.identity) return undefined;
+			else if (!job.identity || identity(job.pid!) === job.identity) return { kind: "running" };
+			else {
+				// A run that ended with no exit status, as when the disk was too full to record it.
+				const log = outputTail(path);
+				const full = DISK_FULL.exec(log)?.[0];
+				if (full !== undefined) {
+					dropGate(context.state, target);
+					return { kind: "full", why: `no exit status with ${full}`, log };
+				}
+			}
 		}
 		dropGate(context.state, target);
 	}
+	const full = short();
+	if (full !== undefined) return { kind: "full", why: `not started with ${full}` };
 	const checkout = join(directory, "checkout");
 	mkdirSync(checkout, { recursive: true, mode: 0o700 });
 	prepare(at.cache, checkout, [`${at.head}:refs/heads/${BUMP_BRANCH}`], { ref: at.branch, sha: at.tip });
@@ -755,7 +1031,7 @@ async function gate(
 		dropGate(context.state, target);
 		throw new Error(`the gate launcher's ${job.wrapperError}`);
 	}
-	return undefined;
+	return { kind: "running" };
 }
 
 /** Bun's YAML 1.2 parser, which reads `on` as a key rather than YAML 1.1's boolean; the source types only Node's globals. */
@@ -926,6 +1202,28 @@ export function hostTools(source: Repository, state: string): BumpTools {
 			});
 			if (result.error) throw result.error;
 			return { status: result.status, output: `${result.stdout}${result.stderr}` };
+		},
+		sums: async (tag, token) => {
+			const headers = { authorization: `Bearer ${token}`, "x-github-api-version": "2022-11-28" };
+			const release = await fetch(
+				`https://api.github.com/repos/${name(source)}/releases/tags/${encodeURIComponent(tag)}`,
+				{ headers: { ...headers, accept: "application/vnd.github+json" } },
+			);
+			if (release.status === 404) return undefined;
+			if (!release.ok)
+				throw new Error(`reading release ${tag} of github:${name(source)} failed: ${release.status}`);
+			const asset = array(object(await release.json()).assets)
+				.map((each) => object(each))
+				.find((each) => each.name === "SHA256SUMS");
+			if (asset === undefined) return undefined;
+			const download = await fetch(string(asset.url), {
+				headers: { ...headers, accept: "application/octet-stream" },
+			});
+			if (!download.ok)
+				throw new Error(
+					`downloading ${tag}'s SHA256SUMS from github:${name(source)} failed: ${download.status}`,
+				);
+			return download.text();
 		},
 	};
 }

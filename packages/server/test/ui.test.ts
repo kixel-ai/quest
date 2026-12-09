@@ -14,10 +14,10 @@ import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
-import { dashboard } from "../src/ui/app";
+import { dashboard, type PanelResult } from "../src/ui/app";
+import { Cache } from "../src/ui/cache";
 import { pages, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { refresh } from "./fixture";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 let clickhouse: TestServer;
@@ -27,6 +27,8 @@ let signer: CryptoKey;
 let token: string;
 let keyReads = 0;
 let eventAt: number | undefined;
+// Tests clear it after writing what a panel should show.
+const cache = new Cache<PanelResult>();
 const cacheToken = "cache-test-token";
 const issuer = "https://test-team.cloudflareaccess.com";
 const HOST_TOKEN = "host-metrics-test-token";
@@ -63,8 +65,7 @@ async function data(id: string, query = "") {
 		truncated: boolean;
 		next: string | null;
 		sql: string;
-		observed: string | null;
-		failing: boolean;
+		observed: string;
 	};
 	return { ...body, rows: body.rows.map((row) => Object.fromEntries(body.columns.map((name, i) => [name, row[i]]))) };
 }
@@ -72,14 +73,14 @@ async function data(id: string, query = "") {
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
 	// Every repository a test's breakages name, as the App's seed admits them.
 	await admit(
 		db,
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	await refresh(db);
+	cache.clear();
 	const pair = await generateKeyPair("RS256");
 	signer = pair.privateKey;
 	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
@@ -94,6 +95,7 @@ beforeAll(async () => {
 		port: 0,
 		fetch: routes({
 			access: verify,
+			cache,
 			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
 			ingest: {
 				db,
@@ -200,8 +202,7 @@ test("the read-only panel catalogue handles an empty store", async () => {
 		const result = await data(id);
 		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
 		expect(result.truncated).toBe(false);
-		expect(Date.now() - Date.parse(result.observed ?? ""), id).toBeLessThan(60_000);
-		expect(result.failing, id).toBe(false);
+		expect(Date.now() - Date.parse(result.observed), id).toBeLessThan(60_000);
 	}
 });
 
@@ -246,8 +247,7 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 		eventAt = undefined;
 	}
 	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
-	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
-	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	cache.clear();
 	expect(
 		await rows(
 			db,
@@ -365,8 +365,7 @@ test("anonymous remote cache events attribute proved pairs and share one bucket 
 		{ repository, task: "check", requests: 1, lookups: 1, hits: 0, saved_seconds: 0 },
 		{ repository, task: "lint", requests: 2, lookups: 3, hits: 1, saved_seconds: 2 },
 	]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
-	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	cache.clear();
 	const all = "?lookups=all";
 	const total = { repository: "Unattributed", lookups: 4, hits: 0, hit_pct: 0, estimated_wall_seconds_saved: 0 };
 	expect((await data("taskCacheRepos", all)).rows).toContainEqual(total);
@@ -491,13 +490,10 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "host_metrics", [
 		{ host: "build", hour: at, cores: 2, cpu_ms: 3600000, gate_runs: 2, gate_queue_ms: 400 },
 	]);
-	await insert(db, "cache_savings", [
-		{ host: "cache-only", hour: at, cache: "tasks", hits: 2, misses: 1, saved_ms: 15000 },
-	]);
 	await insert(db, "quota_samples", [
 		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
 	]);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
 	const measured = (await data("prBenchmark", filter + "&pr=1")).rows;
 	expect(measured).toHaveLength(1);
@@ -563,7 +559,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
 	expect((await data("flakes", filter)).rows[0]?.flaky_pct).toBe(50);
 	expect((await data("hosts")).rows[0]).toMatchObject({ cpu_pct: 50, gate_queue_ms_per_run: 200 });
-	expect((await data("caches")).rows[0]).toMatchObject({ host: "cache-only", hits: 2, saved_seconds: 15 });
 	expect((await data("quota")).rows[0]?.remaining_pct).toBe(75);
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
@@ -600,7 +595,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	const prs = (await data("prCost", filter)).rows;
 	const quests = (await data("questCost", filter)).rows;
@@ -675,7 +670,7 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 		breakage({ repository, culprit: 3, fix_repository: repository, fix: 4 }),
 	]);
 	await insert(db, "review_rounds", [round({ repository, number: 1, session: "reviewer" })]);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	const prs = (await data("prCost", filter)).rows;
 	expect(prs.find((r) => r.number === 1)).toMatchObject({
@@ -711,7 +706,7 @@ test("a reviewer session spanning PRs charges each sub-agent once", async () => 
 		round({ repository, number: 2, session: "spanning" }),
 		round({ repository, number: 2, session: "spanning", round: 2 }),
 	]);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	expect((await data("reviewers", filter)).rows).toEqual([
 		expect.objectContaining({ prs: 2, spend_usd: 13, spend_usd_complete: true }),
@@ -732,7 +727,7 @@ test("a panel returns its whole result up to a bound, with the whole filtered qu
 			false, NULL
 		FROM numbers(10001)`,
 	);
-	await refresh(db);
+	cache.clear();
 	const all = await data("quests", "?repo=example%2Fpaged");
 	expect(all.rows).toHaveLength(10000);
 	expect(all.truncated).toBe(true);
@@ -754,7 +749,7 @@ test("milestone panels sort milestones in path order, numbers by value", async (
 	);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
-	await refresh(db);
+	cache.clear();
 	const sorted = ["0.3.0", "0.22.x", "0.23.0", "backlog", "m9", "m10"];
 	for (const id of ["milestones", "quests"])
 		expect((await data(id, "?repo=example%2Fmilestones")).rows.map((row) => row.milestone)).toEqual(sorted);
@@ -853,7 +848,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			models: [part("a", 1, false), part("free", 0, true)],
 		}),
 	]);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=example%2Frules&days=1";
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
@@ -896,7 +891,7 @@ test("the monthly benchmark range covers every run, including days beyond the pe
 			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
 		FROM numbers(11200)`,
 	);
-	await refresh(db);
+	cache.clear();
 	const filter = "?repo=example%2Fmonth&days=";
 	const daily = await data("benchmarks", filter + "30");
 	expect(daily.truncated).toBe(false);
@@ -922,7 +917,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 		FROM numbers(12000)
 		UNION ALL SELECT '${repo}', 'old', repeat('1', 40), 0, 1, now64(3) - INTERVAL 29 DAY, '399', 'latency', 'ms', -1`,
 	);
-	await refresh(db);
+	cache.clear();
 	const filter = "?days=30&repo=" + encodeURIComponent(repo);
 	const table = await data("benchmarks", filter);
 	expect(table.rows).toHaveLength(10000);
@@ -936,7 +931,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 			filter + "&read=catalog" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""),
 		);
 		for (const row of page.rows) groups.add(JSON.stringify(Object.values(row)));
-		if (!cursor) await refresh(db);
+		if (!cursor) cache.clear();
 		cursor = page.next;
 	} while (cursor);
 	expect(groups.size).toBe(401);
@@ -954,7 +949,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 	}
 });
 
-test("dense per-run chart pages preserve tied timestamps and reject a previous refresh", async () => {
+test("dense per-run chart pages preserve tied timestamps and reject an expired snapshot", async () => {
 	const repo = "example/dense";
 	await exec(
 		db,
@@ -962,7 +957,7 @@ test("dense per-run chart pages preserve tied timestamps and reject a previous r
 		SELECT '${repo}', 'main', repeat('0', 40), 9007199254740993 + intDiv(number, 3), number % 3 + 1,
 			now64(3) - INTERVAL 1 HOUR, 'build', 'time', 'ms', number FROM numbers(10003)`,
 	);
-	await refresh(db);
+	cache.clear();
 	for (const days of [1, 7]) {
 		const query =
 			"?" +
@@ -981,7 +976,7 @@ test("dense per-run chart pages preserve tied timestamps and reject a previous r
 			values.push(...page.rows.map((row) => row.value));
 		}
 		expect(values).toEqual(Array.from({ length: 10003 }, (_, i) => i));
-		await refresh(db);
+		cache.clear();
 		expect((await get("/api/ui/benchmarks" + second)).status).toBe(409);
 	}
 });
@@ -1005,10 +1000,10 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		breakage({ repository, culprit: 1, fix_repository: repository, fix: 8, at: iso(Date.now() + DAY) }),
 		breakage({ repository, culprit: 9, fix_repository: repository, fix: 1, at: iso(Date.now() + DAY) }),
 	]);
-	const midnight = Math.floor(Date.now() / DAY) * DAY;
-	const lastMs = midnight + DAY - 1;
+	const now = Date.now();
+	const midnight = Math.floor(now / DAY) * DAY;
 	const first = snapshot(repository, 1, midnight, [{ path: claimed }]);
-	const last = snapshot(repository, 2, lastMs, [{ path: claimed }, { path: recorded }]);
+	const last = snapshot(repository, 2, Math.max(now, midnight + 1), [{ path: claimed }, { path: recorded }]);
 	await insert(db, "quest_trees", [first.tree, last.tree]);
 	await insert(db, "quest_snapshots", [...first.quests, ...last.quests]);
 	await insert(db, "pulls", [
@@ -1026,10 +1021,11 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', repeat('0',40), 1, 1, now64(3) + INTERVAL 1 HOUR, 'future', 'time', 'ms', 1`,
 	);
-	await refresh(db);
+	cache.clear();
 	const query = "?repo=" + encodeURIComponent(repository);
 	const burndown = await data("burndown", query);
-	expect(burndown.rows[0]?.open_quests).toBe(Date.parse(burndown.observed!) >= lastMs ? 2 : 1);
+	// The day's last push sets its count.
+	expect(burndown.rows[0]?.open_quests).toBe(2);
 	expect((await data("culprits", query)).rows[0]?.culprits).toBe(0);
 	expect((await data("rework", query)).rows.reduce((n, r) => n + Number(r.fixes), 0)).toBe(0);
 	const costs = (await data("questCost", query)).rows;
@@ -1076,18 +1072,12 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 	);
 	await insert(
 		db,
-		"cache_savings",
-		hours.map((hour, i) => ({ host, hour, cache: "tasks", hits: i + 1, misses: 1, saved_ms: 500 })),
-	);
-	await insert(
-		db,
 		"quota_samples",
 		hours.map((at, i) => ({ host, at, person: "dev", resource: "core", limit: 100, used: 25 + i * 50, reset: at })),
 	);
-	await refresh(db);
+	cache.clear();
 	for (const [id, expected] of Object.entries({
 		hosts: { cpu_pct: 50, memory_pct: 40, gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 },
-		caches: { hits: 3, misses: 2, saved_seconds: 1 },
 		quota: { remaining_pct: 25 },
 	})) {
 		expect((await data(id, "?days=7")).rows.filter((row) => row.host === host)).toHaveLength(2);
@@ -1097,49 +1087,129 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 	}
 });
 
-test("panels serve the last refresh and its observation time until the next", async () => {
+test("panels serve a cached read and its observation time until the cache lets it go", async () => {
 	const query = "?repo=example%2Fstale";
 	const before = await data("escapes", query);
 	const found = (result: typeof before) => result.rows.reduce((sum, row) => sum + Number(row.escaped_bugs), 0);
 	expect(found(before)).toBe(0);
 	await insert(db, "breakage_reports", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
 	expect(await data("escapes", query)).toEqual(before);
-	await refresh(db);
+	cache.clear();
 	const after = await data("escapes", query);
 	expect(found(after)).toBe(1);
-	expect(Date.parse(after.observed!)).toBeGreaterThanOrEqual(Date.parse(before.observed!));
+	expect(Date.parse(after.observed)).toBeGreaterThanOrEqual(Date.parse(before.observed));
 });
 
-test("a refresh of any pulse source during the read discards the intervening rows", async () => {
-	let rowReads = 0;
+test("concurrent panel reads share one query, an expired read queries again, and a failure is not kept", async () => {
+	let queries = 0;
+	let fail = false;
+	let arrived = () => {};
+	let gate = Promise.resolve();
 	const upstream = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		async fetch(request) {
-			if (new URL(request.url).searchParams.get("default_format") === "JSONCompact")
-				return Response.json({
-					meta: [{ name: "merged_prs" }],
-					data: [[++rowReads]],
-					statistics: { elapsed: 0 },
-				});
-			// View metadata still advertises the old time after the swap. Only the stored marker has advanced.
-			const sql = await request.text();
-			const readsMarkers = panels.pulse.sources.every((source) =>
-				sql.includes(`FROM ${source} WHERE observed_ms > 0`),
-			);
+		async fetch() {
+			queries++;
+			arrived();
+			await gate;
+			if (fail) return new Response("Code: 241. DB::Exception: Memory limit exceeded", { status: 500 });
+			return Response.json({ meta: [{ name: "merged_prs" }], data: [[queries]], statistics: { elapsed: 0.001 } });
+		},
+	});
+	let now = 1_000_000;
+	const clickhouse = { url: upstream.url.href, user: "reader", password: "" };
+	const reader = (cache: Cache<PanelResult>) => {
+		const app = dashboard(clickhouse, async () => true, cache);
+		return async (path = "/api/ui/pulse") => {
+			const response = await app.request(path);
+			return { status: response.status, body: response.ok ? await response.json() : null };
+		};
+	};
+	try {
+		// Nothing outlives its read here, so only readers waiting on the same query in flight share it.
+		const uncached = reader(new Cache({ ttl: 0, bytes: 1024 * 1024 }, () => now));
+		let release = () => {};
+		gate = new Promise((resolve) => (release = resolve));
+		const started = new Promise<void>((resolve) => (arrived = resolve));
+		const burst = Promise.all(Array.from({ length: 8 }, () => uncached()));
+		// The query reaches the server only after every reader's synchronous path to the cache has run.
+		await started;
+		release();
+		for (const result of await burst)
+			expect(result).toEqual({
+				status: 200,
+				body: expect.objectContaining({ rows: [[1]], observed: new Date(now).toISOString() }),
+			});
+		expect(queries).toBe(1);
+		expect((await uncached()).body).toMatchObject({ rows: [[2]] });
+
+		const read = reader(new Cache({ ttl: 60_000, bytes: 1024 * 1024 }, () => now));
+		expect((await read()).body).toMatchObject({ rows: [[3]] });
+		now += 59_999;
+		expect((await read()).body).toMatchObject({ rows: [[3]] });
+		now += 1;
+		expect((await read()).body).toMatchObject({ rows: [[4]], observed: new Date(now).toISOString() });
+		// Another filter is another query.
+		expect((await read("/api/ui/pulse?days=1")).body).toMatchObject({ rows: [[5]] });
+		fail = true;
+		now += 60_000;
+		expect((await read()).status).toBe(502);
+		expect((await read()).status).toBe(502);
+		expect(queries).toBe(7);
+		fail = false;
+		expect((await read()).body).toMatchObject({ rows: [[8]] });
+	} finally {
+		await upstream.stop(true);
+	}
+});
+
+test("chart pages read one snapshot and refuse a cursor once it is gone", async () => {
+	let queries = 0;
+	const upstream = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch() {
+			queries++;
 			return Response.json({
-				data: panels.pulse.sources.map((_, i) => ({
-					observed: readsMarkers && i === 1 && rowReads > 0 ? 200 : 100,
-					failing: 0,
-				})),
+				meta: [{ name: "at" }, { name: "value" }],
+				data: Array.from({ length: 2500 }, (_, i) => ["2026-01-01 00:00:00", queries * 10_000 + i]),
+				statistics: { elapsed: 0.001 },
 			});
 		},
 	});
+	let now = 0;
 	try {
-		const app = dashboard({ url: upstream.url.href, user: "reader", password: "" }, async () => true);
-		const response = await app.request("/api/ui/pulse");
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ rows: [[2]], observed: new Date(100).toISOString() });
+		const shared = new Cache<PanelResult>({ ttl: 60_000, bytes: 1024 * 1024 }, () => now);
+		const app = dashboard({ url: upstream.url.href, user: "reader", password: "" }, async () => true, shared);
+		const series = encodeURIComponent(JSON.stringify(["r", "main", "", "b", "m", "ms"]));
+		const url = `/api/ui/benchmarks?read=points&series=${series}`;
+		const page = async (cursor?: string) => {
+			const response = await app.request(url + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+			return {
+				status: response.status,
+				body: (response.ok ? await response.json() : null) as { rows: number[][]; next: string | null },
+			};
+		};
+		const values = [];
+		let cursor: string | undefined;
+		const cursors = [];
+		do {
+			const { body } = await page(cursor);
+			values.push(...body.rows.map((row) => row[1]));
+			cursor = body.next ?? undefined;
+			if (cursor) cursors.push(cursor);
+			// A different reader's fresh read of the same series meanwhile shares the snapshot.
+			await page();
+		} while (cursor);
+		expect(values).toEqual(Array.from({ length: 2500 }, (_, i) => 10_000 + i));
+		expect(queries).toBe(1);
+		now += 60_000;
+		expect((await page(cursors[0])).status).toBe(409);
+		await page();
+		// A new snapshot does not resume an old one's cursor.
+		expect((await page(cursors[0])).status).toBe(409);
+		for (const bad of ["[1, 1000]", '["x", 0]', '["x", 1.5]', "nope"])
+			expect((await page(bad)).status, bad).toBe(400);
 	} finally {
 		await upstream.stop(true);
 	}
@@ -1439,7 +1509,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		),
 	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
 
-	await refresh(db);
+	cache.clear();
 	const filter = "?host=ops-fixture";
 	expect(await get("/ops" + filter).then((response) => response.text())).toContain("Host saturation");
 	expect((await data("saturation", filter)).rows).toEqual([

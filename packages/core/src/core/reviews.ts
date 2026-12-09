@@ -1,4 +1,5 @@
-import { LEVELS, type Level, parser } from "./parse";
+import { SIZES, type Size, storedSize } from "./doc";
+import { parser } from "./parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -110,8 +111,8 @@ export interface PostedRisk {
 	riskFile: string | null;
 }
 
-/** One `quest review` run on a PR's head: its classification, and each seat's round (empty only on older low-tier runs). */
-export interface ReviewRun {
+/** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
+interface RunFields {
 	repository: string;
 	number: number;
 	head: string;
@@ -119,12 +120,8 @@ export interface ReviewRun {
 	base: { ref: string; sha: string };
 	risk: PostedRisk;
 	outcome: RunOutcome;
-	rounds: PostedRound[];
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
-	/** The level the run reviewed at. */
-	level?: Level;
-	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
 	/**
@@ -137,6 +134,33 @@ export interface ReviewRun {
 	 * the post is stored, so a reader can tell that status's post is stored.
 	 */
 	status?: string;
+}
+
+/** A run whose seats reviewed its head: its classification, and each seat's round (empty only on older low-tier runs). */
+export interface ReviewedRun extends RunFields {
+	rounds: PostedRound[];
+	/** The level the run reviewed at. */
+	level?: Size;
+	disputes?: PostedDispute[];
+}
+
+/**
+ * A `quest review --carry` run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
+ * no rounds, and its outcome and risk are that review's.
+ */
+export interface CarriedRun extends RunFields {
+	outcome: Exclude<RunOutcome, "findings open">;
+	rounds: [];
+	carried: PostedCarry;
+}
+
+/** One `quest review` run on a PR's head; `"carried" in run` tells a carried run from a reviewed one. */
+export type ReviewRun = ReviewedRun | CarriedRun;
+
+/** The reviewed head a carried run's pass comes from, and why the writer found the edits since too trivial to review. */
+export interface PostedCarry {
+	from: string;
+	reason: string;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -335,6 +359,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"rulesVersion",
 			"order",
 			"status",
+			"carried",
 		],
 		"a run",
 	);
@@ -342,31 +367,48 @@ function reviewRun(value: unknown): ReviewRun {
 	if (!isObject(base)) return fail("a run's base");
 	exact(base, ["ref", "sha"], "a run's base");
 	if (!Array.isArray(value.rounds)) return fail("a run's rounds");
-	const run: ReviewRun = {
+	const fields: RunFields = {
 		repository: repository(value.repository, "a run's repository"),
 		number: pull(value.number, "a run's number"),
 		head: sha(value.head, "a run's head"),
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
 		risk: postedRisk(value.risk),
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
-		rounds: value.rounds.map(postedRound),
 	};
-	if (value.level !== undefined) run.level = oneOf(value.level, LEVELS, "a run's level");
+	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
+	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
+	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
+	if (fields.outcome === "passed with no local reviewer" && fields.risk.tier !== "low")
+		fail("only a low head passes with no local reviewer");
+	if (value.carried !== undefined) return carriedRun(fields, value);
+	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
+	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);
 	}
-	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
-	if (value.order !== undefined) run.order = ordinal(value.order, "a run's order");
-	if (value.status !== undefined) run.status = text(value.status, "a run's status");
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");
-	if (run.outcome === "passed with no local reviewer" && run.risk.tier !== "low")
-		fail("only a low head passes with no local reviewer");
 	const rounds = new Set(run.rounds.map((r) => `${r.harness}\0${r.session}\0${r.round}`));
 	if (rounds.size !== run.rounds.length) fail("a run holds a round twice");
 	return run;
+}
+
+// A carry runs no reviewer: it repeats an earlier head's pass, so it holds nothing of a review of its own.
+function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedRun {
+	const { fail, isObject, text, exact } = review;
+	const c = value.carried;
+	if (!isObject(c)) return fail("a run's carry");
+	exact(c, ["from", "reason"], "a run's carry");
+	const carried = { from: sha(c.from, "a carry's reviewed head"), reason: text(c.reason, "a carry's reason") };
+	if (carried.from === fields.head) fail("a run carries its own head");
+	if ((value.rounds as unknown[]).length > 0) fail("a carried run holds rounds");
+	if (value.disputes !== undefined) fail("a carried run holds disputes");
+	if (value.level !== undefined) fail("a carried run names a review level");
+	const { outcome } = fields;
+	if (outcome === "findings open") return fail("a carried run has findings open");
+	return { ...fields, outcome, rounds: [], carried };
 }
 
 function findingOutcome(value: unknown): FindingOutcome {

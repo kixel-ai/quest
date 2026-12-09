@@ -90,161 +90,30 @@ test("a branch naming no quest at the merge base needs no edit", () => {
 });
 
 describe("new quests on a quest branch", () => {
-	const ADDS = "adds a quest since main";
 	const NEW = "# [S] New\n\n## Goal\n\nNew.\n";
 
-	/** The paths of `check --base main`'s findings that a quest was added. */
-	function adds(tree: Tree, ...args: string[]): string[] {
-		const out = tree.run("check", "--base", "main", ...args);
-		return out.stderr
-			.split("\n")
-			.filter((line) => line.includes(ADDS))
-			.map((line) => line.split(": ")[1]!);
-	}
-
-	test("refuses a committed, staged, or untracked new quest, pointing to the fix", () => {
+	test("allows a committed, staged, or untracked follow-up quest", () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m0/epic/committed.md", NEW);
 		commit(tree, "add one");
 		tree.write("quest/m0/staged.md", NEW);
 		git(tree, "add", "quest/m0/staged.md");
-		tree.write("quest/m0/epic/untracked.md", NEW);
+		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n").write("quest/m1/untracked.md", NEW);
+		const out = tree.run("check", "--base", "main");
+		expect(out.stderr).toBe("");
+		expect(out.code).toBe(0);
+	});
+
+	test("still refuses a branch that adds a quest but leaves its own untouched", () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.write("quest/m0/epic/follow-up.md", NEW);
+		commit(tree, "add a follow-up only");
 		const out = tree.run("check", "--base", "main");
 		expect(out.code).toBe(1);
-		expect(out.stderr).toContain(
-			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; do the work in this PR, file a ` +
-				"GitHub issue for it, or add a release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
-		);
-		expect(adds(tree).sort()).toEqual([
-			"quest/m0/epic/committed.md",
-			"quest/m0/epic/untracked.md",
-			"quest/m0/staged.md",
-		]);
+		expect(out.stderr).toContain(`quest/m0/epic/one.md: branch quest/m0/epic/one ${FINDING}`);
+		expect(out.stderr).not.toContain("follow-up.md");
 	});
-
-	test("refuses a new quest on a branch whose quest is not at the merge base", () => {
-		const tree = repo("quest/m0/epic/three");
-		tree.write("quest/m0/epic/three.md", NEW);
-		commit(tree, "plan three");
-		expect(adds(tree)).toEqual(["quest/m0/epic/three.md"]);
-	});
-
-	test("allows non-quest files under quest/ and edits to other quests' links", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.remove("quest/m0/epic/one.md");
-		tree.write("quest/m0/epic/two.md", tree.read("quest/m0/epic/two.md").replace(/\n## Required[\s\S]*$/, "\n"));
-		tree.write("quest/AGENTS.md", "rules\n").write("quest/notes.txt", "notes\n");
-		expect(adds(tree)).toEqual([]);
-	});
-
-	test("allows rolling the claimed quest over to another milestone, with the READMEs it needs", () => {
-		const tree = repo("quest/m0/epic/one");
-		// As the audit does: rm and recreate with a rewritten body, unlike the original.
-		tree.remove("quest/m0/epic/one.md");
-		tree.write("quest/m1/epic/one.md", "# [S] One again\n\n## Goal\n\nNext round.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/extra.md", NEW);
-		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
-		commit(tree, "roll over");
-		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
-		// One deletion moves one quest, not several copies.
-		tree.remove("quest/m1/extra.md").write("quest/m2/epic/one.md", NEW);
-		expect(adds(tree)).toEqual(["quest/m2/epic/one.md"]);
-	});
-
-	test("allows moving another quest, as a tree audit does", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.remove("quest/m0/epic/two.md").write("quest/m0/two.md", TWO);
-		expect(adds(tree)).toEqual([]);
-	});
-
-	/** A stub of `audit`, as `quest init` plants one. */
-	const stub = (audit: string) => `# [M] Audit ${audit}\n\n## Audit\n\n- ${audit}\n`;
-
-	test("allows a shipped audit's stub, as quest init plants one, but no unknown audit", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-deps.md", stub("deps")).write("quest/m1/audit-nope.md", stub("nope"));
-		expect(adds(tree)).toEqual(["quest/m1/audit-nope.md"]);
-	});
-
-	test("with --no-stubs, allows any audit's stub, since the PR may ship the audit, but no quest merely named like one", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-nope.md", stub("nope"));
-		tree.write("quest/m1/audit-ci-weekly.md", NEW).write("quest/m1/audit-other.md", stub("deps"));
-		expect(adds(tree, "--no-stubs").sort()).toEqual(["quest/m1/audit-ci-weekly.md", "quest/m1/audit-other.md"]);
-	});
-
-	test("allows an audit's stub in any milestone, but not one nested below a milestone", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.write("quest/0.22.x/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/0.22.x/audit-deps.md", stub("deps")).write("quest/0.22.x/audit-nope.md", stub("nope"));
-		tree.write("quest/m0/epic/audit-tree.md", stub("tree"));
-		expect(adds(tree).sort()).toEqual(["quest/0.22.x/audit-nope.md", "quest/m0/epic/audit-tree.md"]);
-		expect(adds(tree, "--no-stubs")).toEqual(["quest/m0/epic/audit-tree.md"]);
-	});
-
-	test("allows renaming another quest, as quest mv to a new file name does", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.write("quest/m0/epic/second.md", tree.read("quest/m0/epic/two.md")).remove("quest/m0/epic/two.md");
-		tree.write("quest/m0/extra.md", NEW);
-		git(tree, "add", "--all");
-		expect(adds(tree)).toEqual(["quest/m0/extra.md"]);
-		commit(tree, "rename two");
-		expect(adds(tree)).toEqual(["quest/m0/extra.md"]);
-	});
-
-	test("skips a quest the base already has, as from a squash-landed plan the branch was stacked on", () => {
-		const tree = Tree.committed();
-		git(tree, "switch", "--quiet", "-c", "quest-plan/three");
-		tree.write("quest/m0/epic/three.md", NEW);
-		commit(tree, "plan three");
-		git(tree, "switch", "--quiet", "-c", "quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		commit(tree, "work");
-		git(tree, "switch", "--quiet", "main");
-		git(tree, "merge", "--quiet", "--squash", "quest-plan/three");
-		commit(tree, "squash-land the plan");
-		git(tree, "switch", "--quiet", "quest/m0/epic/one");
-		expect(adds(tree)).toEqual([]);
-	});
-
-	test("refuses a milestone README unrelated to the rollover, and a rollover that keeps the original", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.write("quest/m1/epic/one.md", NEW).write("quest/m2/README.md", "# M2\n\n## Goal\n\nLater.\n");
-		expect(adds(tree).sort()).toEqual(["quest/m1/epic/one.md", "quest/m2/README.md"]);
-	});
-
-	test("allows a committed move to another milestone, which git would see as a rename", () => {
-		const tree = repo("quest/m0/epic/one");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		commit(tree, "m1 on main");
-		git(tree, "branch", "--quiet", "-f", "main");
-		tree.write("quest/m1/epic/README.md", tree.read("quest/m0/epic/README.md"));
-		commit(tree, "m1 epic on main");
-		git(tree, "branch", "--quiet", "-f", "main");
-		git(tree, "mv", "quest/m0/epic/one.md", "quest/m1/epic/one.md");
-		commit(tree, "move one");
-		expect(adds(tree)).toEqual([]);
-	});
-
-	test.each(["quest-plan/new", "quest-import/issues", "quest-land/flaky-abc"])(
-		"allows new quests on %s",
-		(branch) => {
-			const tree = repo(branch);
-			tree.write("quest/m0/flaky/abc.md", NEW);
-			commit(tree, "plan");
-			expect(adds(tree)).toEqual([]);
-		},
-	);
 });
 
 test("--branch overrides the current branch", () => {
@@ -426,29 +295,22 @@ describe("quest merge's landing check", () => {
 		expect(await inspect(tree, "quest/m0/epic/one", tree.path)).toEqual([]);
 	});
 
-	test("refuses a quest the head adds, allowing its quest's rollover", async () => {
+	test("allows a follow-up quest the head adds beside editing its own", async () => {
 		const tree = repo("quest/m0/epic/one");
-		tree.remove("quest/m0/epic/one.md");
-		tree.write("quest/m1/epic/one.md", "# [S] One\n\n## Goal\n\nNext round.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
+		tree.append("quest/m0/epic/one.md", "\n## Plan\n\nWhat remains.\n");
 		tree.write("quest/m0/new.md", "# [S] New\n\n## Goal\n\nNew.\n");
-		commit(tree, "roll over and add");
-		const findings = await inspect(tree, "quest/m0/epic/one");
-		// The tree's own findings, such as the moved quest's missing epic README, are beside the point.
-		const adds = findings.filter((finding) => finding.message.includes("adds a quest since origin/main"));
-		expect(adds.map((finding) => finding.path)).toEqual(["quest/m0/new.md"]);
+		commit(tree, "edit and add");
+		expect(await inspect(tree, "quest/m0/epic/one")).toEqual([]);
 	});
 
-	test("allows a stub of an audit the head ships and this binary does not", async () => {
+	test("still refuses a head that adds a quest but leaves its own untouched", async () => {
 		const tree = repo("quest/m0/epic/one");
-		tree.append("quest/m0/epic/one.md", "\nMore.\n");
-		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-nope.md", "# [M] Audit nope\n\n## Audit\n\n- nope\n");
-		tree.write("quest/m1/audit-ci-weekly.md", "# [S] Not a stub\n\n## Goal\n\nNew.\n");
-		commit(tree, "ship an audit");
+		tree.write("quest/m0/new.md", "# [S] New\n\n## Goal\n\nNew.\n");
+		commit(tree, "add only");
 		const findings = await inspect(tree, "quest/m0/epic/one");
-		const adds = findings.filter((finding) => finding.message.includes("adds a quest"));
-		expect(adds.map((finding) => finding.path)).toEqual(["quest/m1/audit-ci-weekly.md"]);
+		expect(findings.map((finding) => [finding.path, finding.message])).toEqual([
+			["quest/m0/epic/one.md", expect.stringContaining("neither deletes nor edits its quest since origin/main")],
+		]);
 	});
 
 	test("reads the committed head, not a working tree", async () => {

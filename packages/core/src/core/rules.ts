@@ -21,6 +21,9 @@ import {
 	HOST,
 	HOSTS,
 	hostOf,
+	ROLE,
+	QUEST_ROLES,
+	roleOf,
 	PARKED,
 	SCHEDULED,
 	dateOf,
@@ -39,6 +42,9 @@ import { comparePaths, join } from "./path";
 import { MAINTAINER, WAITING, readWait } from "./waiting";
 import { issueOwners } from "./issues";
 
+/** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
+export const DANGLING = "link does not resolve";
+
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
  * literally, so a typo turns a blocked quest ready and fails nowhere else: the
@@ -49,6 +55,7 @@ export const HEADINGS = [
 	"Plan",
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -66,6 +73,7 @@ export const HEADINGS = [
 export const LIST_SECTIONS = [
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -243,6 +251,17 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 		}
 	}
 
+	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.
+	entries(doc, ROLE).forEach((entry, index) => {
+		const message =
+			roleOf(entry) === null
+				? `'## ${ROLE}' item must open with one of ${QUEST_ROLES.join(", ")}, optionally followed by ' - why'`
+				: index > 0
+					? `'## ${ROLE}' holds one role; keep the one the work uses`
+					: null;
+		if (message !== null) found.push({ path: doc.path, line: entry.line, message });
+	});
+
 	// Readiness compares the date as text, so anything but a real `YYYY-MM-DD`
 	// would block the quest forever. A second date only says the same thing worse.
 	entries(doc, SCHEDULED).forEach((entry, index) => {
@@ -339,7 +358,7 @@ function links(found: Finding[], exists: (path: string) => boolean, known: Set<s
 		// a sibling worktree) could make a broken link pass.
 		const path = resolve(doc.path, target);
 		if (path === null || !exists(path)) {
-			found.push({ path: doc.path, line: link.line, message: `link does not resolve: ${link.target}` });
+			found.push({ path: doc.path, line: link.line, message: `${DANGLING}: ${link.target}` });
 			continue;
 		}
 

@@ -23,6 +23,7 @@ import plan from "../../../assets/skills/plan.md";
 import review from "../../../assets/skills/review.md";
 import run from "../../../assets/skills/run.md";
 import start from "../../../assets/skills/start.md";
+import yolo from "../../../assets/skills/yolo.md";
 
 /** The quest contract: the format, workflow, and rules every skill builds on. */
 export const GUIDE: string = guide;
@@ -178,6 +179,7 @@ export const SKILLS: readonly Skill[] = Object.entries({
 	review,
 	run,
 	start,
+	yolo,
 }).map(([name, text]) => new Skill(name, text));
 
 /** Skills other skills build on that no one invokes alone, so none is installed or listed. */

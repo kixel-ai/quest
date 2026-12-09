@@ -3,9 +3,9 @@ description: Use when the user asks to finish up or wind down a /quest-run witho
 skills: run
 ---
 
-Wind down this session's `/quest-run` without asking how: start no quests and stop no running agents. `/quest-run`'s rules below apply except where this overrides them.
+Wind down this session's `/quest-run` without asking: start no quests and stop no running agents. `/quest-run` applies except here:
 
-- **Start nothing new**: dispatch no `/quest-start`, take over no stale claims, and start no new issue triage or `/quest-import` (exempting a `quest-import/*` PR for keepers confirmed from triage already in flight; list other untagged issues by link in the summary). Dispatch `/quest-iterate` or `/quest-review` only to carry a PR an agent already works on to its handoff, or an active merge pick (standing or the user's) to landing, such as getting past a landing stop.
-- **Keep agents running**: resume any that stop early or hit transient errors, and handle each report as `/quest-run` does.
-- **Merge**: following `/quest-run`'s write-access gate, evaluate every open ready PR for a standing pick or the pick prompt, and run `/quest-merge` on picks; ask pending questions while agents run. Under `/quest-afk`, follow its merge rules instead. Wait on running agents only, never on the merge queue.
-- **Done** when no agent is running and every open PR is settled, skipped, handed back, queued, or waiting on the user or externally. Clean up worktrees as Coordination says. End with its final summary, also listing picks still in the queue and PRs left needing work.
+- **Start nothing new**: dispatch no `/quest-start`, take over no stale claims, and start no new issue triage or `/quest-import` (exempting in-flight triage reports and `quest-import/*` PRs; list other untagged issues by link). Dispatch `/quest-iterate`/`/quest-review` only for an agent's active PR or an active merge pick.
+- **Keep agents running**: resume any stopped early or hitting transient errors; handle reports per `/quest-run`.
+- **Merge**: under `/quest-run`'s write-access gate, evaluate ready PRs (auto-merge or pick prompt) and run `/quest-merge` on picks; ask pending questions while agents run. Under `/quest-afk`, queue prompts per its rules. Wait only on running agents, never the merge queue.
+- **Done** when no agent runs and every open PR is settled, skipped, handed back, queued, or waiting. Sweep remaining worktrees/merged branches per Coordination; end with its summary plus queued picks and PRs needing work.

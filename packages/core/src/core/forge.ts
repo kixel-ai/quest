@@ -2,9 +2,11 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
-import { LEVELS } from "./parse";
+import { SIZES, storedSize } from "./doc";
 import {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
 	type PostedFinding,
@@ -13,6 +15,7 @@ import {
 	RULINGS,
 	RUN_OUTCOMES,
 	type ReviewRun,
+	type ReviewedRun,
 	SEATS,
 	SETTLED,
 	SEVERITIES,
@@ -419,6 +422,8 @@ export interface Forge {
 	viewer(): Promise<string>;
 	/** A PR's state, as `quest status` prints it. */
 	status(pull: PullRequest): Promise<Answer<Status>>;
+	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
+	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
 	/** Every open PR in `repository`, from any head repository. */
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
 	/** Every open PR in `repository` with the paths it changes, by number. */
@@ -812,7 +817,8 @@ const postedFinding = shape<PostedFinding>({
 	body: maybe(string),
 });
 
-const reviewRun = shape<ReviewRun>({
+/** A run as the wire lists its fields, which {@link reviewRun} splits into a reviewed or a carried run. */
+const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
@@ -841,7 +847,7 @@ const reviewRun = shape<ReviewRun>({
 			notes: maybe(list(postedFinding)),
 		}),
 	),
-	level: maybe(oneOf(LEVELS)),
+	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({
@@ -881,7 +887,17 @@ const reviewRun = shape<ReviewRun>({
 	rulesVersion: maybe(name),
 	order: maybe(count),
 	status: maybe(name),
+	carried: maybe(shape<PostedCarry>({ from: sha, reason: string })),
 });
+const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
+	const { carried, ...run } = listedRun(value, at, strict);
+	if (carried === undefined) return run;
+	const { rounds, level, disputes, outcome, ...fields } = run;
+	// A carried run repeats an earlier head's pass, so it holds nothing of a review of its own.
+	if (rounds.length > 0 || level !== undefined || disputes !== undefined || outcome === "findings open")
+		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
+};
 
 const reviewsPage = shape<ReviewsPage>({
 	pulls: list(

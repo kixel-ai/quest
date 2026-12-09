@@ -25,6 +25,11 @@ export {
 	HOST,
 	type Host,
 	hosts,
+	ROLE,
+	QUEST_ROLES,
+	type QuestRole,
+	roleOf,
+	questRole,
 	isQuest,
 	isEpic,
 	isMilestone,
@@ -40,6 +45,7 @@ export {
 	SIZES,
 	type Size,
 	size,
+	storedSize,
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
@@ -62,6 +68,9 @@ export {
 	type Tier,
 	heldHigh,
 	highHits,
+	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	matches,
 	PLANS,
 	parseRiskFile,
@@ -93,14 +102,16 @@ export {
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
-export { type Finding, ROOT, check, formatFinding } from "./rules";
+export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
 	type Draft,
+	type Gate,
 	type RankedQuest,
 	type WaitingCheck,
 	type WaitingQuest,
+	gating,
 	ranking,
 	unblocked,
 	waiting,
@@ -141,6 +152,7 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
+	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -154,8 +166,25 @@ export {
 	planAudits,
 	planInit,
 } from "./init";
+export {
+	BIOME_BASE,
+	type DetectedRepo,
+	EDITORCONFIG,
+	ENVRC,
+	LF_ATTRIBUTES_LINE,
+	MANAGED_MARKER,
+	RUSTFMT,
+	TSCONFIG_BASE,
+	configDriftFindings,
+	configInvariantFindings,
+	detectRepo,
+	hasManagedConfigs,
+	isManagedContent,
+	managedConfigFiles,
+	planManagedConfigs,
+} from "./configs";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
-export { LEVELS, type Level, parser } from "./parse";
+export { parser } from "./parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
 
 export { HOLD_PREFIX, ACTIVE_LABEL, isHoldLabel, latestHold, heldToken } from "./hold";
@@ -205,7 +234,9 @@ export {
 	parseDecisions,
 } from "./decisions";
 export {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,
@@ -216,6 +247,7 @@ export {
 	RUN_OUTCOMES,
 	type RulingVerdict,
 	type ReviewRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type WorkerReviewUpload,
 	type RunOutcome,

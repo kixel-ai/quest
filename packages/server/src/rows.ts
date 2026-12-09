@@ -87,7 +87,7 @@ export function session(
 		effort: r.routing?.picked.effort ?? null,
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
-		rules_version: r.rulesVersion ?? "unknown",
+		rules_version: r.rulesVersion,
 		models: r.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,
@@ -214,6 +214,7 @@ export function reviews(
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
 		const classifier = r.risk.classifier;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
+		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
 		rows.review_runs!.push({
 			repository: r.repository,
 			...named,
@@ -222,7 +223,7 @@ export function reviews(
 			run,
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
-			level: r.level ?? null,
+			level: reviewed?.level ?? null,
 			tier: r.risk.tier,
 			classified: r.risk.classified,
 			risk_reason: r.risk.reason,
@@ -233,7 +234,9 @@ export function reviews(
 			classifier_session: classifier?.session ?? null,
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
-			disputes: JSON.stringify(r.disputes ?? []),
+			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			carried_from: carried?.from ?? null,
+			carry_reason: carried?.reason ?? null,
 			host: sender.host,
 		});
 		for (const round of r.rounds) {
@@ -312,30 +315,33 @@ export function reviews(
 /** A decision post's decisions. */
 export function decisions(upload: DecisionUpload): Rows {
 	return {
-		decisions: upload.decisions.map((d) => ({
-			repository: d.repository,
-			number: d.number === null ? null : u32(d.number, "a decision's number"),
-			harness: d.actor.harness,
-			session: d.session,
-			surfaced: d.surfaced,
-			ordinal: u16(d.index, "a decision's index"),
-			at: instant(d.at, "a decision's time"),
-			title: d.title,
-			role: d.actor.role,
-			model: d.actor.model,
-			effort: d.actor.effort,
-			arm: d.actor.arm,
-			cohort: d.actor.cohort,
-			category: d.category,
-			recommended: d.recommended,
-			picked: d.picked,
-			answer: d.answer,
-			prompts: u32(d.load.prompts, "the load's prompts"),
-			waiting: u32(d.load.waiting, "the load's waiting items"),
-			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
-			disputes: JSON.stringify(d.disputes ?? []),
-			rules_version: d.rulesVersion,
-		})),
+		decisions: upload.decisions.map((d) => {
+			// The table no longer stores rulings, and nothing produces one, so refuse any rather than drop it.
+			if (d.disputes?.length) throw new Unfit("a decision's disputes are no longer stored");
+			return {
+				repository: d.repository,
+				number: d.number === null ? null : u32(d.number, "a decision's number"),
+				harness: d.actor.harness,
+				session: d.session,
+				surfaced: d.surfaced,
+				ordinal: u16(d.index, "a decision's index"),
+				at: instant(d.at, "a decision's time"),
+				title: d.title,
+				role: d.actor.role,
+				model: d.actor.model,
+				effort: d.actor.effort,
+				arm: d.actor.arm,
+				cohort: d.actor.cohort,
+				category: d.category,
+				recommended: d.recommended,
+				picked: d.picked,
+				answer: d.answer,
+				prompts: u32(d.load.prompts, "the load's prompts"),
+				waiting: u32(d.load.waiting, "the load's waiting items"),
+				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+				rules_version: d.rulesVersion,
+			};
+		}),
 	};
 }
 

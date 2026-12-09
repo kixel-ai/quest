@@ -40,6 +40,8 @@ export interface Link {
 	span: [number, number];
 	/** Source offsets of the whole link, from its opening `[` to past its end. */
 	range: [number, number];
+	/** Source offsets of the link's text as written, between its brackets. */
+	label: [number, number];
 	/** Whether it sits in a heading's text. */
 	heading: boolean;
 	/** Its rendered text, whitespace collapsed. */
@@ -154,6 +156,9 @@ export function questBranch(path: string): string {
 export const SIZES = ["XS", "S", "M", "L", "XL"] as const;
 export type Size = (typeof SIZES)[number];
 
+/** A stored review level or size with the retired `XXS` and `XXL` levels read as `XS` and `XL`; others unchanged. */
+export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" : value === "XXL" ? "XL" : value);
+
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
  * it has none, as an epic with children does.
@@ -197,6 +202,29 @@ export function hostOf(entry: Entry): Host | null {
 export function hosts(doc: Doc): Host[] {
 	const named = new Set(entries(doc, HOSTS).map(hostOf));
 	return HOST.filter((h) => named.has(h));
+}
+
+/** The section naming the model role a quest uses. */
+export const ROLE = "Role";
+
+/** The model roles a quest's `## Role` section may name (`code` is default; `## Audit` quests default to `advice`). */
+export const QUEST_ROLES = ["code", "advice"] as const;
+export type QuestRole = (typeof QUEST_ROLES)[number];
+
+/** The role a `## Role` item names, as `advice` or `advice - why`, or `null` if it names none. */
+export function roleOf(entry: Entry): QuestRole | null {
+	const match = /^(\S+)(?: - .+)?$/.exec(entry.text);
+	const role = match?.[1];
+	return QUEST_ROLES.find((r) => r === role) ?? null;
+}
+
+/** The model role a quest uses: its explicit `## Role` entry, else `advice` when it names a `## Audit`, else `code`. */
+export function questRole(doc: Doc): QuestRole {
+	const explicit = entries(doc, ROLE)
+		.map(roleOf)
+		.find((r): r is QuestRole => r !== null);
+	if (explicit !== undefined) return explicit;
+	return entries(doc, "Audit").length > 0 ? "advice" : "code";
 }
 
 /** The section that sets work aside: nothing under it is offered until the section is deleted. */
@@ -446,6 +474,12 @@ export function parse(path: string, text: string): Doc {
 	const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
 	const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
 	const endOf = (node: Nodes) => node.position?.end.offset ?? text.length;
+	const labelOf = (node: Nodes): [number, number] => {
+		const children = "children" in node ? node.children : [];
+		const first = children.at(0);
+		const last = children.at(-1);
+		return first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1];
+	};
 
 	const addText = (value: string) => {
 		if (heading) {
@@ -479,6 +513,7 @@ export function parse(path: string, text: string): Doc {
 			position,
 			span,
 			range: [offsetOf(node), endOf(node)],
+			label: labelOf(node),
 			heading: heading !== null,
 			text: collapse(rendered(node)),
 		});

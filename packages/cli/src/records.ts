@@ -31,6 +31,7 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-complete": "merging",
 	"quest-run": "coordinating",
 	"quest-finish": "coordinating",
+	"quest-yolo": "coordinating",
 	"quest-spawn": "coordinating",
 };
 
@@ -60,8 +61,10 @@ export interface RecordInput {
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
 	since: number;
-	/** What `quest` routed a session on this host for, or null; by default, none. */
-	routing?: (harness: string, session: string) => Routing | null;
+	/** What `quest` routed a session for, as the host that ran it kept it, or null; by default, none. */
+	routing?: (session: Session) => Routing | null;
+	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
+	rulesVersion?: (session: Session) => string;
 	/** Where a session started, or null when its start is unknown. */
 	started?: (session: Session) => Started | null;
 }
@@ -101,7 +104,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const parent = parentOf(s);
 		const root = rootOf(s);
 		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
-		return pinOf(parent) !== undefined || inReview(parent, depth + 1);
+		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
 	};
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
 	// another, as under `quest review --branch`.
@@ -155,7 +158,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			const inherited = roleOf(parent, depth + 1);
 			if (inherited !== "coordinating") return inherited;
 		}
-		const branch = own?.branch ?? lastBranch(s);
+		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
@@ -234,7 +237,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
-			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
+			routing: input.routing?.(s) ?? null,
+			rulesVersion: input.rulesVersion?.(s) ?? "unknown",
 		});
 	}
 	return records;

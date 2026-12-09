@@ -2,7 +2,6 @@
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
 import { type Connection, exec } from "../src/shared/clickhouse";
-import { aggregates } from "../src/ui/panels";
 import { admit, repositoryId } from "./seed";
 
 const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
@@ -121,14 +120,4 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 	];
 	for (const sql of statements) await exec(db, sql);
 	await admit(db, ...names);
-}
-
-/** Refresh every dashboard aggregate now, resolving once each refresh succeeds. */
-export async function refresh(db: Connection): Promise<void> {
-	await Promise.all(
-		aggregates.map(async (view) => {
-			await exec(db, `SYSTEM REFRESH VIEW ${view}`);
-			await exec(db, `SYSTEM WAIT VIEW ${view}`);
-		}),
-	);
 }

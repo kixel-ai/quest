@@ -6,20 +6,21 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Engineering
 
 - Before editing a file, read every `AGENTS.md` on its path from the root. Read `CONTRIBUTING.md` before a PR, and `quest context review` plus `REVIEW.md` before a review.
-- Reproduce bugs first and fix the root cause, flaky tests included; never mask them with retries, sleeps, timeouts, or looser assertions.
+- Reproduce bugs first and fix the root cause, flaky tests included; mock time or await events in unit tests (reserve host-clock waits for real sockets, devices, or processes), and never mask flakes with retries, sleeps, timeouts, or looser assertions. **Attack the premise**: when two fixes fail alike, test their shared assumption.
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
-- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Keep non-core work minimal.
-- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped.
+- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). **Test behavior, not implementation**; see each new check fail on a broken variant. Keep non-core work minimal.
+- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped. **Minimize reader load**: inline single-caller wrappers, narrow mutable scope, unify repeated branching, and prefer removing shared mutable state to locking it.
 - Push back on reviewer findings, plans, and abstractions that add out-of-scope features, machinery for implausible compound failures, or complexity outweighing the risk; refute, file a follow-up, or escalate instead.
-- Measure before and after optimizing; favor cutting check CPU, memory, and wall time (they cap how many agents run at once), bold structural fixes over incremental patches, and automating recurring manual work.
+- **Development velocity is the highest priority**: put quests that cut CPU, memory, or wall time, allow more concurrent agents, or improve confidence (flakes, stronger checks, automation) in the first milestone in path order (with their prerequisites) and rank them first among ready work.
+- Measure before and after optimizing (**Explain the number** per the perf pack, with rerunnable scripts); favor bold structural fixes over incremental patches.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
-- Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
-- Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags or optional fields so invalid states and misuse are unrepresentable.
+- Add dependencies only for nontrivial non-core functionality, using the latest versions, dogfooding owner/authorized-org packages, and filing issues on them for problems or improvements.
+- Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags, optional fields, or sentinel/reserved values so invalid states and misuse are unrepresentable; keep values shared across components in one fixture both sides test rather than a "mirrors X" comment.
 - Public API: prioritize the best long-term shape over permanent `foo_with_x` or shims. Change `foo` directly unless the repository's release policy forbids breaking changes; when it does, add the target API compatibly and deprecate the old one (or file a follow-up for the next semver break when they cannot coexist), removing deprecated APIs at the next semver break. Return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
-- Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues.
-- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`.
+- Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; add the rest as follow-ups, including bold ideas (even huge ones) that would have improved your workflow or prevented issues.
+- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`. **Encode lessons in structure**, preferring architecture, then types, lints, tests, and prose last.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
 ## Workspace
@@ -38,8 +39,8 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 ## Pull requests & Quests
 
-- Before pushing, run the checks your changes affect locally (PRs run no CI; the merge queue is the gate) and confirm the PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
-- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. File follow-ups as GitHub issues, never session tasks or quests (outside planning, only this repository's release blockers become quests, as `quest guide` Creation says). Search open issues first; file in this repository, its owner's repositories, or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
+- Run the narrowest check covering each edit (wider for shared dependencies, feature flags, or wire contracts), rerun only what failed, and reread output instead of rerunning. Before marking a PR ready, run `/quest-review` and the full local checks once on its final head. Push only to an open PR (a merged one is recreated). More PR rules: `quest context pr`.
+- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. Follow-ups are never session tasks. Add each in-repo one as a quest in the PR that finds it, per `quest guide` Creation (an issue where there is no `quest/`; with no PR of your own, report it), and file cross-repo ones as GitHub issues. First verify each against the code, `quest/`, and open PRs, and drop speculative ones ("when a user asks", unrequested parity, unverified nice-to-haves). Search open issues before filing; file in this repository's owner's repositories or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
 
 ## Checked
 

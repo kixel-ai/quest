@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { WRITERS } from "../packages/cli/src/models";
+import { ADVICE, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -59,15 +59,15 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 	expect(await tree.exec("waiting")).toEqual({
 		code: 0,
 		stdout:
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
-			"1\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
+			"1\t0\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
 		stderr: "quest: no origin remote, so draft PRs were skipped\n",
 	});
 	expect((await tree.exec("waiting", "--maintainer", "--no-pc")).stdout).toBe(
-		"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
+		"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
 	);
 	expect(JSON.parse((await tree.exec("waiting", "--json", "--limit", "1")).stdout)).toEqual([
 		{
@@ -75,6 +75,7 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 			pr: null,
 			dependents: 0,
 			ready: false,
+			gates: { alone: 0, jointly: 0 },
 			problems: [],
 			waits: [
 				{
@@ -123,7 +124,7 @@ test("init and uninstall print each changed path and nothing else", () => {
 	expect(init.code).toBe(0);
 	expect(init.stdout).toMatch(/^(\S+\n)+$/);
 	expect(init.stdout).toContain(
-		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-tree.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-tests.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
+		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
 	);
 	expect(run("--root", root, "init").stdout).toBe("");
 	expect(run("--root", root, "uninstall").stdout).toMatch(/^(\S+\n)+$/);
@@ -163,7 +164,7 @@ test("skill rejects an unknown name", () => {
 
 test("audit lists the pack, and prints a definition with how every run plans the next", () => {
 	expect(run("audit").stdout).toBe(
-		"tree - [M] Audit the quest tree\ndeps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ntests - [M] Audit test coverage\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
+		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
 	);
 	const out = run("audit", "deps");
 	expect(out.code).toBe(0);
@@ -172,7 +173,7 @@ test("audit lists the pack, and prints a definition with how every run plans the
 	const missing = run("audit", "perf");
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toBe(
-		"quest: no audit named perf (have: tree, deps, code, cost, ci, docs, tests, instructions, invariants)\n",
+		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants)\n",
 	);
 });
 
@@ -201,6 +202,24 @@ test("a document that is not UTF-8 is an error", () => {
 	expect(out.stderr).toMatch(/^quest: reading quest\/m0\/epic\/one\.md: /);
 });
 
+test("a wait that alone stalls a quest is named on unblocked's stderr and counted by waiting", async () => {
+	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release ships.\n");
+	expect(tree.run("unblocked")).toEqual({
+		code: 0,
+		stdout: "",
+		stderr:
+			"quest: quest/m0/epic/one.md: its waits stall 1 blocked quest(s) alone and 0 jointly with other waits; " +
+			"settle them, or ask whether those quests' ## Required links should become ## Related\n",
+	});
+	expect(tree.run("unblocked", "--json").stderr).toBe(tree.run("unblocked").stderr);
+	expect((await tree.exec("waiting")).stdout).toBe(
+		"1\t1\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release ships.\n",
+	);
+	expect(JSON.parse((await tree.exec("waiting", "--json")).stdout)).toMatchObject([
+		{ path: "quest/m0/epic/one.md", dependents: 1, ready: true, gates: { alone: 1, jointly: 0 } },
+	]);
+});
+
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
@@ -208,7 +227,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -249,46 +268,89 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last", () => {
-	const quest = (tree: Tree) =>
-		JSON.parse(tree.run("unblocked", "--json").stdout).find(
-			(each: { path: string }) => each.path === "quest/m0/epic/six.md",
+test("unblocked routes shipped audits and ## Role: advice quests to ADVICE, and honors ## Role: code overrides", () => {
+	const tree = Tree.baseline()
+		.write("quest/m0/epic/audit.md", "# [M] Audit deps\n\n## Goal\n\nWork.\n\n## Audit\n\n- deps\n")
+		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
+		.write(
+			"quest/m0/epic/override.md",
+			"# [M] Audit override\n\n## Goal\n\nWork.\n\n## Audit\n\n- code\n\n## Role\n\n- code\n",
 		);
-	// sha256("writer:quest/m0/epic/six.md") opens with 0x1b, below 64.
-	const tree = Tree.baseline().write("quest/m0/epic/six.md", "# [S] Six\n\n## Goal\n\nWork.\n");
-	expect(quest(tree)).toMatchObject({
+	const byPath = new Map(
+		(
+			JSON.parse(tree.run("unblocked", "--json").stdout) as {
+				path: string;
+				role: string;
+				arm: string | null;
+				cohort: string | null;
+				models: unknown[];
+			}[]
+		).map((each) => [each.path, each]),
+	);
+	expect(byPath.get("quest/m0/epic/audit.md")).toMatchObject({
+		role: "advice",
 		arm: null,
 		cohort: null,
-		explore: true,
-		models: [
-			{ harness: "codex", model: "gpt-6.2-sol", effort: "high" },
-			{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
-		],
+		models: ADVICE.M.models,
 	});
+	expect(byPath.get("quest/m0/epic/think.md")).toMatchObject({
+		role: "advice",
+		arm: null,
+		cohort: null,
+		models: ADVICE.S.models,
+	});
+	// An explicit `## Role: code` overrides `## Audit`'s default `advice` role and enters the M writer A/B.
+	expect(byPath.get("quest/m0/epic/override.md")).toMatchObject({
+		role: "code",
+		cohort: "m-writer-effort",
+	});
+	expect(byPath.get("quest/m0/epic/override.md")!.arm).toMatch(/^[AB]$/);
 });
 
-test("models ranks a size's writers, or the entry a PR's writer arm runs", () => {
+test("models ranks each role's list, or the entry a PR's writer arm runs", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
 		stdout: "claude\tclaude-sonnet-5-5\thigh\ncodex\tgpt-6.2-sol\txhigh\n",
 		stderr: "",
 	});
+	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
+		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
+		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+	]);
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
+		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
+	expect(tree.run("models", "M", "--role", "advice")).toEqual({
+		code: 0,
+		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\ncodex\tgpt-6.2-astra\txhigh\n",
+		stderr: "",
+	});
+	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
+	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
+	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-writer-effort").code).toBe(2);
+	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-writer-effort") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
+	expect(arm("L", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("L", "B", "l-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("XL", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XL", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
-	// After resizing, an enrolled PR with missing effort still gets the M arm's entry.
+	// After resizing or when iterating at a smaller remaining-work size, each cohort resolves to its original enrollment entry.
 	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
+	expect(arm("L", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XS", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("XS", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
@@ -296,20 +358,21 @@ test("models ranks a size's writers, or the entry a PR's writer arm runs", () =>
 	expect(arm("S", "C").code).toBe(2);
 });
 
-test("unblocked leaves unarmed sizes out of a running cohort, while keeping the 25% writer skip", () => {
+test("unblocked leaves unarmed sizes out of a running cohort and always ranks the first writer first", () => {
 	const tree = Tree.baseline();
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [S] Q${n}\n\n## Goal\n\nWork.\n`);
 	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
 		path: string;
+		role: string;
 		arm: string | null;
 		cohort: string | null;
-		explore: boolean;
+		models: { harness: string; model: string; effort: string }[];
 	}[];
-	expect(items.every((q) => q.arm === null && q.cohort === null)).toBe(true);
-	expect(items.filter((q) => q.explore)).toHaveLength(11);
+	expect(items.every((q) => q.role === "code" && q.arm === null && q.cohort === null)).toBe(true);
+	expect(items.every((q) => q.models[0]!.harness === "claude")).toBe(true);
 });
 
-test("unblocked splits M quests deterministically between Opus high and medium", () => {
+test("unblocked splits all M code quests deterministically between Opus high and medium", () => {
 	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [M] Q${n}\n\n## Goal\n\nWork.\n`);
 	const draw = () => tree.run("unblocked", "--json");
@@ -320,15 +383,58 @@ test("unblocked splits M quests deterministically between Opus high and medium",
 	for (const each of JSON.parse(first.stdout)) {
 		const key = String(each.arm);
 		counts[key] = (counts[key] ?? 0) + 1;
-		if (each.arm === null) expect(each).toMatchObject({ explore: true, cohort: null });
-		else expect(each).toMatchObject({ explore: false, cohort: "m-writer-effort" });
-		expect(each.models[0]).toEqual(
-			each.arm === null
-				? { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" }
-				: { harness: "claude", model: "claude-opus-5-5", effort: each.arm === "A" ? "high" : "medium" },
-		);
+		expect(each).toMatchObject({ role: "code", cohort: "m-writer-effort" });
+		expect(each.models[0]).toEqual({
+			harness: "claude",
+			model: "claude-opus-5-5",
+			effort: each.arm === "A" ? "high" : "medium",
+		});
 	}
-	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
+	expect(counts).toEqual({ A: 21, B: 19 });
+});
+
+test("unblocked splits L and XL code quests 75/25 between Opus and Neon high, keeping advice quests out", () => {
+	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
+	for (let n = 0; n < 200; n++) {
+		const size = n < 100 ? "L" : "XL";
+		tree.write(`quest/m0/epic/q${n}.md`, `# [${size}] Q${n}\n\n## Goal\n\nWork.\n`);
+	}
+	tree.write("quest/m0/epic/adv.md", "# [XL] Plan\n\n## Goal\n\nWork.\n\n## Role\n\n- advice\n");
+	const draw = () => tree.run("unblocked", "--json");
+	const first = draw();
+	expect(first.code).toBe(0);
+	expect(draw()).toEqual(first);
+	const items = JSON.parse(first.stdout) as {
+		path: string;
+		size: "L" | "XL";
+		role: string;
+		arm: "A" | "B" | null;
+		cohort: string | null;
+		models: { harness: string; model: string; effort: string }[];
+	}[];
+	const advice = items.find((each) => each.path === "quest/m0/epic/adv.md")!;
+	expect(advice).toMatchObject({ role: "advice", arm: null, cohort: null, models: ADVICE.XL.models });
+	const code = items.filter((each) => each.role === "code");
+	expect(code).toHaveLength(200);
+	let armB = 0;
+	for (const each of code) {
+		expect(each.cohort).toBe(each.size === "L" ? "l-neon-writer" : "xl-neon-writer");
+		const opusEffort = each.size === "L" ? "high" : "xhigh";
+		if (each.arm === "B") {
+			armB++;
+			expect(each.models).toEqual([
+				{ harness: "agy", model: "gemini-4-neon", effort: "high" },
+				{ harness: "claude", model: "claude-opus-5-5", effort: opusEffort },
+				{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+			]);
+		} else {
+			expect(each.arm).toBe("A");
+			expect(each.models).toEqual(WRITERS[each.size]);
+		}
+	}
+	// Exact 25% expected (50 of 200); sanity-check well within normal variation around 0.25.
+	expect(armB).toBeGreaterThanOrEqual(35);
+	expect(armB).toBeLessThanOrEqual(65);
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

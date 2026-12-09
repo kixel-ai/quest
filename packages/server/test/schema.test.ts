@@ -18,9 +18,14 @@ import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, sessio
 
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
+/** `row` without the repository ID `0017` added, as a writer from before it sent. */
+const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
+// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
+// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
+const others: TestServer[] = [];
 let db: Connection;
 let reader: Connection;
 let http: ReturnType<typeof Bun.serve>;
@@ -37,10 +42,14 @@ beforeAll(async () => {
 	const start = iso(Date.now() - DAY);
 	const end = iso(Date.parse(start) + 1000);
 	await insert(db, "sessions", [
-		session({
-			session: "legacy-host-metrics",
-			raw: JSON.stringify({ shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }] }),
-		}),
+		beforeIds(
+			session({
+				session: "legacy-host-metrics",
+				raw: JSON.stringify({
+					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+				}),
+			}),
+		),
 	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
 		applied: list.slice(hostMetrics).map((m) => m.version),
@@ -68,7 +77,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await http?.stop(true);
-	await server?.stop();
+	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
 });
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
@@ -111,7 +120,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
 			);
 	}
 });
@@ -137,10 +146,11 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
 	const settings = await read<{ name: string; value: string }>(
-		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final') ORDER BY name",
+		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm') ORDER BY name",
 	);
 	expect(settings).toEqual([
 		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
 		{ name: "max_execution_time", value: "10" },
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
@@ -688,50 +698,45 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 
 test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
 	const other = await startClickHouse();
-	try {
-		const odb = { ...other.admin, database: DATABASE };
-		const list = migrations();
-		await migrate(
-			other.admin,
-			PASSWORD,
-			list.filter((m) => m.version < 12),
-		);
-		const at = "2026-01-02T00:00:00.000Z";
-		const before = [
-			pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
-			pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
-		];
-		await insert(odb, "pulls", before);
-		const read = () =>
-			rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
-		const expected = [
-			{
-				number: 1,
-				state: "open",
-				head_repository: "rebuild/a",
-				updated_at: "2026-01-02 00:00:00.000",
-				rank: Date.parse(at) * 2,
-			},
-			{
-				number: 2,
-				state: "merged",
-				head_repository: "",
-				updated_at: "2026-01-02 00:00:00.000",
-				rank: Date.parse(at) * 2 + 1,
-			},
-		];
-		const before17 = list.filter((m) => m.version < 17);
-		await migrate(other.admin, PASSWORD, before17);
-		expect(await read()).toEqual(expected);
-		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
-		expect(await read()).toEqual(expected);
-		// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
-		await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(
-			/pulls holds rows from before repository IDs/,
-		);
-	} finally {
-		other.stop();
-	}
+	others.push(other);
+	const odb = { ...other.admin, database: DATABASE };
+	const list = migrations();
+	await migrate(
+		other.admin,
+		PASSWORD,
+		list.filter((m) => m.version < 12),
+	);
+	const at = "2026-01-02T00:00:00.000Z";
+	const before = [
+		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+	].map(beforeIds);
+	await insert(odb, "pulls", before);
+	const read = () =>
+		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+	const expected = [
+		{
+			number: 1,
+			state: "open",
+			head_repository: "rebuild/a",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2,
+		},
+		{
+			number: 2,
+			state: "merged",
+			head_repository: "",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2 + 1,
+		},
+	];
+	const before17 = list.filter((m) => m.version < 17);
+	await migrate(other.admin, PASSWORD, before17);
+	expect(await read()).toEqual(expected);
+	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+	expect(await read()).toEqual(expected);
+	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
+	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
 });
 
 const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
@@ -825,7 +830,8 @@ test("quest query runs SQL and --schema through the server", async () => {
 
 test("the quest binary prints a query's result and reads SQL from stdin", async () => {
 	const root = join(import.meta.dir, "..", "..", "..");
-	const bin = join(root, "packages", "cli", "src", "bin.ts");
+	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
+	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
 	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
 	// Spawned asynchronously: this process serves the requests the child makes.
 	const run = async (args: string[], input = "", childEnv = env) => {

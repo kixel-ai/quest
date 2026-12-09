@@ -18,6 +18,7 @@ import {
 	tallied,
 	verdict,
 } from "../packages/cli/src/review";
+import { parseRouting } from "../packages/core/src/core";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
@@ -297,6 +298,16 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
+	// State saved at the retired XXS and XXL levels reads them as XS and XL, keeping its floor and rounds.
+	const retiredRound = { ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XXS" })) };
+	expect(parseState({ ...current, sessions: [retiredRound], floor: { ...floor, level: "XXL" } })).toEqual({
+		...current,
+		sessions: [{ ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XS" })) }],
+		floor: { ...floor, level: "XL" },
+	});
+	const routing = { picked: { harness: "codex", model: "m", effort: "e" }, arm: null, cohort: null, passed: [] };
+	expect(parseRouting({ ...routing, size: "XXS" }).size).toBe("XS");
+	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("the routing's size");
 	// `quest advise`, which reads the rounds and has no --new, names the review's.
 	const { floor: __, ...floorless } = current;
 	const common = tempDir();

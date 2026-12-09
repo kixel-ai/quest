@@ -15,7 +15,6 @@ import {
 	handBackWaits,
 } from "@kixel-ai/quest-core/core";
 import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
-import { recorded, sameModel } from "./models-record";
 import { RECOMMENDED } from "./rules";
 import { type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
@@ -69,15 +68,13 @@ export interface DecisionSources {
 	pulls: Pull[];
 	/** Each PR's bodies, oldest first, as `bodyHistory` reads them; a PR without any reads as its current body. */
 	history: Map<number, BodyVersion[]>;
-	/** The rules the session ran under, as the `quest` its stop hook ran names its version, or `unknown`. */
-	rulesVersion: string;
 	/** Where the session started, whose noted branches a Codex rollout lacks, or null when unknown. */
 	start?: Started | null;
 	/** The repositories the session's checkout belongs to, as `owners` gives them, or null when unknown. */
 	known: string[] | null;
 }
 
-/** The roles whose `Implementer:` line names the session, and so its writer A/B arm and cohort. */
+/** The roles whose routing names the session's writer A/B arm and cohort. */
 const WRITING: readonly Role[] = ["implementing", "iterating"];
 
 /** The option the Questions guide adds to every dialog, which asks for an explanation rather than deciding. */
@@ -112,11 +109,11 @@ const defers = (text: string) =>
  * Each names the PR its session's branch headed when the person answered, from the session's own repositories as
  * session attribution matches them, else the session's one PR where the session ran on no branch then, as a detached
  * reviewer does, and none on a branch that headed no PR yet or whose repositories are unknown. Its
- * `## Waiting` depth and the writer's arm come from that PR's body as it stood then, and its prompts count the
+ * `## Waiting` depth comes from that PR's body as it stood then, a writer's arm from its routing, and its prompts count the
  * session's answers on that PR up to it.
  */
 export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
-	const { repository, session, record, answers, pulls, history, rulesVersion, start = null, known } = sources;
+	const { repository, session, record, answers, pulls, history, start = null, known } = sources;
 	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
 	const prompts = new Map<number | null, number>();
@@ -124,7 +121,7 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 		const end = Date.parse(a.time);
 		const number = pullAt(session, start, known, record, pulls, end);
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
-		const writer = WRITING.includes(record.role) && body !== null ? armOf(body, model) : null;
+		const writer = WRITING.includes(record.role) && record.routing?.arm ? record.routing : null;
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
 		const picked = pickedOptions(a);
 		return {
@@ -148,14 +145,12 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			recommended: null,
 			picked: null,
 			answer: answerOf(a, picked),
-			outcome: null,
 			load: {
 				prompts: prompts.get(number)!,
 				waiting: body === null ? 0 : handBackWaits(body).length,
 				answerMs: asked === null ? null : end - asked,
 			},
-			disputes: [],
-			rulesVersion,
+			rulesVersion: record.rulesVersion,
 		};
 	});
 }
@@ -274,15 +269,6 @@ function forkInstant(path: string): number | null {
 function mainModel(session: Session): { model: string; effort: string } {
 	const top = [...session.models].sort((a, b) => b.output - a.output)[0];
 	return { model: top?.model ?? "unknown", effort: top?.effort ?? "unknown" };
-}
-
-/** The writer A/B arm and cohort of the newest `Implementer:` line naming `model` in a PR body, if any names one. */
-function armOf(body: string, model: string): { arm: string; cohort: string | null } | null {
-	const lines = recorded(body)
-		.implementers.flatMap((each) => (each.fields ? [each.fields] : []))
-		.filter((fields) => fields.arm !== null && sameModel(fields.model, model));
-	const last = lines.at(-1);
-	return last ? { arm: last.arm!, cohort: last.cohort } : null;
 }
 
 /** What a decision was first sent with, which a resend keeps, since the PR and its queue move on after the answer. */

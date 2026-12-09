@@ -14,7 +14,9 @@ toward zero.
 
 This epic's own work is the end-to-end check: one real PR, taken from its
 first session to a week after its merge, shows in Kixel Quest's
-[visibility web UI](/packages/server/src/ui/panels.ts) (`/`, `/routing`, `/quality`) and `quest query` with its tier and reason, its cost on every axis, its reviews, and
+provisioned Grafana dashboards (Overview, Cost & Routing, Bugs & Follow-ups,
+and PR Detail, per [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md))
+and `quest query` with its tier and reason, its cost on every axis, its reviews, and
 anything it broke, and the numbers match what `quest usage` prints for it.
 
 Non-goals: storing records in PR bodies or git; a dashboard in `quest`
@@ -154,12 +156,13 @@ in the combined total. `quest wait` measures time waiting for PR or queue
 activity. Shell command duration alone cannot distinguish time blocked by
 git or GitHub from time doing work.
 
-The comparison uses the PR's lifetime cost and measurements on `/routing`,
-the PR measurements on `/`, its review rounds and culprits on `/quality`,
-and the corresponding `quest query` views. Apply the repository and PR
-filters on each page. Use `quest usage` locally on each recording host
-with a window covering the complete PR, since its SSH session export
-includes token counts and leaves transcript timing and wait logs unavailable.
+The comparison uses the PR's lifetime cost and measurements on the Grafana
+Cost & Routing and PR Detail dashboards, its review rounds and culprits on
+Bugs & Follow-ups, and the corresponding `quest query` views. Apply the
+repository and PR template filters on each dashboard. Use `quest usage` locally
+on each recording host with a window covering the complete PR, since its SSH
+session export includes token counts and leaves transcript timing and wait logs
+unavailable.
 
 ## Waiting
 

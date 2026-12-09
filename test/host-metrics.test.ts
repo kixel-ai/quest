@@ -184,7 +184,10 @@ function emptyBucket(start: number): Bucket {
 }
 
 /** Roll the given host states, a minute apart from T0, into one hour. */
-function rollHosts(states: Host[], env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir() }): HostRollup {
+function rollHosts(
+	states: Host[],
+	env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() },
+): HostRollup {
 	const root = tempDir();
 	const bucket = emptyBucket(T0);
 	let prev: Sample | null = null;
@@ -345,7 +348,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 	expect(result.cpu.groups!.other!.cpuMs).toBe(0);
 
 	const root = tempDir();
-	const env = { XDG_CACHE_HOME: tempDir() };
+	const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 	writeHost(root, base());
 	const a = readSample(linuxDeps(root, env), T0);
 	const later = base();
@@ -364,7 +367,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 
 test("macOS and Windows report valid rollups with Linux-only fields null", () => {
 	for (const platform of ["darwin", "win32"] as const) {
-		const env = { XDG_CACHE_HOME: tempDir() };
+		const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 		const deps = { ...linuxDeps("/nonexistent", env), platform };
 		const bucket = emptyBucket(T0);
 		const a = readSample(deps, T0);
@@ -527,6 +530,8 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
 	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
@@ -685,7 +690,7 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect((await hostMetricsPass(bare.deps))[0]).toContain("name an ingest server");
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	// A URL alone serves `quest query`; a token alone is a mistake.
@@ -747,6 +752,21 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
+});
+
+test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {
+	const host = optedIn([
+		() => {
+			host.env.QUEST_INGEST_URL = "https://other.example";
+			return new Response("bad token", { status: 401 });
+		},
+	]);
+	await hostMetricsPass(host.deps);
+	host.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.queue()).toHaveLength(1);
+	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
 });
 
 test("a clock stepped back before the open hour drops it instead of failing every pass", async () => {

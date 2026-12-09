@@ -348,7 +348,7 @@ test("a main push uploads only the missing paths, references first, and refreshe
 	expect(fake.narinfos.get(PATHS.a)?.References).toBe(
 		[PATHS.a, PATHS.b, PATHS.c].map((path) => path.slice(STORE.length + 1)).join(" "),
 	);
-	expect(stderr()).toContain("quest: refreshed 1 reused paths, 1 held by a release\n");
+	expect(stderr()).toContain("quest: kept 1 reused paths, 1 held by a release\n");
 
 	// Pushed again, the closure uploads nothing and refreshes every path.
 	fake.requests = [];

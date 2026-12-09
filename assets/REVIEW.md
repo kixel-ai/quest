@@ -14,10 +14,12 @@ Findings (high or medium) hold the head only when fixing them clearly beats ship
 
 - **A real bug someone will hit**: name who, the realistic input/sequence, and the wrong result in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable). Except for irreversible loss below, a technically true scenario that requires chaining several unlikely events, an exotic setup this repo lacks, or a one-time migration/cleanup race is at most a low note, never a blocking finding.
 - **Irreversible loss**: data, money, secrets, security boundary breach, or a bad merge, even if unlikely.
+- **Quest drift**: in a PR claiming to implement a quest (including one deleting it as done; not planning, import, or `quest rm` PRs), a diff that misses the base quest's `Goal`, contradicts its settled `Plan`, or bundles unrelated scope (follow-up quests it adds fall under Quest value instead).
+- **Quest value**: a quest the PR adds (plans and follow-ups alike) that has no real user, UX, API, correctness, or development-velocity payoff, names no consumer ("when a user asks", unrequested parity; except when its `## Waiting` asks the maintainer whether to do it), rests on an unverified claim, duplicates an existing quest or open PR, or invents machinery for implausible cases.
 - **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
-Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
-For quest plans and docs, block only on contradictions with shipped code or settled decisions, or a broken architecture; leave runtime edge-case detail to implementation PRs.
+Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or reviewer challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
+For quest plans and docs, block only on Quest value, contradictions with shipped code or settled decisions, or a broken architecture; leave runtime edge-case detail to implementation PRs.
 For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them, and brief generic wording to incident-specific detail.
 
 ## Recommend
@@ -25,6 +27,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 - End each finding with the smallest concrete fix; prefer deleting or simplifying code and tests over adding more.
 - Report one root cause once rather than separate patches for symptoms.
 - If the approach holds but a cleaner design exists, state it as a recommendation, not a finding.
+- Prefer one enum/union per lifecycle (terminal only after fallible work, lock-free mirrors published with `Release` before waking), return shapes callers distinguish, and mocked clocks in unit tests; raise them as blocking findings only when they cause a real bug, race, or flake.
 - "Rework or abandon this PR" is valid when the case is strong.
 
 ## Not findings or notes
@@ -39,7 +42,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 
 ## Evidence
 
-- Read changed files in full and trace callers/callees; search before claiming a case is unhandled.
+- Read changed files in full and trace callers/callees, including dependents a symbol search misses (wire and schema formats, FFI bindings, teardown/async order, feature flags, pinned dependency behavior); search before claiming a case is unhandled.
 - Cite `path:line` at the reviewed head; base claims on source, not names/comments.
 - Drop claims you cannot defend. Score whether the head can ship: below 7 means someone will hit a bug or the approach is wrong.
 

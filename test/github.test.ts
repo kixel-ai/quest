@@ -7,7 +7,10 @@ import {
 	GitHubDeadline,
 	type GitHubDependencies,
 	GitHubGraphQLError,
+	GitHubReader,
 } from "../packages/core/src/github/client";
+import { CHUNK, eachPull } from "../packages/core/src/github/batch";
+import { reviewStatusesOf } from "../packages/core/src/github/review-trust";
 
 const repo = "/repos/example/project";
 const HEAD = "a".repeat(40);
@@ -488,5 +491,117 @@ describe("GraphQL", () => {
 			),
 		).rejects.toThrow("GitHub HTTP 502");
 		expect(calls).toHaveLength(1);
+	});
+});
+
+describe("batched PR reads", () => {
+	/** A GraphQL fake answering each aliased `p<number>` with `answer`, recording each query's repository and PRs. */
+	const fake = (answer: (repo: string, number: number) => unknown) => {
+		const queries: { repo: string; numbers: number[] }[] = [];
+		const reader = new GitHubReader({
+			readToken: "token",
+			quota: "fail",
+			now: () => 0,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const { query, variables } = JSON.parse(String(init?.body)) as {
+					query: string;
+					variables: Record<string, string>;
+				};
+				const numbers = [...query.matchAll(/\bp(\d+): pullRequest\(number: (\d+)\)/g)].map((match) => {
+					expect(match[1]).toBe(match[2]);
+					return Number(match[1]);
+				});
+				const repo = `${variables.owner}/${variables.repo}`;
+				queries.push({ repo, numbers });
+				return json({
+					data: {
+						repository: Object.fromEntries(numbers.map((number) => [`p${number}`, answer(repo, number)])),
+					},
+				});
+			}) as typeof fetch,
+		});
+		return { reader, queries };
+	};
+
+	test("chunk each repository's PRs, dedupe repeats, and decode aliases back into order", async () => {
+		const { reader, queries } = fake((repo, number) => ({ id: `${repo}#${number}` }));
+		const pulls = [
+			...Array.from({ length: 30 }, (_, index) => ({ owner: "example", repo: "project", number: index + 1 })),
+			...Array.from({ length: 15 }, (_, index) => ({ owner: "example", repo: "other", number: index + 1 })),
+			// GitHub's names ignore case, so this repeats #5.
+			{ owner: "Example", repo: "Project", number: 5 },
+		];
+		const found = await eachPull(reader, pulls, { operation: "Probe", select: () => "{ id }" });
+		expect(found.map((row) => row.id)).toEqual(
+			pulls.map(
+				(pull) =>
+					`${pull.owner === "Example" ? "example/project" : `${pull.owner}/${pull.repo}`}#${pull.number}`,
+			),
+		);
+		expect(queries.map((query) => [query.repo, query.numbers.length])).toEqual([
+			["example/project", CHUNK],
+			["example/project", 30 - CHUNK],
+			["example/other", 15],
+		]);
+	});
+
+	test("fail the whole read when GitHub shows no such PR", async () => {
+		const { reader } = fake((_repo, number) => (number === 2 ? null : { id: number }));
+		const pulls = [1, 2, 3].map((number) => ({ owner: "example", repo: "project", number }));
+		await expect(eachPull(reader, pulls, { operation: "Probe", select: () => "{ id }" })).rejects.toThrow(
+			"example/project#2 is not a pull request",
+		);
+	});
+
+	test("read review statuses' newest pages together and only a long PR's older pages alone", async () => {
+		const status = (oid: string, at: string) => ({
+			commit: { oid, status: { context: { id: oid, state: "SUCCESS", createdAt: at } } },
+		});
+		const calls: string[] = [];
+		const reader = new GitHubReader({
+			readToken: "token",
+			quota: "fail",
+			now: () => 0,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const { query, variables } = JSON.parse(String(init?.body)) as {
+					query: string;
+					variables: Record<string, unknown>;
+				};
+				if (query.includes("query ReviewTiers(")) {
+					calls.push(`ReviewTiers #${variables.number} before ${variables.before}`);
+					const commits = {
+						pageInfo: { hasPreviousPage: false },
+						nodes: [status("a1", "2026-01-01T00:00:00Z")],
+					};
+					return json({ data: { repository: { pullRequest: { commits } } } });
+				}
+				calls.push("ReviewTierPages");
+				const commits = (more: boolean, nodes: unknown[]) => ({
+					commits: { pageInfo: { hasPreviousPage: more, startCursor: more ? "older" : null }, nodes },
+				});
+				return json({
+					data: {
+						repository: {
+							p1: commits(true, [status("a2", "2026-01-02T00:00:00Z")]),
+							p2: commits(false, [
+								status("b1", "2026-01-03T00:00:00Z"),
+								{ commit: { oid: "b2", status: null } },
+							]),
+						},
+					},
+				});
+			}) as typeof fetch,
+		});
+		const [first, second] = await reviewStatusesOf(reader, [
+			{ owner: "example", repo: "project", number: 1 },
+			{ owner: "example", repo: "project", number: 2 },
+		]);
+		expect(first!.map((each) => each.oid)).toEqual(["a2", "a1"]);
+		expect(second!.map((each) => each.oid)).toEqual(["b1"]);
+		expect(calls).toEqual(["ReviewTierPages", "ReviewTiers #1 before older"]);
 	});
 });

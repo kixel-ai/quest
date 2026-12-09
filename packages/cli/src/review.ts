@@ -1,4 +1,4 @@
-// `quest review`: a model no weaker than the latest writer reviews the committed branch, read-only,
+// `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
 // A branch's first round runs the reviewer CLI's own review, given the scope, the
@@ -9,9 +9,10 @@
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -24,14 +25,17 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
-	LEVELS,
-	type Level,
+	SIZES,
+	type Size,
+	storedSize,
 	ALWAYS_HIGH,
+	INSTRUCTIONS,
+	instructionPaths,
 	type FindingOutcome,
 	heldHigh,
 	highHits,
@@ -42,8 +46,6 @@ import {
 	holds as epicHolds,
 	isQuest,
 	permanent,
-	SIZES,
-	type Size,
 	TIERS,
 	type Tier,
 	type PassedReason,
@@ -60,6 +62,7 @@ import {
 	LINE_LIMIT,
 	LOGINS,
 	type HarnessName,
+	type ReviewHarness,
 	agentDirectory,
 	boundedLines,
 	privateDirectory,
@@ -70,13 +73,12 @@ import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
-	type AskHarness,
-	type Asked,
 	CLASSIFIERS,
 	DEFAULT_SIZE,
 	type Ladder,
 	type Model,
 	REVIEWS,
+	type ReviewModel,
 	type Shift,
 	TIEBREAKER,
 	fill,
@@ -89,8 +91,9 @@ import {
 } from "./models";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
+import { raiseOversized } from "./oversized";
 import { save, saveText } from "./worktree";
-import type { Untracked } from "./advise";
+import type { KeptSession, Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
@@ -112,7 +115,7 @@ export class ReviewInputError extends Error {}
 export class UnansweredError extends ReviewInputError {
 	constructor(
 		message: string,
-		readonly spent: Answer<unknown, Asked>["spent"],
+		readonly spent: Answer<unknown, Model>["spent"],
 	) {
 		super(message);
 	}
@@ -128,7 +131,7 @@ export class ReviewerUnavailableError extends Error {
 	seat?: ExtraSeat;
 
 	constructor(
-		readonly harness: AskHarness,
+		readonly harness: HarnessName,
 		readonly reason: string,
 		message: string,
 	) {
@@ -141,7 +144,7 @@ export class UnrunError extends ReviewerUnavailableError {
 	constructor(
 		first: ReviewerUnavailableError,
 		message: string,
-		readonly spent: Answer<unknown, Asked>["spent"],
+		readonly spent: Answer<unknown, Model>["spent"],
 	) {
 		super(first.harness, first.reason, message);
 	}
@@ -150,7 +153,7 @@ export class UnrunError extends ReviewerUnavailableError {
 /** The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named it. */
 export class ReviewLimitError extends ReviewerUnavailableError {
 	constructor(
-		harness: AskHarness,
+		harness: HarnessName,
 		readonly until: number | null,
 		readonly model: string,
 	) {
@@ -172,14 +175,14 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 }
 
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
-export interface Skip extends Asked {
+export interface Skip extends Model {
 	reason: string;
 }
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
 	constructor(
-		level: Level,
+		level: Size,
 		readonly skipped: Skip[],
 		messages: string[],
 	) {
@@ -244,7 +247,7 @@ const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
 
 /** One reviewer's finished round, as `quest review` prints it. */
 export interface Round {
-	reviewer: AskHarness;
+	reviewer: HarnessName;
 	/** The seat the round is in, absent for the pick's. */
 	seat?: ExtraSeat;
 	model: string;
@@ -299,7 +302,7 @@ export interface Assessment {
 
 /** How the head's tier was set before review: by a model, or by a path held high. */
 export type Classification =
-	{ kind: "model"; harness: HarnessName; model: string; effort: string; session: string } | { kind: "paths" };
+	{ kind: "model"; harness: ReviewHarness; model: string; effort: string; session: string } | { kind: "paths" };
 
 /** The head's tier as set before review, and the classifier's turn, empty when no model ran or it was reused. */
 export interface Classified extends Assessment {
@@ -401,27 +404,26 @@ export const schema = (earlier: number) =>
 
 /** What picks a round's reviewer from its size's list. */
 export interface Choice {
-	harness?: HarnessName;
+	harness?: ReviewHarness;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 }
 
 /**
- * Whether an entry's model is one to avoid: one of `exclude` or weaker than it, or else one weaker than the latest
- * writer, the model of the last Implementer line in the PR's `## Models` record (`latest`). The writer's own model
- * may review, in a session of its own. With no writer known, nothing is avoided.
+ * Whether an entry's model is one to avoid: one of `exclude` or weaker than it, or else one weaker than any of the
+ * PR's known `writers` ({@link knownWriters}). A writer's own model may review, in a session of its own. With no
+ * writer known, nothing is avoided.
  */
-export function authored(choice: Choice, latest?: string): (entry: Asked) => boolean {
+export function authored(choice: Choice, writers: readonly string[] = []): (entry: Model) => boolean {
 	// Another spelling of a model, such as `openai/gpt-6.2-sol` from a flag, a record, or a saved session, is that
 	// model; the CLI still gets the spelling given, which a gateway may need.
-	const as = (entry: Asked): Asked => ({ ...entry, model: canonicalModel(entry.model) });
+	const as = (entry: Model): Model => ({ ...entry, model: canonicalModel(entry.model) });
 	const exclude = (choice.exclude ?? []).map((model) => unfit(canonicalModel(model)));
 	if (exclude.length > 0) return (entry) => exclude.some((each) => each(as(entry)));
-	if (latest === undefined || latest === "unknown") return () => false;
-	const writer = canonicalModel(latest);
-	return (entry) => weaker(as(entry).model, writer);
+	const known = writers.filter((model) => model !== "unknown").map(canonicalModel);
+	return (entry) => known.some((writer) => weaker(as(entry).model, writer));
 }
 
 /**
@@ -431,10 +433,10 @@ export function authored(choice: Choice, latest?: string): (entry: Asked) => boo
  * harness and effort; one it does not runs at that first entry's. An override never brings back an avoided model.
  */
 export function pickReviewer(
-	level: Level,
+	level: Size,
 	choice: Choice,
-	avoided: (entry: Asked) => boolean,
-): { picked: Model; at: number } {
+	avoided: (entry: Model) => boolean,
+): { picked: ReviewModel; at: number } {
 	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
@@ -453,16 +455,16 @@ export function pickReviewer(
 	const picked = { harness, model, effort };
 	if (avoided(picked))
 		throw new ReviewInputError(
-			`${model} is avoided, as excluded or weaker than the latest writer; pass --model to name another ${harness} model`,
+			`${model} is avoided, as excluded or weaker than a writer; pass --model to name another ${harness} model`,
 		);
 	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
 
 /** The ladder a run at a level seats from, and the reviewer the options name. */
 interface Lineup {
-	ladder: Ladder<Model>;
+	ladder: Ladder<ReviewModel>;
 	/** The reviewer the options name, which must run in the first seat, since a run that names one never measures another. */
-	named?: Model;
+	named?: ReviewModel;
 }
 
 /**
@@ -470,7 +472,7 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolean): Lineup {
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
 	const ladder = REVIEWS[level];
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
@@ -482,10 +484,10 @@ function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolea
 		const rest = ladder.models.filter((_, i) => i !== at);
 		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
 	})();
-	const left = fill(lineup.ladder, false, (entry) => !avoided(entry)).length;
+	const left = fill(lineup.ladder, (entry) => !avoided(entry)).length;
 	if (left >= lineup.ladder.seats) return lineup;
 	throw new ReviewInputError(
-		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than a writer; pass --harness to run one reviewer alone`,
 	);
 }
 
@@ -520,7 +522,8 @@ const PLAN_SECTIONS = ["Goal", "Plan"];
  * dropped, since `quest mv` rewrites links without changing any plan.
  */
 function plannedText(doc: Doc, text: string): string {
-	const lines = text.replace(/\]\([^)\s]*\)/g, "]()").split("\n");
+	// A link reads as its text, so unlinking one, as `quest rm` does for a deleted quest, changes no plan.
+	const lines = text.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").split("\n");
 	const sections = doc.headings.flatMap((heading, i) =>
 		PLAN_SECTIONS.includes(heading.text)
 			? [
@@ -613,11 +616,11 @@ type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched:
 export type ReviewOptions = BaseOptions & {
 	/** The checkout to review. */
 	root: string;
-	/** The reviewer; defaults to the first of its list whose model is not weaker than the latest writer's. */
-	harness?: HarnessName;
+	/** The reviewer; defaults to the first of its list whose model is not weaker than the PR's writers'. */
+	harness?: ReviewHarness;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 	/** The PR's size, instead of its quest's or the default. */
 	size?: Size;
@@ -650,6 +653,11 @@ export interface ReviewDependencies {
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
+	/**
+	 * The models of the PR's writers to review no weaker than, given its open PR, or undefined for a branch with none;
+	 * without it, no writer is known.
+	 */
+	writers?: (pull: PostedOn | undefined) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -697,7 +705,7 @@ type Spent = Omit<Started, "branch">;
 
 /** One reviewer's findings across every round on a branch, which a `--new` session continues. */
 export interface Tally {
-	reviewer: AskHarness;
+	reviewer: HarnessName;
 	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
 	seat?: ExtraSeat;
 	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */
@@ -723,7 +731,7 @@ export interface Reviewed {
 	tallies: Tally[];
 	risk: Risk;
 	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
-	level: Level;
+	level: Size;
 	/** The rungs this PR's draw moved its level from the size and risk's, before the level's floor holds it. */
 	explored: Shift;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
@@ -852,7 +860,7 @@ export async function savedReview(
 	baseSha: string,
 	pull: PostedOn | undefined,
 	merged: ReviewDependencies["merged"],
-): Promise<{ level: Level | null; rounds: string | null }> {
+): Promise<{ level: Size | null; rounds: string | null }> {
 	let state: State | undefined;
 	try {
 		state = savedState(sessionFile(common, branch), undefined);
@@ -903,7 +911,7 @@ interface State {
 	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name that
 	 * starts over from the base starts over here too.
 	 */
-	floor: { level: Level; head: string; pull?: PostedOn };
+	floor: { level: Size; head: string; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -937,7 +945,7 @@ export function locks(rounds: Round[], round: number, until: number): boolean {
 
 /** One reviewer's session on a branch. */
 interface Session {
-	reviewer: AskHarness;
+	reviewer: HarnessName;
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
@@ -950,7 +958,7 @@ interface Session {
 	rounds: {
 		head: string;
 		mergeBase: string;
-		level: Level;
+		level: Size;
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
@@ -1053,8 +1061,12 @@ interface Reply {
 	error?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
-	/** The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn. */
-	limited?: { until: number | null };
+	/**
+	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
+	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
+	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
+	 */
+	limited?: { until: number | null; outranksLogin: boolean };
 }
 
 interface Reader {
@@ -1239,7 +1251,7 @@ const claude: Reviewer = {
 	// billing_error, or otherwise only in the failed turn's message.
 	reader() {
 		let result: Record<string, unknown> | undefined;
-		let limited: { until: number | null } | undefined;
+		let limited: Reply["limited"];
 		// The stream names the session before the turn finishes, so a cancelled turn still reports it.
 		let session: string | undefined;
 		return {
@@ -1250,16 +1262,21 @@ const claude: Reviewer = {
 				if (value?.type === "rate_limit_event") {
 					const info = record(value.rate_limit_info);
 					if (info?.status === "rejected")
-						limited = { until: typeof info.resetsAt === "number" ? info.resetsAt * 1000 : null };
+						limited = {
+							until: typeof info.resetsAt === "number" ? info.resetsAt * 1000 : null,
+							outranksLogin: false,
+						};
 				}
-				if (value?.type === "assistant" && value.error === "billing_error") limited ??= { until: null };
+				if (value?.type === "assistant" && value.error === "billing_error")
+					limited ??= { until: null, outranksLogin: false };
 			},
 			reply(code, stderr) {
 				const reply = text(result?.result);
 				const failed = code !== 0 || result === undefined || result.is_error === true;
 				// Only the CLI's own error, never a reply the model wrote, which may quote a limit's message.
 				const error = result?.is_error === true ? (reply ?? "") : "";
-				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`)) limited = { until: null };
+				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`))
+					limited = { until: null, outranksLogin: false };
 				if (result === undefined) return { session, error: "claude printed no result", limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
@@ -1410,10 +1427,16 @@ const codex: Reviewer = {
 			},
 			reply(_code, stderr) {
 				const failure = `${error ?? ""}\n${stderr}`;
-				const limited = LIMIT.test(failure)
-					? { until: codexReset(failure, new Date()) }
+				// The turn's own error settles it first: a limit there, even one quoting a 401, else a credential
+				// refusal there, before any earlier attempt's message left on stderr.
+				const now = new Date();
+				const limited: Reply["limited"] = LIMIT.test(failure)
+					? {
+							until: codexReset(error ?? "", now) ?? codexReset(stderr, now),
+							outranksLogin: LIMIT.test(error ?? "") || !LOGINS.codex.unauthorized.test(error ?? ""),
+						}
 					: route !== undefined && RETRIED_429.test(failure)
-						? { until: null }
+						? { until: null, outranksLogin: false }
 						: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
@@ -2107,7 +2130,9 @@ const agy: Asker = {
 			},
 			reply(code, stderr) {
 				const limit = (failure: string) =>
-					AGY_LIMIT.test(failure) ? { until: agyReset(failure, new Date()) } : undefined;
+					AGY_LIMIT.test(failure)
+						? { until: agyReset(failure, new Date()), outranksLogin: false }
+						: undefined;
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
 				// Its input tokens leave out the cached ones; its output tokens include thinking.
@@ -2147,7 +2172,7 @@ const agy: Asker = {
  * other user can write, and outside any repository, since Antigravity loads the agent configuration of every
  * directory from its working directory, symlinks resolved, up to the one holding `.git`.
  */
-function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: AskHarness): string {
+function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: HarnessName): string {
 	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
@@ -2169,9 +2194,9 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<AskHarness, Asker> = { claude, codex, agy };
-/** The CLIs that review; agy only advises. */
-const REVIEWERS: Record<HarnessName, Reviewer> = { claude, codex };
+const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
+/** The CLIs that review; agy never reviews. */
+const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
 
 /** Codex's review turn reports all zeros, which is no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -2185,7 +2210,7 @@ function installed(harness: string, env: NodeJS.ProcessEnv): string {
 	try {
 		return requireProgram(harness, env);
 	} catch (error) {
-		throw new ReviewerUnavailableError(harness as AskHarness, "not installed", (error as Error).message);
+		throw new ReviewerUnavailableError(harness as HarnessName, "not installed", (error as Error).message);
 	}
 }
 
@@ -2195,7 +2220,7 @@ function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv
 	try {
 		return directProgram(program, args, programEnvironment(env));
 	} catch (error) {
-		throw new ReviewerUnavailableError(harness as AskHarness, "not supported", (error as Error).message);
+		throw new ReviewerUnavailableError(harness as HarnessName, "not supported", (error as Error).message);
 	}
 }
 
@@ -2205,101 +2230,98 @@ function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv
  * in the checkout under review, and the CLI's own commands keep only those too.
  * `argv[0]` is a harness's CLI, named as the harness is.
  */
-function run(
+async function run(
 	argv: string[],
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	reader?: Reader,
 	signal?: AbortSignal,
-) {
-	return new Promise<{ code: number; stderr: string }>((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(signal.reason);
-			return;
+): Promise<{ code: number; stderr: string }> {
+	signal?.throwIfAborted();
+	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
+	// which Bun reports as one or the other depending on the platform.
+	let child: ReturnType<typeof spawnPiped<Blob>>;
+	try {
+		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
+		// attached, leaving the turn waiting forever.
+		child = spawnPiped([command.file, ...command.args], {
+			cwd,
+			env: command.env,
+			stdin: new Blob([stdin]),
+			detached: false,
+		});
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") {
+			throw new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`);
 		}
-		let command: ReturnType<typeof reviewerCommand>;
-		try {
-			command = reviewerCommand(argv[0]!, argv.slice(1), env);
-		} catch (error) {
-			reject(error);
-			return;
+		if (code === "E2BIG" || code === "ENAMETOOLONG") {
+			throw new ReviewerUnavailableError(
+				argv[0] as HarnessName,
+				"not supported",
+				`${argv[0]}'s command line is longer than this system takes`,
+			);
 		}
-		// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
-		// which Node throws and Bun reports.
-		const failed = (error: NodeJS.ErrnoException) =>
-			error.code === "ENOENT"
-				? new ReviewerUnavailableError(argv[0] as AskHarness, "not installed", `${argv[0]} is not installed`)
-				: error.code === "E2BIG" || error.code === "ENAMETOOLONG"
-					? new ReviewerUnavailableError(
-							argv[0] as AskHarness,
-							"not supported",
-							`${argv[0]}'s command line is longer than this system takes`,
-						)
-					: error;
-		let child: ChildProcessWithoutNullStreams;
-		try {
-			child = spawn(command.file, command.args, {
-				cwd,
-				env: command.env,
-				stdio: ["pipe", "pipe", "pipe"],
-				windowsHide: true,
-			});
-		} catch (error) {
-			reject(failed(error as NodeJS.ErrnoException));
-			return;
-		}
-		const windows = process.platform === "win32";
-		let terminated = false;
-		const forward = (name: NodeJS.Signals) => {
-			if (!windows) child.kill(name);
-			else if (child.pid !== undefined && child.exitCode === null && !terminated) {
-				try {
-					signalProcess(child.pid, name, env);
-					terminated = true;
-				} catch (error) {
-					reject(error);
-				}
+		throw error;
+	}
+	const windows = process.platform === "win32";
+	let terminated = false;
+	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
+	let failed!: (error: unknown) => void;
+	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
+	const forward = (name: NodeJS.Signals) => {
+		if (!windows) child.kill(name);
+		else if (child.exitCode === null && !terminated) {
+			try {
+				signalProcess(child.pid, name, env);
+				terminated = true;
+			} catch (error) {
+				failed(error);
 			}
-		};
-		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-		const handlers = signals.map((name) => [name, () => forward(name)] as const);
-		for (const [name, handler] of handlers) process.on(name, handler);
-		// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
-		// once it has exited.
-		let killing: ReturnType<typeof setTimeout> | undefined;
-		const stop = () => {
-			if (killing !== undefined) return;
-			forward("SIGTERM");
-			if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
-		};
-		signal?.addEventListener("abort", stop, { once: true });
-		const done = () => {
-			for (const [name, handler] of handlers) process.off(name, handler);
-			signal?.removeEventListener("abort", stop);
-			clearTimeout(killing);
-		};
-		let stderr = "";
+		}
+	};
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const handlers = signals.map((name) => [name, () => forward(name)] as const);
+	for (const [name, handler] of handlers) process.on(name, handler);
+	// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
+	// once it has exited.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		if (killing !== undefined) return;
+		forward("SIGTERM");
+		if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+	};
+	signal?.addEventListener("abort", stop, { once: true });
+	try {
 		const lines = boundedLines(LINE_LIMIT, (line) => {
 			if (reader?.line(line) === "end") stop();
 		});
-		child.stdout.setEncoding("utf8").on("data", (chunk: string) => lines.data(chunk));
-		child.stdout.once("end", () => lines.end());
-		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-			stderr = (stderr + chunk).slice(-TAIL);
-		});
-		child.stdin.on("error", () => {}); // A CLI that exits early closes its stdin.
-		child.stdin.end(stdin);
-		child.once("error", (error: NodeJS.ErrnoException) => {
-			done();
-			reject(failed(error));
-		});
-		child.once("close", (code) => {
-			done();
-			if (signal?.aborted) reject(signal.reason);
-			else resolve({ code: code ?? 1, stderr });
-		});
-	});
+		let stderr = "";
+		const finished = Promise.all([
+			child.exited,
+			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
+			decode(child.stderr, (chunk) => {
+				stderr = (stderr + chunk).slice(-TAIL);
+			}),
+		]);
+		await Promise.race([finished, unstoppable]);
+		signal?.throwIfAborted();
+		// A CLI ended by a signal has no exit code, and fails.
+		return { code: child.exitCode ?? 1, stderr };
+	} finally {
+		for (const [name, handler] of handlers) process.off(name, handler);
+		signal?.removeEventListener("abort", stop);
+		clearTimeout(killing);
+	}
+}
+
+/** Read `stream` as UTF-8 text, a chunk at a time. */
+async function decode(stream: ReadableStream<Uint8Array>, read: (chunk: string) => void) {
+	const decoder = new TextDecoder();
+	for await (const chunk of stream) read(decoder.decode(chunk, { stream: true }));
+	read(decoder.decode());
 }
 
 /** How long an aborted reviewer CLI has to exit before it is killed. */
@@ -2307,7 +2329,7 @@ const ABORT_GRACE_MS = 10_000;
 
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 interface Cli {
-	harness: AskHarness;
+	harness: HarnessName;
 	reviewer: Asker;
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
@@ -2351,7 +2373,7 @@ const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
  * variables and skips the status check when it never sends the stored login.
  */
 async function prepare(
-	harness: AskHarness,
+	harness: HarnessName,
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
@@ -2451,7 +2473,7 @@ async function prepare(
  * any resolved gateway or custom provider, since its credentials are scoped to that route.
  */
 export async function reviewerEnvironment(
-	harness: AskHarness,
+	harness: HarnessName,
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
@@ -2495,9 +2517,12 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
 	// A login can expire or be revoked while the status check still passes. A CLI may report it
 	// only on stderr, behind a reader's fallback error such as "claude printed no result".
-	if (reply.status === 401 || cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`)) {
+	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
+	// cooldown whose output also carries an earlier "401 Unauthorized".
+	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
+	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	}
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
@@ -3063,8 +3088,9 @@ function classifyPrompt(
 	change: Change,
 	file: { sha: string; text: string | null },
 	diff: { stat: string; patch: string | null; file: string; size: number },
-	planned: readonly string[] = [],
+	held: { planned: readonly string[]; instructions: readonly string[] },
 ): string {
+	const { planned, instructions } = held;
 	const { stat, patch, file: patchFile, size } = diff;
 	const range = `${change.mergeBase}..${change.head}`;
 	const whole = patch !== null;
@@ -3088,6 +3114,12 @@ function classifyPrompt(
 			? [
 					`It adds to plans under \`${PLANS}\`, which agents start without a person reading them, so its tier ` +
 						`is medium or high: ${planned.map(codeSpan).join(", ")}.`,
+				]
+			: []),
+		...(instructions.length > 0
+			? [
+					"It changes agent instructions, which agents load in later sessions without a person reading them, " +
+						`so its tier is medium or high: ${instructions.map(codeSpan).join(", ")}.`,
 				]
 			: []),
 	].join("\n\n");
@@ -3227,8 +3259,66 @@ function load(path: string): unknown {
 	}
 }
 
+/**
+ * Where a branch's cross-check and tiebreaker sessions are kept beside its state at `statePath`: appended one JSON line
+ * per session as each turn ends, so no run's rewrite of the state, abort, or outage loses one, and only `quest usage`
+ * reads them.
+ */
+const spentFile = (statePath: string) => join(dirname(statePath), "spent", `${basename(statePath, ".json")}.jsonl`);
+
+/** The cross-check and tiebreaker sessions kept in the clone whose common Git directory is `common`, for `quest usage`. */
+export function savedTiebreaks(common: string): KeptSession[] {
+	const dir = join(common, "quest", "review", "spent");
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	return names.flatMap((name) => {
+		const path = join(dir, name);
+		return readFileSync(path, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line, index) => {
+				let kept: unknown;
+				try {
+					kept = JSON.parse(line);
+				} catch {
+					// A line cut short, as by a full disk.
+				}
+				if (!isKept(kept))
+					throw new ReviewInputError(
+						`${path}:${index + 1} is not a kept session; delete the file to drop its spend`,
+					);
+				return kept;
+			});
+	});
+}
+
+/** Whether `value` is a kept session as `spentFile` holds it. */
+function isKept(value: unknown): value is KeptSession {
+	const kept = value as Partial<KeptSession> | null | undefined;
+	return (
+		typeof kept?.harness === "string" &&
+		typeof kept.session === "string" &&
+		typeof kept.model === "string" &&
+		typeof kept.effort === "string" &&
+		typeof kept.branch === "string" &&
+		(kept.role === "reviewing" || kept.role === "advising") &&
+		(kept.pull === null || typeof kept.pull === "string") &&
+		(kept.usage === null ||
+			(["input", "cached", "output"] as const).every((field) => Number.isFinite(kept.usage?.[field]))) &&
+		typeof kept.start === "string" &&
+		!Number.isNaN(Date.parse(kept.start)) &&
+		typeof kept.end === "string" &&
+		!Number.isNaN(Date.parse(kept.end))
+	);
+}
+
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
-export type SeatId = { reviewer: AskHarness; seat?: ExtraSeat };
+export type SeatId = { reviewer: HarnessName; seat?: ExtraSeat };
 const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.seat ? ` ${seat.seat}` : ""}`;
 /** Whether two reviewers hold the same seat: the same harness and role. */
 export const sameSeat = (a: SeatId, b: SeatId) => seatKey(a) === seatKey(b);
@@ -3269,6 +3359,13 @@ function pendingOutcomes(value: unknown): boolean {
  */
 export function parseState(value: unknown): State {
 	const state = value as Partial<State> | null;
+	// State saved before XXS and XXL were retired keeps its floor, checkpoint lock, and history.
+	if (typeof state?.floor === "object" && state.floor !== null)
+		state.floor.level = storedSize(state.floor.level) as Size;
+	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
+		for (const round of Array.isArray(session?.rounds) ? session.rounds : [])
+			if (typeof round === "object" && round !== null && "level" in round)
+				round.level = storedSize(round.level) as Size;
 	const valid =
 		typeof state === "object" &&
 		state !== null &&
@@ -3324,7 +3421,7 @@ export function parseState(value: unknown): State {
 				["model", "paths"].includes(state.classified.value.by?.kind))) &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
-		LEVELS.includes(state.floor.level) &&
+		SIZES.includes(state.floor.level) &&
 		typeof state.floor.head === "string" &&
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.override === undefined ||
@@ -3391,16 +3488,6 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 	return size as Size;
 }
 
-/** The latest writer the PR's record names, checked only when no `--exclude-model` replaces it. */
-function recordedLatest(record: ModelsRecord, options: ReviewOptions): string | undefined {
-	if (record == null || (options.exclude ?? []).length > 0) return undefined;
-	for (const { item, fields } of record.implementers) {
-		if (fields === null)
-			throw new ReviewInputError(`the PR's ## Models record names no model it can read in: ${item}`);
-	}
-	return record.implementers.at(-1)?.fields?.model;
-}
-
 /** What the classifier reads, where it saves its schema, how its CLI runs, and the branch's last classification. */
 interface Classifying {
 	root: string;
@@ -3435,7 +3522,7 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 	// And the diff's form, so a tier set from a diff the head's attributes could shape is set again, and the built-in
 	// defaults, so a release that changes them classifies every head again.
 	const { empty } = change;
-	const defaults = [ALWAYS_HIGH, PLANS];
+	const defaults = [ALWAYS_HIGH, PLANS, INSTRUCTIONS];
 	const key = digest(JSON.stringify([change.mergeBase, change.head, text, changed, empty, DIFF_FLAGS, defaults]));
 	if (input.saved?.key === key) return { key, value: { ...input.saved.value, riskFile, usage: [] } };
 	if (input.savedOnly)
@@ -3455,7 +3542,9 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 	}
 	// A plan an unreviewed change adds cascades into the work agents start from it, so adding to plans is never low.
 	const planned = addedPlans(root, empty, range);
-	const floor: Tier = planned.length > 0 ? "medium" : "low";
+	// Any touch of agent instructions, a deletion or either side of a rename included, steers later sessions unreviewed.
+	const instructions = instructionPaths(changed);
+	const floor: Tier = planned.length > 0 || instructions.length > 0 ? "medium" : "low";
 
 	// With no attributes and every file as text, so the head can hide none of its hunks by marking them binary.
 	const diff = (args: string[]) => modelDiff(root, empty, [...args, range]);
@@ -3479,7 +3568,15 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 		// their length, so it goes down the file path too.
 		const bytes = stat.length + size <= DIFF_BUDGET ? readFileSync(patchFile) : null;
 		const patch = bytes && !bytes.includes(0) ? text8(bytes) : null;
-		const prompt = classifyPrompt(change, { sha: baseSha, text }, { stat, patch, file: patchFile, size }, planned);
+		const prompt = classifyPrompt(
+			change,
+			{ sha: baseSha, text },
+			{ stat, patch, file: patchFile, size },
+			{
+				planned,
+				instructions,
+			},
+		);
 		answer = await ask(CLASSIFIERS, {
 			spent,
 			readable: scratch,
@@ -3512,7 +3609,7 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 }
 
 /** A one-turn question to a model in a new session, answered in `schema`. */
-export interface Question<T = unknown, E extends Asked = Model> {
+export interface Question<T = unknown, E extends Model = ReviewModel> {
 	/** Where its CLI runs, and where the schema file is saved. */
 	cwd: string;
 	dir: string;
@@ -3545,7 +3642,7 @@ export interface Question<T = unknown, E extends Asked = Model> {
  * A question's answer: the model that gave it, its session, the parsed reply, and the tokens it reported, with every
  * turn that replied, unusable ones first, so a caller can count what the question cost.
  */
-export interface Answer<T = unknown, E extends Asked = Model> {
+export interface Answer<T = unknown, E extends Model = ReviewModel> {
 	entry: E;
 	session: string;
 	value: T;
@@ -3557,7 +3654,7 @@ export interface Answer<T = unknown, E extends Asked = Model> {
  * Ask the first of `entries` that can run: one that is logged out, has its login rejected, or hit its usage limit
  * passes the question to the next, since each answers the same prompt.
  */
-export async function ask<T, E extends Asked = Model>(
+export async function ask<T, E extends Model = ReviewModel>(
 	entries: readonly E[],
 	question: Question<T, E>,
 ): Promise<Answer<T, E>> {
@@ -3650,8 +3747,8 @@ export async function ask<T, E extends Asked = Model>(
  */
 function unanswered(
 	failures: (ReviewInputError | ReviewerUnavailableError)[],
-	{ who, task }: Question<unknown, Asked>,
-	spent: Answer<unknown, Asked>["spent"],
+	{ who, task }: Question<unknown, Model>,
+	spent: Answer<unknown, Model>["spent"],
 ): Error {
 	const limits = failures.filter((each) => each instanceof ReviewLimitError);
 	// A CLI the user never installed, or one this host cannot run, is no reason the question went unanswered, so only
@@ -3727,6 +3824,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
+	// As `quest usage` matches a kept session to its PR.
+	const pullUrl = pull === undefined ? null : `https://github.com/${pull.repository}/pull/${pull.number}`;
 	// Read once, before any reviewer spends a round.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
@@ -3735,11 +3834,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		throw new ReviewInputError(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
-	// The PR's own record names its size and implementers, so the author passes neither as a flag.
-	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
-	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
+	// The PR's own record names its size, so the author passes no flag for it.
+	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
-	const avoided = authored(options, recordedLatest(record, options));
+	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
+	const writers =
+		(options.exclude ?? []).length > 0 || options.accept !== undefined ? [] : ((await deps.writers?.(pull)) ?? []);
+	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
@@ -3797,7 +3898,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
-	const floor = prior?.floor.level ?? LEVELS[0];
+	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -3808,11 +3909,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		next += session.rounds.at(-1)!.findings.length;
 	}
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
-	const down = new Map<AskHarness, ReviewerUnavailableError>();
+	const down = new Map<HarnessName, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
-	const plan = (seated: Model[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
+	const plan = (seated: ReviewModel[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
 	// A PR's level never lowers, whatever a later head classifies at, the maintainer overrides to, or its draw moves it to.
 	const levelAt = (size: Size, tier: Tier) => higher(shifted(reviewLevel(size, tier), explored), floor);
 
@@ -3824,7 +3925,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	}
 	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
 	// Accepting keeps the sizes its rounds saved, which already hold the planned floor, and reads no diff.
-	const sized = options.accept === undefined ? floorPlanned(root, resolved, change) : resolved;
+	const sized =
+		options.accept === undefined ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
 	// are checked before the classifier spends a turn, at the medium tier's level, or another tier's when only it can
@@ -3840,7 +3942,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		});
 		const usable = tried.find((each): each is Lineup => !(each instanceof ReviewInputError));
 		if (usable === undefined) throw tried[0]!;
-		plan(fill(usable.ladder, false, (entry) => !avoided(entry)));
+		plan(fill(usable.ladder, (entry) => !avoided(entry)));
 	}
 
 	// Both sides of a rename, so moving a file out of a high path or an instructed directory counts,
@@ -3973,7 +4075,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && LEVELS.indexOf(round.level) < LEVELS.indexOf(needed));
+			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
 			throw new ReviewInputError(
 				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
@@ -4084,13 +4186,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const lineup = seating(level, options, avoided);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
-	const failed = (entry: Asked) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
+	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
 	const order = lineup.ladder.models.filter((entry) => !avoided(entry));
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
 	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the
 	// last seated too, and too few left is an outage.
-	const seat = (): Model[] => {
-		const seated = fill(lineup.ladder, false, (entry) => !avoided(entry) && failed(entry) === undefined);
+	const seat = (): ReviewModel[] => {
+		const seated = fill(lineup.ladder, (entry) => !avoided(entry) && failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
 			return why === undefined ? [] : [{ skip: { ...each, reason: why.reason }, message: why.message }];
@@ -4104,7 +4206,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: Model): Routing => ({
+	const routing = (entry: ReviewModel): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
@@ -4138,7 +4240,21 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// rules on those it refutes. A lone --harness run has no peer.
 	const tiebreak =
 		auto && done.length === 2 && round >= 2 && ran.some((each) => !each.unchanged)
-			? await crossCheck({ ...shared, level, signal: options.signal }, seats, ran, options.responses)
+			? await crossCheck(
+					{
+						...shared,
+						level,
+						signal: options.signal,
+						keep: (session) => {
+							const path = spentFile(statePath);
+							mkdirSync(dirname(path), { recursive: true });
+							appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
+						},
+					},
+					seats,
+					ran,
+					options.responses,
+				)
 			: undefined;
 	if (tiebreak !== undefined) {
 		tiebreaks = [...tiebreaks, tiebreak];
@@ -4322,8 +4438,10 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
  */
 async function crossCheck(
 	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
-		level: Level;
+		level: Size;
 		signal: AbortSignal | undefined;
+		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
+		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
 	},
 	seats: Seat[],
 	rounds: Round[],
@@ -4338,15 +4456,15 @@ async function crossCheck(
 	const instructions = instructionsPrompt(shared.base.sha, shared.files);
 	// One read-only question, its diff written to a directory of its own, since the two cross-checks run at once.
 	const question = async <T>(
-		entries: readonly Asked[],
+		entries: readonly Model[],
 		fields: Pick<
-			Question<T, Asked>,
+			Question<T, Model>,
 			"schema" | "prompt" | "who" | "task" | "parse" | "failover" | "spent" | "skipped" | "signal"
 		>,
-	): Promise<Answer<T, Asked>> => {
+	): Promise<Answer<T, Model>> => {
 		const readable = mkdtempSync(join(shared.dir, "crosscheck-"));
 		try {
-			return await ask<T, Asked>(entries, {
+			return await ask<T, Model>(entries, {
 				cwd: root,
 				dir: shared.dir,
 				env: shared.env,
@@ -4361,9 +4479,10 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for the record sender.
-	const queue = (spent: Answer<unknown, Asked>["spent"], start: number, role: "reviewing" | "advising") => {
-		const end = Date.now();
+	// Each turn spent tokens whatever it ended in, so each is queued for the record sender and kept for `quest usage`.
+	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
+		// A clock stepped back mid-turn would otherwise end the session before it starts.
+		const end = Math.max(start, Date.now());
 		for (const { entry, usage, session } of spent) {
 			if (session === undefined) continue;
 			shared.queued({
@@ -4383,6 +4502,16 @@ async function crossCheck(
 					},
 				}),
 			});
+			shared.keep({
+				harness: entry.harness,
+				model: entry.model,
+				effort: entry.effort,
+				session,
+				usage,
+				role,
+				start: new Date(start).toISOString(),
+				end: new Date(end).toISOString(),
+			});
 		}
 	};
 	// A cross-check that fails or replies unusably disputes nothing, leaving its peer's findings open; any other
@@ -4394,7 +4523,7 @@ async function crossCheck(
 			const peer = lists[1 - r]!;
 			if (peer.length === 0) return null;
 			const ids = peer.map((each) => each.id);
-			const spent: Answer<unknown, Asked>["spent"] = [];
+			const spent: Answer<unknown, Model>["spent"] = [];
 			const start = Date.now();
 			const { harness, model, effort } = seat.reviewer;
 			try {
@@ -4472,10 +4601,10 @@ async function crossCheck(
 			decide: false,
 		};
 	const ids = disputes.map((each) => each.id);
-	const spent: Answer<unknown, Asked>["spent"] = [];
+	const spent: Answer<unknown, Model>["spent"] = [];
 	const skipped: Skip[] = [];
 	const start = Date.now();
-	let answer: Answer<ReturnType<typeof parseTiebreak>, Asked>;
+	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
 		answer = await question(TIEBREAKER[shared.level], {
 			schema: TIEBREAK_SCHEMA,
@@ -4528,7 +4657,7 @@ function questOf(root: string, sha: string, branch: string): { path: string; tex
 
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
 interface Seating {
-	seated: Model[];
+	seated: ReviewModel[];
 	auto: boolean;
 	sessions: Session[];
 	/** Each session's first finding number, as the last run printed them. */
@@ -4556,7 +4685,7 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	];
 	const unseated = () => sessions.filter((each) => !seats.some((seat) => seat.session === each));
 	const unsettled = (list: Session[]) => list.filter((each) => each.rounds.at(-1)!.findings.length > 0);
-	// When the latest writer, or a reviewer that could not run, changed the size's pick, the new pick's first
+	// When a writer, or a reviewer that could not run, changed the size's pick, the new pick's first
 	// session settles the open findings of the reviewer it replaces, by their numbers, so they are never dropped
 	// unanswered.
 	const replaced =
@@ -4734,7 +4863,7 @@ interface Shared {
 	root: string;
 	branch: string;
 	/** The level the run seats from, which `--accept` later checks each round against. */
-	level: Level;
+	level: Size;
 	alone: boolean;
 	base: Round["base"];
 	sized: { size: Size; from: string };
@@ -4753,7 +4882,7 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: Model) => Routing;
+	routing?: (entry: ReviewModel) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -4767,7 +4896,7 @@ interface Shared {
  * or the replaced reviewer's, whose findings its new session settles.
  */
 interface Seat {
-	reviewer: Model;
+	reviewer: ReviewModel;
 	seat?: ExtraSeat;
 	session?: Session;
 	first: number;
@@ -5067,7 +5196,7 @@ export function roundLines({
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 		// Held when an earlier head of the branch reviewed higher than this one's size, risk, and draw reach.
 		`level ${level}${shifted(reviewLevel(sized.size, risk.tier), explored) === level ? "" : " held"}`,
-		// Only a draw that moved the level, past the XXS..XXL clamp.
+		// Only a draw that moved the level, past the XS..XL clamp.
 		...(shifted(reviewLevel(sized.size, risk.tier), explored) === reviewLevel(sized.size, risk.tier)
 			? []
 			: [`explored ${explored > 0 ? "+" : ""}${explored}`]),

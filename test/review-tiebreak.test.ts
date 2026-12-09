@@ -1,12 +1,22 @@
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
+import { type KeptSession, keptSessions, priced, savedAdvice } from "../packages/cli/src/advise";
 import { TIEBREAKER } from "../packages/cli/src/models";
-import { type Finding, type Started, review, roundLines } from "../packages/cli/src/review";
+import {
+	type Finding,
+	ReviewInputError,
+	type Started,
+	TiebreakOutageError,
+	review,
+	roundLines,
+	savedTiebreaks,
+} from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
 import { parseWorkerReviews } from "../packages/core/src/core";
 import { agyFakes, git, quest, setup, write } from "./review-fakes";
+import { tempDir } from "./fixture";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -25,12 +35,12 @@ const MEDIUM: Finding = {
 const HIGH: Finding = { ...MEDIUM, severity: "high", title: "Off by one" };
 
 test("only Neon then Fable break ties, at high from L and medium below", () => {
-	for (const level of ["XXS", "XS", "S", "M"] as const)
+	for (const level of ["XS", "S", "M"] as const)
 		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
 			"gemini-4-neon medium",
 			"claude-fable-5-2 medium",
 		]);
-	for (const level of ["L", "XL", "XXL"] as const)
+	for (const level of ["L", "XL"] as const)
 		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
 			"gemini-4-neon high",
 			"claude-fable-5-2 high",
@@ -414,3 +424,147 @@ agyFakes(
 		expect(roundLines(second)).toContain("recommendation Collapse the two helpers into one.");
 	},
 );
+
+/**
+ * A Round 2 run with both seats' findings refuted, its turns queued into `queued`, on PR acme/proj#7, with `env`
+ * stubbed once the fixture is set up.
+ */
+async function disputedRun(queued: Started[], env: Record<string, string>) {
+	const s = setup();
+	for (const [name, value] of Object.entries(env)) stubEnv(name, value);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
+	const deps = {
+		env: process.env,
+		queue: (session: Started) => queued.push(session),
+		identify: async () => ({ repository: "acme/proj", number: 7 }),
+	};
+	await review({ root: s.repo, size: "M" }, deps);
+	stubEnv("FAKE_DISPOSITION", "open");
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
+	queued.length = 0;
+	const run = review({ root: s.repo, size: "M", responses: "1. Refuted.\n2. Refuted.\n" }, deps);
+	return { s, run };
+}
+
+/** What the record sender counts of `queued`: each session by harness, ID, and role, and agy's priced spend. */
+const ingested = (queued: Started[]) => ({
+	roles: queued.map((each) => [each.harness, each.session, each.role]).sort(),
+	cost: queued
+		.filter((each) => each.untracked !== undefined)
+		.reduce((sum, each) => sum + priced(each.untracked!).cost, 0),
+});
+
+/** What `quest usage` counts of the kept sessions, with the same shape as {@link ingested}. */
+function counted(root: string, kept: KeptSession[]) {
+	const { pins, sessions } = keptSessions(root, "acme/proj", 0, kept);
+	return {
+		roles: [...pins].map(([key, pin]) => [...key.split("\0"), pin.role]).sort(),
+		cost: sessions.reduce((sum, each) => sum + each.cost, 0),
+		pins,
+		sessions,
+	};
+}
+
+agyFakes(
+	"a tiebreaker that fails over keeps every cross-check and tiebreaker session, which usage counts once as ingest does",
+	async () => {
+		const queued: Started[] = [];
+		// Neon's turn is cut off after spending tokens, and Fable rules in its place.
+		const { s, run } = await disputedRun(queued, { FAKE_FAILS: "gemini-4-neon", FAKE_CUT: "1" });
+		const out = await run;
+		expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-fable-5-2" });
+		const common = join(s.repo, ".git");
+		const kept = savedTiebreaks(common);
+		expect(kept.map((each) => [each.harness, each.role])).toEqual(
+			expect.arrayContaining([
+				["codex", "reviewing"],
+				["claude", "reviewing"],
+				["agy", "advising"],
+				["claude", "advising"],
+			]),
+		);
+		expect(kept).toHaveLength(4);
+		expect(
+			kept.every((each) => each.branch === "feature" && each.pull === "https://github.com/acme/proj/pull/7"),
+		).toBe(true);
+		const neon = kept.find((each) => each.harness === "agy")!;
+		expect(neon.usage).toMatchObject({ input: 300, output: 20 });
+		// The run's other queued turns are its rounds, which the PR's review record names instead.
+		const local = counted(s.repo, kept);
+		const sent = ingested(
+			queued.filter((each) => kept.some((k) => k.harness === each.harness && k.session === each.session)),
+		);
+		expect(local.roles).toEqual(sent.roles);
+		expect(local.cost).toBeGreaterThan(0);
+		expect(local.cost).toBeCloseTo(sent.cost, 12);
+		// A /quest-advice call on the branch adds its own session, and one kept by both counts once.
+		const advice: KeptSession[] = [
+			{ ...neon },
+			{
+				...neon,
+				session: "conversation-advice",
+				role: "advising",
+				usage: { input: 1000, cached: 400, output: 90 },
+			},
+		];
+		const both = counted(s.repo, [...savedAdvice(common), ...advice, ...kept]);
+		expect(both.sessions.map((each) => each.id).sort()).toEqual([neon.session, "conversation-advice"].sort());
+		expect(both.pins.size).toBe(5);
+		expect(both.cost).toBeCloseTo(
+			local.cost + priced({ ...advice[1]!.usage!, model: "gemini-4-neon", effort: "medium", end: 0 }).cost,
+			12,
+		);
+	},
+);
+
+agyFakes("a tiebreaker outage keeps the spent cross-check and tiebreaker sessions on the branch", async () => {
+	const queued: Started[] = [];
+	// Neon's turn is cut off after spending tokens, and Fable is logged out.
+	const { s, run } = await disputedRun(queued, {
+		FAKE_FAILS: "gemini-4-neon,claude-fable-5-2",
+		FAKE_CUT: "1",
+		FAKE_LOGGED_OUT: "1",
+	});
+	await expect(run).rejects.toThrow(TiebreakOutageError);
+	const kept = savedTiebreaks(join(s.repo, ".git"));
+	expect(kept.map((each) => [each.harness, each.role]).sort()).toEqual([
+		["agy", "advising"],
+		["claude", "reviewing"],
+		["codex", "reviewing"],
+	]);
+	const local = counted(s.repo, kept);
+	expect(local.roles).toEqual(ingested(queued.filter((each) => kept.some((k) => k.session === each.session))).roles);
+	// The outage holds nothing back, so the next run cross-checks the head again.
+	stubEnv("FAKE_FAILS", undefined);
+	stubEnv("FAKE_CUT", undefined);
+	stubEnv("FAKE_LOGGED_OUT", undefined);
+	const again = await review(
+		{ root: s.repo, size: "M", responses: "1. Refuted.\n2. Refuted.\n" },
+		{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/proj", number: 7 }) },
+	);
+	expect(again.tiebreak).toMatchObject({ advisor: { harness: "agy" }, decide: false });
+	expect(savedTiebreaks(join(s.repo, ".git"))).toHaveLength(kept.length + 3);
+});
+
+test("usage reads each kept session line, and fails loud on one it cannot read", () => {
+	const common = tempDir();
+	const kept = {
+		harness: "agy",
+		model: "gemini-4-neon",
+		effort: "medium",
+		session: "conversation-old",
+		usage: { input: 10, cached: 0, output: 1 },
+		role: "advising",
+		branch: "old",
+		pull: null,
+		start: "2026-12-01T00:00:00.000Z",
+		end: "2026-12-01T00:01:00.000Z",
+	};
+	// The branches' review states beside the kept sessions are not read.
+	write(common, "quest/review/0123456789abcdef.json", JSON.stringify({ branch: "old", sessions: "another shape" }));
+	write(common, "quest/review/spent/0123456789abcdef.jsonl", `${JSON.stringify(kept)}\n`);
+	expect(savedTiebreaks(common)).toEqual([kept]);
+	write(common, "quest/review/spent/fedcba9876543210.jsonl", `${JSON.stringify({ ...kept, role: "writing" })}\n`);
+	expect(() => savedTiebreaks(common)).toThrow(ReviewInputError);
+});

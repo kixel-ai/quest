@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
 import { check, parse, render } from "../packages/core/src/core";
-import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
+import { BinaryFile, DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
 
@@ -128,8 +128,26 @@ describe("resolve", () => {
 		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});
 
-	test("refuses a binary or non-UTF-8 file, for the driver to hand to git", () => {
-		expect(() => merge("a\0\n", "a\n", "a\n")).toThrow("cannot merge binary file");
+	test("reports a binary file as a conflict, keeping ours", () => {
+		for (const [base, ours, theirs] of [
+			["a\0\n", "a\n", "b\n"],
+			["a\n", "a\0b\n", "c\n"],
+			["a\n", "b\n", "c\0\n"],
+		]) {
+			const dir = tempDir();
+			const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
+			writeFileSync(o, ours!);
+			writeFileSync(b, base!);
+			writeFileSync(t, theirs!);
+			expect(() => resolveFile(o, b, t)).toThrow(BinaryFile);
+			const result = run("--root", dir, "resolve", o, b, t);
+			expect(result.code).toBe(1);
+			expect(result.stderr).toContain("cannot merge binary file");
+			expect(readFileSync(o, "utf8")).toBe(ours!);
+		}
+	});
+
+	test("refuses a non-UTF-8 file, for the driver to hand to git", () => {
 		const dir = tempDir();
 		const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
 		writeFileSync(o, Buffer.from([0x61, 0xff, 0x0a]));
@@ -314,7 +332,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 	test("init registers it, and a local merge resolves link lists", () => {
 		const dir = diverged();
 		init(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("quest/**/*.md merge=quest\n");
 		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain("quest resolve %A %O %B");
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
@@ -325,6 +343,56 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		const merged = mergeMain(dir, `${tools}:${process.env.PATH}`);
 		expect(merged.status, merged.stderr).toBe(0);
 		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
+	});
+
+	test("a binary file under an older quest/** line conflicts instead of aborting the merge", () => {
+		const dir = tempDir();
+		git(dir, "init", "-q", "-b", "main");
+		git(dir, "config", "user.name", "Quest test");
+		git(dir, "config", "user.email", "test@example.invalid");
+		git(dir, "config", "merge.quest.driver", DRIVER);
+		const image = (byte: number) => Buffer.from([0x52, 0x49, 0x46, 0x46, 0, byte]);
+		const commit = (required: string[], byte: number) => {
+			writeFileSync(join(dir, "quest/README.md"), quest(required.map((n) => item(n))));
+			writeFileSync(join(dir, "quest/mockup.webp"), image(byte));
+			git(dir, "add", "-A");
+			git(dir, "commit", "-q", "-m", "edit");
+		};
+		mkdirSync(join(dir, "quest"));
+		writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest\n");
+		commit(["a", "b", "c"], 1);
+		git(dir, "switch", "-q", "-c", "branch");
+		commit(["a", "b", "x", "c"], 3);
+		git(dir, "switch", "-q", "main");
+		commit(["a", "c"], 2);
+		git(dir, "switch", "-q", "branch");
+		const tools = tempDir();
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		chmodSync(join(tools, "quest"), 0o755);
+
+		const merged = mergeMain(dir, `${tools}:${process.env.PATH}`);
+		expect(merged.status, merged.stderr).toBe(1);
+		expect(merged.stderr).toContain("cannot merge binary file");
+		// A plain conflict: both stages kept, ours in the work tree, and the Markdown beside it still resolved.
+		expect(
+			git(dir, "ls-files", "-u")
+				.split("\n")
+				.map((line) => line.split("\t")[1]),
+		).toEqual(["quest/mockup.webp", "quest/mockup.webp", "quest/mockup.webp"]);
+		expect(readFileSync(join(dir, "quest/mockup.webp"))).toEqual(image(3));
+		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
+		expect(git(dir, "ls-files", "-u", "quest/README.md")).toBe("");
+	});
+
+	test("init moves merge=quest off an older quest/** line, keeping its other attributes on every file", () => {
+		const dir = diverged();
+		writeFileSync(join(dir, ".gitattributes"), "* text=auto\r\n/quest/**  -text merge=quest\r\n# end\r\n");
+		init(dir);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
+			"* text=auto\r\n/quest/** -text\r\nquest/**/*.md merge=quest\r\n# end\r\n",
+		);
+		uninstall(dir);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\r\n/quest/** -text\r\n# end\r\n");
 	});
 
 	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
@@ -496,7 +564,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		writeFileSync(join(plain, ".gitattributes"), "quest/** merge=quest\n");
 		heal(plain);
 		init(plain);
-		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/**/*.md merge=quest\n");
 	});
 });
 

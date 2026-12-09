@@ -2,6 +2,9 @@
 	"name": "@kixel-ai/quest-cache",
 	"private": true,
 	"type": "module",
+	"scripts": {
+		"test": "node ../../node_modules/vitest/vitest.mjs run"
+	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.10.0",
 		"vitest": "^5.1.2",
