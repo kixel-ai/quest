@@ -569,6 +569,31 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 	).toEqual([]);
 });
 
+test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 10,
+		head: sha(11),
+		base: { ref: "main", sha: sha(1) },
+		risk: {
+			tier: "high",
+			reason: `carried from ${sha(10)}`,
+			classified: "high",
+			classifier: null,
+			riskFile: "none",
+		},
+		outcome: "passed",
+		rounds: [],
+		rulesVersion: "quest 2.0.0",
+		carried: { from: sha(10), reason: "fix a typo" },
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
+	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
+	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
+});
+
 test("decisions, quota, heartbeats, and queue events land", async () => {
 	const decision = {
 		repository: "kixel-ai/quest",
@@ -594,15 +619,9 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms FROM decisions FINAL")).toEqual([
-		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000 },
+	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
+		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
 	]);
-	// The fields no sender fills any longer are refused, not ignored.
-	for (const legacy of [{ outcome: null }, { disputes: [] }])
-		expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, ...legacy }] })).status).toBe(400);
-	expect(
-		(await post(INGEST.decisions.path, { decisions: [{ ...decision, category: "review-dispute" }] })).status,
-	).toBe(400);
 
 	const at = NOW / 1000 - 60;
 	const quota = {

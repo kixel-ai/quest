@@ -275,13 +275,24 @@ const decision = (extra: Partial<DecisionRecord> = {}): DecisionRecord => ({
 	recommended: "Split",
 	picked: "Split",
 	answer: "agreed",
+	outcome: "reworked",
 	load: { prompts: 2, waiting: 1, answerMs: 4000 },
+	disputes: [],
 	rulesVersion: "abc123",
 	...extra,
 });
 
+const ruling = {
+	roundId: "codex:s1:2",
+	finding: 3,
+	reviewer: { harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
+	writer: seat,
+	ruledBy: "level",
+	sidedWith: "writer",
+} as const;
+
 describe("parseDecisions", () => {
-	test("keeps valid decisions, asked and unasked", () => {
+	test("keeps valid decisions, asked, unasked, and disputed", () => {
 		const post = {
 			decisions: [
 				decision(),
@@ -292,16 +303,18 @@ describe("parseDecisions", () => {
 					recommended: null,
 					picked: null,
 					answer: null,
+					outcome: null,
 					load: { prompts: 0, waiting: 0, answerMs: null },
 				}),
+				decision({ index: 3, category: "review-dispute", disputes: [ruling], outcome: "reworked" }),
 			],
 		};
 		expect(parseDecisions(post)).toEqual(post);
-		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
+		expect(new Set(post.decisions.map(decisionKey)).size).toBe(3);
 	});
 
-	test("keys an asked and an unasked decision of one index apart, ", () => {
-		const asked = decision();
+	test("keys an asked and an unasked decision of one index apart, and takes one without outcome or disputes", () => {
+		const { outcome: _, disputes: __, ...asked } = decision();
 		const unasked = {
 			...asked,
 			surfaced: false,
@@ -313,12 +326,14 @@ describe("parseDecisions", () => {
 		const post = { decisions: [asked, unasked] };
 		expect(parseDecisions(post)).toEqual(post);
 		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
-		expect(() => parseDecisions({ decisions: [asked, { ...asked, title: "Again" }] })).toThrow(/twice/);
+		expect(() => parseDecisions({ decisions: [asked, { ...asked, outcome: null }] })).toThrow(/twice/);
 	});
 
 	const bad: [string, unknown][] = [
 		["an unknown category", decision({ category: "vibes" as never })],
+		["an unknown outcome", decision({ outcome: "shrugged" as never })],
 		["an unknown answer", decision({ answer: "shrugged" as never })],
+		["an answer kept as the outcome", decision({ outcome: "agreed" as never })],
 		["an unknown role", decision({ actor: { ...decision().actor, role: "babysitting" as never } })],
 		["an extra field", { ...decision(), extra: 1 }],
 		["a missing rules version", { ...decision(), rulesVersion: undefined }],
@@ -338,13 +353,24 @@ describe("parseDecisions", () => {
 				surfaced: false,
 				recommended: null,
 				picked: null,
+				outcome: null,
 				load: { prompts: 0, waiting: 0, answerMs: null },
 			}),
 		],
-		["a legacy outcome", { ...decision(), outcome: null }],
-		["a legacy outcome with a value", { ...decision(), outcome: "reworked" }],
-		["legacy disputes", { ...decision(), disputes: [] }],
-		["the legacy review-dispute category", decision({ category: "review-dispute" as never })],
+		["a dispute category with no ruling", decision({ category: "review-dispute" })],
+		["a ruling on another category", decision({ disputes: [ruling] })],
+		[
+			"a ruling by nobody",
+			decision({ category: "review-dispute", disputes: [{ ...ruling, ruledBy: "coin" } as never] }),
+		],
+		[
+			"a ruling for neither side",
+			decision({ category: "review-dispute", disputes: [{ ...ruling, sidedWith: "both" } as never] }),
+		],
+		[
+			"a ruling with a malformed round",
+			decision({ category: "review-dispute", disputes: [{ ...ruling, roundId: "s2" }] }),
+		],
 	];
 	test.each(bad)("rejects %s", (_, record) => {
 		expect(() => parseDecisions({ decisions: [record] })).toThrow(/malformed decision post/);
