@@ -14,7 +14,7 @@ import {
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { contributorClearance, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
-import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
+import { type Carried, describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
 	baseRemote,
 	enqueue,
@@ -157,38 +157,20 @@ const JUDGED: Record<Cause, string> = {
 export async function refuseContributor(
 	github: GitHub,
 	repository: string,
-	entry: Pick<Entry, "number" | "repository" | "head">,
+	entry: Pick<Entry, "number" | "head">,
 	base: string,
 ): Promise<void> {
 	const [owner, repo] = repository.split("/") as [string, string];
-	const author = await pullAuthor(github, { owner, repo }, entry.number);
-	if (trusted(author, entry.repository, repository)) return;
+	const clearance = await contributorClearance(github, { owner, repo, number: entry.number, base }, entry.head);
+	if (clearance.trusted) return;
 	if (!(await tookOver(github, { owner, repo }, entry.number)))
 		throw new FixerRefusal(
-			`${author.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
+			`${clearance.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
 				"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
 		);
 	// A takeover trusts no commit metadata, which a fork forges, so the head itself must have passed.
-	const uncleared = await unclearedHead(github, repository, entry, base);
-	if (uncleared !== null) throw new ReviewRefusal(`a maintainer took it over, but its head ${uncleared}`);
-}
-
-/** Whether a PR's author may have its head run without a security pass: a writer, or a bot whose head is in the base repository. */
-function trusted(author: { writer: boolean; bot: boolean }, head: string | null, repository: string): boolean {
-	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
-	return author.writer || (author.bot && head?.toLowerCase() === repository.toLowerCase());
-}
-
-/** Why a contributor's `entry.head` has no security pass clearing it and its PR body now, or null when it has. */
-async function unclearedHead(
-	github: GitHub,
-	repository: string,
-	entry: Pick<Entry, "number" | "head">,
-	base: string,
-): Promise<string | null> {
-	const [owner, repo] = repository.split("/") as [string, string];
-	const clearance = await contributorClearance(github, { owner, repo, number: entry.number, base }, entry.head);
-	return clearance.writer ? null : clearance.uncleared;
+	if (clearance.uncleared !== null)
+		throw new ReviewRefusal(`a maintainer took it over, but its head ${clearance.uncleared}`);
 }
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
@@ -1042,20 +1024,6 @@ async function collect(
 	return [...said, `handback ${number}`];
 }
 
-/** Why `head`, the head of `pull`, needs a security pass before it is requeued, or null when it is trusted or cleared. */
-async function untrustedHead(
-	github: GitHub,
-	pr: { owner: string; repo: string; number: number; base: string },
-	pull: ObjectValue,
-	head: string,
-): Promise<string | null> {
-	const repository = `${pr.owner}/${pr.repo}`;
-	const author = await pullAuthor(github, pr, pr.number);
-	const from = pull.headRepository == null ? "" : string(object(pull.headRepository).nameWithOwner);
-	if (trusted(author, from, repository)) return null;
-	return unclearedHead(github, repository, { number: pr.number, head }, pr.base);
-}
-
 /**
  * Put `head` back in `base`'s queue, at the back: GitHub's merge queue, or the watcher's own, by arming
  * auto-merge pinned to it. A PR queued or armed at it since the queue dropped it, at `dropped`, needs
@@ -1093,10 +1061,11 @@ async function requeue(
 			: await unreviewedHigh(github, { owner: owner!, repo: repo!, number, base }, head);
 	// A contributor's new head, as the fixer's repair or the watcher's base merge makes it, goes back for a security pass
 	// of it before the queue builds it.
-	const uncleared =
+	const clearance =
 		held.signals.length > 0 || unreviewed !== null
 			? null
-			: await untrustedHead(github, { owner: owner!, repo: repo!, number, base }, pull, head);
+			: await contributorClearance(github, { owner: owner!, repo: repo!, number, base }, head);
+	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
 	if (held.signals.length > 0 || unreviewed !== null || uncleared !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);

@@ -58,8 +58,6 @@ export interface Snapshot {
 	queue: boolean;
 	/** Whether the PR is in its base's merge queue. */
 	queued: boolean;
-	/** The head is in a repository other than the base's. */
-	crossRepository: boolean;
 	/** The viewer authored this fork PR and cannot edit its labels. */
 	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
@@ -112,7 +110,6 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		unapproved: lacksApproval(row.reviewDecision),
 		queue: row.isMergeQueueEnabled === true,
 		queued: row.isInMergeQueue === true,
-		crossRepository: row.isCrossRepository === true,
 		forkAuthorWithoutLabels:
 			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
 		labels: array(object(row.labels).nodes)

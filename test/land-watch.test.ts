@@ -524,7 +524,8 @@ function deps(world: World): GitHubDependencies {
 				if (init?.method === "PATCH") pull.body = JSON.parse(String(init.body)).body;
 				return Response.json({
 					number: pull.number,
-					head: { sha: headOf(world, pull) },
+					base: { repo: { id: 1 } },
+					head: { sha: headOf(world, pull), repo: { id: pull.fork === undefined ? 1 : 2 } },
 					body: pull.body ?? "",
 					user: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" },
 					author_association: pull.author?.association ?? "OWNER",
@@ -2310,26 +2311,17 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(tip(8)).not.toBe(bot.head);
 
 		// A bot's head in a fork is no installer's, so it is refused like a stranger's, which only its own repository's is not.
-		const forked = {
+		const forked: ReturnType<typeof removed> = {
 			...removed(9, { login: "renovate[bot]", association: "NONE", bot: true }),
 			fork: "stranger/project",
 		};
 		github.pulls.push(forked);
 		const api = new GitHub(deps(github));
-		await expect(
-			refuseContributor(
-				api,
-				"upstream/project",
-				{ number: 9, repository: "stranger/project", head: forked.head },
-				"main",
-			),
-		).rejects.toThrow("renovate[bot] cannot push to upstream/project");
-		await refuseContributor(
-			api,
-			"upstream/project",
-			{ number: 9, repository: "upstream/project", head: forked.head },
-			"main",
+		await expect(refuseContributor(api, "upstream/project", forked, "main")).rejects.toThrow(
+			"renovate[bot] cannot push to upstream/project",
 		);
+		delete forked.fork;
+		await refuseContributor(api, "upstream/project", forked, "main");
 	});
 
 	test("a failure on the base or from the runner is requeued with no flaky verdict, and one with no cause goes back", async () => {

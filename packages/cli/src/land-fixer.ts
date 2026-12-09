@@ -695,7 +695,6 @@ export async function publishHead(
 ): Promise<void> {
 	const pullPath = `/repos/${plan.repository}/pulls/${entry.number}`;
 	if (current !== head) {
-		if (entry.repository === null) throw new FixerRefusal("its head repository was deleted");
 		const pushed = await push(github, root, {
 			remote: `https://github.com/${entry.repository}.git`,
 			from: entry.head,

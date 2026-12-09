@@ -762,7 +762,7 @@ async function handle(
 		enabledAt: pick.at,
 		head,
 		approved: head,
-		repository: pull.headRepository == null ? null : string(object(pull.headRepository).nameWithOwner),
+		repository: pull.headRepository == null ? repository : string(object(pull.headRepository).nameWithOwner),
 		branch: string(pull.headRefName),
 		maintainerCanModify: pull.maintainerCanModify === true,
 	};

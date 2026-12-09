@@ -542,8 +542,8 @@ export function fakeGitHub(world: World) {
 		user: { login: pull.author, type: actor(pull.author).__typename },
 		author_association: pull.association ?? (pull.contributor ? "NONE" : "OWNER"),
 		created_at: new Date(pull.createdAt ?? Date.parse(updatedAt)).toISOString(),
-		base: { ref: pull.base ?? defaultOf(repo) },
-		head: { ref: pull.branch, sha: headOf(repo, pull), repo: headRepo(repo, pull) },
+		base: { ref: pull.base ?? defaultOf(repo), repo: headRepo(repo, { ...pull, contributor: undefined }) },
+		head: { ref: pull.branch, sha: headOf(repo, pull), repo: pull.headDeleted ? null : headRepo(repo, pull) },
 	});
 
 	const restRepo = (repo: Repo) => ({

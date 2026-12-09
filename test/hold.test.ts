@@ -44,6 +44,8 @@ class FakePull {
 	/** The PR's author as GitHub's REST API shows it. */
 	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
+	/** The head's fork was deleted; GitHub then shows no head repository. */
+	headDeleted = false;
 	viewerDidAuthor = false;
 	viewerCanLabel = true;
 	head = HEAD;
@@ -213,6 +215,8 @@ class FakePull {
 				body: this.body,
 				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
+				base: { ref: this.baseRef, repo: { id: 1 } },
+				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
 			});
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
 			this.body = String(body.body);
@@ -1476,7 +1480,7 @@ describe("merge --land of a high head", () => {
 			for (const pull of [failed, edited, old, carried]) expect(pull.writes).toEqual([]);
 		});
 
-		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork", async () => {
+		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork or a deleted one", async () => {
 			const own = new FakePull();
 			own.author = { login: "quest-land[bot]", association: "NONE" };
 			await land_(own);
@@ -1486,6 +1490,12 @@ describe("merge --land of a high head", () => {
 			forked.fork = true;
 			expect(await refused(land_(forked))).toContain(`the security pass on ${HEAD} is missing`);
 			expect(forked.writes).toEqual([]);
+			// GitHub shows a deleted fork's head with no repository, which is no more the base's than a live fork's.
+			const gone = new FakePull();
+			gone.author = { login: "quest-land[bot]", association: "NONE" };
+			gone.headDeleted = true;
+			expect(await refused(land_(gone))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(gone.writes).toEqual([]);
 		});
 
 		test("is refused when its body changes while landing is checked", async () => {

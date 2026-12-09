@@ -649,7 +649,7 @@ export async function ownPass(
 			held.add(entry.number);
 			continue;
 		}
-		// A deleted fork's head shows as no repository, which the plan reads as the base's.
+		// A deleted fork's head shows as no repository, which the plan reads as the base's, so the live pull decides.
 		const fork = queue.refuseForks && isFork(pull, own.name);
 		const caused = fork ? null : causedByRefusal(pull);
 		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.

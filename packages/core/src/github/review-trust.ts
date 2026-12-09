@@ -544,17 +544,18 @@ export async function securityPass(counted: Counted | null, body: string): Promi
 
 /**
  * Whether `head`, the head of `pr`, may run on a maintainer's host or land: always when its author, as GitHub shows them
- * now, can push to the base; otherwise only once a security pass clears the head and the PR body GitHub holds now, which
- * `body` names so a caller can refuse a later edit. `uncleared` says why it may not, or is null. Read live, since an
- * indexed copy may lag a body edit.
+ * now, can push to the base, or is a bot whose head is in the base repository itself (only an installed App can push
+ * there, so it is its installer's, unlike a bot's fork or deleted fork); otherwise only once a security pass clears the
+ * head and the PR body GitHub holds now, which `body` names so a caller can refuse a later edit. `uncleared` says why it
+ * may not, or is null. Read live, since an indexed copy may lag a body edit or a fork's deletion.
  */
 export async function contributorClearance(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	head: string,
-): Promise<{ writer: true } | { writer: false; bot: boolean; body: string; uncleared: string | null }> {
+): Promise<{ trusted: true } | { trusted: false; login: string; body: string; uncleared: string | null }> {
 	const author = await pullAuthor(github, pr, pr.number);
-	if (author.writer) return { writer: true };
+	if (author.writer || (author.bot && author.inBase)) return { trusted: true };
 	const sha = head.toLowerCase();
 	const { counted, skipped } = await countedReview(github, pr, sha, await reviewStatuses(github, pr), {
 		report: false,
@@ -570,8 +571,8 @@ export async function contributorClearance(
 					? "its PR body changed since the security pass read it"
 					: `no ${REVIEW_CONTEXT} status on ${sha} itself attests a security pass${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}`;
 	return {
-		writer: false,
-		bot: author.bot,
+		trusted: false,
+		login: author.login,
 		body: author.body,
 		uncleared:
 			why === null
