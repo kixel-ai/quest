@@ -12,6 +12,7 @@ import { git } from "./git";
 import { lockFile } from "./lock";
 import { ADVICE, type Model, reviewLevel } from "./models";
 import { recorded } from "./models-record";
+import { raiseOversized } from "./oversized";
 import {
 	type Answer,
 	ReviewInputError,
@@ -346,16 +347,20 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		const level =
 			saved.level ??
 			reviewLevel(
-				floorPlanned(
+				raiseOversized(
 					root,
-					reviewSize(
+					floorPlanned(
 						root,
-						base.sha,
-						branch,
-						undefined,
-						recordedSize(pull === null ? null : recorded(pull.body), undefined),
+						reviewSize(
+							root,
+							base.sha,
+							branch,
+							undefined,
+							recordedSize(pull === null ? null : recorded(pull.body), undefined),
+						),
+						{ mergeBase, head, empty: emptyTree(root) },
 					),
-					{ mergeBase, head, empty: emptyTree(root) },
+					{ mergeBase, head },
 				).size,
 				"medium",
 			);
