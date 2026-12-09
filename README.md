@@ -2757,10 +2757,10 @@ that runs a reviewer adding one, so a reviewer's new session gains no rounds; an
 the prefix on an unlocked branch moves nothing. A PR's own build is never
 locked.
 
-From the branch's second round on, once both seats have reviewed the head and
+From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
-them, given its own findings, the review rules, and the author's responses, and
+them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
@@ -2778,8 +2778,8 @@ redesign flag print `next decide` with the ruling and lock the branch at once,
 whatever its round; until an attested `--accept` settles it, even with no
 finding left open, a later run of the same diff that cross-checks nothing keeps
 it. A cross-check that fails or replies unusably disputes nothing, leaving its
-peer's findings open. The first round never cross-checks, and a `--harness` run
-alone has no peer to check against. Each cross-check is queued as reviewing and each
+peer's findings open. A `--harness` run alone has no peer to check against.
+Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
 review state.
 

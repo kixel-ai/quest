@@ -167,7 +167,7 @@ const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
 const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
 
 /**
- * The tiebreaker ladder: who rules on a Round 2+ finding one review seat holds and the other refutes, ranked, so the
+ * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
  * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
