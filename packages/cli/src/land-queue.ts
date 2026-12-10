@@ -290,15 +290,19 @@ class Queue {
 		save(buildPath(this.queue.state), { builds: this.builds });
 	}
 
-	/** Cancel a suffix without ending its picks. Keep the record until all branches are cleared. */
+	/** Forget an invalid suffix before cancelling its branches, so a restart cannot promote it. */
 	async discard(index: number): Promise<void> {
 		if (index >= this.builds.length) return;
-		for (const build of this.builds.slice(index).reverse()) {
+		const discarded = this.builds.splice(index);
+		this.saveBuilds();
+		// If cleanup fails, the next pass prunes the unrecorded branches before starting any more builds.
+		const wasPruned = this.queue.pruned;
+		this.queue.pruned = false;
+		for (const build of discarded.reverse()) {
 			await this.clear(build.branch);
 			this.restacking.add(build.entry.number);
 		}
-		this.builds.splice(index);
-		this.saveBuilds();
+		this.queue.pruned = wasPruned;
 	}
 
 	/** Settle the first build and promote its child only after a verified landing. */

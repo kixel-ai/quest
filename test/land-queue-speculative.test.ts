@@ -154,6 +154,27 @@ test("restart keeps every recorded build and prunes the orphaned branch of an in
 	expect(forge.repo.actionRuns!.map((run) => run.conclusion)).toEqual(["cancelled", null, null]);
 });
 
+test("interrupted cancellation cannot revive an invalidated build when its predecessor turns green", async () => {
+	const { forge, pass, refuse } = queueSetup({ concurrency: 3 });
+	forge.pull("One", { "one.txt": "1" });
+	forge.pull("Two", { "two.txt": "2" });
+	forge.pull("Three", { "three.txt": "3" });
+	await pass();
+	report(forge, 1, null);
+	report(forge, 2, "FAILURE");
+	report(forge, 3, null);
+	refuse.push((url) => url.endsWith("/actions/runs/3/cancel"));
+	await expect(pass()).rejects.toThrow();
+	expect(queued(forge, 3)).not.toBeNull();
+
+	report(forge, 1, "SUCCESS");
+	report(forge, 2, "SUCCESS");
+	expect(await pass()).toEqual(["landed 1", "landed 2"]);
+	expect(queued(forge, 3)).toBeNull();
+	expect(forge.repo.actionRuns![2].conclusion).toBe("cancelled");
+	expect(await pass()).toEqual(["building 3"]);
+});
+
 test("a mismatched landed tree invalidates even a green child", async () => {
 	const { forge, pass } = queueSetup({ concurrency: 2 });
 	forge.pull("One", { "one.txt": "1" });
