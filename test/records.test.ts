@@ -88,6 +88,25 @@ describe("parseRecord", () => {
 		expect(parseRecord(older).rulesVersion).toBe("unknown");
 	});
 
+	test("keeps a breaking session's outcome, and a record without the breaker fields as sent", () => {
+		expect(parseRecord(record())).not.toHaveProperty("breakerVerdict");
+		for (const outcome of [
+			{ breakerVerdict: "reproduced", breakerSummary: "a reproducer fails" },
+			{ breakerVerdict: "reproduced", breakerSummary: null },
+			{ breakerVerdict: "clean", breakerSummary: null },
+			{ breakerVerdict: "outage" },
+			{ breakerVerdict: null, breakerSummary: null },
+			{},
+		] as const) {
+			const sent = record({ role: "breaking", ...outcome });
+			expect(parseRecord(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
+		}
+		expect(parseRecord(record({ breakerVerdict: null, breakerSummary: null }))).toMatchObject({
+			role: "implementing",
+			breakerVerdict: null,
+		});
+	});
+
 	test.each([
 		["an unknown field", { ...record(), extra: 1 }, "unknown field extra"],
 		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rules version"],
@@ -160,6 +179,27 @@ describe("parseRecord", () => {
 			"program names alone",
 		],
 		["a quest that is not a path", record({ quest: "a.md" }), "quest path"],
+		["a breaker verdict on another role", record({ breakerVerdict: "clean" }), "implementing session carries"],
+		[
+			"an unknown breaker verdict",
+			record({ role: "breaking", breakerVerdict: "flaky" as never }),
+			"breaker verdict",
+		],
+		[
+			"a breaker summary without a reproduced verdict",
+			record({ role: "breaking", breakerVerdict: "clean", breakerSummary: "x" }),
+			"without a reproduced verdict",
+		],
+		[
+			"a breaker summary without a verdict",
+			record({ role: "breaking", breakerSummary: "x" }),
+			"without a reproduced verdict",
+		],
+		[
+			"an empty breaker summary",
+			record({ role: "breaking", breakerVerdict: "reproduced", breakerSummary: "" }),
+			"breaker summary",
+		],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseRecord(value)).toThrow(message);
 	});

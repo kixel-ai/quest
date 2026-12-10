@@ -201,6 +201,8 @@ export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeW
 export {
 	ARMS,
 	type Arm,
+	BREAKER_VERDICTS,
+	type BreakerVerdict,
 	type EndedSession,
 	type GatedRun,
 	type Heartbeat,

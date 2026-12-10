@@ -88,6 +88,8 @@ export function session(
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
 		rules_version: r.rulesVersion,
+		breaker_verdict: r.breakerVerdict ?? null,
+		breaker_summary: r.breakerSummary ?? null,
 		models: r.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,

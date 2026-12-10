@@ -14,7 +14,12 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // `quest review --carry` posts `carried` once this server has deployed.
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
+// `quest break` posts its sessions' outcome once this server has deployed.
+type Unsent = {
+	records: "breakerVerdict" | "breakerSummary";
+	reviews: "carried";
+	decisions: "outcome" | "disputes";
+};
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
@@ -24,10 +29,16 @@ type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
+	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
 	// The parser refuses a note above low severity.
 	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
-	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
+	decisions:
+		| `decisions.outcome=${string}`
+		| `decisions.disputes.${string}`
+		| "decisions.category=review-dispute"
+		| "decisions.actor.role=breaking";
 };
 
 /**
