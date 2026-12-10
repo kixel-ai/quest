@@ -12,9 +12,9 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// `quest review --carry` posts `carried` once this server has deployed.
+// `quest review --carry` posts `carried`, and `quest review` a run's `overridden` tier, once this server has deployed.
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
+type Unsent = { reviews: "carried" | "overridden"; decisions: "outcome" | "disputes" };
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type

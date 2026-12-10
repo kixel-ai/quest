@@ -83,8 +83,9 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		const record = `${entry.at}:${sender}:${String(i).padStart(6, "0")}`;
 		const c = run.risk.classifier;
 		// The rest of the run, which the columns beside it do not hold, so the row holds each of its fields once.
-		const rest: Partial<ReviewRun> = { ...run };
+		const rest: Partial<ReviewRun> & Unrisked = { ...run };
 		for (const field of COLUMNED) delete rest[field];
+		if (run.risk.overridden !== undefined) rest.overridden = run.risk.overridden;
 		records.push([
 			repositoryId,
 			run.number,
@@ -244,7 +245,7 @@ const keptRows = (db: Db, repositoryId: number, numbers: number[]) =>
 function kept(rows: KeptRun[]): ReviewRun[] {
 	refuseUnkept(rows.filter((row) => row.run === null).map((row) => row.number));
 	return rows.map((d) => {
-		const { repository, rounds, ...calibration } = JSON.parse(d.run as string) as Omit<ReviewRun, Columned>;
+		const { repository, rounds, overridden, ...calibration } = JSON.parse(d.run as string) as KeptJson;
 		return {
 			repository,
 			number: d.number,
@@ -264,6 +265,7 @@ function kept(rows: KeptRun[]): ReviewRun[] {
 								session: d.classifier_session as string,
 							},
 				riskFile: d.risk_file,
+				...(overridden !== undefined && { overridden }),
 			},
 			outcome: d.outcome,
 			rounds,
@@ -373,6 +375,10 @@ export async function postedPage(db: Db, repositoryId: number, numbers: number[]
 /** The fields of a posted run that `review_records` keeps in columns of their own, not in its `run`. */
 const COLUMNED = ["number", "head", "base", "risk", "outcome"] as const;
 type Columned = (typeof COLUMNED)[number];
+/** The risk's field no column holds, which a run's JSON keeps beside the rest of it. */
+type Unrisked = Pick<ReviewRun["risk"], "overridden">;
+/** A `review_records` row's `run`. */
+type KeptJson = Omit<ReviewRun, Columned> & Unrisked;
 
 /** A `review_records` row as {@link kept} reads it. */
 interface KeptRun {

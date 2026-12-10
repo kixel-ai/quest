@@ -358,7 +358,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	});
 	expect(
-		await select("SELECT repository_id, run, tier, classified, overridden, level, risk_file, host FROM review_runs FINAL"),
+		await select(
+			"SELECT repository_id, run, tier, classified, overridden, level, risk_file, host FROM review_runs FINAL",
+		),
 	).toEqual([
 		{
 			repository_id: 41,

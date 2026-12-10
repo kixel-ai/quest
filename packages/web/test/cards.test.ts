@@ -2570,6 +2570,7 @@ describe("posted review rounds", () => {
 					seat({ harness: "claude", model: "claude-opus-5-5", seat: "shadow", session: "s2", findings: [finding] }),
 				],
 			}),
+			risk: { ...posted(head, base).risk, overridden: "high" },
 			level: "M",
 			rulesVersion: "quest 1.4.0",
 			disputes: [
