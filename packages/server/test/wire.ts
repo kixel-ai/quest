@@ -14,7 +14,12 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // `quest review --carry` posts `carried` once this server has deployed.
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
+// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+type Unsent = {
+	reviews: "carried";
+	decisions: "outcome" | "disputes";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
+};
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
