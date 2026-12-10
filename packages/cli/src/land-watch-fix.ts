@@ -378,6 +378,29 @@ function jobs(state: string): Map<string, WatchJob> {
 	);
 }
 
+/** Whether at least one background fixer job is currently recorded in `state`. */
+export function activeFixes(state: string): boolean {
+	return existsSync(state) && readdirSync(state).some((name) => JOB.test(name));
+}
+
+/** Whether any recorded fixer job in `state` has exited, already settled, or needs collection now. */
+export function readyFixes(state: string): boolean {
+	if (!existsSync(state)) return false;
+	for (const [name, job] of jobs(state)) {
+		const path = join(state, name);
+		if (
+			job.result !== undefined ||
+			job.error !== undefined ||
+			job.handback !== undefined ||
+			job.terminating !== undefined ||
+			existsSync(`${path}.exit`) ||
+			(job.identity !== undefined && (!job.pid || identity(job.pid) !== job.identity))
+		)
+			return true;
+	}
+	return false;
+}
+
 /**
  * Start the fixer on the dropped PRs waiting for it, oldest removal first, then collect the jobs that
  * finished. A conflict, or a failed build whose dangling links all go to quests its base finished, is first merged

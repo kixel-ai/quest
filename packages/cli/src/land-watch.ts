@@ -21,9 +21,14 @@ import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
 import { COLLECTION_ATTEMPTS, carriedOf, fixerText, post } from "./land-fixer";
 import {
+	activePollDelay,
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
+	IDLE_DELAY,
+	memoryResponseCache,
+	type PassState,
+	type RateLimit,
 	repositoryId,
 	EXCERPT,
 	excerpt,
@@ -34,17 +39,19 @@ import {
 	startDaemon,
 } from "./land-daemon";
 import {
+	activeFixes,
 	advanceFixes,
 	endPick,
 	type FixContext,
 	HELD,
+	readyFixes,
 	readRemoval,
 	requeuedHeads,
 	type RunnerFailure,
 	runnerFailure,
 } from "./land-watch-fix";
 import { queueReporter, type QueueReporter } from "./land-events";
-import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
+import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	BUMP_PERMISSIONS,
 	type BumpConnection,
@@ -371,9 +378,10 @@ async function dequeueSignaled(
 	progress: Progress,
 	saveProgress: () => void,
 	state: string,
-): Promise<string[]> {
+): Promise<{ lines: string[]; numbers: Set<number> }> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
+	const numbers = new Set<number>();
 	const read = await readSignals(
 		github,
 		repository,
@@ -440,15 +448,17 @@ async function dequeueSignaled(
 			if (!taken) {
 				delete progress.unsaid[number];
 				saveProgress();
+				numbers.add(number);
 				continue;
 			}
 		}
+		numbers.add(number);
 		output.push(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
 		);
 	}
 	output.push(...(await sayUnsaid(github, repository, progress, saveProgress)));
-	return output;
+	return { lines: output, numbers };
 }
 
 /**
@@ -815,6 +825,14 @@ async function handle(
 	return `removed ${number} ${reason} ${verdict}`;
 }
 
+/** One pass of the GitHub merge-queue watcher: its log lines, daemon cadence state, and whether any PR is queued. */
+export interface WatchPassResult {
+	lines: string[];
+	state: PassState;
+	/** True when at least one PR is currently in GitHub's merge queue. */
+	inQueue: boolean;
+}
+
 /**
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
@@ -827,7 +845,7 @@ export async function watchPass(
 	deps: GitHubDependencies,
 	fix?: FixContext,
 	observe?: (pulls: ObjectValue[], github: GitHub) => void,
-): Promise<string[]> {
+): Promise<WatchPassResult> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const path = join(options.state, "watch.json");
@@ -892,10 +910,18 @@ export async function watchPass(
 			save(path, progress);
 		}
 	}
-	output.push(
-		...(await dequeueSignaled(github, repository, ref, pulls, progress, () => save(path, progress), options.state)),
+	const dequeued = await dequeueSignaled(
+		github,
+		repository,
+		ref,
+		pulls,
+		progress,
+		() => save(path, progress),
+		options.state,
 	);
-	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
+	output.push(...dequeued.lines);
+	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));
+	output.push(...enqueued);
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
 	for (const [number, handled] of Object.entries(progress.handled)) {
@@ -904,9 +930,17 @@ export async function watchPass(
 	}
 	progress.since = started;
 	save(path, progress);
-	if (fix)
-		output.push(...(await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" })));
-	return output;
+	let fixed: string[] = [];
+	if (fix) {
+		fixed = await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" });
+		output.push(...fixed);
+	}
+	const inQueue =
+		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
+		enqueued.some((line) => line.startsWith("enqueued ")) ||
+		fixed.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "));
+	const passState: PassState = inQueue || (fix !== undefined && activeFixes(options.state)) ? "active" : "idle";
+	return { lines: output, state: passState, inQueue };
 }
 
 /**
@@ -1026,9 +1060,106 @@ export function watchPermissions(
 	};
 }
 
+/** Inputs for {@link createWatchIteration}, which drives one daemon tick across own-queue and GitHub merge-queue modes. */
+export interface WatchIterationContext {
+	repository: Repository;
+	base: string;
+	state: string;
+	probe: GitHubDependencies;
+	deps: GitHubDependencies;
+	ownDeps: GitHubDependencies;
+	queue: OwnQueue;
+	fix?: FixContext;
+	observe?: (pulls: ObjectValue[], github: GitHub) => void;
+	bump?: BumpContext;
+	warn: (text: string) => void;
+}
+
 /**
- * Watch the queue of `repository`'s base, one pass a minute, until the process stops: GitHub's merge
- * queue where the base's rules have one, otherwise the watcher's own, each pass deciding from the rules.
+ * Build the stateful daemon tick function: while an own-queue build is in flight, poll its check status via
+ * conditional REST GETs between full passes, waking immediately on check change, fixer readiness, or the 60s
+ * safety-net cadence; while only local fixer jobs are in flight, check their exit state locally until one finishes
+ * or 60s elapses.
+ */
+export function createWatchIteration(ctx: WatchIterationContext): () => Promise<PassState> {
+	let lastFullPassAt = -Infinity;
+	let lastBumpAt = -Infinity;
+	let lastState: PassState = "idle";
+	let mode: "own" | "github" | undefined;
+	let pendingBuild: ActiveBuild | undefined;
+	let githubInQueue = false;
+	return async () => {
+		const now = ctx.deps.now();
+		const sinceFull = now - lastFullPassAt;
+		if (lastState === "active" && sinceFull >= 0 && sinceFull < IDLE_DELAY) {
+			const fixerReady = ctx.fix !== undefined && readyFixes(ctx.state);
+			if (mode === "own") {
+				if (pendingBuild && !fixerReady) {
+					if (!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps)))
+						return "active";
+				} else if (!pendingBuild && ctx.fix !== undefined && activeFixes(ctx.state) && !fixerReady) {
+					return "active";
+				}
+			} else if (
+				mode === "github" &&
+				!githubInQueue &&
+				ctx.fix !== undefined &&
+				activeFixes(ctx.state) &&
+				!fixerReady
+			) {
+				return "active";
+			}
+		}
+		lastState = "idle";
+		pendingBuild = undefined;
+		pruneLogs(ctx.state, now, ctx.deps.warn);
+		const api = new GitHub(ctx.probe);
+		const isOwn = await ownQueue(api, ctx.repository, ctx.base);
+		mode = isOwn ? "own" : "github";
+		let passState: PassState;
+		if (isOwn) {
+			githubInQueue = false;
+			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, ctx.fix);
+			for (const line of pass.lines) ctx.warn(line);
+			pendingBuild = pass.activeBuild;
+			passState = pass.state;
+		} else {
+			for (const line of await leaveOwnQueue(
+				ctx.repository,
+				ctx.base,
+				ctx.queue,
+				ctx.ownDeps,
+				ctx.fix !== undefined,
+			))
+				ctx.warn(line);
+			const pass = await watchPass(
+				ctx.repository,
+				{ base: ctx.base, state: ctx.state },
+				ctx.deps,
+				ctx.fix,
+				ctx.observe,
+			);
+			for (const line of pass.lines) ctx.warn(line);
+			githubInQueue = pass.inQueue;
+			passState = pass.state;
+		}
+		lastState = passState;
+		lastFullPassAt = ctx.deps.now();
+		const sinceBump = lastFullPassAt - lastBumpAt;
+		if (ctx.bump && (sinceBump < 0 || sinceBump >= IDLE_DELAY)) {
+			// Before the first release there is nothing to bump to.
+			const release = await latestRelease(api, ctx.repository);
+			if (release) for (const line of await bumpPass(ctx.bump, release)) ctx.warn(line);
+			lastBumpAt = ctx.deps.now();
+		}
+		return passState;
+	};
+}
+
+/**
+ * Watch the queue of `repository`'s base until the process stops: GitHub's merge queue where the base's rules have
+ * one, otherwise the watcher's own, each full pass deciding from the rules. Sleeps 0 ms on immediate follow-up work,
+ * adapts between 5-10s (backing off on low quota) while a build or fixer is active, and sleeps 60s when idle.
  * With a fixer, the PRs a queue drops are fixed from the daemon's private repository in the state directory.
  */
 export async function watch(
@@ -1060,17 +1191,30 @@ export async function watch(
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
 	const quota = "wait" as const;
+	const limits = new Map<string, RateLimit>();
 	// Each mode's token is minted only once a pass needs it, and the mode is read with neither, so an
 	// installation granted only one mode's permissions still runs it.
-	const probe = apiDependencies(() => mint({ contents: "read" }), { ...now, sleep, warn, quota });
+	const probe = apiDependencies(
+		() => mint({ contents: "read" }),
+		{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+		limits,
+	);
 	const unlock = await startDaemon(root, repository, options, () => defaultBranch(new GitHub(probe), repository));
 	const base = options.base!;
 	try {
 		const fixing = options.fixer !== undefined;
 		const github = watchPermissions(fixing);
 		const own = watchPermissions(fixing, true);
-		const deps = apiDependencies(() => mint(github.api), { ...now, sleep, warn, quota });
-		const ownDeps = apiDependencies(() => mint(own.api), { ...now, sleep, warn, quota });
+		const deps = apiDependencies(
+			() => mint(github.api),
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			limits,
+		);
+		const ownDeps = apiDependencies(
+			() => mint(own.api),
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			limits,
+		);
 		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows! : own.push!);
 		const read = authenticatedRead(() => mint(own.read!));
 		const trusted = privateRepository(options.state);
@@ -1142,25 +1286,24 @@ export async function watch(
 						return connection;
 					},
 				};
-		await daemonLoop(async () => {
-			pruneLogs(options.state, deps.now(), deps.warn);
-			const api = new GitHub(probe);
-			let again = false;
-			if (await ownQueue(api, repository, base)) {
-				const pass = await ownPass(repository, base, queue, ownDeps, fix);
-				for (const line of pass.lines) warn(line);
-				again = pass.again;
-			} else {
-				for (const line of await leaveOwnQueue(repository, base, queue, ownDeps, fixing)) warn(line);
-				for (const line of await watchPass(repository, { ...options, base }, deps, fix, observe)) warn(line);
-			}
-			if (bump) {
-				// Before the first release there is nothing to bump to.
-				const release = await latestRelease(api, repository);
-				if (release) for (const line of await bumpPass(bump, release)) warn(line);
-			}
-			return again;
-		}, deps);
+		await daemonLoop(
+			createWatchIteration({
+				repository,
+				base,
+				state: options.state,
+				probe,
+				deps,
+				ownDeps,
+				queue,
+				fix,
+				observe,
+				bump,
+				warn,
+			}),
+			deps,
+			undefined,
+			() => activePollDelay(limits.values(), deps.now()),
+		);
 	} finally {
 		unlock();
 	}
