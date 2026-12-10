@@ -1,11 +1,13 @@
 // The watcher's own serial queue, for a base without GitHub's merge queue, such as a private repository on
 // GitHub Team: test one pick at a time on top of the base in the repository's queue workflow, then land
 // exactly the tested tree with the App.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	GitHub,
 	type GitHubDependencies,
+	link,
 	object,
 	type ObjectValue,
 	type RequiredCheck,
@@ -20,7 +22,6 @@ import {
 	ejection,
 	type Ejection,
 	type Entry,
-	evaluateRequiredChecks,
 	git,
 	isHeld,
 	type LandMethod,
@@ -156,16 +157,10 @@ function readBuild(state: string): Build | undefined {
 export interface ActiveBuild {
 	/** The test commit SHA currently building on the queue branch. */
 	commit: string;
-	/** The queue branch name. */
-	branch: string;
-	/** ISO timestamp when the build's push started, for timeout and lost-push grace checks. */
-	started: string;
-	/** Required checks read from the base on the last full pass. */
-	required: RequiredCheck[];
-	/** Last observed check state on `commit`. */
-	status: { failing: string[]; pending: string[]; reported: boolean };
-	/** Whether the build had neither workflow runs nor reported required checks on the last full pass. */
-	silent: boolean;
+	/** Whether any required check accepts commit statuses (no pinned app), so `/commits/:sha/status` is polled too. */
+	checkStatuses: boolean;
+	/** SHA-256 digest of the commit's REST check-runs (and optional status) response from the last full pass. */
+	digest: string;
 }
 
 /** One pass of the own queue: its log lines, daemon cadence state, and active build snapshot when one is running. */
@@ -176,73 +171,45 @@ export interface OwnPassResult {
 	activeBuild?: ActiveBuild;
 }
 
-const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((item, index) => item === b[index]);
-
 /**
- * Evaluate `required` on commit `sha` via REST GET endpoints (`check-runs` and, when any required check allows
- * any app, `status`) so a {@link ResponseCache} revalidates unchanged commits with 304 Not Modified at zero quota.
+ * SHA-256 digest of commit `sha`'s REST check-runs (and commit statuses when `checkStatuses` is true).
+ * Conditional GETs revalidate by ETag via {@link ResponseCache} so unchanged polls return 304 at zero REST quota.
  */
-export async function restRequiredChecks(
+async function commitChecksDigest(
 	github: GitHub,
 	repository: Repository,
 	sha: string,
-	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	checkStatuses: boolean,
+): Promise<string> {
 	const name = `${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
-	const checkRuns = await listed(
-		github,
-		`/repos/${name}/commits/${sha}/check-runs?filter=all&per_page=100`,
-		"check_runs",
-	);
-	const found: ObjectValue[] = checkRuns.map((run) => ({
-		__typename: "CheckRun",
-		databaseId: Number(run.id),
-		name: string(run.name),
-		status: string(run.status).toUpperCase(),
-		conclusion: typeof run.conclusion === "string" ? run.conclusion.toUpperCase() : null,
-		detailsUrl: typeof run.details_url === "string" ? run.details_url : null,
-		checkSuite: {
-			...(run.check_suite != null ? { databaseId: Number(object(run.check_suite).id) } : {}),
-			app: run.app != null ? { databaseId: Number(object(run.app).id) } : null,
-		},
-	}));
-	if (required.some((need) => need.app === null)) {
-		const statuses = await listed(github, `/repos/${name}/commits/${sha}/status?per_page=100`, "statuses");
-		for (const item of statuses) {
-			found.push({
-				__typename: "StatusContext",
-				context: string(item.context),
-				state: string(item.state).toUpperCase(),
-				createdAt: typeof item.created_at === "string" ? item.created_at : "",
-				targetUrl: typeof item.target_url === "string" ? item.target_url : null,
-			});
+	const hash = createHash("sha256");
+	const append = async (path: string) => {
+		for (let next: string | undefined = path; next;) {
+			const response = await github.request(next);
+			hash.update(await response.text());
+			hash.update("\0");
+			next = link(response, "next");
 		}
-	}
-	return evaluateRequiredChecks(github, repository, sha, required, found);
+	};
+	await append(`/repos/${name}/commits/${sha}/check-runs?filter=all&per_page=100`);
+	if (checkStatuses) await append(`/repos/${name}/commits/${sha}/status?per_page=100`);
+	return hash.digest("hex");
 }
 
 /**
- * Check whether an active own-queue build needs a full pass: returns `true` when its required check state changed
- * (read via conditional REST GETs), its timeout or lost-push grace elapsed, or its on-disk build record changed.
+ * Check whether an active own-queue build needs a full pass: returns `true` when its commit's conditional REST
+ * check-runs (or commit-status) response changed since `active.digest`, or its on-disk build record changed.
  */
 export async function activeBuildChanged(
 	repository: Repository,
-	queue: Pick<OwnQueue, "state" | "timeout">,
+	queue: Pick<OwnQueue, "state">,
 	active: ActiveBuild,
 	deps: GitHubDependencies,
 ): Promise<boolean> {
 	const current = readBuild(queue.state);
 	if (!current?.test || current.test.commit !== active.commit || current.drop) return true;
-	const elapsed = deps.now() - Date.parse(active.started);
-	if (active.silent && elapsed >= LOST_PUSH_GRACE * 60_000) return true;
-	if (!active.silent && elapsed >= queue.timeout * 60_000) return true;
-	const github = new GitHub(deps);
-	const status = await restRequiredChecks(github, repository, active.commit, active.required);
-	return (
-		status.reported !== active.status.reported ||
-		!sameList(status.failing, active.status.failing) ||
-		!sameList(status.pending, active.status.pending)
-	);
+	const digest = await commitChecksDigest(new GitHub(deps), repository, active.commit, active.checkStatuses);
+	return digest !== active.digest;
 }
 
 /** The pass's GitHub, its repository's name, the App's login, and the queue's own settings. */
@@ -708,8 +675,7 @@ export async function ownPass(
 	const { state } = queue;
 	let build = readBuild(state);
 	let again = false;
-	let lastStatus: ActiveBuild["status"] | undefined;
-	let lastSilent = true;
+	let probeDigest: string | undefined;
 	if (build?.drop) {
 		await own.finishDrop(build);
 		build = undefined;
@@ -796,6 +762,14 @@ export async function ownPass(
 			build = await own.start(plan, entry, build.lost && { pushes: build.lost.pushes, stalled: false });
 			again ||= build === undefined;
 		} else {
+			// Capture the REST digest before checking authoritative GraphQL status so any check completion after this
+			// read is detected on the very next lightweight poll.
+			probeDigest = await commitChecksDigest(
+				github,
+				repository,
+				build.test!.commit,
+				required.some((need) => need.app === null),
+			);
 			const status = await own.status(build, required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
@@ -822,6 +796,7 @@ export async function ownPass(
 					await own.clear(build.branch);
 					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
 					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
+					probeDigest = undefined;
 					again ||= build === undefined;
 				} else if (lost) {
 					// No run to time out, so nothing for the land fixer: hold the pick and say why.
@@ -841,16 +816,13 @@ export async function ownPass(
 					await own.drop(build, "checks_timed_out", await failingJobs(github, own.name, status.runs, true));
 					build = undefined;
 					again = true;
-				} else {
-					lastStatus = { failing: status.failing, pending: status.pending, reported: status.reported };
-					lastSilent = silent;
+				} else
 					await own.show(entry.number, entry.head, {
 						status: "in_progress",
 						title: `Building on ${base}`,
 						summary: `The queue is building this pull request merged with ${base} at ${build.base}, waiting on ${status.pending.map((name) => `\`${name}\``).join(", ")}.`,
 						...(url ? { url } : {}),
 					});
-				}
 			} else {
 				await own.land(build, plan, entry);
 				build = undefined;
@@ -925,26 +897,19 @@ export async function ownPass(
 		fixedLines.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "))
 	)
 		again = true;
+	const checkStatuses = required.some((need) => need.app === null);
 	const activeBuild: ActiveBuild | undefined =
 		!again && build?.test && !build.lost?.stalled
 			? {
 					commit: build.test.commit,
-					branch: build.branch,
-					started: build.started,
-					required,
-					status: lastStatus ?? {
-						failing: [],
-						pending: required
-							.map((need) => (need.app === null ? need.name : `${need.name} (from app ${need.app})`))
-							.sort(),
-						reported: false,
-					},
-					silent: lastSilent,
+					checkStatuses,
+					digest:
+						probeDigest ?? (await commitChecksDigest(github, repository, build.test.commit, checkStatuses)),
 				}
 			: undefined;
 	const passState: PassState = again
 		? "immediate"
-		: activeBuild !== undefined || (fix !== undefined && activeFixes(state))
+		: activeBuild !== undefined || (fix !== undefined && activeFixes(state, deps.now()))
 			? "active"
 			: "idle";
 	return { lines: own.lines, state: passState, ...(activeBuild ? { activeBuild } : {}) };

@@ -730,7 +730,7 @@ describe("the watcher's own queue", () => {
 		expect(idle.state).toBe("idle");
 		expect(idle.activeBuild).toBeUndefined();
 
-		// Starting a build returns active with an activeBuild snapshot.
+		// Starting a build returns active with an activeBuild digest primed from REST.
 		forge.pull("Adaptive", { "adaptive.txt": "yes\n" });
 		const started = await ownPass(REPOSITORY, "main", queue, deps);
 		forge.settle();
@@ -738,19 +738,16 @@ describe("the watcher's own queue", () => {
 		(forge.repo.commitRuns ??= {})[sha] = [];
 		expect(started.state).toBe("active");
 		expect(started.activeBuild?.commit).toBe(sha);
-		expect(started.activeBuild?.status).toEqual({ failing: [], pending: ["test"], reported: false });
+		expect(started.activeBuild?.checkStatuses).toBe(true);
+		expect(started.activeBuild?.digest).toMatch(/^[0-9a-f]{64}$/);
 
-		// First lightweight poll gets 200 + ETag (unchanged); second poll revalidates with 304 Not Modified.
+		// Unchanged lightweight polls revalidate with 304 Not Modified right from the first poll.
 		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
 		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
-		expect(statuses).toEqual([200, 304]);
+		expect(statuses).toEqual([200, 304, 304]);
 
-		// Lost-push grace expiry wakes without waiting for check changes.
-		clock += LOST_PUSH_GRACE * 60_000;
-		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(true);
-
-		// Reset clock and verify a passing check run wakes immediately and landing returns immediate.
-		clock = Date.parse("2026-04-12T12:00:10Z");
+		// A passing check run changes the digest, wakes immediately, and landing returns immediate.
+		clock += 10_000;
 		report(forge, 1, "SUCCESS");
 		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(true);
 		const landed = await ownPass(REPOSITORY, "main", queue, deps);

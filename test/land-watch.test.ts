@@ -35,10 +35,12 @@ import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./la
 
 const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
 import {
+	activeFixes,
 	clip,
 	endPick,
 	type FixContext,
 	HELD,
+	readyFixes,
 	readRemoval,
 	refuseContributor,
 	runnerFailure,
@@ -1096,24 +1098,35 @@ test("a signaled pick leaves the queue even when GitHub refuses its comment, whi
 	expect(first).toHaveLength(2);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
-	// Out of the queue now; the kept comment still goes, once.
+	// A fast active pass 5s later waits out the 60s retry cooldown before retrying the refused comment.
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+	// Out of the queue now; once 60s elapse, the kept comment still goes, once.
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.comments[30][0].body).toContain("<!-- quest land: unanswered_signal -->");
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 
-	// A comment GitHub keeps refusing is set aside after three passes.
+	// A comment GitHub keeps refusing is set aside after three passes spaced at least 60s apart.
 	state = tempDir();
 	github = signaled();
 	github.now = Date.parse(at(4));
 	github.refuse = Array(4).fill("#30 quest land watch: ended");
 	expect((await watchPass(REPOSITORY, { state }, deps(github)))[1]).toMatch(/^unsaid 30 /);
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([expect.stringMatching(/^unsaid 30 /)]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
 		expect.stringMatching(/^set aside the signal comment on 30 after 3 refusals: /),
 	]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
 
@@ -1721,11 +1734,15 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		github.dropEnqueueReply = true;
 		github.unreadable = (pull) => pull.queued !== undefined;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
-		// A session takes it now: the head GitHub already took back stays queued.
+		// A session takes it now: the head GitHub already took back stays queued, and the retry waits 60s.
 		pull.labels = ["quest:active"];
-		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried.
+		github.now += IDLE_DELAY;
+		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried after 60s.
 		github.refuse = ["re-enqueued this pull request"];
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += 5_000;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		const [line] = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 		expect(line).toBe(`requeued 5 ${fixed}`);
@@ -3008,9 +3025,21 @@ git commit -qm 'disable render_timeout'`;
 			}) as typeof fetch;
 			return dependencies;
 		};
-		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++)
+		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++) {
+			// A fast active tick 5s after a failure does not burn another collection attempt.
+			if (pass > 1) {
+				github.now += 5_000;
+				expect(readyFixes(state, github.now)).toBe(false);
+				expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+				github.now += IDLE_DELAY;
+			}
 			expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		}
 		expect(fix.calls()).toHaveLength(1);
+		github.now += 5_000;
+		expect(readyFixes(state, github.now)).toBe(false);
+		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual(["set aside 5", "fixing 6"]);
 		expect(
 			readdirSync(state).filter((name) => name.startsWith("watch-job-") && name.endsWith(".json")),
@@ -3375,5 +3404,58 @@ describe("adaptive active-build polling", () => {
 		expect(await iteration()).toBe("active");
 		forge.settle();
 		expect(queued(forge, 2)).toBeTruthy();
+	});
+
+	test("paused non-handback fixer results and retry-cooling jobs do not trigger fast wakeups", () => {
+		const state = tempDir();
+		const now = Date.parse("2026-04-12T12:00:00Z");
+		const pauseUntil = new Date(now + 30 * 60_000).toISOString();
+		writeFileSync(
+			join(state, "runner-health.json"),
+			JSON.stringify({
+				seen: {},
+				paused: {
+					runner: "r1",
+					since: new Date(now).toISOString(),
+					until: pauseUntil,
+					numbers: [1, 2],
+					failure: "disk full",
+				},
+			}),
+		);
+		const jobPath = join(state, "watch-job-10.json");
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				result: { number: 10, action: "fixed", head: "a".repeat(40) },
+			}),
+		);
+		writeFileSync(`${jobPath}.exit`, "0");
+		// While the runner pause holds, a collected non-handback result neither triggers fast wakeups nor stays active.
+		expect(readyFixes(state, now)).toBe(false);
+		expect(activeFixes(state, now)).toBe(false);
+		// Once the runner pause expires, it wakes immediately to collect and requeue.
+		expect(readyFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+		expect(activeFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+
+		// A failed collection in its 60s retry cooldown also suppresses fast wakeups until 60s elapse.
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				handback: "comment failed",
+				failures: 1,
+				failedAt: now,
+			}),
+		);
+		expect(readyFixes(state, now + 5_000)).toBe(false);
+		expect(activeFixes(state, now + 5_000)).toBe(false);
+		expect(readyFixes(state, now + IDLE_DELAY)).toBe(true);
+		expect(activeFixes(state, now + IDLE_DELAY)).toBe(true);
 	});
 });

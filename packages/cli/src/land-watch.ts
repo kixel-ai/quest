@@ -169,7 +169,10 @@ interface Progress {
 	/** Per open PR, the armed pick GitHub refused to enqueue on the last pass, so each refusal is reported once. */
 	refused?: Record<number, string>;
 	/** Per PR the watcher took out of the queue for a signal, the comment saying why that GitHub has not taken yet. */
-	unsaid?: Record<number, { id: string; pick: string; head: string; text: string; failures: number }>;
+	unsaid?: Record<
+		number,
+		{ id: string; pick: string; head: string; text: string; failures: number; failedAt?: number }
+	>;
 }
 
 /** How far back of the last pass each pass reads again, for an event GitHub shows late. */
@@ -311,9 +314,10 @@ async function enqueueArmed(
 	pulls: ObjectValue[],
 	progress: Progress,
 	note: (text: string) => void,
-): Promise<string[]> {
+): Promise<{ lines: string[]; queued: boolean }> {
 	const output: string[] = [];
 	const refused: Record<number, string> = {};
+	let queued = false;
 	for (const pull of pulls) {
 		if (pull.autoMergeRequest == null || pull.mergeQueueEntry != null) continue;
 		// An armed pick waiting on a required approval is auto-merge's to enqueue once it arrives.
@@ -328,6 +332,7 @@ async function enqueueArmed(
 		if (enqueues.some((node) => typeof node.createdAt === "string" && node.createdAt >= armed)) continue;
 		if ((await enabledHead(github, pull, note)) !== head) continue;
 		const now = await readPull(github, string(pull.id));
+		if (now.mergeQueueEntry != null) queued = true;
 		const request = now.autoMergeRequest == null ? null : object(now.autoMergeRequest);
 		if (
 			now.state !== "OPEN" ||
@@ -348,19 +353,24 @@ async function enqueueArmed(
 				}`,
 				{ id: pull.id, sha: head },
 			);
+			queued = true;
 			output.push(`enqueued ${number} ${head}`);
 		} catch (error) {
 			if (!(error instanceof GitHubGraphQLError)) throw error;
 			// GitHub moved it first, or the head moved since this pass read it: nothing to report.
 			const fresh = await readPull(github, string(pull.id));
-			if (fresh.mergeQueueEntry != null || string(fresh.headRefOid) !== head) continue;
+			if (fresh.mergeQueueEntry != null) {
+				queued = true;
+				continue;
+			}
+			if (string(fresh.headRefOid) !== head) continue;
 			const pick = `${armed} ${head}`;
 			refused[number] = pick;
 			if (progress.refused?.[number] !== pick) output.push(`refused ${number} ${head}: ${error.message}`);
 		}
 	}
 	progress.refused = refused;
-	return output;
+	return { lines: output, queued };
 }
 
 /**
@@ -378,6 +388,7 @@ async function dequeueSignaled(
 	progress: Progress,
 	saveProgress: () => void,
 	state: string,
+	now: number,
 ): Promise<{ lines: string[]; numbers: Set<number> }> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
@@ -457,31 +468,33 @@ async function dequeueSignaled(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
 		);
 	}
-	output.push(...(await sayUnsaid(github, repository, progress, saveProgress)));
+	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
 	return { lines: output, numbers };
 }
 
 /**
  * Post each kept signal comment whose pick has ended with its PR open on the same head. One still in the queue on
  * that pick waits for its dequeue; a closed, merged, pushed, or picked-again PR, or one GitHub refused the comment
- * {@link COLLECTION_ATTEMPTS} times, drops it.
+ * {@link COLLECTION_ATTEMPTS} times (spaced at least {@link IDLE_DELAY} apart), drops it.
  */
 async function sayUnsaid(
 	github: GitHub,
 	repository: Repository,
 	progress: Progress,
 	saveProgress: () => void,
+	now: number,
 ): Promise<string[]> {
 	const output: string[] = [];
 	for (const [key, entry] of Object.entries(progress.unsaid ?? {})) {
+		if (entry.failedAt !== undefined && now - entry.failedAt >= 0 && now - entry.failedAt < IDLE_DELAY) continue;
 		const number = Number(key);
 		const drop = () => {
 			delete progress.unsaid![number];
 			saveProgress();
 		};
-		const now = await readPull(github, entry.id);
-		const pick = pickedAt(now);
-		if (now.state !== "OPEN" || string(now.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
+		const pull = await readPull(github, entry.id);
+		const pick = pickedAt(pull);
+		if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
 			drop();
 			continue;
 		}
@@ -504,6 +517,7 @@ async function sayUnsaid(
 				);
 				drop();
 			} else {
+				entry.failedAt = now;
 				output.push(`unsaid ${number} ${entry.head}: ${reason}`);
 				saveProgress();
 			}
@@ -918,10 +932,11 @@ export async function watchPass(
 		progress,
 		() => save(path, progress),
 		options.state,
+		deps.now(),
 	);
 	output.push(...dequeued.lines);
 	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));
-	output.push(...enqueued);
+	output.push(...enqueued.lines);
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
 	for (const [number, handled] of Object.entries(progress.handled)) {
@@ -937,9 +952,10 @@ export async function watchPass(
 	}
 	const inQueue =
 		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
-		enqueued.some((line) => line.startsWith("enqueued ")) ||
+		enqueued.queued ||
 		fixed.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "));
-	const passState: PassState = inQueue || (fix !== undefined && activeFixes(options.state)) ? "active" : "idle";
+	const passState: PassState =
+		inQueue || (fix !== undefined && activeFixes(options.state, deps.now())) ? "active" : "idle";
 	return { lines: output, state: passState, inQueue };
 }
 
@@ -1092,19 +1108,19 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 		const now = ctx.deps.now();
 		const sinceFull = now - lastFullPassAt;
 		if (lastState === "active" && sinceFull >= 0 && sinceFull < IDLE_DELAY) {
-			const fixerReady = ctx.fix !== undefined && readyFixes(ctx.state);
+			const fixerReady = ctx.fix !== undefined && readyFixes(ctx.state, now);
 			if (mode === "own") {
 				if (pendingBuild && !fixerReady) {
 					if (!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps)))
 						return "active";
-				} else if (!pendingBuild && ctx.fix !== undefined && activeFixes(ctx.state) && !fixerReady) {
+				} else if (!pendingBuild && ctx.fix !== undefined && activeFixes(ctx.state, now) && !fixerReady) {
 					return "active";
 				}
 			} else if (
 				mode === "github" &&
 				!githubInQueue &&
 				ctx.fix !== undefined &&
-				activeFixes(ctx.state) &&
+				activeFixes(ctx.state, now) &&
 				!fixerReady
 			) {
 				return "active";

@@ -624,7 +624,7 @@ export function queueSetup(
 	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
 	const pass = async (minutes = 0, fix?: FixContext) => {
-		const forged = await forge.deps({ checks: "write", actions: "write" });
+		const forged = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
 		const deps: GitHubDependencies = {
 			...forged,
 			now: () => now + minutes * 60_000,

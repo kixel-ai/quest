@@ -531,18 +531,7 @@ export async function requiredChecks(
 	sha: string,
 	required: RequiredCheck[],
 ): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
-	return evaluateRequiredChecks(github, repository, sha, required, await contexts(github, repository, sha));
-}
-
-/** Evaluate `required` against already-fetched rollup `found` contexts on `sha` (shared by GraphQL and REST readers). */
-export async function evaluateRequiredChecks(
-	github: GitHub,
-	repository: Repository,
-	sha: string,
-	required: RequiredCheck[],
-	found: ObjectValue[],
-): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
-	const current = (await currentChecks(github, repository, sha, found)).checks;
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
 	const reported = current.some((context) => {
 		const name = classifyCheck(context).check.name;
 		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));

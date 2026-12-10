@@ -885,8 +885,7 @@ export function fakeGitHub(world: World) {
 			if (!scope.permissions.checks) return forbidden();
 			const name = url.searchParams.get("check_name");
 			const app = url.searchParams.get("app_id");
-			const toRest = (run: NonNullable<Pull["runs"]>[number], index: number) => ({
-				id: index + 1,
+			const toRest = (run: NonNullable<Pull["runs"]>[number]) => ({
 				name: run.name,
 				head_sha: runs[1],
 				status: run.conclusion === "PENDING" ? "in_progress" : "completed",
@@ -899,22 +898,21 @@ export function fakeGitHub(world: World) {
 			const found = repo.pulls.flatMap((pull) =>
 				(pull.runs ?? [])
 					.filter((run) => !run.context && (run.commit ?? headOf(repo, pull)) === runs[1])
-					.map((run, index) => toRest(run, commitFound.length + index)),
+					.map(toRest),
 			);
 			// The App's own runs, newest first as `filter=latest` keeps one per name.
 			const written = (repo.checkRuns ?? [])
 				.filter((run) => run.head_sha === runs[1])
 				.reverse()
 				.filter((run, i, all) => all.findIndex((other) => other.name === run.name) === i)
-				.map((run, index) => ({
-					id: commitFound.length + found.length + index + 1,
+				.map((run) => ({
 					...run,
 					status: run.status ?? "completed",
 					app: { id: run.app },
 				}));
-			const check_runs = [...written, ...commitFound, ...found].filter(
-				(run) => (!name || run.name === name) && (!app || String(run.app.id) === app),
-			);
+			const check_runs = [...written, ...commitFound, ...found]
+				.map((run, index) => ({ ...run, id: index + 1 }))
+				.filter((run) => (!name || run.name === name) && (!app || String(run.app.id) === app));
 			return conditionalJson({ total_count: check_runs.length, check_runs });
 		}
 		const commitStatus = tail.match(/^\/commits\/([0-9a-f]{40})\/status$/);

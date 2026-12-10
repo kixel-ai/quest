@@ -1057,8 +1057,11 @@ never touch each other's PRs; a second daemon on the same base refuses to start.
 QUEST_LAND_KEY=/run/credentials/quest-land/key quest land watch --app-id 1039466 --fixer /path/to/fixer-wrapper
 ```
 
-Once a minute it reads the base's open PRs and their merge queue removals since
-its last pass, and comments once on each PR the queue dropped, naming GitHub's
+It polls every 60s when idle and adapts to 5-10s (backing off on low API quota)
+while a merge-queue build or fixer is active, using lightweight ETag-revalidated
+check reads between 60s full passes on the own queue. Each full pass refreshes
+the base's rules, reads open PRs and their merge queue removals since its last
+pass, and comments once on each PR the queue dropped, naming GitHub's
 reason. For a failed or timed-out `merge_group` build, it finds the PR's last
 merge group's runs (branch `gh-readonly-queue/<base>/pr-<n>-<base-sha>`) and
 quotes each failing job, its failed step, and its log's tail; at build
