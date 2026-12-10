@@ -191,6 +191,10 @@ if (process.env.FAKE_MODE === "retried-429") {
 	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ retried: true }) + "\\n");
 	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
 	setInterval(() => {}, 1000);
+	// Retried and able to take SIGTERM: tell a test waiting on it (see \`sleeping\`).
+	if (process.env.FAKE_READY) {
+		const ready = require("node:net").connect(Number(process.env.FAKE_READY), "127.0.0.1", () => ready.end());
+	}
 	return;
 }
 if (process.env.FAKE_MODE === "reconnect") event({ type: "error", message: "Reconnecting... 1/5" });
@@ -329,11 +333,11 @@ async function managed() {
 }
 
 /**
- * Set FAKE_MODE=sleep, returning a promise that resolves once the fake agent CLI has logged its call and handles
- * SIGTERM, by which point its launch has claimed its record. The fake connects back to say so, since a wall-clock
- * poll on a child's startup fails on a loaded host.
+ * Set FAKE_MODE to a mode whose fake agent CLI runs until stopped, returning a promise that resolves once it has
+ * logged its call (and in `retried-429`, its retry) and handles SIGTERM, by which point its launch has claimed its
+ * record. The fake connects back to say so, since a wall-clock poll on a child's startup fails on a loaded host.
  */
-async function sleeping(): Promise<{ ready: Promise<void> }> {
+async function sleeping(mode: "sleep" | "retried-429" = "sleep"): Promise<{ ready: Promise<void> }> {
 	const server = createServer();
 	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
 	const ready = new Promise<void>((resolve) =>
@@ -346,7 +350,7 @@ async function sleeping(): Promise<{ ready: Promise<void> }> {
 		server.once("error", reject);
 		server.listen(0, "127.0.0.1", resolve);
 	});
-	stubEnv("FAKE_MODE", "sleep");
+	stubEnv("FAKE_MODE", mode);
 	stubEnv("FAKE_READY", String((server.address() as AddressInfo).port));
 	return { ready };
 }
@@ -948,9 +952,9 @@ posix("a codex run routed through a custom provider ends limited at the 429 it g
 posix("a native codex run waits out a retried 429", async () => {
 	const s = await managed();
 	stubEnv("OPENAI_BASE_URL", undefined);
-	stubEnv("FAKE_MODE", "retried-429");
+	const { ready } = await sleeping("retried-429");
 	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
+	await ready;
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	const result = await running;
 	expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
