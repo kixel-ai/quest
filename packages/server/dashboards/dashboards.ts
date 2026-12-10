@@ -49,7 +49,7 @@ const host = queryVariable(
 const overview = dashboard({
 	uid: "quest-overview",
 	title: "Overview",
-	description: "Cross-repository pulse, milestones, quests, quiet claims, and open PRs.",
+	description: "Cross-repository pulse, ingestion health, milestones, quests, quiet claims, and open PRs.",
 	variables: [
 		repo(
 			"SELECT repository FROM ui_quests",
@@ -68,6 +68,10 @@ const overview = dashboard({
 	],
 	drafts: [
 		stats("pulse", { w: 24, h: 4 }),
+		stats("health", { w: 12, h: 4 }),
+		stats("attribution", { w: 12, h: 4 }),
+		table("ingestion", { w: 12, h: 9 }),
+		table("coverage", { w: 12, h: 9 }),
 		table("milestones", { w: 12, h: 9 }),
 		chart("burndown", { w: 12, h: 9 }, { unit: "none" }),
 		table("quests", { w: 24, h: 12 }, { title: { title: "Quest", url: "${__data.fields.quest_url}" } }),

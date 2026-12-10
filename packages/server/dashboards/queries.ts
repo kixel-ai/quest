@@ -58,6 +58,37 @@ export const queries = {
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
 				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE state != 'parked' AND ${REPO}) AS q`,
 	},
+	health: {
+		title: "Ingestion health",
+		description:
+			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, and streams with no arrivals in the window.",
+		sql: `SELECT active_hosts, quiet_hosts, empty_streams
+			FROM (SELECT countIf(status = 'active') AS active_hosts, countIf(status IN ('stale', 'no heartbeat')) AS quiet_hosts
+				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
+				(SELECT countIf(events = 0) AS empty_streams FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
+	},
+	attribution: {
+		title: "Spend attribution",
+		description:
+			"The window's spend on sessions naming a PR or quest, the unclaimed rest, and sessions whose spend is a lower bound.",
+		sql: `SELECT 100 * sum(attributed_spend) / nullIf(sum(spend), 0) AS attributed_pct,
+			sum(attributed_spend) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd,
+			sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
+	},
+	ingestion: {
+		title: "Stream freshness",
+		description:
+			"Each stream's latest arrival and its arrivals in the window, empty streams first. App repositories count those admitted now.",
+		sql: `SELECT stream, latest_at, dateDiff('second', latest_at, now64(3)) / 3600 AS age_hours, events
+			FROM ui_ingestion_health WHERE ${WINDOW} ORDER BY events = 0 DESC, stream`,
+	},
+	coverage: {
+		title: "Host coverage",
+		description:
+			"What each host sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived.",
+		sql: `SELECT host, status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
+			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY status = 'active', host`,
+	},
 	milestones: {
 		title: "Milestone progress",
 		description: "Net progress from the open quest count seven days ago. A missing baseline has no percentage.",
