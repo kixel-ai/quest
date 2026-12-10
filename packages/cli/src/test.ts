@@ -604,9 +604,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
 	const caching = (local || remote) && tasks.some((task) => task.cache);
-	// Never leak cache tokens to child processes; also strip Actions OIDC from every child when this run uses the remote cache.
-	const taskEnv = taskCacheEnvironment(io.env, caching && remote);
-	const keyedCaller = taskCacheEnvironment(taskEnv, true);
+	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
+	const taskEnv = taskCacheEnvironment(io.env);
 	// The cache fingerprints the flake's dev shell with Nix even from inside a dev shell.
 	const fingerprint = caching && tasks.some((task) => task.nix);
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
@@ -619,12 +618,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		return [value, io.now() - begun];
 	};
 	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, keyedCaller, nixStats ?? undefined));
+	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, taskEnv, nixStats ?? undefined));
 	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
 	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
 	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
 	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
-	const carried = Object.fromEntries(variables(keyedCaller, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, CARRIED_PREFIXES));
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
 		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
@@ -636,7 +635,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			? null
 			: {
 					...captured,
-					...Object.fromEntries(variables(keyedCaller, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
+					...Object.fromEntries(variables(taskEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
 				};
 	const keyedEffective =
 		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
@@ -644,7 +643,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
 	// in the captured environment, the shell its digest names.
 	const direct =
-		tasks.some((task) => task.nix) && inDevShell(keyedCaller, top, shell ?? undefined, nixStats ?? undefined);
+		tasks.some((task) => task.nix) && inDevShell(taskEnv, top, shell ?? undefined, nixStats ?? undefined);
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;
@@ -676,7 +675,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		// settings apply once the shell is entered, as a task's do.
 		const passed = Object.fromEntries(
 			variables(
-				keyedCaller,
+				taskEnv,
 				tasks.flatMap((task) => (task.workspace === "cargo" ? task.pass : [])),
 			),
 		);
@@ -811,7 +810,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			// pass list's, then its environment table's.
 			const effective: NodeJS.ProcessEnv = {
 				...keyedEnv,
-				...Object.fromEntries(variables(keyedCaller, task.pass)),
+				...Object.fromEntries(variables(taskEnv, task.pass)),
 				...task.environment,
 			};
 			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
@@ -929,9 +928,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...(batchKeyed(batch)
-				? { ...keyedEnv, ...Object.fromEntries(variables(keyedCaller, task.pass)) }
-				: callers),
+			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(taskEnv, task.pass)) } : callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
@@ -978,13 +975,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				ioWriteBytes: measured?.ioWriteBytes ?? null,
 			},
 		};
-		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry.
-		if (remoteCache?.upload !== undefined) {
-			let consented = false;
+		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry. Resources
+		// go only while the consent lock is held, so withdrawing consent mid-upload cannot send them.
+		const upload = remoteCache?.upload;
+		if (upload !== undefined) {
+			let uploading = false;
 			await consent?.(() => {
-				consented = true;
-			}).catch(warnHostMetrics);
-			await remoteCache.upload(taskKey(unit, key), consented ? withResources : pass);
+				uploading = true;
+				return upload(taskKey(unit, key), withResources);
+			}).catch((error: unknown) => {
+				if (uploading) throw error;
+				warnHostMetrics(error);
+			});
+			if (!uploading) await upload(taskKey(unit, key), pass);
 		}
 		if (cache === null) return;
 		let publishing = false;

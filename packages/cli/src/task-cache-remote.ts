@@ -32,12 +32,12 @@ const READ_TOKEN = "QUEST_TASK_CACHE_TOKEN";
 const OIDC_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const OIDC_SECRET = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 
-/** Remove the task-cache token from child environments, and Actions OIDC when `stripOidc` is set. */
-export function taskCacheEnvironment(env: NodeJS.ProcessEnv, stripOidc: boolean): NodeJS.ProcessEnv {
+/** Remove the task-cache token and Actions OIDC request variables, so no task can read or mint a cache credential. */
+export function taskCacheEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	const child = { ...env };
 	for (const name of Object.keys(child)) {
 		const key = process.platform === "win32" ? name.toUpperCase() : name;
-		if (key === READ_TOKEN || (stripOidc && (key === OIDC_URL || key === OIDC_SECRET))) delete child[name];
+		if (key === READ_TOKEN || key === OIDC_URL || key === OIDC_SECRET) delete child[name];
 	}
 	return child;
 }

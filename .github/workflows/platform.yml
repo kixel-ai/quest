@@ -8,7 +8,10 @@ name: Platform
 # `id-token: write`, except when a caller explicitly opts macOS into the
 # remote task cache (`no-cache: false`) on a protected `main`, `nightly`, or
 # `stable` push or schedule, which runs macOS in its own job where `quest test`
-# strips OIDC request variables from every task subprocess. Linux stays on the
+# strips OIDC request variables from every task subprocess. That keeps the
+# token out of task environments, not out of reach: macOS lets a process read
+# the environment of its same-user ancestors, so code merged to those branches,
+# and its dependencies, can mint a token in that job. Linux stays on the
 # repository's own hosts; this covers only what they cannot run yet.
 #
 # Call it at a release tag or commit, never a branch, so a repository runs only
@@ -197,7 +200,8 @@ jobs:
           NO_CACHE: ${{ inputs.no-cache }}
         run: |
           args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
-          if [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); fi
+          # A hosted runner never sees a pass again, so an uncached-for-writing run only reads Kixel Quest's cache.
+          if [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest test "${args[@]}"
       # The post job reads the reports from this artifact, as the legacy Worker
@@ -370,8 +374,8 @@ jobs:
         id: leg
         env:
           LEG: >-
-            ${{ matrix.os == 'macos' && (needs.platform.outputs.macos || needs.platform-cache.outputs.macos) ||
-                needs.platform.outputs.windows }}
+            ${{ needs.platform.outputs[matrix.os] ||
+                (matrix.os == 'macos' && needs.platform-cache.outputs.macos || '') }}
           OS: ${{ matrix.os }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |

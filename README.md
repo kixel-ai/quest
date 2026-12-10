@@ -2061,11 +2061,10 @@ keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-`QUEST_TASK_CACHE_TOKEN` stays in `quest test` and never reaches task
-subprocesses. When remote task caching is active for the run, `quest test` also
-removes Actions OIDC request variables from every task subprocess; otherwise
-uncached tasks keep the caller's environment. `--no-cache` runs every task and
-records nothing.
+`QUEST_TASK_CACHE_TOKEN` and the Actions OIDC request variables
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
+`quest test` and never reach task subprocesses, cached or not. `--no-cache`
+runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
@@ -2335,8 +2334,11 @@ a release tag's commit, never a branch:
   Setting `no-cache: false` opts macOS into Kixel Quest's remote task cache
   (when `quest.toml` sets `[repo] task_cache`): protected `main`, `nightly`,
   and `stable` pushes and schedules run macOS in a separate job with
-  `id-token: write` (stripped from task subprocesses by `quest test`), while
-  Windows, `merge_group`, and uncached runs keep `contents: read` only. A
+  `id-token: write` (stripped from task subprocesses by `quest test`, though
+  same-user code on macOS can still read it from an ancestor process, so code
+  merged to those branches and its dependencies can mint a token there), while
+  Windows, `merge_group`, and uncached runs keep `contents: read` only, and
+  macOS reads the remote cache without recording passes on disk. A
   `post` job never fails the run, and re-running one alone posts nothing, since
   its token covers only its own attempt. Without `base` it runs every task
   (`--all`).

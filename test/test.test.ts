@@ -2681,7 +2681,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-	"task subprocesses never see cache tokens, and OIDC is stripped when remote caching is active and kept when inactive",
+	"task subprocesses never see cache tokens or Actions OIDC request variables, whether or not a cache is in use",
 	async () => {
 		const { dir, producer, reader, fetch } = remoteFixture("public", {
 			"quest.toml": `[repo]
@@ -2711,7 +2711,7 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 		expect(active.code, active.stderr).toBe(0);
 		expect(active.stdout).toContain("uncached | oidc=\n");
 
-		// With --no-remote-cache, keyed tasks still strip OIDC while uncached tasks keep caller OIDC.
+		// With --no-remote-cache, both keyed and uncached tasks still lose OIDC.
 		const diskOnly = await runIn(
 			dir,
 			{ all: true, cache: true, remoteCache: false },
@@ -2722,9 +2722,9 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 		);
 		expect(diskOnly.code, diskOnly.stderr).toBe(0);
 		expect(diskOnly.stdout).toContain("keyed    | keyed\n");
-		expect(diskOnly.stdout).toContain("uncached | oidc=request-token\n");
+		expect(diskOnly.stdout).toContain("uncached | oidc=\n");
 
-		// With --no-cache, caching is off completely: cache tokens stay stripped and tasks keep caller OIDC.
+		// With --no-cache, caching is off completely, and tasks still lose cache tokens and OIDC.
 		const uncachedOnly = await runIn(
 			dir,
 			{ all: true, only: ["uncached"], cache: false },
@@ -2734,6 +2734,6 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 			fetch,
 		);
 		expect(uncachedOnly.code, uncachedOnly.stderr).toBe(0);
-		expect(uncachedOnly.stdout).toContain("uncached | oidc=request-token\n");
+		expect(uncachedOnly.stdout).toContain("uncached | oidc=\n");
 	},
 );
