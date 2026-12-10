@@ -11,7 +11,7 @@ import { INGEST, TASK_CACHE_EVENTS_PATH, type IngestKind } from "@kixel-ai/quest
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
 import { type Connection, insert } from "./shared/clickhouse";
-import { bounded, json } from "./shared/http";
+import { boundedBytes, json } from "./shared/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
@@ -50,8 +50,7 @@ interface Post {
 }
 
 /** Rows any repository may store; the Worker retirement moves records and reviews onto admission. */
-const open = (written: rows.Rows | string): Post | string =>
-	typeof written === "string" ? written : { rows: written, admit: null };
+const open = (written: rows.Rows): Post => ({ rows: written, admit: null });
 
 /** Each endpoint's post from its parsed body; `/ingest/ci` may refuse its poster with a reason. */
 const ENDPOINTS: {
@@ -92,6 +91,8 @@ const ENDPOINTS: {
 		return open(rows.ci(upload, ACTIONS_HOST));
 	},
 };
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { path }]) => [path, kind as IngestKind]));
 
@@ -135,11 +136,12 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	const poster = await authorize(request, kind, config);
 	if (poster instanceof Response) return poster;
 	const { limit } = INGEST[kind];
-	const body = await bounded(request, limit);
+	const body = await boundedBytes(request, limit);
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
 	let parsed: Post | string;
 	try {
-		const value: unknown = JSON.parse(body);
+		// Refused rather than decoded with replacements, which would shift a transcript's byte offsets.
+		const value: unknown = JSON.parse(UTF8.decode(body));
 		const now = config.now();
 		parsed =
 			kind === "ci"

@@ -15,7 +15,7 @@ import type {
 	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
-import { sessionTiming, transcriptLines } from "@kixel-ai/quest-core/core";
+import { sessionTiming } from "@kixel-ai/quest-core/core";
 
 import type { Sender } from "./auth";
 
@@ -416,14 +416,22 @@ export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
 		session: upload.session,
 		file: upload.file,
 	};
+	let offset = upload.offset;
 	return {
-		transcripts: transcriptLines(upload).map(({ offset, line }) => ({
-			...key,
-			byte_offset: u64(offset, "a line's offset"),
-			line,
-			repository: upload.repository,
-			host: sender.host,
-		})),
+		transcripts: upload.text
+			.slice(0, -1)
+			.split("\n")
+			.map((line) => {
+				const row = {
+					...key,
+					byte_offset: u64(offset, "a line's offset"),
+					line,
+					repository: upload.repository,
+					host: sender.host,
+				};
+				offset += Buffer.byteLength(line) + 1;
+				return row;
+			}),
 	};
 }
 

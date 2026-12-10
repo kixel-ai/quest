@@ -957,9 +957,10 @@ test("transcript chunks store one row per line, a retried or overlapping one rep
 test("any chunking of a file, resent and reordered, reads back as the file", async () => {
 	await admit(db, "kixel-ai/transcripts");
 	// A seeded generator, so a failure reruns as it failed.
+	// Park-Miller, whose products stay under 2^53 so every draw is exact.
 	let seed = 12345;
 	const random = (n: number) => {
-		seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+		seed = (seed * 48_271) % 2_147_483_647;
 		return seed % n;
 	};
 	const alphabet = ["a", "Z", " ", "é", "中", "😀", "\t", "\r", '"', "\\", "{", "}", "\u0000", "\u2028"];
@@ -1016,6 +1017,17 @@ test("a transcript chunk without an ingest token, for an unadmitted repository, 
 	expect(await status(chunk(text, 9, { session: "withdrawn", ...withdrawn }))).toBe(403);
 	expect(await status(chunk(text, 0, { session: "refused", file: "../t1.jsonl" }))).toBe(400);
 	expect(await status(chunk(text, 0, { session: "refused", file: ".." }))).toBe(400);
+	expect(await status(chunk(text, 0, { session: "refused", file: "f".repeat(257) }))).toBe(400);
+	// A byte that is not UTF-8 would decode to a 3-byte replacement, moving every later line's offset.
+	const utf8 = Buffer.from(JSON.stringify(chunk("café\n", 0, { session: "refused" })));
+	const at = utf8.indexOf(Buffer.from("é"));
+	const latin1 = Buffer.concat([utf8.subarray(0, at), Buffer.from([0xe9]), utf8.subarray(at + 2)]);
+	const raw = await fetch(`${origin}${INGEST.transcripts.path}`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${TOKEN}` },
+		body: latin1,
+	});
+	expect(raw.status).toBe(400);
 	expect(await status(chunk('{"n":1}', 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(`${text}\ud800\n`, 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(text, -1, { session: "refused" }))).toBe(400);
