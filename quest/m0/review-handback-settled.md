@@ -2,7 +2,7 @@
 
 ## Goal
 
-When `quest review` runs a follow-up round on the same `(head, mergeBase)` after a contributor's PR body is edited and reviewers explicitly settle every upheld finding as `fixed` so zero open findings remain, retire any prior tiebreaker hand-back held only by those now-settled findings instead of re-holding it, locking the branch at `next decide`, and refusing to record a pass.
+When `quest review` runs a follow-up round on the same `(head, mergeBase)` after a contributor's PR body is edited and reviewers explicitly settle every hand-back finding (`severity === "high" || irreversible`) as `fixed` so zero open findings remain, retire any prior tiebreaker hand-back held only by those now-settled findings instead of re-holding it, locking the branch at `next decide`, and refusing to record a pass.
 
 Non-goals: clearing a `redesign.needed` hand-back without a new commit or `--accept`, clearing a hand-back on an unchanged rerun (`ran.every((each) => each.unchanged)`), clearing a hand-back on an unchanged-head, unchanged-body `--responses` rerun or a same-head `--new` restart where prior findings are only `superseded` or `refuted`, or passing PR bodies to reviewers on non-contributor PRs. Passing `contributorBody` to cross-check and tiebreaker was already landed in [kixel-ai/quest#1715](https://github.com/kixel-ai/quest/pull/1715) (`packages/cli/src/review.ts:4476`).
 
@@ -15,7 +15,7 @@ Verified on `main` in `packages/cli/src/review.ts:4256-4280` and `handBack()` (`
   - If `prior.redesign.needed` is true on the same `(head, mergeBase)`, keep the hand-back locked until a new commit changes `head` or the maintainer runs `--accept`.
   - Retire the pending hand-back on the same `(head, mergeBase)` only when all of the following hold:
     1. A full multi-seat review ran (`ran.some((each) => !each.unchanged)`), zero open findings remain across all seats, and `!prior.redesign.needed`.
-    2. Every finding that triggered the hand-back (each ruling in `prior.rulings` that upheld a finding or marked it irreversible) was explicitly settled as `fixed` by its raising seat in the new round, never merely `superseded` (as on a same-head `--new` restart) and never `refuted`.
+    2. Every finding that triggered the hand-back (each ruling in `prior.rulings` matching `packages/cli/src/tiebreak.ts:338`'s `severity === "high" || irreversible` predicate, including dismissed high findings) was explicitly settled as `fixed` by its raising seat in the new round, never merely `superseded` (as on a same-head `--new` restart) and never `refuted`.
     3. For any hand-back ruling on a contributor's `PR body`, the contributor body digest (`Session.given.body` at `packages/cli/src/review.ts:3976`) actually changed from the digest recorded on the `Tiebreak`, so an unchanged-head, unchanged-body `--responses` argument alone cannot bypass an upheld ruling without `--accept`.
   - Record retirement in `tiebreaks` (for example by marking it superseded/retired or appending a cleared record) so a subsequent unchanged rerun or `--accept` cannot resurrect the stale hand-back.
   - Bind `Tiebreak` to the contributor body digest (`Session.given.body`) so a contributor PR body edit on the same `head` never reuses an obsolete body ruling or attests a new body from an older review.
