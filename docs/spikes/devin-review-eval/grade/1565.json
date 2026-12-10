@@ -1,0 +1,60 @@
+{
+ "pr": 1565,
+ "branch": "quest/m0/server-ui-on-demand",
+ "level": "S",
+ "head": "9545c17138b73773228c382f8d4d08bc31ee3f27",
+ "mergeBase": "1a1a0da2de5f48ecfed96a9dbcb8aa9d7406f56f",
+ "historical": [
+  {
+   "id": "H1",
+   "severity": "medium",
+   "file": "packages/server/migrations/0023_ui_views.sql",
+   "line": 98,
+   "title": "Keep future-dated quest pushes out of dashboard snapshots",
+   "body": "If GitHub reports a push timestamp later than the ClickHouse clock on the same day, `ui_burndown` can count that push as today\u2019s latest, and `ui_quests` and `ui_milestones` can show its tree as current. The cache can then serve those results to other readers. Restore the previous cutoff by applying `pushed_at <= now64(3)` before the `argMax` selections in `v_burndown` and `v_quests`."
+  },
+  {
+   "id": "H2",
+   "severity": "medium",
+   "file": "packages/server/migrations/0023_ui_views.sql",
+   "line": 20,
+   "title": "Heavy dashboard panels may return 502 under quest_ro's limits at production scale",
+   "body": "Every ui_* view is now computed on each read as quest_ro, under its max_execution_time=10 and 1 GB max_memory_usage limits. Before, a background refresh with no such limits built them. ui_reviewers, ui_quest_cost and ui_benchmarks run joins or window functions over all history, and ui_spend and ui_queue scan 30 days. The migration's own comment says these joins went over the memory limit even on an empty store until it forced join_algorithm='hash'. That setting is CONST, so it also applies to every /api/query user. Scenario: a production store with months of sessions, review rounds and benchmarks. A cold load of /routing or /quality runs ui_reviewers or ui_quest_cost from scratch and passes "
+  }
+ ],
+ "reviewers": {
+  "J": "FAILED",
+  "C": [],
+  "B": [
+   {
+    "id": "B1",
+    "severity": "medium",
+    "file": "packages/server/migrations/0023_ui_views.sql",
+    "line": 98,
+    "title": "Exclude future pushes before selecting quest snapshots",
+    "body": "If a GitHub push timestamp is ahead of ClickHouse's clock but falls on the same day, `v_burndown` can select it as today's last snapshot, and the outer date filter won't remove it. `ui_quests` and `ui_milestones` can also show the future tree as current, affecting the overview's waiting count. Apply `pushed_at <= now64(3)` to `quest_trees` before selecting daily or current snapshots."
+   }
+  ],
+  "E": [
+   {
+    "id": "E1",
+    "severity": "high",
+    "file": "packages/server/src/ui/panels.ts",
+    "line": 543,
+    "title": "Keep run columns in per-run chart queries",
+    "body": "On a 1- or 7-day benchmark chart, panelRead sets runs so the inner SELECT omits run_id and attempt, then the outer query still does ORDER BY at, run_id, attempt. ClickHouse 26.10.4 rejects that with Unknown expression identifier run_id, so /api/ui/benchmarks?read=points returns 502 and the cache keeps that rejection for the TTL. Include run_id, attempt in the points SELECT whenever order names them (the client only needs chart.x/chart.y)."
+   },
+   {
+    "id": "E2",
+    "severity": "high",
+    "file": "packages/server/migrations/0023_ui_views.sql",
+    "line": 14,
+    "title": "Spill joins under the 1 GB cap",
+    "body": "On the dashboard host, max_bytes_ratio_before_external_join still defaults to 0.5 and sizes the spill threshold from host RAM (about half of ~38 GiB available), not max_memory_usage. A hash join therefore fills RAM until the 1 GB cap and dies with MEMORY_LIMIT_EXCEEDED instead of spilling, which is the failure this settings change is meant to stop on a populated store. Set max_bytes_before_external_join to a value under 1000000000 (and the ratio to 0) on the same quest_reader profile."
+   }
+  ],
+  "G": [],
+  "H": [],
+  "K": []
+ }
+}

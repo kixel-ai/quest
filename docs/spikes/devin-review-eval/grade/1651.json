@@ -1,0 +1,26 @@
+{
+ "pr": 1651,
+ "branch": "quest/m1/server-cost-view-latency",
+ "level": "M",
+ "head": "9ab3d28f76f0e184ad3a43d47769fb1ed1b68ee4",
+ "mergeBase": "4a9240971859f061e9fab9c0a86e14d01f0a9db5",
+ "historical": [],
+ "reviewers": {
+  "F": [],
+  "K": [],
+  "H": [],
+  "E": [
+   {
+    "id": "E1",
+    "severity": "high",
+    "file": "packages/server/migrations/0024_flat_cost_views.sql",
+    "line": 52,
+    "title": "Keep the pull label when fix spend has no sessions",
+    "body": "When a culprit is known only through a fix and has no session row, costs.seen is the empty string from the fix side of the union, so the label branch returns an empty repository whenever names has no entry for that ID. The previous view left-joined v_pulls and used p.repository for that case, as v_pr_benchmark still does. For an admitted culprit the App has since renamed or deleted, or one whose sender carried an ID with no name evidence, ui_pr_cost and the matched side of ui_quest_cost show a blank repository, drop the GitHub link (position(repository, ' ') = 0 is true for ''), and disappear from a dashboard filter on the marked name. Prefer p.repository when it is non-empty, before holders[c.seen]."
+   }
+  ],
+  "D": [],
+  "A": [],
+  "G": []
+ }
+}

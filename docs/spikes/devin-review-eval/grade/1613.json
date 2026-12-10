@@ -1,0 +1,110 @@
+{
+ "pr": 1613,
+ "branch": "quest/m1/contributor-pr-triage-and-quest-fidelity",
+ "level": "XS",
+ "head": "659dedf44b11096b577bc4c2ca1500e0dc3e40ec",
+ "mergeBase": "06b54754aabd33b9ff9c4ddce42f79f360ff0e8b",
+ "historical": [
+  {
+   "id": "H1",
+   "severity": "medium",
+   "file": "assets/skills/run.md",
+   "line": 30,
+   "title": "Apply the pre-review gate before dispatching iteration",
+   "body": "An untracked feature PR from an author with write access and no counting review can take the automatic `/quest-iterate` path. Because `/quest-iterate` launches `/quest-review` itself, review can begin before the maintainer makes the Keep/Close decision required by the base quest. Apply the same gate before dispatching either `/quest-iterate` or `/quest-review`."
+  },
+  {
+   "id": "H2",
+   "severity": "medium",
+   "file": "assets/skills/run.md",
+   "line": 30,
+   "title": "Keep/close gate no longer covers /quest-iterate dispatch",
+   "body": "The old wording stopped every dispatch (\"before dispatch/pick\"). The new gate stops only a /quest-review dispatch or a pick, but the quest Goal promises a stop before any dispatch for feature PRs. The No-ask dispatch bullet (line 32) still sends /quest-iterate without asking when a PR has conflicts, failed checks, or no counting review. Scenario: a write-access author opens an untracked PR on a non-`quest-<skill>/` branch that adds a public CLI flag, and its checks fail. The orchestrator applies No-ask dispatch and runs /quest-iterate, spending a writer's tokens fixing and pushing a feature the maintainer may close. Fix: say \"before any dispatch (/quest-review or /quest-iterate) or pick\"."
+  },
+  {
+   "id": "H3",
+   "severity": "medium",
+   "file": "assets/skills/run.md",
+   "line": 30,
+   "title": "Untracked refactors, dependency bumps, and tooling PRs now have no rule",
+   "body": "The rule covers clear bug/test/docs fixes and features or public API/wire changes, but nothing else. The removed \"judge once per run if it earns its cost\" step covered the other untracked PRs, and nothing replaces it. Scenario: a contributor opens an untracked 2,000-line refactor. It fits neither category, so the orchestrator either dispatches a full security-pass review on unrequested churn or improvises. Fix: send everything that is not a clear fix through the keep/close gate, e.g. \"Everything else (features, refactors, public API/wire changes) asks to close or keep\u2026\"."
+  }
+ ],
+ "reviewers": {
+  "D": [
+   {
+    "id": "D1",
+    "severity": "medium",
+    "file": "assets/skills/run.md",
+    "line": 30,
+    "title": "Gate /quest-iterate dispatch on untracked feature PRs",
+    "body": "An untracked contributor feature PR whose check fails or that has an open finding matches the no-ask `/quest-iterate` dispatch bullet at line 32, so the orchestrator edits and pushes the head before the required Keep/Close decision. The current gate only stops `/quest-review` dispatch or pick, leaving `/quest-iterate` (and the no-ask `/quest-review` security-pass path) able to advance the PR. Extend the gate to `/quest-iterate` and the no-ask `/quest-review` security-pass path so no dispatch advances an untracked feature PR before the decision."
+   },
+   {
+    "id": "D2",
+    "severity": "medium",
+    "file": "assets/skills/run.md",
+    "line": 30,
+    "title": "Make the untracked-PR buckets cover refactors",
+    "body": "An untracked PR that is a refactor or other internal change is neither a 'clear bug/test/docs fix' nor a 'feature or public API/wire change', so it matches no bucket and the run has no instruction for it, dropping the prior adversarial judgment with no replacement. Make the gated bucket exhaustive, e.g. 'anything else (features, refactors, public API/wire changes)'."
+   },
+   {
+    "id": "D3",
+    "severity": "medium",
+    "file": "assets/REVIEW.md",
+    "line": 19,
+    "title": "Include quest-deletion PRs in the drift rule's scope",
+    "body": "The drift rule only names 'a PR claiming to implement a quest', but completion PRs land as diffs that delete `quest/<path>/...`, and a reviewer may not read that deletion as an implementation claim, so the Goal/Plan/scope check is skipped exactly for the PRs that finish quests. Name deletion-as-completion explicitly in the rule's scope."
+   }
+  ],
+  "A": [],
+  "G": [
+   {
+    "id": "G1",
+    "severity": "medium",
+    "file": "assets/skills/run.md",
+    "line": 32,
+    "title": "Require the Keep/Close decision before dispatching iteration",
+    "body": "An untracked feature PR from a write-access author can enter `/quest-iterate` without a prompt if it has a merge conflict or lacks a counting review. Iteration invokes `/quest-review` as part of finishing, so the PR can be reviewed before the maintainer decides whether to keep it. Make the Keep/Close decision a prerequisite for dispatching either `/quest-iterate` or `/quest-review`."
+   },
+   {
+    "id": "G2",
+    "severity": "medium",
+    "file": "assets/REVIEW.md",
+    "line": 19,
+    "title": "Include completed-quest deletions in fidelity review",
+    "body": "A PR on a non-`quest/` branch can signal completion by deleting the quest file without claiming implementation in its title or body. Because the rule only covers explicit implementation claims, the reviewer can skip checking the quest\u2019s Goal and Plan even though merging removes it from the quest tree. Require the fidelity check for deletions presented as completion while keeping `quest rm` retirements exempt."
+   }
+  ],
+  "J": [
+   {
+    "id": "J1",
+    "severity": "medium",
+    "file": "assets/REVIEW.md",
+    "line": 19,
+    "title": "Restore quest-fidelity checks the deleted quest required",
+    "body": "This PR deletes quest/m1/contributor-pr-triage-and-quest-fidelity.md as done, but the replacement sentence in assets/REVIEW.md drops the quest's settled checks. For a PR that claims to implement a quest or deletes one as completed, a reviewer must flag a diff that fails to deliver the base quest's Goal, contradicts its settled Plan, or bundles unrelated scope, and must leave planning, import, /quest-run, and quest rm PRs out of that rule. The new sentence says only that such a miss is a wrong-direction finding and excludes planning, import, run, or quest rm, without saying completed-quest deletions are in scope or that the reviewer must check Goal, Plan, and scope. A reviewer reading only this bullet can treat Goal drift as optional color rather than a holding finding, which is the failure mode the quest was written to close. Restore those three checks and the deletion-as-completed scope in that sentence, then delete the quest."
+   }
+  ],
+  "B": [],
+  "H": [],
+  "F": [
+   {
+    "id": "F1",
+    "severity": "medium",
+    "file": "assets/skills/run.md",
+    "line": 30,
+    "title": "Require a Keep decision before dispatching work on untracked feature PRs",
+    "body": "An untracked feature PR from a write-access author with a merge conflict or no counting review still qualifies for automatic `/quest-iterate` dispatch. Because `/quest-iterate` invokes `/quest-review`, the coordinator can fix and review the PR before the maintainer decides whether to keep it. Require the maintainer to choose Keep before dispatching any work or offering a merge pick for these PRs."
+   },
+   {
+    "id": "F2",
+    "severity": "medium",
+    "file": "assets/REVIEW.md",
+    "line": 19,
+    "title": "Treat deletion of a completed quest as an implementation claim",
+    "body": "For a PR from a write-access author, the review prompt omits the PR body, so deleting the quest may be the only visible claim that its Goal is complete. If the diff leaves part of the Goal unfinished, the reviewer can miss that gap. Explicitly treat deletion as complete as an implementation claim that triggers a Goal check, while preserving the retirement exception."
+   }
+  ]
+ }
+}

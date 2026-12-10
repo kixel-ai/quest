@@ -1,0 +1,4 @@
+{"pr": 1559, "verdicts": {
+"H1": {"verdict": "minor", "issue": "pending-dispatch-replaced-by-schedule", "why": "release.yml:39-42 keeps one pending run per group, so a scheduled run can replace a pending bump=minor dispatch and cut a patch, and the comment at release.yml:37-38 ('loses nothing') is now false; it needs a run in progress plus the 06:17 schedule colliding with the dispatch."},
+"C1": {"verdict": "minor", "issue": "redispatch-after-published-release", "why": "install-check runs after publish (release.yml:281-282), so a failed run may already have published, yet CONTRIBUTING.md:78-79 and release.yml:18-19 say to re-dispatch any failed minor/major run, which could cut a second minor if new shipping changes landed; compound and doc-level."}
+}}

@@ -1,0 +1,66 @@
+{
+ "pr": 1578,
+ "verdicts": {
+  "H1": {
+   "verdict": "major",
+   "issue": "oidc-retry-concatenates-bodies-leaks-key",
+   "why": "configure.sh:36 uses `curl --retry 2 --fail-with-body` into a captured stdout, so a retried JSON 500 leaves both bodies in $creds and configure.sh:40-41 sets SECRET to 'null\\n<key>' and echoes '::add-mask::null' followed by the raw key on its own log line."
+  },
+  "H2": {
+   "verdict": "major",
+   "issue": "windows-jq-crlf-breaks-oidc",
+   "why": "configure.sh:33-46 reads every OIDC field with native jq.exe without -b, so on Windows `mode` keeps a trailing CR and the case at configure.sh:47-50 rejects valid modes, while setup-nix's description now points Windows jobs at setup-mbx alone."
+  },
+  "H3": {
+   "verdict": "major",
+   "issue": "readme-nix-example-bypasses-mbx-shim",
+   "why": "README.md:2257's `nix develop --command cargo test` runs the dev shell's Cargo ahead of the shim added to GITHUB_PATH (action.yml:89-91 itself notes this), so the documented OIDC setup passes while silently building uncached."
+  },
+  "H4": {
+   "verdict": "minor",
+   "issue": "oidc-owner-allowlist-undocumented",
+   "why": "packages/cache/src/auth.ts:40-41 returns 403 for owners outside GITHUB_OWNER_IDS, but README.md:2211 and action.yml:10 say only 'a public repository's job granting id-token: write'; a doc gap whose failure is loud."
+  },
+  "H5": {
+   "verdict": "major",
+   "issue": "windows-jq-crlf-breaks-oidc",
+   "why": "configure.sh:33-46 extracts token/secret/key/region/mode via jq.exe without -b on Windows, leaving trailing CRs that break the bearer header, the mode case, and GITHUB_ENV values."
+  },
+  "K1": {
+   "verdict": "major",
+   "issue": "oidc-retry-concatenates-bodies-leaks-key",
+   "why": "configure.sh:36-41: a retried 500 concatenates both bodies in $creds, so `jq -er .secretAccessKey` yields 'null' then the key and the add-mask echo prints the key unmasked on the next line."
+  },
+  "K2": {
+   "verdict": "major",
+   "issue": "readme-nix-example-bypasses-mbx-shim",
+   "why": "README.md:2257's example runs `nix develop --command cargo test` without putting MBX_CARGO_SHIM_DIR back in front, so a Rust dev shell's Cargo bypasses the cache, as action.yml:89-91 acknowledges."
+  },
+  "E1": {
+   "verdict": "invalid",
+   "issue": "oidc-audience-query-separator",
+   "why": "GitHub's ACTIONS_ID_TOKEN_REQUEST_URL always carries an `?api-version=` query, so the `&audience=kixel.quest` append at configure.sh:33 is the standard documented pattern; the query-less URL exists only as a test fixture."
+  },
+  "A1": {
+   "verdict": "invalid",
+   "issue": "windows-action-path-cygpath",
+   "why": "action.yml:58 runs `bash \"$GITHUB_ACTION_PATH/configure.sh\"` under Git Bash, whose MSYS runtime opens native `D:\\...` paths directly, so no cygpath conversion is needed (the same line still serves Windows jobs on main)."
+  },
+  "reviewer:H:H1": {
+   "verdict": "major",
+   "issue": "oidc-retry-concatenates-bodies-leaks-key",
+   "why": "configure.sh:31-46 captures `curl --retry 2 --fail-with-body` stdout, so a retried error leaves its body ahead of the successful one and jq extracts multiple values (setup fails, and per configure.sh:41 the extra line also prints the key unmasked)."
+  },
+  "reviewer:H:H2": {
+   "verdict": "major",
+   "issue": "readme-nix-example-bypasses-mbx-shim",
+   "why": "README.md:2257's `nix develop --command cargo test` lets the dev shell's Cargo shadow the shim on GITHUB_PATH, so the example passes while skipping the cache."
+  },
+  "reviewer:H:H3": {
+   "verdict": "minor",
+   "issue": "oidc-owner-allowlist-undocumented",
+   "why": "packages/cache/src/auth.ts:40-41 403s owners outside GITHUB_OWNER_IDS, which README.md:2211 and action.yml:10 never mention; a loud-failing doc gap."
+  }
+ },
+ "note": "Reviewer H's ids collide with historical H1..H5; reviewer H findings are keyed 'reviewer:H:<id>', bare H1..H5 are historical."
+}

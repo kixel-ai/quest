@@ -1,0 +1,35 @@
+{
+ "pr": 1577,
+ "branch": "quest/m0/review-spawn-close-race",
+ "level": "XS",
+ "head": "07aed7e7290307310bed604b8887985b026697eb",
+ "mergeBase": "5d7601a841c885f4930cdb04f5a2c72737c4998a",
+ "historical": [],
+ "reviewers": {
+  "K": "FAILED",
+  "B": [],
+  "J": [],
+  "E": [
+   {
+    "id": "E1",
+    "severity": "high",
+    "file": "packages/cli/src/review.ts",
+    "line": 2276,
+    "title": "Keep SIGKILL armed until the reviewer CLI exits",
+    "body": "On POSIX, cancelling a turn (Ctrl-C, a sibling seat failing, or a reader line returning \"end\") sends SIGTERM and arms a 10s SIGKILL, but finally clears that timer as soon as child.exited settles. decode() is still waiting for stdout and stderr to close, and a reviewer CLI that traps SIGTERM while flushing a session (the FAKE_HANG fake models) can keep those pipes open after its parent exits. The old close path kept SIGKILL armed until the process and its pipes were fully gone; here the grace timer is cancelled first, so that CLI and its descendants are never killed and can outlive quest review. Clear killing only after both streams have ended, or only when this function is tearing down before stop() runs."
+   }
+  ],
+  "D": [],
+  "H": [],
+  "C": [
+   {
+    "id": "C1",
+    "severity": "medium",
+    "file": "packages/cli/src/review.ts",
+    "line": 2251,
+    "title": "Surface Windows reviewer termination failures promptly",
+    "body": "If Windows endpoint policy blocks taskkill.exe when a user interrupts an active quest review or quest advise, signalProcess() throws while the reviewer is still alive. The command waits for the reviewer to exit before surfacing the error, so a stalled reviewer can hang the command and keep quest advise\u2019s branch lock held. Reject the turn immediately if termination fails and continue waiting for the child to exit if termination succeeds."
+   }
+  ]
+ }
+}

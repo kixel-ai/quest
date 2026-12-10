@@ -1,0 +1,13 @@
+{"pr": 1580, "verdicts": {
+"H1": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "assets/skills/run.md:17-18 still batches triage questions and never requests author status, but the quest's Non-goals explicitly exclude changing non-import skills, so this is an out-of-scope follow-up rather than a defect in the import.md change."},
+"H2": {"verdict": "minor", "issue": "admin-not-counted-as-write", "why": "assets/skills/import.md:13 says 'write or maintain permission' while packages/core/src/github/claims.ts:16 treats admin as write too; an agent could literally flag an admin's issue, a low-impact wording gap."},
+"H3": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "run.md:17-18 is unchanged and batches external issues without a flag, but the quest Non-goals rule out editing non-import skills, so it is a valid follow-up, not a merge blocker."},
+"H4": {"verdict": "minor", "issue": "run-triage-verbose-report", "why": "run.md:17 still asks the child for verified facts and case-against per issue, which run.md:18 turns into questions, but run.md was out of the quest's scope per its Non-goals."},
+"F1": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "run.md:17-18 does not carry the new author-status isolation from import.md:13, but the quest explicitly excluded non-import skills, making this a follow-up."},
+"D1": {"verdict": "minor", "issue": "admin-not-counted-as-write", "why": "import.md:13 lists only write or maintain, omitting admin that claims.ts:16 accepts; wording nit with limited impact."},
+"D2": {"verdict": "minor", "issue": "compact-prompt-lacks-issue-title", "why": "import.md:13's compact format lists the URL and reason but no title, so a Close prompt may be hard to identify without opening the link; a UX nit, not a defect."},
+"J1": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "run.md frontmatter loads only grill and merge and run.md:17-18 batches issues with no author flag, but changing run.md was an explicit non-goal of the quest."},
+"G1": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "run.md:17-18 omits author status and isolation, a real gap but outside the quest's stated scope (Non-goals exclude non-import skills)."},
+"E1": {"verdict": "minor", "issue": "run-triage-skips-external-flag", "why": "run.md:18 still uses the old batching rules without the flag, but the quest Non-goals excluded run.md, so it is a follow-up."},
+"E2": {"verdict": "minor", "issue": "admin-not-counted-as-write", "why": "import.md:13 omits admin from the confirmed-author permission set that claims.ts:16 includes; a low-impact wording gap."}
+}}

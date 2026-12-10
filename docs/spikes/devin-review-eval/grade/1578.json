@@ -1,0 +1,118 @@
+{
+ "pr": 1578,
+ "branch": "quest/m1/shared-setup-mbx-action",
+ "level": "S",
+ "head": "06b7dd902a6d9f8c53bc15625135c442508fde23",
+ "mergeBase": "5d7601a841c885f4930cdb04f5a2c72737c4998a",
+ "historical": [
+  {
+   "id": "H1",
+   "severity": "high",
+   "file": ".github/actions/setup-mbx/configure.sh",
+   "line": 36,
+   "title": "Prevent retries from exposing minted cache keys",
+   "body": "If the credential endpoint returns a JSON HTTP 500 response and the retry succeeds, curl can append both response bodies to stdout. jq then emits `null` followed by the real key on a separate line, so the masking command registers `null` and the key appears unmasked in the job log. Use curl's `--output` option with a temporary file so it can reset the output between attempts, and parse the file only after curl succeeds."
+  },
+  {
+   "id": "H2",
+   "severity": "high",
+   "file": ".github/actions/setup-mbx/configure.sh",
+   "line": 46,
+   "title": "Read OIDC response fields without carriage returns on Windows",
+   "body": "On GitHub-hosted Windows runners, native `jq.exe` under Git Bash emits CRLF, and Bash command substitution removes only the trailing LF. Setup consequently rejects valid `read-only` and `read-write` modes because they retain a carriage return. Use `jq -b` for OIDC field extraction and for the action's cache-policy string comparison."
+  },
+  {
+   "id": "H3",
+   "severity": "medium",
+   "file": "README.md",
+   "line": 2257,
+   "title": "Keep the mbx Cargo shim first in the Nix example",
+   "body": "When a repository's Nix dev shell supplies Cargo and puts it ahead of the mbx shim, the example runs the shell's Cargo and silently bypasses the cache even though setup succeeded. Prepend `MBX_CARGO_SHIM_DIR` to `PATH` inside `nix develop` before running `cargo test`, as `quest test` already does."
+  },
+  {
+   "id": "H4",
+   "severity": "medium",
+   "file": "README.md",
+   "line": 2211,
+   "title": "Document the OIDC repository-owner allowlist",
+   "body": "A public repository outside Kixel Quest's owner allowlist can follow the instructions and grant `id-token: write` but still receives HTTP 403 because the service checks the owner before repository visibility. State the allowlist requirement in both the README and the action's `auth` input description."
+  },
+  {
+   "id": "H5",
+   "severity": "medium",
+   "file": ".github/actions/setup-mbx/configure.sh",
+   "line": 160,
+   "title": "`auth: oidc` probably fails on Windows runners because jq.exe writes CRLF",
+   "body": "setup-nix now says that on Windows \"setup-mbx alone sets up a Cargo cache\", but every value configure.sh reads with `jq -er` comes from the native jq.exe there. Without `-b`, jq.exe writes CRLF, and `$(...)` strips only the trailing LF. Scenario: a public repo's windows-latest job runs setup-mbx with `auth: oidc`. `token` ends in a carriage return, so the Authorization header is malformed. If that request still succeeds, `mode` reads `read-only\\r` and the case statement fails with \"answered an unknown mode\". `SECRET`, `KEY_ID`, and `REGION` also go into GITHUB_ENV with the CR attached. This is inferred from how jq.exe behaves and was not run on Windows. Fix: use `jq -b` (or pipe through `tr "
+  }
+ ],
+ "reviewers": {
+  "B": [],
+  "J": [],
+  "K": [
+   {
+    "id": "K1",
+    "severity": "high",
+    "file": ".github/actions/setup-mbx/configure.sh",
+    "line": 36,
+    "title": "Keep retried OIDC responses from leaking cache credentials",
+    "body": "If the credentials endpoint returns a JSON 500 and the retry succeeds, curl writes both response bodies to stdout. jq emits null followed by the minted key, so GitHub Actions masks only null and logs the key on the next line, including when the job receives a write key. Parse only the final successful response, require one nonempty single-line key before masking it, and never log raw credentials responses on failure."
+   },
+   {
+    "id": "K2",
+    "severity": "medium",
+    "file": "README.md",
+    "line": 2257,
+    "title": "Keep the mbx Cargo shim first inside the Nix shell",
+    "body": "In a Rust dev shell without an mbx hook, the documented `nix develop --command cargo test` can pick up the shell's Cargo ahead of the mbx shim, passing the tests while bypassing the cache. Prepend `MBX_CARGO_SHIM_DIR` to `PATH` inside the example's Nix shell."
+   }
+  ],
+  "E": [
+   {
+    "id": "E1",
+    "severity": "high",
+    "file": ".github/actions/setup-mbx/configure.sh",
+    "line": 33,
+    "title": "Append OIDC audience as a query parameter",
+    "body": "Every auth: oidc job fails before it can mint a cache key whenever ACTIONS_ID_TOKEN_REQUEST_URL has no query string, a shape this repo already models (https://token.actions.example/ in test/ci-post.test.ts). configure.sh concatenates &audience=kixel.quest, so the audience lands in the path (.../&audience=kixel.quest) and GitHub returns no token. packages/cli/src/actions-token.ts already sets audience with URL.searchParams, which yields ?audience= when the URL has no query and &audience= when it does. The offline test hides this by using https://token.example/?x=1 and matching *audience=kixel.quest. Build the request URL the same way (add ? only when the URL has no ?), and cover a no-query ACTIONS_ID_TOKEN_REQUEST_URL in scripts/setup-mbx.test.sh."
+   }
+  ],
+  "A": [
+   {
+    "id": "A1",
+    "severity": "high",
+    "file": ".github/actions/setup-mbx/action.yml",
+    "line": 58,
+    "title": "Convert the action path for Git Bash on Windows",
+    "body": "On Windows, `GITHUB_ACTION_PATH` is a native Windows path such as `D:\\...`, so passing it directly to Git Bash cannot locate `configure.sh`. Any `platform.yml` Windows job with `mbx-remote` configured therefore fails during setup before running its tests. Convert the path with `cygpath -u` before invoking `bash`."
+   }
+  ],
+  "G": [],
+  "H": [
+   {
+    "id": "H1",
+    "severity": "medium",
+    "file": ".github/actions/setup-mbx/configure.sh",
+    "line": 31,
+    "title": "Parse only the final response from each OIDC request",
+    "body": "If GitHub or Kixel Quest returns a transient HTTP error and the retry succeeds, curl's `--fail-with-body` can leave the error body in captured stdout ahead of the successful response. `jq` can then reject the combined output or extract multiple values, causing setup to fail despite the successful retry. Use `curl --output` with a temporary file for each request so curl can discard the prior attempt's body before retrying, then parse the file."
+   },
+   {
+    "id": "H2",
+    "severity": "medium",
+    "file": "README.md",
+    "line": 2257,
+    "title": "Put the mbx shim first inside the example's Nix shell",
+    "body": "When the Rust dev shell puts its own Cargo first on `PATH`, as rust2's default shell does, the example can pass while skipping cache reads and writes. Prepend `$MBX_CARGO_SHIM_DIR` to `PATH` inside `nix develop`, following `quest test`."
+   },
+   {
+    "id": "H3",
+    "severity": "medium",
+    "file": "README.md",
+    "line": 2211,
+    "title": "Document the repository-owner requirement for OIDC",
+    "body": "A public repository whose owner is outside the configured allowlist receives a 403 even when its workflow grants `id-token: write`. The Worker checks the signed owner before checking repository visibility. State the owner allowlist prerequisite in both the README and the action metadata."
+   }
+  ]
+ }
+}

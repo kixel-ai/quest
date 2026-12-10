@@ -1,0 +1,34 @@
+diff --git a/packages/cli/src/review.ts b/packages/cli/src/review.ts
+index 9b6f37a3..32475f69 100644
+--- a/packages/cli/src/review.ts
++++ b/packages/cli/src/review.ts
+@@ -1387,12 +1387,13 @@ const codex: Reviewer = {
+ 			session,
+ 			"-",
+ 		],
+-		stdin: prompt,
++		// EVAL-ONLY: Devin ignores --output-schema, so the prompt carries it.
++		stdin: `${prompt}\n\nReply with only a JSON object matching this JSON Schema exactly (field names included):\n${JSON.stringify(context.schema)}`,
+ 		env: {},
+ 	}),
+ 	ask: (context, _session, prompt) => ({
+ 		argv: ["codex", "exec", "--json", ...codexFlags(context), "--output-schema", context.schemaFile, "-"],
+-		stdin: prompt,
++		stdin: `${prompt}\n\nReply with only a JSON object matching this JSON Schema exactly (field names included):\n${JSON.stringify(context.schema)}`,
+ 		env: {},
+ 	}),
+ 	reader(route) {
+@@ -2636,6 +2637,13 @@ function replied(reply: { structured?: unknown; text?: string }, what: string):
+ 	try {
+ 		return JSON.parse(reply.text ?? "");
+ 	} catch {
++		// EVAL-ONLY: Devin ignores --output-schema and fences its JSON.
++		const text = reply.text ?? "";
++		const fenced = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].at(-1)?.[1];
++		const body = fenced ?? text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
++		try {
++			return JSON.parse(body);
++		} catch {}
+ 		throw new Error(`${what} is not JSON`);
+ 	}
+ }

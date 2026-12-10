@@ -1,0 +1,8 @@
+{"pr": 1582, "verdicts": {
+"H1": {"verdict": "minor", "issue": "rust-scaffold-inline-tests", "why": "packages/cli/src/scaffold.ts:629 still emits an inline #[cfg(test)] mod tests in src/lib.rs, contradicting the new assets/context/rust.md:10 rule, though the starter is a tiny smoke test with negligible rebuild cost."},
+"K1": {"verdict": "minor", "issue": "rust-rule-drops-feature-gated-helpers-note", "why": "The quest Goal asked to keep #[cfg(any(test, ...))] helpers intact but rust.md:10 omits that caveat; breakage requires an agent to also move shared feature-gated helpers, a low-likelihood doc gap."},
+"E1": {"verdict": "minor", "issue": "rust-scaffold-inline-tests", "why": "scaffold.ts:629 writes an inline test module that violates rust.md:10, an inconsistency in generated output with trivial practical impact."},
+"E2": {"verdict": "invalid", "issue": "rust-rule-include-macro-rebuild-claim", "why": "rust.md:10's claim holds because a cfg(test)-stripped mod test; file is never read in a normal build; test modules include!-ing production sources is a speculative edge case."},
+"J1": {"verdict": "minor", "issue": "rust-scaffold-inline-tests", "why": "scaffold.ts:629 still generates inline #[cfg(test)] mod tests contrary to rust.md:10, low impact for a one-test starter."},
+"G1": {"verdict": "minor", "issue": "rust-rule-drops-feature-gated-helpers-note", "why": "rust.md:10 drops the Goal's explicit caveat about keeping #[cfg(any(test, feature = ...))] helpers under their gates; a doc-wording gap with a compound failure path."}
+}}

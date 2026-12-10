@@ -1,0 +1,125 @@
+{
+ "pr": 1617,
+ "branch": "quest/m1/quest-check-base-links",
+ "level": "M",
+ "head": "e596f6c754f58dd72216fe423cfff1cf534f9c70",
+ "mergeBase": "0aae4ef34b6edb26588a6ccf6de7b9341e99f633",
+ "historical": [
+  {
+   "id": "H1",
+   "severity": "medium",
+   "file": "packages/cli/src/land-watch-fix.ts",
+   "line": 571,
+   "title": "Verify the failed link check before bypassing the fixer",
+   "body": "If a queued PR links to one quest the base finished and another it moved, `merged.pruned` is nonempty even though the moved link still fails `quest check`. The watcher pushes and requeues the head with the unresolved failure. Quest's own queue already prunes before CI, so the shortcut can also requeue the exact tree that failed. Restrict the shortcut to GitHub's native queue and verify that the merged tree resolves the reported link failures before pushing and requeueing."
+  },
+  {
+   "id": "H2",
+   "severity": "medium",
+   "file": "packages/cli/src/land-watch-fix.ts",
+   "line": 583,
+   "title": "Distinguish mechanical link repairs across build bases",
+   "body": "If a second quest finishes while a repaired PR waits at the back of GitHub's queue, the next build can fail on a different link in the same job and step. Both repairs receive the same `jobFailure(removal)` signature, so the repeated-failure rule hands the PR back before publishing the second repair. Key the mechanical repair signature to the base used by the failed build, as conflict merges already do."
+  },
+  {
+   "id": "H3",
+   "severity": "medium",
+   "file": "packages/cli/src/review.ts",
+   "line": 522,
+   "title": "Exclude deletion-driven unlinking from planned review sizing",
+   "body": "When the M-sized `mbx-scheduler` quest finishes, `quest rm` unwraps its prose link in the L-sized `gate-slot-pool` plan. `plannedText` strips the URL but still compares `[mbx-scheduler]()` with `mbx-scheduler`, so `floorPlanned` sizes the review and advice as though the PR changed the L plan. Normalize the exact unlink caused by the deletion before comparing plans, while continuing to count edits to the label or surrounding text."
+  },
+  {
+   "id": "H4",
+   "severity": "medium",
+   "file": "packages/cli/src/land-watch-fix.ts",
+   "line": 583,
+   "title": "Relink round's failure signature lets a later failure in the same job count as a repeat",
+   "body": "The relink round is saved with outcome `merged` and failure `jobFailure(removal)`, which is only the job and step name (e.g. `CI / check: just check`). It names neither the base nor the dangling link. stopRule (land-fixer.ts:233-238) treats a `merged` round as one that addressed that failure. Scenario: a PR has a prose link to a quest the base finished, plus a lint error or a mistyped link in the same `just check` step. Relink merges the base and requeues. The build fails the same step again, and the fixer's round reports the same jobFailure. stopRule returns 'repeated', and the PR is handed back as \"failed again right after the round that addressed it\", although the merge never touched that"
+  }
+ ],
+ "reviewers": {
+  "K": [],
+  "E": [],
+  "H": [
+   {
+    "id": "H1",
+    "severity": "medium",
+    "file": "packages/cli/src/land-watch-fix.ts",
+    "line": 571,
+    "title": "Verify the pruned tree before skipping the fixer",
+    "body": "If a queue build reports both a link to a finished quest and a mistyped link, pruning the finished quest's link is enough to push and requeue the head even though the typo still fails `quest check`. Check the pruned Git tree before pushing it, and invoke the fixer if quest findings or unrelated failed jobs remain."
+   },
+   {
+    "id": "H2",
+    "severity": "medium",
+    "file": "packages/cli/src/land-watch-fix.ts",
+    "line": 583,
+    "title": "Distinguish repairs for different deleted quests",
+    "body": "If a PR links to two quests that finish on successive base revisions, the first repair requeues the PR, but the stop rule rejects the second as a repeat because both rounds record the same workflow, job, and step. Key automatic link-repair rounds by the deleted targets they repaired rather than by the check step alone."
+   },
+   {
+    "id": "H3",
+    "severity": "medium",
+    "file": "packages/cli/src/main.ts",
+    "line": 652,
+    "title": "Promote misleveled dependency sections before unlinking",
+    "body": "When `quest check --fix` encounters a link to a deleted quest in a `### Required` bullet under `## Goal`, the first link pass treats the bullet as prose and unwraps the link. After the heading is promoted, the second pass can no longer identify the deleted target, so the check rejects the remaining plain-text blocker instead of removing the bullet and its empty heading. Defer prose unlinking until after heading promotion."
+   },
+   {
+    "id": "H4",
+    "severity": "medium",
+    "file": "packages/cli/src/review.ts",
+    "line": 522,
+    "title": "Keep mechanical unlinks out of the planned review size",
+    "body": "When finishing a small quest unwraps a mention in a larger quest's `Goal` or `Plan`, `plannedText` treats the markup-only change as new planning. This can raise the completion PR's review size to XL and inflate pre-review advice even though the larger quest's work is unchanged. Compare the new text against the old text with only links to deleted quests unwrapped."
+   }
+  ],
+  "C": [
+   {
+    "id": "C1",
+    "severity": "high",
+    "file": "packages/cli/src/land-watch-fix.ts",
+    "line": 546,
+    "title": "Require the build log to show only a dangling link",
+    "body": "A failed GitHub-queue build whose log merely contains `link does not resolve` is treated as repairable and, when the base merge edits any link, is pushed and re-queued with no fixer. `removal.log` is the full failing job log plus its summary, so a realistic `just gate` failure that also fails tests or typecheck still matches, and pruning a deleted quest in an unrelated file satisfies `merged.pruned.length > 0`. The original failure then returns as the same job/step signature, which the stop rule treats as a recurrence and hands back. Match only when every `quest:` line in the log is a dangling-link finding, and re-queue only when that same finding set is gone after the prune."
+   }
+  ],
+  "F": [],
+  "D": [],
+  "G": [
+   {
+    "id": "G1",
+    "severity": "medium",
+    "file": "packages/cli/src/land-watch-fix.ts",
+    "line": 571,
+    "title": "Verify that the repair clears the failed link check before requeueing",
+    "body": "When a queue build reports both a link to a finished quest and a mistyped link, removing the finished quest's link makes `merged.pruned.length > 0` even though the typo remains. The watcher pushes a head that will fail the same check again. Validate the reported failures against the repaired Git tree before publishing and send the original failure to the fixer if any remain."
+   },
+   {
+    "id": "G2",
+    "severity": "medium",
+    "file": "packages/cli/src/land-watch-fix.ts",
+    "line": 581,
+    "title": "Distinguish repairs for successive base deletions",
+    "body": "After the watcher removes a link to quest A and requeues the PR, another PR can finish linked quest B before the next build. Both failures have the same job and step, so `stopRule` treats the repair for B as a repeat and hands back the PR before pushing. Include the tested base SHA in the automatic repair's failure signature, as conflict merges already do."
+   },
+   {
+    "id": "G3",
+    "severity": "medium",
+    "file": "packages/core/src/core/merge.ts",
+    "line": 448,
+    "title": "Merge automatic unlinks to different links on the same line",
+    "body": "When two PRs finish different quests referenced on the same prose line, `quest rm` replaces a different link with its bare label on each side. `mergeLinks` requires the original link count, so these disjoint edits trigger conflict handling. Recognize an exact replacement with the base link's label as an edit to that link slot and continue to reject changes to the surrounding prose."
+   },
+   {
+    "id": "G4",
+    "severity": "medium",
+    "file": "packages/cli/src/review.ts",
+    "line": 522,
+    "title": "Exclude automatic unlinks from planned review size",
+    "body": "When a small completion PR unlinks a reference in an XL quest's Goal or Plan, `plannedText` compares `[label]()` with `label`. `plannedSize` counts the cleanup as XL work and raises the minimum review model. Normalize links to deleted quests to their existing labels for this comparison so wording edits still count."
+   }
+  ]
+ }
+}

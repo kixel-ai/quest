@@ -1,0 +1,4 @@
+{"pr": 1597, "verdicts": {
+ "A1": {"verdict": "invalid", "issue": "macos-ps-exiting-flag-substring", "why": "On macOS ps STAT the first character is the state (I/R/S/T/U/Z) and E is only ever the 'trying to exit' flag, so UE/SE members are exiting; the includes(\"E\") test at packages/cli/src/interrupt.ts:110 is correct and is unchanged logic from before the PR."},
+ "A2": {"verdict": "invalid", "issue": "admission-test-fifo-write", "why": "writeFileSync opens an existing FIFO with O_WRONLY|O_CREAT|O_TRUNC, which writes into the pipe rather than replacing it, so pipeReceipt (test/fixture.ts:339) receives it, exactly as the other converted tests (test/gate.test.ts:1351) rely on."}
+}}

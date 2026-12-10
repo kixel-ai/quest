@@ -1,0 +1,34 @@
+{
+ "pr": 1597,
+ "branch": "quest/m0/macos-gate-deadline-cleanup",
+ "level": "XS",
+ "head": "464413da8e62e5acc41f31b7b5a440390962a1ba",
+ "mergeBase": "4da9e66a085e4b42c5a8e98fb1ee5c174c969165",
+ "historical": [],
+ "reviewers": {
+  "C": [],
+  "H": [],
+  "G": [],
+  "A": [
+   {
+    "id": "A1",
+    "severity": "high",
+    "file": "packages/cli/src/interrupt.ts",
+    "line": 108,
+    "title": "Treat only a leading macOS E as exited",
+    "body": "On Darwin, signalGroup treats EPERM as \"group stopped\" when every matching `ps -A -o pgid=,stat=` line fails `stat.includes(\"E\")`. macOS STAT puts the state in the first character and then flags, so a live member is commonly `UE` (uninterruptible, exiting from a prior process) or `SE` (session leader, exiting). Both contain `E` but are not the exiting state (`E` / `Es`). When a deadline or cancel reaches groupStillRuns while such a member is still alive, this returns false, so runGroup skips the kill wait and reports the group gone. Match a state that starts with `E` (or `Z`), not a substring."
+   },
+   {
+    "id": "A2",
+    "severity": "high",
+    "file": "test/gate.test.ts",
+    "line": 2324,
+    "title": "Keep the admission deadline test on a file",
+    "body": "The admission-deadline test now does pipeReceipt(ready), which creates a FIFO, but the child still does writeFileSync on that path. Opening a FIFO for write replaces it and never delivers to the cat reader, so await started does not resolve and the test waits out its timeout instead of asserting exit 124. Have the child write the receipt into the FIFO (as the process-group test does), or keep created()."
+   }
+  ],
+  "F": [],
+  "J": [],
+  "K": []
+ }
+}
