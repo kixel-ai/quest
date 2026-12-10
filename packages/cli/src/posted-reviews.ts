@@ -72,27 +72,39 @@ interface FindingRow {
 	count: number;
 }
 
-/** The `WHERE` clause naming `numbers` of `repository`, refusing a name or number it would have to escape. */
-function where(repository: Repository, numbers: readonly number[]): string {
+/** A repository as Kixel Quest keys its posted reviews: its GitHub ID, and its name now for rows no evidence resolves. */
+export interface PostedRepository extends Repository {
+	id: number;
+}
+
+/**
+ * The `WHERE` clause naming `numbers` of `repository` by the GitHub ID each row resolves to, so rows posted under a
+ * former name read back, or by its current name where no evidence resolved one; refuses a name, ID or number it would
+ * have to escape.
+ */
+function where(repository: PostedRepository, numbers: readonly number[]): string {
 	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
 	if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(name)) throw new Error(`${name} is not a repository name`);
+	if (!Number.isSafeInteger(repository.id) || repository.id < 1)
+		throw new Error(`${repository.id} is not a repository ID`);
 	for (const number of numbers)
 		if (!Number.isSafeInteger(number) || number < 1) throw new Error(`${number} is not a PR number`);
-	return `repository = '${name}' AND number IN (${numbers.join(", ")})`;
+	return `(id = ${repository.id} OR unresolved = '${name}') AND number IN (${numbers.join(", ")})`;
 }
 
 /**
  * The SQL reading the runs and rounds of `numbers`, each oldest first, and their findings counted by round, severity,
- * and effective outcome, which `v_finding_outcomes` resolves from verdicts and supersessions alike.
+ * and effective outcome, which `v_finding_outcomes` resolves from verdicts and supersessions alike. Each view keeps one
+ * copy of a run, round or finding reposted under a renamed repository's new name.
  */
-export function postedSql(repository: Repository, numbers: readonly number[]) {
+export function postedSql(repository: PostedRepository, numbers: readonly number[]) {
 	const at = where(repository, numbers);
 	return {
 		runs: `SELECT number, run, head, tier, classified, risk_reason AS reason, risk_file AS riskFile,
 	classifier_harness AS classifierHarness, classifier_session AS classifier, carried_from IS NOT NULL AS carried
-FROM review_runs WHERE ${at} ORDER BY number, ingested_at, run`,
+FROM v_review_runs WHERE ${at} ORDER BY number, ingested_at, run`,
 		rounds: `SELECT number, run, harness, session, round, model, effort, seat, score
-FROM review_rounds WHERE ${at} ORDER BY number, ingested_at, harness, session, round`,
+FROM v_review_rounds WHERE ${at} ORDER BY number, ingested_at, harness, session, round`,
 		findings: `SELECT number, harness, session, round, severity, outcome, toUInt32(count()) AS count
 FROM v_finding_outcomes WHERE ${at} GROUP BY number, harness, session, round, severity, outcome`,
 	};
@@ -272,7 +284,7 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
  * silently leaves posted reviews out.
  */
 export async function readPostedReviews(
-	repository: Repository,
+	repository: PostedRepository,
 	numbers: readonly number[],
 	deps: QueryDependencies,
 ): Promise<PostedReviews> {

@@ -34,6 +34,7 @@ import { type ForgeDependencies, KixelQuest } from "./forge";
 import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
+	type IdentifiedPull,
 	type PostedOn,
 	type PostingCheck,
 	type PullModels,
@@ -493,9 +494,11 @@ export async function pullOn(
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<PostedOn | null> {
+): Promise<IdentifiedPull | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+	return "skipped" in pull
+		? null
+		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
 /**
@@ -555,26 +558,26 @@ export async function requirePosting(
 ): Promise<PostingCheck | null> {
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) {
+		if (pull.canPush !== false) requireToken(url, deps.env);
+		return null;
+	}
+	const at = { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 	if (pull.canPush === false) {
-		if ("skipped" in pull) return null;
 		const token = tokenFor(url, deps.env);
-		if (token === null) return { repository: pull.repository, number: pull.number, localOnly: true };
+		if (token === null) return { ...at, localOnly: true };
 		const [owner, repo] = pull.repository.split("/") as [string, string];
 		try {
 			const served = await new KixelQuest(url, token, deps).serves(
 				{ owner, repo },
 				deps.now() + OPTIONAL_PROBE_MS,
 			);
-			return served
-				? { repository: pull.repository, number: pull.number }
-				: { repository: pull.repository, number: pull.number, localOnly: true };
+			return served ? at : { ...at, localOnly: true };
 		} catch {
-			return { repository: pull.repository, number: pull.number, localOnly: true };
+			return { ...at, localOnly: true };
 		}
 	}
-	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
-	if ("skipped" in pull) return null;
-	const at = { repository: pull.repository, number: pull.number };
+	const token = !pull.fork ? requireToken(url, deps.env) : null;
 	if (token === null) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.

@@ -896,9 +896,9 @@ function postedQuery(posted: Posted, queries: string[] = []) {
 	const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
 		const sql = String(init?.body);
 		queries.push(sql);
-		const rows = sql.includes("FROM review_runs")
+		const rows = sql.includes("FROM v_review_runs")
 			? posted.runs
-			: sql.includes("FROM review_rounds")
+			: sql.includes("FROM v_review_rounds")
 				? posted.rounds
 				: sql.includes("FROM v_finding_outcomes")
 					? posted.findings
@@ -2149,7 +2149,8 @@ exec sh -c "$*"
 			reviewers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "high" }],
 		});
 		expect(queries).toHaveLength(3);
-		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND number IN \([^)]*\b2\b/);
+		for (const sql of queries)
+			expect(sql).toMatch(/\(id = 1001 OR unresolved = 'acme\/proj'\) AND number IN \([^)]*\b2\b/);
 		expect(usageLines(report).join("\n")).toContain(
 			"  review: Claude Code, claude-opus-5-5, high effort, third; round 1, score 7/10; rounds 1, first round 1 (medium 1); findings 1 (medium 1): fixed 0, refuted 0, settled 1, open 0",
 		);

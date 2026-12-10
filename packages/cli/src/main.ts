@@ -73,7 +73,17 @@ import {
 } from "./agent";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
-import { type ClaimDependencies, forgeMerged, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import {
+	type ClaimDependencies,
+	forgeMerged,
+	held,
+	identify,
+	openDrafts,
+	reach,
+	target,
+	upstream,
+	upstreamRefs,
+} from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
@@ -86,7 +96,7 @@ import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
-import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
@@ -2128,11 +2138,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--json", "Print one JSON object")
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			const work = readPullWriters(pull, { env: process.env, fetch }).then((writers) => {
-				if (writers === null)
-					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-				return iterateEntry(writers);
-			});
+			const work = identify(new GitHub(claimDependencies().github()), pull)
+				.then(({ repository, id }) =>
+					readPullWriters(
+						{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
+						{ env: process.env, fetch },
+					),
+				)
+				.then((writers) => {
+					if (writers === null)
+						throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+					return iterateEntry(writers);
+				});
 			settle(work, (entry) => {
 				if (options.json) print(JSON.stringify(entry));
 				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));

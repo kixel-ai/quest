@@ -49,11 +49,13 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {
-	expect(writerSql({ owner: "Kixel-AI", repo: "quest", number: 7 })).toContain(
-		"repository = 'kixel-ai/quest' AND has(pulls, 7)",
-	);
-	expect(() => writerSql({ owner: "a'b", repo: "c", number: 7 })).toThrow("is not a repository name");
-	expect(() => writerSql({ owner: "a", repo: "c", number: 0 })).toThrow("is not a PR number");
+	const sql = writerSql({ repository: "Kixel-AI/quest", repositoryId: 9, number: 7 });
+	expect(sql).toContain("AS id) = 9");
+	expect(sql).toContain("OR (id = 0 AND repository = 'kixel-ai/quest'))");
+	expect(sql).toContain("has(pulls, 7)");
+	expect(() => writerSql({ repository: "a'b/c", repositoryId: 9, number: 7 })).toThrow("is not a repository name");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 0, number: 7 })).toThrow("is not a repository ID");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 9, number: 0 })).toThrow("is not a PR number");
 	const json =
 		'{"harness":"claude","session":"s","start":"x","arm":"B","cohort":"c","model":null,"effort":null,"cost":2}\n';
 	expect(parseWriterRows(json)).toEqual([

@@ -1,7 +1,7 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, read from
 // ClickHouse through `/api/query`, which iterates route on and reviews stay no weaker than.
 
-import { ARMS as ARM_NAMES, type Arm, type Repository } from "@kixel-ai/quest-core/core";
+import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core/core";
 import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";
@@ -30,18 +30,35 @@ export interface PullWriters {
 	cohort: string | null;
 }
 
-/** The SQL that lists `pull`'s writing spend by session and model, oldest session first. */
-export function writerSql(pull: Repository & { number: number }): string {
-	const repository = `${pull.owner}/${pull.repo}`.toLowerCase();
+/** A PR as its writers' sessions name it: its repository's GitHub ID and current lowercase `owner/repo`, and its number. */
+export interface WrittenPull {
+	repository: string;
+	repositoryId: number;
+	number: number;
+}
+
+/**
+ * The SQL that lists `pull`'s writing spend by session and model, oldest session first. A session counts by the
+ * repository ID its sender carried, else the one its name resolved to when it was read, so sessions under a former
+ * name count; one no evidence resolves counts under the current name.
+ */
+export function writerSql(pull: WrittenPull): string {
+	const repository = pull.repository.toLowerCase();
 	// The name is a GitHub owner and repository, which never hold a quote or backslash; refuse rather than escape.
 	if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(repository)) throw new Error(`${repository} is not a repository name`);
+	if (!Number.isSafeInteger(pull.repositoryId) || pull.repositoryId < 1)
+		throw new Error(`${pull.repositoryId} is not a repository ID`);
 	if (!Number.isSafeInteger(pull.number) || pull.number < 1) throw new Error(`${pull.number} is not a PR number`);
-	return `SELECT harness, session, toString(start) AS start, arm, cohort,
+	return `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+SELECT harness, session, toString(start) AS start, arm, cohort,
 	tupleElement(m, 'model') AS model, tupleElement(m, 'effort') AS effort,
 	tupleElement(m, 'cost') / length(pulls) AS cost
 FROM v_sessions
 LEFT ARRAY JOIN models AS m
-WHERE repository = '${repository}' AND has(pulls, ${pull.number}) AND role IN ('implementing', 'iterating')
+WHERE ((if(repository_id != 0, repository_id,
+		tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id) = ${pull.repositoryId}
+		OR (id = 0 AND repository = '${repository}'))
+	AND has(pulls, ${pull.number}) AND role IN ('implementing', 'iterating')
 ORDER BY start, session`;
 }
 
@@ -97,10 +114,7 @@ export function pullWriters(rows: readonly WriterRow[]): PullWriters | null {
 }
 
 /** `pull`'s writers, as Kixel Quest's ClickHouse records its writing sessions, or null when it records none. */
-export async function readPullWriters(
-	pull: Repository & { number: number },
-	deps: QueryDependencies,
-): Promise<PullWriters | null> {
+export async function readPullWriters(pull: WrittenPull, deps: QueryDependencies): Promise<PullWriters | null> {
 	return pullWriters(parseWriterRows(await query(writerSql(pull), "json", deps)));
 }
 
@@ -129,7 +143,7 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
  * environment or `query.json` reads no record.
  */
 export async function knownWriters(
-	pull: { repository: string; number: number } | undefined,
+	pull: WrittenPull | undefined,
 	turn: TranscriptSession | null,
 	deps: QueryDependencies & { home: string },
 ): Promise<string[]> {
@@ -137,8 +151,7 @@ export async function knownWriters(
 	const latest = turn === null ? null : latestModel(turn, deps);
 	if (latest !== null) models.push(latest);
 	if (pull !== undefined && queryConfigured(deps.env)) {
-		const [owner, repo] = pull.repository.split("/");
-		const recorded = await readPullWriters({ owner: owner!, repo: repo!, number: pull.number }, deps);
+		const recorded = await readPullWriters(pull, deps);
 		if (recorded !== null) models.push(...recorded.models);
 	}
 	return models;

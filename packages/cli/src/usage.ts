@@ -2156,7 +2156,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	);
 	// The window's PRs and the culprits its merged fixes name, which the breakage report reads beyond it.
 	const posted = await readPostedReviews(
-		repository,
+		{ ...repository, id: up.github.repositoryId },
 		[
 			...all.map((pull) => pull.number),
 			...attribution.filter((fix) => fix.state === "merged").flatMap((fix) => causes(fix.body, repository)),

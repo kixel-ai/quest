@@ -484,7 +484,7 @@ async function disputedRun(queued: Started[], env: Record<string, string>) {
 	const deps = {
 		env: process.env,
 		queue: (session: Started) => queued.push(session),
-		identify: async () => ({ repository: "acme/proj", number: 7 }),
+		identify: async () => ({ repository: "acme/proj", repositoryId: 1, number: 7 }),
 	};
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
 	const run = review({ root: s.repo, size: "M" }, deps);
@@ -585,7 +585,11 @@ agyFakes("a tiebreaker outage keeps the spent cross-check and tiebreaker session
 	stubEnv("FAKE_LOGGED_OUT", undefined);
 	const again = await review(
 		{ root: s.repo, size: "M" },
-		{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/proj", number: 7 }) },
+		{
+			env: process.env,
+			queue: () => {},
+			identify: async () => ({ repository: "acme/proj", repositoryId: 1, number: 7 }),
+		},
 	);
 	expect(again.tiebreak).toMatchObject({ advisor: { harness: "agy" }, decide: false });
 	expect(savedTiebreaks(join(s.repo, ".git"))).toHaveLength(kept.length + 3);
