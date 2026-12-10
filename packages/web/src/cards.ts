@@ -1,46 +1,13 @@
 import { parse, type ReviewRecord, reviewSection, type Size } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import type { FollowUpAnswer } from "./decisions";
 import * as fanout from "./fanout";
 import { type Api, GitHubError, GitHubGraphQLError } from "./github";
-import { type Answer, type Ask, describe, parseAnswer, unmention } from "./inbox";
 import { type BranchRule, baseRules, GATE, requiredChecks, TOLD } from "./queue";
 import { RELEASE } from "./release";
 import { type LocalReview, section } from "./review";
 import { type ShownRound, shownRounds } from "./rounds";
 import { itemPath } from "./slugs";
 import { type Db, type Statement, standIn } from "./store";
-
-/** How a follow-up's quest stands at the head against the base: added, edited, or as the base has it. */
-export type Change = "new" | "edit" | "same";
-
-/** A quest a pull request's `## Follow-ups` links in its own repository, as its head holds it. */
-export interface FollowUp {
-	path: string;
-	title: string | null;
-	change: Change;
-	/** Its `## Goal`, cut short; null where it has none. */
-	goal: string | null;
-	/**
-	 * The `Maintainer:` decisions and prose items the pull request added, which the pick round answers; an action is
-	 * the maintainer's to take once it lands, so it is not asked here.
-	 */
-	decisions: Ask[];
-}
-
-/** What a pick round asks of a follow-up: each decision or prose item in `asks` that `old`, the base's, does not. */
-export function pickAsks(asks: Ask[], old: Ask[]): Ask[] {
-	const was = new Set(old.map((ask) => ask.message));
-	return asks.filter((ask) => ask.kind !== "action" && !was.has(ask.message));
-}
-
-/** A pull request's follow-ups, and why they cannot be settled at a tap, when they cannot. */
-export interface FollowUps {
-	items: FollowUp[];
-	error: string | null;
-	/** The merge base they were read against, which a tap's answers are applied against too; null when unread. */
-	mergeBase: string | null;
-}
 
 /** The longest summary or review section a card keeps, in characters. */
 export const BRIEF_LIMIT = 2000;
@@ -88,7 +55,7 @@ const DROPPED = `(SELECT max(d.at) FROM queue_drops d WHERE d.repository_id = e.
 
 /**
  * Which open pull requests, as `u` in a query, could land at their head as a tap picks it: ready for review, not held
- * by a session, reviewed at the head (or carrying the review a tap's answers were pushed on) by a run a writer posted
+ * by a session, reviewed at the head by a run a writer posted
  * (a row an earlier Worker wrote from a body's record is not one), no check failing on its head and none still pending
  * but the gate and, where a gated queue serves its base unrefused and so runs them on the candidate, required ones other
  * than the release check, which the queue reads on the head (pull requests run none, so a head may report no check at all), no signal holding the head, not one the control plane opened itself, not one that
@@ -106,9 +73,7 @@ export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.
 			FROM queues g WHERE g.repository_id = u.repository_id AND g.base = u.base AND g.gated = 1 AND g.refusal IS NULL)))
 	AND json_extract(u.review_record, '$.source') = 'post'
 	AND json_extract(u.review_record, '$.pushVerified') = 1
-	AND (json_extract(u.review_record, '$.state') IN ('current', 'diff-identical') OR EXISTS (SELECT 1 FROM card_answers a
-		WHERE a.repository_id = u.repository_id AND a.number = u.number AND a.head = u.head_sha
-		AND a.reviewed = json_extract(u.review_record, '$.head')))
+	AND json_extract(u.review_record, '$.state') IN ('current', 'diff-identical')
 	AND NOT EXISTS (SELECT 1 FROM own_pulls o WHERE o.repository_id = u.repository_id AND o.number = u.number
 		AND o.kind <> 'investigation')
 	AND (json_extract(u.merges, '$.low') IS NULL OR NOT EXISTS (SELECT 1 FROM queues c
@@ -133,7 +98,7 @@ export interface Card {
 	head: string;
 	/** Its head branch. */
 	branch: string;
-	/** Its head branch is in another repository, so no answer can be pushed to it from here. */
+	/** Its head branch is in another repository. */
 	fork: boolean;
 	/** The tier its posted review names, and whether that review stands for this head. */
 	risk: { tier: string; reason: string; state: ReviewRecord["state"] } | null;
@@ -162,9 +127,6 @@ export interface Card {
 	review: string | null;
 	/** Why it cannot merge on its own though it is low risk: its base's risk file cannot be read. */
 	lowError: string | null;
-	followUps: FollowUps | null;
-	/** A tap already pushed its follow-ups' answers as this head, so a tap now only picks it. */
-	answered: boolean;
 	/** Who skipped it and when, for a skipped card. */
 	skipped: { by: string | null; at: number } | null;
 }
@@ -186,14 +148,12 @@ interface Row {
 	summary: string | null;
 	review: string | null;
 	merges: string | null;
-	follow_ups: string | null;
 	local_reviews: string;
 	size: string | null;
 	quest_path: string | null;
 	quest_size: string | null;
 	quest_goal: string | null;
 	quest_plan: string | null;
-	answered: number;
 	skipped_at: number | null;
 	skipped_by: number | null;
 	rounds: string;
@@ -268,11 +228,9 @@ async function rowsOf(db: Db, where: string, repositoryId: number, number?: numb
 	const { results } = await db
 		.prepare(
 			`SELECT u.repository_id, u.number, u.title, u.url, u.author, u.base, u.head_sha, u.head_ref, u.fork, u.risk,
-				u.review_record, u.reviews, u.summary, u.review, u.merges, u.follow_ups, u.local_reviews, u.size,
+				u.review_record, u.reviews, u.summary, u.review, u.merges, u.local_reviews, u.size,
 				q.path AS quest_path, q.size AS quest_size, q.goal AS quest_goal, q.plan AS quest_plan,
-				s.skipped_at, s.skipped_by, g.gated AS queue_gated, g.error AS queue_error, ${shownRounds("u")} AS rounds,
-				EXISTS (SELECT 1 FROM card_answers a WHERE a.repository_id = u.repository_id AND a.number = u.number
-					AND a.head = u.head_sha) AS answered
+				s.skipped_at, s.skipped_by, g.gated AS queue_gated, g.error AS queue_error, ${shownRounds("u")} AS rounds
 			FROM pulls u
 			LEFT JOIN quests q ON q.repository_id = u.repository_id AND q.path = u.quest
 			LEFT JOIN card_skips s ON s.repository_id = u.repository_id AND s.number = u.number
@@ -346,47 +304,10 @@ async function cardsOf(env: Env, rows: Row[]): Promise<Card[]> {
 				summary: row.summary,
 				review: row.review,
 				lowError: row.merges === null ? null : ((JSON.parse(row.merges) as Merges).error ?? null),
-				followUps: row.follow_ups === null ? null : readFollowUps(row.follow_ups),
-				answered: row.answered !== 0,
 				skipped: row.skipped_at === null ? null : { by: more.skipped_by, at: row.skipped_at },
 			} satisfies Card,
 		];
 	});
-}
-
-/**
- * A row's follow-ups. A row written before decisions kept their kind and choices holds each as its message alone, which
- * takes no answer until the index reads it again, so no tap settles a decision without its choices or answers an action.
- */
-function readFollowUps(json: string): FollowUps {
-	const read = JSON.parse(json) as { items: { decisions: (Ask | string)[] }[] } & FollowUps;
-	if (read.items.some((item) => item.decisions.some((d) => typeof d === "string")))
-		return {
-			items: [],
-			error: "they were read before decisions kept their choices; the index reads them again soon",
-			mergeBase: null,
-		};
-	return read;
-}
-
-/**
- * Why a tap no longer matches `card`: it shows another review, tier, or follow-up than `shown` says the tap saw, or the
- * answers given do not fit its follow-ups; null when it still matches.
- */
-export function changed(card: Card, seen: string, answered: Answered[]): string | null {
-	const asking = asked(card);
-	if (
-		seen !== shown(card) ||
-		asking.length !== answered.length ||
-		asking.some((f, i) => {
-			const answer = answered[i];
-			return (
-				answer === undefined || f.path !== answer.path || (answer.keep && answer.answers.length !== f.decisions.length)
-			);
-		})
-	)
-		return "the card changed since it was shown; look again";
-	return null;
 }
 
 /** Whether person `person` maintains repository `id`, which makes its cards theirs to skip and lift. */
@@ -429,23 +350,6 @@ export async function lift(env: Env, db: Db, repositoryId: number, number: numbe
 	return gone.meta.changes > 0;
 }
 
-/** The follow-ups a tap must answer: none once a tap pushed their answers, since the head then records them. */
-export function asked(card: Card): FollowUp[] {
-	return card.answered ? [] : (card.followUps?.items ?? []);
-}
-
-/**
- * Why Merge is refused, or null when a tap may merge it: a tap cannot settle its follow-ups (at a head that records
- * their answers, only a link added since), or it is a fork's with a decision to answer.
- */
-export function blocked(card: Card): string | null {
-	if (card.followUps?.error) return `a tap cannot record its follow-ups' answers: ${card.followUps.error}`;
-	// A fork's branch takes no push from here, so a decision's answer has nowhere to be recorded.
-	if (card.fork && asked(card).some((f) => f.decisions.length > 0))
-		return "it is from a fork, whose branch kixel.quest cannot push its follow-ups' answers to; record them on the pull request and tap again";
-	return null;
-}
-
 /**
  * Whether a pull request merges on its own, as its row's `merges` records it: the low paths, joined by `, `, that cover
  * every path it changes, the risk file blob they were read from or null where its base has none, and when it first
@@ -455,8 +359,7 @@ export type Merges = { low: string; risk: string | null; at: string; error?: und
 
 /**
  * What the card's form says it showed, so a tap is refused when its reviewed head, risk tier or reason, review record,
- * posted rounds, or follow-ups changed since, even by a read that refreshed the row between the card's render and the
- * tap.
+ * or posted rounds changed since, even by a read that refreshed the row between the card's render and the tap.
  */
 export function shown(card: Card): string {
 	return JSON.stringify({
@@ -466,7 +369,6 @@ export function shown(card: Card): string {
 		tier: card.risk?.tier ?? null,
 		reason: card.risk?.reason ?? null,
 		review: card.review,
-		followUps: asked(card).map((f) => [f.path, f.change, f.decisions]),
 		...posted(card),
 	});
 }
@@ -490,77 +392,6 @@ function posted(card: Card): { rounds?: unknown[] } {
 			r.findings.map((f) => [f.path, f.start, f.severity, f.title, f.outcome]),
 		]),
 	};
-}
-
-/**
- * A tap's answers on `asked`, its card's follow-ups, as `decisions.settle` records them, each decision in `login`'s
- * name on `today`, and the message of the commit recording them on pull request `number`.
- */
-export function followUpAnswers(
-	number: number,
-	asked: FollowUp[],
-	answered: Answered[],
-	by: { login: string; today: string },
-): { answers: FollowUpAnswer[]; message: string } {
-	const answers: FollowUpAnswer[] = [];
-	const lines: string[] = [];
-	for (const [i, followUp] of asked.entries()) {
-		const answer = answered[i] as Answered;
-		if (!answer.keep) lines.push(`- \`${followUp.path}\`: dropped`);
-		const decided = answer.keep
-			? followUp.decisions.map(({ message, options }, j) => ({
-					message,
-					options,
-					answer: answer.answers[j] as Answer,
-					by: by.login,
-					day: by.today,
-				}))
-			: [];
-		for (const decision of decided)
-			lines.push(`- \`${followUp.path}\`: ${unmention(decision.message)}: ${describe(decision.answer)}`);
-		answers.push({ path: followUp.path, keep: answer.keep, decisions: decided });
-	}
-	const message = `quest: record ${by.login}'s answers on #${number}'s follow-ups\n\n${lines.join("\n")}\n`;
-	return { answers, message };
-}
-
-/** A tap's answer on one follow-up: whether to keep it, and its decisions' answers in order. */
-export interface Answered {
-	path: string;
-	keep: boolean;
-	answers: Answer[];
-}
-
-/**
- * The answers a Merge form gives the card's follow-ups, or why it gives none. A follow-up is kept unless dropped,
- * which only one the pull request added or edited can be; each decision takes one of its own choices, with the
- * person's words beside it when they wrote any, and each prose item takes their words.
- */
-export function parseMerge(card: Card, form: FormData): Answered[] | string {
-	if (form.get("shown") !== shown(card)) return "The card changed since it was shown; look again.";
-	const out: Answered[] = [];
-	for (const [i, followUp] of asked(card).entries()) {
-		const keep = form.get(`keep.${i}`) ?? "keep";
-		if (keep !== "keep" && keep !== "drop") return "Not an answer.";
-		if (keep === "drop" && followUp.change === "same")
-			return `${followUp.path} is not the pull request's to drop: it has no change there.`;
-		const answers: Answer[] = [];
-		if (keep === "keep") {
-			for (const [j, ask] of followUp.decisions.entries()) {
-				const choice = form.get(`choice.${i}.${j}`);
-				// A decision is settled by one of its choices; prose has none, so only words answer it.
-				if (ask.kind === "decision" && choice === null) return `${followUp.path}: choose an answer to each decision.`;
-				const text = form.get(`text.${i}.${j}`);
-				if (ask.kind === "prose" && (typeof text !== "string" || text.trim() === ""))
-					return `${followUp.path}: write an answer to each question.`;
-				const given = parseAnswer(ask.options, choice, text);
-				if (typeof given === "string") return `${followUp.path}: ${given}`;
-				answers.push(given);
-			}
-		}
-		out.push({ path: followUp.path, keep: keep === "keep", answers });
-	}
-	return out;
 }
 
 /** The comment a Delete posts, in the person's name, before it closes the pull request. */
@@ -637,14 +468,6 @@ async function readPick(api: Api, target: Target): Promise<Read> {
 	const methods = METHODS.filter((method) => allowed[method]);
 	if (methods.length === 0) throw new Refused(`${owner}/${name} allows no merge method`);
 	return { ...pull, methods, autoMergeAllowed: repository.autoMergeAllowed };
-}
-
-/**
- * Refuses a pull request GitHub's own merge queue holds, by GitHub's live flag, which classic protection can set where
- * no ruleset says so; also refuses one whose head or base moved.
- */
-export async function unqueued(api: Api, target: Target): Promise<void> {
-	if ((await readPick(api, target)).isMergeQueueEnabled) throw new Refused(native(target.base));
 }
 
 /**

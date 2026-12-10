@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
-import { reviewTarget } from "../packages/core/src/github/review-trust";
+import { bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
 import { privateRepository } from "../packages/cli/src/land-daemon";
@@ -504,6 +504,15 @@ function deps(world: World): GitHubDependencies {
 			}
 			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
 			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
+			// A commit's tree and parents, from the upstream repository.
+			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
+			if (commit && world.origin) {
+				const [tree, ...parents] = git(world.origin, "rev-list", "--no-walk", "--format=%T %P", commit[1]!)
+					.split("\n")[1]!
+					.split(" ")
+					.filter(Boolean);
+				return Response.json({ sha: commit[1], tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
+			}
 			// A PR's files, from the upstream repository when the world has one.
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
@@ -524,7 +533,8 @@ function deps(world: World): GitHubDependencies {
 				if (init?.method === "PATCH") pull.body = JSON.parse(String(init.body)).body;
 				return Response.json({
 					number: pull.number,
-					head: { sha: headOf(world, pull) },
+					base: { repo: { id: 1 } },
+					head: { sha: headOf(world, pull), repo: { id: pull.fork === undefined ? 1 : 2 } },
 					body: pull.body ?? "",
 					user: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" },
 					author_association: pull.author?.association ?? "OWNER",
@@ -1851,7 +1861,11 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
-			expect(handback).toContain(`${why}, and no quest review status covers it (GitHub lists none on ${fixed}).`);
+			expect(handback).toContain(
+				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
+			);
+			// The fixer's own edit to high.txt is no `quest check --fix` replay on the reviewed head.
+			expect(handback).toContain(` replayed on ${head}. Recommendation`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1932,7 +1946,69 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
+			);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				` replayed on ${earlier}. Recommendation: run /quest-review on its head before picking it again.`,
+			);
+		}
+	});
+
+	test("a fix that only replays quest check --fix on a reviewed high head carries its review", async () => {
+		const misleveled = "# [S] One\n\n## Goal\n\nOne.\n\n### Waiting\n\n- Maintainer: pick the name\n";
+		for (const extra of [false, true]) {
+			const { repo, state, fix, context } = setup();
+			repo.advance({
+				"RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n",
+				"quest/one.md": misleveled,
+			});
+			const base = repo.main();
+			const head = repo.pull(5, { "high.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
+			const target = reviewTarget(
+				{ owner: "upstream", repo: "project" },
+				git(repo.origin, "merge-base", "refs/heads/main", head),
+				head,
+			);
+			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+			github.reviews = {
+				[head]: [
+					{
+						state: "SUCCESS",
+						description: `${risk}: passed`,
+						targetUrl: target,
+						createdAt: at(0),
+						creator: { __typename: "User", login: "maintainer" },
+					},
+				],
+			};
+			github.now = Date.parse(at(6));
+			// The fixer promotes the heading as quest check --fix does, and with `extra`, edits a line of its own too.
+			const promoted = misleveled.replace("### Waiting", "## Waiting") + (extra ? "\nMore.\n" : "");
+			fix.round(
+				5,
+				fixScript("quest/one.md").replace("printf 'fixed\\n'", `printf '${promoted.replaceAll("\n", "\\n")}'`),
+			);
+			await watchPass(REPOSITORY, { state }, deps(github), context);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (extra) {
+				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+				expect(github.comments[5].at(-1)!.body).toContain(`${fixed()} is not`);
+				continue;
+			}
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`on ${head} byte for byte, so that commit's quest review covers it`,
 			);
 		}
 	});
@@ -2234,6 +2310,12 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 				),
 			),
 			removed(7, stranger, comments(post("stranger", "NONE", "Maintainer decision: takeover", decision, at(2)))),
+			// A takeover of a head no security pass cleared, as one whose commits a fork forged as a writer's.
+			removed(
+				10,
+				stranger,
+				comments(post("maintainer", "OWNER", "Maintainer decision: takeover", `${decision}-10`, at(2))),
+			),
 		];
 		const github = {
 			...world(
@@ -2242,25 +2324,54 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			),
 			origin: repo.origin,
 		};
+		// A writer's review of 6 left a code finding open but its security pass clear, on its head and empty body.
+		const taken = pulls[1]!.head;
+		github.reviews = {
+			[taken]: [
+				{
+					state: "FAILURE",
+					description: `Risk low, risk file none, body ${await bodyDigest("")}, security clear: findings open`,
+					targetUrl: reviewTarget(
+						{ owner: "upstream", repo: "project" },
+						git(repo.origin, "merge-base", "refs/heads/main", taken),
+						taken,
+					),
+					createdAt: at(4),
+					creator: { __typename: "User", login: "maintainer" },
+				},
+			],
+		};
 		github.now = Date.parse(at(6));
 		for (const pull of pulls) fix.round(pull.number, fixScript("fixed.txt"));
-		// No fixer runs on 5 or 7, whose heads it would run checks of.
+		// No fixer runs on 5, 7, or 10, whose heads it would run checks of.
 		const output = await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(output.filter((line) => line.startsWith("fixing") || line.startsWith("refused"))).toEqual([
 			"refused 5 contributor",
 			"fixing 6",
 			"refused 7 contributor",
+			"refused 10 contributor",
 		]);
 		await exited(state);
 		github.now = Date.parse(at(7));
 		output.push(...(await watchPass(REPOSITORY, { state }, deps(github), context)));
-		expect(output.filter((line) => line.startsWith("handback")).sort()).toEqual(["handback 5", "handback 7"]);
+		// The repair of 6 is a new head no pass has read, so it goes back for one rather than into the queue.
+		expect(output.filter((line) => line.startsWith("handback")).sort()).toEqual([
+			"handback 10",
+			"handback 5",
+			"handback 6",
+			"handback 7",
+		]);
 		const tip = (number: number) => git(repo.origin, "rev-parse", `refs/heads/branch-${number}`);
-		for (const number of [5, 7]) {
+		for (const number of [5, 7, 10]) {
 			expect(tip(number)).toBe(pulls.find((pull) => pull.number === number)!.head);
 			expect(github.comments[number]!.at(-1)!.body).toContain("stranger cannot push to upstream/project");
 		}
-		expect(tip(6)).not.toBe(pulls[1]!.head);
+		expect(github.comments[10]!.at(-1)!.body).toContain(
+			`a maintainer took it over, but its head stranger cannot push to upstream/project, and the security pass on ${pulls[3]!.head} is missing`,
+		);
+		expect(tip(6)).not.toBe(taken);
+		expect(github.comments[6]!.at(-1)!.body).toContain(`the security pass on ${tip(6)} is missing`);
+		expect(github.comments[6]!.at(-1)!.body).toContain("Recommendation: run /quest-review on its head");
 
 		// A bot's PR is its installer's, so its repair is pushed, as for Dependabot's.
 		const bot = removed(8, { login: "renovate[bot]", association: "NONE", bot: true });
@@ -2275,16 +2386,17 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(tip(8)).not.toBe(bot.head);
 
 		// A bot's head in a fork is no installer's, so it is refused like a stranger's, which only its own repository's is not.
-		const forked = {
+		const forked: ReturnType<typeof removed> = {
 			...removed(9, { login: "renovate[bot]", association: "NONE", bot: true }),
 			fork: "stranger/project",
 		};
 		github.pulls.push(forked);
 		const api = new GitHub(deps(github));
-		await expect(
-			refuseContributor(api, "upstream/project", { number: 9, repository: "stranger/project" }),
-		).rejects.toThrow("renovate[bot] cannot push to upstream/project");
-		await refuseContributor(api, "upstream/project", { number: 9, repository: "upstream/project" });
+		await expect(refuseContributor(api, "upstream/project", forked, "main")).rejects.toThrow(
+			"renovate[bot] cannot push to upstream/project",
+		);
+		delete forked.fork;
+		await refuseContributor(api, "upstream/project", forked, "main");
 	});
 
 	test("a failure on the base or from the runner is requeued with no flaky verdict, and one with no cause goes back", async () => {

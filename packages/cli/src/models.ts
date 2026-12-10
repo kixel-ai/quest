@@ -167,7 +167,7 @@ const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
 const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
 
 /**
- * The tiebreaker ladder: who rules on a Round 2+ finding one review seat holds and the other refutes, ranked, so the
+ * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
  * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
@@ -241,25 +241,56 @@ const drawArm = (path: string, shareB: number): Arm => {
 };
 
 /**
- * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role` naming `advice`, or any `## Audit`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise
- * a quest whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list
- * without it.
+ * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
+ * 75% on `L`/`XL` (keeping a 25% control arm) and 25% on `M` (A/B while measuring whether M earns its call); 0% on
+ * `XS`/`S` and `advice` quests.
+ */
+const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
+	M: 64,
+	L: 192,
+	XL: 192,
+};
+
+/**
+ * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
+ * hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
+ */
+export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean {
+	if (role !== "code") return false;
+	const share = PLAN_ADVICE_SHARE[sized];
+	if (share === undefined) return false;
+	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
+	return byte < share;
+}
+
+/**
+ * The models that start quest `doc`, ranked, its model role, its writer A/B arm and cohort, and whether it draws
+ * pre-start `quest advise --quest <path>`. An `advice` quest (explicit `## Role` naming `advice`, or any `## Audit`)
+ * runs `ADVICE[size]` and stays out of any code writer or pre-start advice A/B. Otherwise a quest whose size runs a
+ * writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */
 export function questWriters(doc: Doc): {
 	role: QuestRole;
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
+	advise: boolean;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
+	const advise = preStartAdvice(doc.path, sized, role);
+	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models, advise };
 	const cohort = COHORTS.find((each) => each.size === sized);
-	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
+	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized], advise };
 	const arm = drawArm(doc.path, cohort.shareB);
 	const entry = cohort.arms[arm];
-	return { role, arm, cohort: cohort.cohort, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return {
+		role,
+		arm,
+		cohort: cohort.cohort,
+		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
+		advise,
+	};
 }

@@ -172,6 +172,9 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(review).toMatch(/disable auto-merge if enabled before pushing/);
 	expect(review).toMatch(/`low`\/`medium` writer PR.*matching the base's current `RISK\.md`.*skip the review round/);
 	expect(review).toMatch(
+		/`high` writer PR with only such commits, push and run `quest review --carry <passed-sha> --reason <what changed> --base <remote>\/<base>`.*falling back to a normal round if it refuses/,
+	);
+	expect(review).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);
 });
@@ -216,11 +219,12 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	expect(contextPack("review").body).not.toContain("Give the three");
 });
 
-/** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
-test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
+/** Branch advice stays maintainer-requested at stalled/decision prompts, and direct `/quest-advice --quest` stays read-only. */
+test("no skill runs branch quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
 	const advice = skill("advice")!;
 	expect(advice.description).toMatch(/Use only when the user asks/);
-	expect(advice.description).toMatch(/advice on a PR decision or a fresh approach to a stuck branch/);
+	expect(advice.description).toMatch(/advice on a PR decision, a stuck branch, or a quest plan critique/);
+	expect(advice.body).toMatch(/stay strictly read-only/);
 	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
@@ -277,12 +281,22 @@ test("import requires write access, triages adversarially, asks only open decisi
 	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
 	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
 	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
-	expect(body).toMatch(/one compact paragraph a user reads without scrolling.*no `Verified:` list/);
-	expect(body).not.toMatch(/in one batch/);
+	expect(body).toMatch(/blank-line spacing.*never one dense paragraph/);
+	expect(body).toMatch(/after any `External issue`\/`Author unconfirmed` flag, lead with the full URL/);
+	expect(body).toMatch(/Omit any verification section, code walk-through, or file\/line citations/);
+	expect(body).toMatch(
+		/proposed approach and one-sentence Goal.*in the selectable options.*offering milestone choices/,
+	);
+	expect(body).not.toMatch(/in one batch|one compact paragraph|milestone\/size/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
-	expect(skill("run")!.body).toMatch(
+	const run = skill("run")!.body;
+	expect(run).toMatch(
+		/Ask every remaining issue as one self-contained question per issue, blank-line spaced with no verification recap or milestone choices and approaches\/Goals in the selectable options/,
+	);
+	expect(run).not.toMatch(/one compact paragraph|milestone\/size/);
+	expect(run).toMatch(
 		/label its planned keepers `quest` on `\/quest-import`'s timing \(picked ones when the PR opens, the rest once it merges\)/,
 	);
 });

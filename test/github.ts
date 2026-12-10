@@ -55,6 +55,11 @@ export type Pull = Issue & {
 	headDeleted?: boolean;
 	/** A `## Waiting` section in it hands a draft back to the maintainer. */
 	body?: string;
+	/**
+	 * A contributor's security pass, as the maintainer's `quest review` status on the head attests it for `body`, the
+	 * PR's current body unless named; no status when absent.
+	 */
+	security?: { pass: "clear" | "failed"; body?: string };
 	/** Who last edited the body; never edited when absent. */
 	editor?: string;
 	/** Closed by merging it; set with `closed`. */
@@ -248,7 +253,7 @@ function queueTarget(repo: Repo, pull: Pull) {
 		headRefOid: headOf(repo, pull),
 		maintainerCanModify: !!pull.maintainerCanModify,
 		reviewDecision: pull.review,
-		headRepository: { nameWithOwner: holderOf(repo, pull) },
+		headRepository: pull.headDeleted ? null : { nameWithOwner: holderOf(repo, pull) },
 		autoMergeRequest: autoMergeRequest(pull),
 		commits: {
 			nodes: [
@@ -307,15 +312,39 @@ function contextPage(repo: Repo, pull: Pick<Pull, "runs">, after: unknown) {
 }
 
 function graphql(repo: Repo, query: string, variables: Record<string, unknown>) {
-	// No commit here carries a `quest review` status.
-	if (query.includes("query ReviewTiers"))
+	// Only a head whose pull names a security pass carries a `quest review` status: a maintainer's, as `quest review` sets it.
+	if (query.includes("query ReviewTiers")) {
+		const pull = repo.pulls.find((p) => p.number === variables.number);
+		const head = pull && headOf(repo, pull);
+		const base = pull?.base ?? defaultOf(repo);
+		const nodes =
+			pull?.security && head
+				? [
+						{
+							commit: {
+								oid: head,
+								status: {
+									context: {
+										id: `SC_${head.slice(0, 8)}`,
+										state: "SUCCESS",
+										description: `Risk low, risk file none, body ${securityDigest(pull.security.body ?? pull.body ?? "")}, security ${pull.security.pass}: passed`,
+										targetUrl: `https://github.com/${repo.owner}/${repo.name}/compare/${mergeBaseOf(repo, repo.branches[base]!, head)}...${head}`,
+										createdAt: "2026-10-26T00:00:00Z",
+										creator: { __typename: "User", login: repo.maintainers?.[0] ?? repo.owner },
+									},
+								},
+							},
+						},
+					]
+				: [];
 		return {
 			data: {
 				repository: {
-					pullRequest: { commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] } },
+					pullRequest: { commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes } },
 				},
 			},
 		};
+	}
 	if (query.includes("object(oid: $oid)")) {
 		const runs = repo.commitRuns?.[variables.oid as string];
 		if (runs)
@@ -432,6 +461,22 @@ function tree(repo: Repo) {
 	};
 }
 
+/** A PR body's digest as a `quest review` status binds it: 128 bits of its SHA-256, in base64url. */
+const securityDigest = (body: string) =>
+	createHash("sha256").update(body).digest().subarray(0, 16).toString("base64url");
+
+/** The merge base of `tip` and `head` in the world's commits, as GitHub's compare names it. */
+function mergeBaseOf(repo: Repo, tip: string, head: string): string | undefined {
+	const ancestors = (from: string, seen = new Set<string>()): Set<string> => {
+		if (seen.has(from)) return seen;
+		seen.add(from);
+		for (const parent of repo.commits[from]?.parents ?? []) ancestors(parent, seen);
+		return seen;
+	};
+	const common = [...ancestors(head)].filter((sha) => ancestors(tip).has(sha));
+	return common.find((sha) => !common.some((other) => other !== sha && ancestors(other).has(sha)));
+}
+
 /** Give the default branch's commit, and every branch tip the world names without one, a commit. */
 function connect(repo: Repo) {
 	const main = commitOf(repo);
@@ -494,11 +539,11 @@ export function fakeGitHub(world: World) {
 		body: pull.body ?? "",
 		labels: (pull.labels ?? []).map((name) => ({ name })),
 		draft: !!pull.draft,
-		user: { login: pull.author, type: "User" },
+		user: { login: pull.author, type: actor(pull.author).__typename },
 		author_association: pull.association ?? (pull.contributor ? "NONE" : "OWNER"),
 		created_at: new Date(pull.createdAt ?? Date.parse(updatedAt)).toISOString(),
-		base: { ref: pull.base ?? defaultOf(repo) },
-		head: { ref: pull.branch, sha: headOf(repo, pull), repo: headRepo(repo, pull) },
+		base: { ref: pull.base ?? defaultOf(repo), repo: headRepo(repo, { ...pull, contributor: undefined }) },
+		head: { ref: pull.branch, sha: headOf(repo, pull), repo: pull.headDeleted ? null : headRepo(repo, pull) },
 	});
 
 	const restRepo = (repo: Repo) => ({
@@ -1027,14 +1072,7 @@ export function fakeGitHub(world: World) {
 			const tip = repo.branches[decodeURIComponent(branchCompare[1]!)];
 			const head = branchCompare[2]!;
 			if (!tip || !repo.commits[head]) return notFound();
-			const ancestors = (from: string, seen = new Set<string>()): Set<string> => {
-				if (seen.has(from)) return seen;
-				seen.add(from);
-				for (const parent of repo.commits[from]?.parents ?? []) ancestors(parent, seen);
-				return seen;
-			};
-			const common = [...ancestors(head)].filter((sha) => ancestors(tip).has(sha));
-			const base = common.find((sha) => !common.some((other) => other !== sha && ancestors(other).has(sha)));
+			const base = mergeBaseOf(repo, tip, head);
 			const tree = (sha: string | undefined) => (sha ? filesOf(repo, repo.commits[sha]?.tree ?? "") : {});
 			const [before, after] = [tree(base), tree(head)];
 			const files = [...new Set([...Object.keys(before), ...Object.keys(after)])]

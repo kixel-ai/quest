@@ -1,8 +1,10 @@
 /node_modules/
 /dist/
+/packages/server/dist/
 /.worktrees/
 /.tmp/
 /.direnv/
 /result
 /result-*
 /.claude/settings.local.json
+*.tsbuildinfo

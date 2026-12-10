@@ -4,9 +4,11 @@
 import {
 	type FindingOutcome,
 	REVIEW_MARK,
-	type ReviewRun,
+	type CarriedRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
+	type SeatRole,
 	parseReviews,
 	reviewSection,
 	riskFileId,
@@ -16,7 +18,16 @@ import { type ClaimDependencies, same, upstream } from "./claims";
 import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
-import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
+import {
+	type Attested,
+	REVIEW_CONTEXT,
+	type Security,
+	attestation,
+	bodyDigest,
+	carriedReview,
+	reviewTarget,
+	securityFinding,
+} from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./usage";
@@ -85,12 +96,10 @@ export interface ReviewSummary {
 	harness: string;
 	model: string;
 	effort: string;
-	/** Whether it is the shadow: the size's pick one effort away, beside it on the same heads. */
-	shadow: boolean;
-	/** Whether it is the second reviewer of a level with two seats or more. */
-	second: boolean;
-	/** Its latest session, null when the record names none; its round, null when the latest run left it out. */
-	session: string | null;
+	/** Its seat: the pick, the shadow one effort away that gates nothing, or a multi-seat level's second or third. */
+	seat: SeatRole;
+	/** Its sessions the record names, which a body names only its latest of; its round, null when the latest run left it out. */
+	sessions: string[];
 	round: number | null;
 	/** Null when the latest run left it out, or on a record written before rounds were scored. */
 	score: number | null;
@@ -169,9 +178,8 @@ export function parseReview(body: string): ReviewSummary[] {
 			harness: reviewer[1]!,
 			model: reviewer[2]!,
 			effort: reviewer[3]!,
-			shadow: reviewer[4] !== undefined,
-			second: reviewer[5] !== undefined,
-			session: session && session[2]!,
+			seat: reviewer[4] !== undefined ? "shadow" : reviewer[5] !== undefined ? "second" : "pick",
+			sessions: session ? [session[2]!] : [],
 			round: session?.[3] === undefined ? null : Number(session[3]),
 			score: score ? Number(score[1]) : null,
 			tally,
@@ -300,6 +308,8 @@ async function openPull(
 			fork: boolean;
 			/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
 			canPush: boolean | null;
+			/** GitHub on the person's token, for the land gate's own reads. */
+			reader: GitHub;
 			/** The PR's body as it is now. */
 			body(): Promise<string>;
 			/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
@@ -397,6 +407,7 @@ async function openPull(
 		base,
 		fork,
 		canPush: fork ? github.headPush : github.push,
+		reader: github.client,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
 		body: async () =>
@@ -640,12 +651,13 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const risk = { tier: reviewed.risk.tier, riskFile: riskFileId(reviewed.risk.classified.riskFile) };
+	const security = await securityOf(reviewed);
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
 			from: mergeBase,
 			state,
-			description: attestation(risk, outcome, unrecorded),
+			description: attestation(risk, outcome, unrecorded, security),
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
@@ -741,11 +753,134 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(risk, outcome),
+			description: attestation(risk, outcome, false, security),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
 	return status === null ? sent : { ...sent, status };
+}
+
+/** What `quest review --carry` read from the checkout: the head and the reviewed head it carries. */
+export interface Carry {
+	baseRef: string;
+	branch: string;
+	head: string;
+	/** The reviewed head whose pass carries, an ancestor of `head`. */
+	from: string;
+	/** The commits after `from` up to and including `head`. */
+	commits: string[];
+	mergeBase: string;
+	reason: string;
+}
+
+/** A recorded carry: the PR's URL, the pass it carried, and why no status was set, if none was. */
+export type CarryRecord = { url: string; attested: Attested; status?: Unattested | Superseded };
+
+/**
+ * Carry the passing high review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a
+ * writer, on the PR of an author who can push, from a pass the land gate itself counts. Sets the `quest review` status
+ * on the head naming the carried commit, failing and unrecorded until the carry's run is stored on Kixel Quest, then
+ * success, as {@link recordRounds} does. Any refusal throws.
+ */
+export async function recordCarry(
+	root: string,
+	carry: Carry,
+	deps: ClaimDependencies &
+		Omit<ForgeDependencies, "warn"> & {
+			/** Reads what the reviewed head's status attests, as the land gate does. */
+			trust?: typeof carriedReview;
+		},
+): Promise<CarryRecord> {
+	const url = kixelUrl(deps.env);
+	const pull = await openPull(root, carry.baseRef, carry.branch, deps);
+	if ("skipped" in pull) throw new Error(`--carry records on the branch's open PR, but there is ${pull.skipped}`);
+	// A fork's own PR is gated by the fork's own writers, which a carry from upstream's reviews cannot speak for.
+	if (pull.fork) throw new Error(`--carry records only on a PR into ${pull.repository} itself, not a fork's own PR`);
+	if (pull.canPush !== true)
+		throw new Error(
+			`--carry needs a token that can push to ${pull.repository}, since only a writer's status counts`,
+		);
+	const author = await pull.author();
+	// A contributor's head needs a security pass of its own every time, which a carry would skip.
+	if (!author.writer)
+		throw new Error(
+			`${author.login} cannot push to ${pull.repository}, so each of their heads needs its own review with a security pass`,
+		);
+	const token = requireToken(url, deps.env);
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const kixel = new KixelQuest(url, token, deps);
+	if (!(await kixel.serves({ owner, repo })))
+		throw new Error(`${url} does not serve ${pull.repository}, so it would store no carry of its review`);
+	const trusted = await (deps.trust ?? carriedReview)(
+		pull.reader,
+		{ owner, repo, number: pull.number, base: pull.base },
+		carry.from,
+		carry.commits,
+	);
+	if ("refused" in trusted) throw new Error(trusted.refused);
+	const { attested } = trusted;
+	// Only a high head is held at landing, so a high pass is the only one worth carrying, and no edit can raise its tier.
+	if (attested.tier !== "high")
+		throw new Error(
+			`${carry.from}'s reviewed tier is ${attested.tier}, not high, and only high heads are held at landing; skip the round for trivial edits per /quest-review step 3, or run a normal round`,
+		);
+	const outcome = attested.outcome;
+	const risk = { tier: attested.tier, riskFile: attested.riskFile };
+	const failed = await pull.attest({
+		head: carry.head,
+		from: carry.mergeBase,
+		state: "failure",
+		description: attestation(risk, outcome, true, { carried: carry.from }),
+	});
+	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
+	const run: CarriedRun = {
+		repository: pull.repository,
+		number: pull.number,
+		head: carry.head,
+		base: { ref: pull.base, sha: carry.mergeBase },
+		risk: {
+			tier: attested.tier,
+			reason: `carried from ${carry.from}`,
+			classified: attested.tier,
+			classifier: null,
+			riskFile: attested.riskFile,
+		},
+		outcome,
+		rounds: [],
+		rulesVersion: version,
+		status: failed.node,
+		carried: { from: carry.from, reason: carry.reason },
+	};
+	const ingest = ingestTarget(deps.env);
+	const superseded = async () => newerReview(carry.head, await pull.newest(carry.head, carry.mergeBase), failed.id);
+	const sending = await sendReviews(
+		ingest ? ingest.url + "/ingest" : url,
+		ingest?.token ?? token,
+		deps,
+		{ repositoryId: pull.repositoryId, runs: [run], outcomes: [] },
+		superseded,
+	);
+	if (sending !== null) throw new Error(`${sending.superseded}, so the carry is not sent`);
+	const passed = await attestPass(pull, {
+		head: carry.head,
+		from: carry.mergeBase,
+		failure: failed.id,
+		description: attestation(risk, outcome, false, { carried: carry.from }),
+	});
+	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
+}
+
+/**
+ * A contributor PR's security pass as a run left it, bound to the PR body it read; none for a writer's PR. It is clear
+ * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
+ * acceptance never clears one: it must be fixed and reviewed again.
+ */
+export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
+	if (reviewed.body === undefined) return undefined;
+	const failed = reviewed.rounds.some((round) =>
+		openFindings(round).some((finding) => securityFinding(finding.title)),
+	);
+	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
 }
 
 /** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */
@@ -845,7 +980,7 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 export function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
-): ReviewRun {
+): ReviewedRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;
 	return {

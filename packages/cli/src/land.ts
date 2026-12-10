@@ -23,6 +23,7 @@ import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 import type { LandingReceipt, Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
+import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
 import { isolated } from "./resolve";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -45,6 +46,20 @@ export function causedByRefusal(pull: ObjectValue): string | null {
 	const body = pull.body;
 	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
 	return refused(body);
+}
+
+/**
+ * Why `entry`'s pinned head may not build on the runner or land through the watcher's own queue, or null when it may,
+ * as {@link contributorClearance} decides.
+ */
+export async function unclearedPick(
+	github: GitHub,
+	repository: Repository,
+	base: string,
+	entry: Pick<Entry, "number" | "approved">,
+): Promise<string | null> {
+	const clearance = await contributorClearance(github, { ...repository, number: entry.number, base }, entry.approved);
+	return clearance.trusted ? null : clearance.uncleared;
 }
 
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */

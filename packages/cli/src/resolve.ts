@@ -70,6 +70,8 @@ export interface ResolveOptions {
 	oursLabel?: string;
 	baseLabel?: string;
 	theirsLabel?: string;
+	/** Whether conflicts show the base too; read from git's `merge.conflictStyle` when unset. */
+	diff3?: boolean;
 }
 
 /** A merge input git would treat as binary, which `quest resolve` reports as a conflict, keeping ours. */
@@ -111,8 +113,11 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	});
 
 	const resolved = resolveConflicts(ours, o, b, t);
-	writeFileSync(ours, render(resolved, markerSize, diff3(), labels));
-	return resolved.filter((chunk) => !Array.isArray(chunk)).length;
+	const conflicts = resolved.filter((chunk) => !Array.isArray(chunk)).length;
+	// The style only renders conflicts, so a clean merge asks git nothing.
+	const style = conflicts === 0 ? false : (options.diff3 ?? diff3());
+	writeFileSync(ours, render(resolved, markerSize, style, labels));
+	return conflicts;
 }
 
 /** Strict, and keeping a byte order mark, so the text written back is the bytes read. */

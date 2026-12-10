@@ -362,6 +362,8 @@ export {
 	type Review,
 	type ReviewRecord,
 	type ReviewsPage,
+	SECURITY_PASSES,
+	type SecurityPass,
 	type Signal,
 	type StarterHold,
 	type Status,

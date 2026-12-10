@@ -22,7 +22,3 @@ Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690), who
 ## Closes
 
 - [#1699](https://github.com/kixel-ai/quest/issues/1699)
-
-## Related
-
-- [Run the own-queue tests on Windows](/quest/m1/windows-own-queue-tests.md) - the same native Windows test gap in another suite

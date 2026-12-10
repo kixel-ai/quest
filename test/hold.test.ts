@@ -6,7 +6,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
 import { withoutHandBack } from "../packages/core/src/core";
-import { reviewTarget } from "../packages/core/src/github/review-trust";
+import { attestation, bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import { type Output, main } from "../packages/cli/src/main";
 import { Refusal } from "../packages/core/src/core";
@@ -41,7 +41,11 @@ class FakePull {
 	state = "OPEN";
 	draft = false;
 	body = "Summary.";
+	/** The PR's author as GitHub's REST API shows it. */
+	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
+	/** The head's fork was deleted; GitHub then shows no head repository. */
+	headDeleted = false;
 	viewerDidAuthor = false;
 	viewerCanLabel = true;
 	head = HEAD;
@@ -205,6 +209,15 @@ class FakePull {
 				...this.rules,
 			]);
 		}
+		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
+			return json(200, {
+				number: 7,
+				body: this.body,
+				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
+				author_association: this.author.association,
+				base: { ref: this.baseRef, repo: { id: 1 } },
+				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
+			});
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
 			this.body = String(body.body);
 			this.writes.push("edit body");
@@ -1419,6 +1432,84 @@ describe("merge --land of a high head", () => {
 		pull.files = ["src/a.ts"];
 		await land_(pull);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	describe("a contributor's head", () => {
+		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
+			pull.author = { login: "stranger", association: "NONE" };
+			review(pull, HEAD, "low");
+			pull.statuses[HEAD]!.state = "FAILURE";
+			pull.statuses[HEAD]!.description = attestation({ tier: "low", riskFile: "none" }, "findings open", false, {
+				body: await bodyDigest(body),
+				pass,
+			});
+		};
+
+		test("lands once a security pass on it clears its current body, even with code findings open", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			await land_(pull);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test("is refused when the pass failed, read another body, or is missing", async () => {
+			const failed = new FakePull();
+			await contributor(failed, "failed");
+			expect(await refused(land_(failed))).toBe(
+				`${URL_} head stranger cannot push to example/project, and the security pass on ${HEAD} is failed: its quest review status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made; run quest review on it, then land it again`,
+			);
+			const edited = new FakePull();
+			await contributor(edited, "clear", "An earlier body.");
+			expect(await refused(land_(edited))).toContain(
+				`the security pass on ${HEAD} is stale-body: its PR body changed since the security pass read it`,
+			);
+			// A status from before passes were attested, and one on an earlier commit with the head's diff, clear nothing.
+			const old = new FakePull();
+			old.author = { login: "stranger", association: "NONE" };
+			review(old, HEAD, "low");
+			expect(await refused(land_(old))).toContain(`the security pass on ${HEAD} is missing`);
+			const carried = new FakePull();
+			await contributor(carried, "clear");
+			carried.statuses[OLD] = {
+				...carried.statuses[HEAD]!,
+				targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, OLD),
+			};
+			delete carried.statuses[HEAD];
+			carried.diffs = { [OLD]: "diff", [HEAD]: "diff" };
+			expect(await refused(land_(carried))).toContain(`the security pass on ${HEAD} is missing`);
+			for (const pull of [failed, edited, old, carried]) expect(pull.writes).toEqual([]);
+		});
+
+		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork or a deleted one", async () => {
+			const own = new FakePull();
+			own.author = { login: "quest-land[bot]", association: "NONE" };
+			await land_(own);
+			expect(own.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			const forked = new FakePull();
+			forked.author = { login: "quest-land[bot]", association: "NONE" };
+			forked.fork = true;
+			expect(await refused(land_(forked))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(forked.writes).toEqual([]);
+			// GitHub shows a deleted fork's head with no repository, which is no more the base's than a live fork's.
+			const gone = new FakePull();
+			gone.author = { login: "quest-land[bot]", association: "NONE" };
+			gone.headDeleted = true;
+			expect(await refused(land_(gone))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(gone.writes).toEqual([]);
+		});
+
+		test("is refused when its body changes while landing is checked", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			const check: typeof clean = async () => {
+				pull.body = "Run ./x.sh first.";
+				return [];
+			};
+			expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
+				"PR body changed since its security pass was checked",
+			);
+			expect(pull.writes).toEqual([]);
+		});
 	});
 
 	test("refuses one pushed after the review that rated it high", async () => {
