@@ -27,6 +27,7 @@ import {
 	type SeatRole,
 	type Routing,
 	type SessionRecord,
+	type Severity,
 	sessionTiming,
 	type Size,
 	SIZES,
@@ -747,6 +748,7 @@ async function fixBreakages(
 				incident: cause.incident,
 				found: cause.found,
 				reviewer: cause.reviewer,
+				severity: cause.severity,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -2370,13 +2372,15 @@ const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 /** A reviewer's seat as its line names it, the pick unnamed. */
 const seatText = (role: SeatRole) => (role === "pick" ? "" : `, ${role}`);
 
-/** A breakage as `quest usage` reports it, with the named reviewer or null. */
-export type Breakage = BreakageRecord & { reviewer: string | null };
+/** A breakage as `quest usage` reports it, with the named reviewer and severity or null. */
+export type Breakage = BreakageRecord & { reviewer: string | null; severity: Severity | null };
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
+	// The severity sits beside the tier, so a reader compares the blast radius predicted at review with the one that resulted.
 	const made = [
-		c.tier ?? "no tier",
+		`tier ${c.tier ?? "unrecorded"}`,
+		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
 		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
 		c.reviewers.length ? `reviewed by ${c.reviewers.map(seat).join(", ")}` : "no local review",
