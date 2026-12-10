@@ -187,8 +187,6 @@ export interface SessionRecord {
 	rulesVersion: string;
 	/** A `breaking` session's outcome; null or absent for any other role, or one that ended before it had one. */
 	breakerVerdict?: BreakerVerdict | null;
-	/** What a `reproduced` verdict's reproducer showed; null or absent for any other verdict. */
-	breakerSummary?: string | null;
 }
 
 /**
@@ -221,8 +219,8 @@ const {
 
 /**
  * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; only
- * `turns`, `rulesVersion`, and the breaker fields may be absent, which senders older than them leave out. Only a
- * `breaking` session carries a verdict, and only a `reproduced` one a summary.
+ * `turns`, `rulesVersion`, and `breakerVerdict` may be absent, which senders older than them leave out. Only a
+ * `breaking` session carries a verdict.
  */
 export function parseRecord(value: unknown): SessionRecord {
 	if (!isObject(value)) return fail("not an object");
@@ -248,7 +246,6 @@ export function parseRecord(value: unknown): SessionRecord {
 		"routing",
 		"rulesVersion",
 		"breakerVerdict",
-		"breakerSummary",
 	];
 	exact(value, keys, "the record");
 	const pulls = Array.isArray(value.pulls) ? value.pulls : fail("pulls");
@@ -315,14 +312,9 @@ export function parseRecord(value: unknown): SessionRecord {
 							? null
 							: oneOf(value.breakerVerdict, BREAKER_VERDICTS, "breaker verdict"),
 				}),
-		...(value.breakerSummary === undefined
-			? {}
-			: { breakerSummary: maybe(value.breakerSummary, "breaker summary") }),
 	};
 	if ((record.breakerVerdict ?? null) !== null && record.role !== "breaking")
 		fail(`a breaker verdict on role ${record.role}`);
-	if ((record.breakerSummary ?? null) !== null && record.breakerVerdict !== "reproduced")
-		fail("a breaker summary without a reproduced verdict");
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");
 	return record;

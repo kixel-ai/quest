@@ -91,17 +91,16 @@ describe("parseRecord", () => {
 	test("keeps a breaking session's outcome, and a record without the breaker fields as sent", () => {
 		expect(parseRecord(record())).not.toHaveProperty("breakerVerdict");
 		for (const outcome of [
-			{ breakerVerdict: "reproduced", breakerSummary: "a reproducer fails" },
-			{ breakerVerdict: "reproduced", breakerSummary: null },
-			{ breakerVerdict: "clean", breakerSummary: null },
+			{ breakerVerdict: "reproduced" },
+			{ breakerVerdict: "clean" },
 			{ breakerVerdict: "outage" },
-			{ breakerVerdict: null, breakerSummary: null },
+			{ breakerVerdict: null },
 			{},
 		] as const) {
 			const sent = record({ role: "breaking", ...outcome });
 			expect(parseRecord(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
 		}
-		expect(parseRecord(record({ breakerVerdict: null, breakerSummary: null }))).toMatchObject({
+		expect(parseRecord(record({ breakerVerdict: null }))).toMatchObject({
 			role: "implementing",
 			breakerVerdict: null,
 		});
@@ -190,19 +189,9 @@ describe("parseRecord", () => {
 			"breaker verdict",
 		],
 		[
-			"a breaker summary without a reproduced verdict",
-			record({ role: "breaking", breakerVerdict: "clean", breakerSummary: "x" }),
-			"without a reproduced verdict",
-		],
-		[
-			"a breaker summary without a verdict",
-			record({ role: "breaking", breakerSummary: "x" }),
-			"without a reproduced verdict",
-		],
-		[
-			"an empty breaker summary",
-			record({ role: "breaking", breakerVerdict: "reproduced", breakerSummary: "" }),
-			"breaker summary",
+			"a breaker summary, which records never carry",
+			{ ...record({ role: "breaking", breakerVerdict: "reproduced" }), breakerSummary: "x" },
+			"unknown field breakerSummary",
 		],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseRecord(value)).toThrow(message);

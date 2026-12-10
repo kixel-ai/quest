@@ -40,17 +40,22 @@ export const securityFinding = (title: string): boolean => /^security pass:/i.te
 
 /**
  * The status description `quest review` sets: the head's risk, the base's risk file it was set against, a contributor
- * PR's security pass, and its outcome. At most 124 characters, within GitHub's 140.
+ * PR's security pass or the reviewed commit a `quest review --carry` carries the pass of, and its outcome. At most 124
+ * characters, within GitHub's 140.
  */
 export function attestation(
 	risk: Pick<RecordedRisk, "tier" | "riskFile">,
 	outcome: Outcome,
 	unrecorded = false,
-	security?: Security,
+	bound?: Security | { carried: string },
 ): string {
 	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
-	const pass = security === undefined ? "" : `, body ${security.body}, security ${security.pass}`;
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}${pass}: ${outcome}${suffix}`;
+	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
+	const from =
+		bound !== undefined && "carried" in bound && outcome !== "findings open"
+			? `, carried from ${bound.carried.slice(0, 12)}`
+			: "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}${pass}: ${outcome}${from}${suffix}`;
 }
 
 /**
@@ -75,12 +80,12 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 
 const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
-	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from ([0-9a-f]{12}))?(, unrecorded)?|findings open)$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
 	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[6] === undefined ? null : (match[5] as Exclude<Outcome, "findings open">);
+	return match?.[7] === undefined ? null : (match[5] as Exclude<Outcome, "findings open">);
 }
 
 /** Repository permissions that can push. */
@@ -117,26 +122,105 @@ export interface ReviewStatus {
  * change to the base's risk file since, waits for a new one. Otherwise it waits when it is high: when
  * a `quest review` status on any of the PR's commits rates it high, or when its diff from its merge base with the base
  * touches a path the base's risk file holds high.
+ *
+ * `regenerated` names the head's parent when the caller replayed a deterministic regeneration, such as
+ * `quest check --fix`, on that parent and got the head's tree byte for byte: a head no status of its own diff covers is
+ * then covered by the parent's high review, when GitHub also names that commit as the head's only parent. Only the
+ * caller's own replay establishes that, so no status, whoever set it, ever stands in for it, and a review of the head's
+ * own diff, passing or not, always outranks it.
  */
 export async function unreviewedHigh(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	sha: string,
+	regenerated?: string,
 ): Promise<string | null> {
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
-	// `skipped` also says why reading the head's merges of the base failed, when it did.
-	const { counted, skipped } = await countedReview(github, pr, head, statuses, {
-		report: false,
-		merged: false,
-	});
 	const riskFile = riskFileId(risk?.blob ?? null);
-	const uncovered = uncoveredBy(pr, head, statuses, counted, skipped, riskFile);
-	if (uncovered === null) return null;
+	const own = await coverage(github, pr, head, statuses, riskFile);
+	if (own.uncovered === null) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
-	return `${sha} is high, since ${high}, and ${uncovered}`;
+	let carried = "";
+	if (regenerated !== undefined) {
+		const parent = regenerated.toLowerCase();
+		const parents = await commitParents(github, pr, head);
+		if (own.counted !== null) carried = `; a review of its own diff outranks its regeneration of ${parent}`;
+		else if (parents.length !== 1 || parents[0] !== parent)
+			carried = `; ${parent} is not its only parent, so its regeneration carries nothing`;
+		else {
+			const before = await coverage(github, pr, parent, statuses, riskFile);
+			// The regeneration may make the head high, so only a high review of the parent covers it.
+			if (before.uncovered === null && before.counted!.attested.tier === "high") return null;
+			carried = `; it regenerates ${parent}, but ${before.uncovered === null ? `${parent}'s review is ${before.counted!.attested.tier}, not high` : `for that commit ${before.uncovered}`}`;
+		}
+	}
+	return `${sha} is high, since ${high}, and ${own.uncovered}${carried}`;
+}
+
+/**
+ * The review that counts for `head`, and why it leaves `head` uncovered against the base's risk file `riskFile`, or null
+ * when it covers it.
+ */
+async function coverage(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	riskFile: string,
+): Promise<{ counted: Counted | null; uncovered: string | null }> {
+	// `skipped` also says why reading the head's merges of the base failed, when it did.
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
+	return { counted, uncovered: uncoveredBy(pr, head, statuses, counted, skipped, riskFile) };
+}
+
+/** The parents of commit `sha`, lowercase, as GitHub lists them. */
+async function commitParents(github: GitHubReader, pr: PullRequest, sha: string): Promise<string[]> {
+	const commit = object(await (await github.request(`${repositoryPath(pr)}/git/commits/${sha}`)).json());
+	return array(commit.parents).map((parent) => string(parent.sha).toLowerCase());
+}
+
+/**
+ * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to the head, or why it
+ * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
+ * against the base's current risk file. `commits` are those after `from` up to the head (`git rev-list <from>..<head>`).
+ * A `quest review` status that did not pass refuses the carry when it is on one of them or set after the pass, since that
+ * round's findings may hold for the head: a descendant's failed round can land before `from`'s slower pass.
+ */
+export async function carriedReview(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	from: string,
+	commits: string[],
+): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
+	const sha = from.toLowerCase();
+	const since = new Set(commits.map((commit) => commit.toLowerCase()));
+	const risk = await baseRisk(github, pr);
+	const statuses = await reviewStatuses(github, pr);
+	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
+	const uncovered = uncoveredBy(pr, sha, statuses, counted, skipped, riskFileId(risk?.blob ?? null));
+	if (uncovered !== null) return { refused: `no passing review of ${sha} carries: ${uncovered}` };
+	const set = Date.parse(string(counted!.status.createdAt));
+	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
+	const failed = statuses.find(
+		({ oid, status }) =>
+			(since.has(oid) || Date.parse(string(status.createdAt)) > set) &&
+			status.state !== "SUCCESS" &&
+			unrecordedOutcome(status.description) === null,
+	);
+	if (failed !== undefined) {
+		const which = since.has(failed.oid) ? `after ${sha}` : `set after ${sha}'s pass`;
+		return {
+			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
+		};
+	}
+	const { attested } = counted!;
+	const { outcome } = attested;
+	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
+	if (outcome === "findings open") return { refused: `${sha}'s review has findings open` };
+	return { attested: { ...attested, outcome } };
 }
 
 /**
@@ -527,7 +611,7 @@ async function boundStatus(
 		tier: attested[1] as Tier,
 		riskFile: attested[2] ?? riskFileId(null),
 		outcome: (attested[5] ?? "findings open") as Outcome,
-		unrecorded: attested[6] !== undefined,
+		unrecorded: attested[7] !== undefined,
 		...(attested[3] !== undefined && {
 			security: { body: attested[3], pass: attested[4] as Security["pass"] },
 		}),

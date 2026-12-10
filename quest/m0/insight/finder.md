@@ -20,4 +20,4 @@ Tests: a line with no severity is refused in a repository pinning the new wordin
 
 ## Waiting
 
-- CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names a severity and a replaced fix, as `(found by check; severity medium; replaces <PR URL>)`, planned in its `quest/m1/caused-by-severity.md` and `quest/m0/escape-window.md`. Check that a `quest` release carries both fields and that host configuration pins it, so the `quest` installed on the agent hosts gives authors the wording before the queues refuse a line without a severity.
+- CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names a severity and a replaced fix, as `(found by check; severity medium; replaces <PR URL>)`, as of [kixel-ai/quest#1734](https://github.com/kixel-ai/quest/pull/1734). Check that a `quest` release carries both fields and that host configuration pins it, so the `quest` installed on the agent hosts gives authors the wording before the queues refuse a line without a severity.

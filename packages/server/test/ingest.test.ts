@@ -184,7 +184,6 @@ test("records land as sessions and breakages under the token's host, and a retry
 		cohort: "m-writer-effort",
 		rules_version: "v0.37.0",
 		breaker_verdict: null,
-		breaker_summary: null,
 		input_tokens: 11,
 		cache_write_tokens: 22,
 		cache_read_tokens: 33,
@@ -240,20 +239,20 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
 		records: [
-			record({ session: "b1", role: "breaking", breakerVerdict: "reproduced", breakerSummary: "races on close" }),
-			record({ session: "b2", role: "breaking", breakerVerdict: "clean", breakerSummary: null }),
+			record({ session: "b1", role: "breaking", breakerVerdict: "reproduced" }),
+			record({ session: "b2", role: "breaking", breakerVerdict: "clean" }),
 			record({ session: "b3", role: "breaking" }),
 		],
 		breakages: [],
 	});
 	expect(
 		await select(
-			"SELECT session, role, breaker_verdict, breaker_summary FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
+			"SELECT session, role, breaker_verdict FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
 		),
 	).toEqual([
-		{ session: "b1", role: "breaking", breaker_verdict: "reproduced", breaker_summary: "races on close" },
-		{ session: "b2", role: "breaking", breaker_verdict: "clean", breaker_summary: null },
-		{ session: "b3", role: "breaking", breaker_verdict: null, breaker_summary: null },
+		{ session: "b1", role: "breaking", breaker_verdict: "reproduced" },
+		{ session: "b2", role: "breaking", breaker_verdict: "clean" },
+		{ session: "b3", role: "breaking", breaker_verdict: null },
 	]);
 	const refused = await post(INGEST.records.path, {
 		repositoryId: QUEST_ID,

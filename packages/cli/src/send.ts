@@ -1071,10 +1071,9 @@ const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
 	breakerVerdict: _breakerVerdict,
-	breakerSummary: _breakerSummary,
 	shell,
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict" | "breakerSummary"> => ({
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict"> => ({
 	...record,
 	shell:
 		shell?.map(({ groupId: _groupId, calls, ...group }) => ({
