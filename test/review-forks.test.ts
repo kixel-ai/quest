@@ -470,7 +470,9 @@ fakes(
 			const avoided = await quest(...sonnet);
 			expect(avoided.code).toBe(2);
 			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
-			expect(asked.at(-1)).toContain("repository = 'acme/widget' AND has(pulls, 7)");
+			expect(asked.at(-1)).toContain(
+				"AS id) = 3001\n\t\tOR (id = 0 AND repository = 'acme/widget'))\n\tAND has(pulls, 7)",
+			);
 
 			// Every recorded writer counts, not only the one that spent the most.
 			rows = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
