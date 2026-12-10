@@ -388,7 +388,7 @@ async function dequeueSignaled(
 	progress: Progress,
 	saveProgress: () => void,
 	state: string,
-	now: number,
+	now: () => number,
 ): Promise<{ lines: string[]; numbers: Set<number> }> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
@@ -482,11 +482,13 @@ async function sayUnsaid(
 	repository: Repository,
 	progress: Progress,
 	saveProgress: () => void,
-	now: number,
+	now: () => number,
 ): Promise<string[]> {
 	const output: string[] = [];
 	for (const [key, entry] of Object.entries(progress.unsaid ?? {})) {
-		if (entry.failedAt !== undefined && now - entry.failedAt >= 0 && now - entry.failedAt < IDLE_DELAY) continue;
+		const current = now();
+		if (entry.failedAt !== undefined && current - entry.failedAt >= 0 && current - entry.failedAt < IDLE_DELAY)
+			continue;
 		const number = Number(key);
 		const drop = () => {
 			delete progress.unsaid![number];
@@ -517,7 +519,7 @@ async function sayUnsaid(
 				);
 				drop();
 			} else {
-				entry.failedAt = now;
+				entry.failedAt = now();
 				output.push(`unsaid ${number} ${entry.head}: ${reason}`);
 				saveProgress();
 			}
@@ -932,7 +934,7 @@ export async function watchPass(
 		progress,
 		() => save(path, progress),
 		options.state,
-		deps.now(),
+		() => deps.now(),
 	);
 	output.push(...dequeued.lines);
 	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));

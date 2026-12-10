@@ -472,7 +472,7 @@ async function collectAll(
 	const output: string[] = [];
 	for (const [name, job] of jobs(state)) {
 		if (decided && job.checkout !== "") continue;
-		if (!decided && retryWaiting(job, deps.now())) continue;
+		if (retryWaiting(job, deps.now())) continue;
 		const path = join(state, name);
 		try {
 			output.push(...(await collect(github, state, path, job, context, deps, queue)));
