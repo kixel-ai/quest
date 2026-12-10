@@ -127,7 +127,7 @@ export const UNRECORDED_OUTCOMES = ["passed", "passed with no local reviewer", "
 export type UnrecordedOutcome = (typeof UNRECORDED_OUTCOMES)[number];
 
 /** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
-export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
+export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing", "exempt"] as const;
 export type SecurityPass = (typeof SECURITY_PASSES)[number];
 
 /** Everything `quest status` reports about a PR. */
@@ -185,7 +185,8 @@ export interface Status {
 	/**
 	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
 	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names
-	 * one. Null for a PR whose author can push.
+	 * one, or `exempt` for a bot's head in the base repository itself, which needs no pass. Null for a PR whose author
+	 * can push.
 	 */
 	securityPass: SecurityPass | null;
 	reactions: Reaction[];

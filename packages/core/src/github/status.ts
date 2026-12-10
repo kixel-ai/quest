@@ -30,7 +30,14 @@ import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { eachPull } from "./batch";
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
-import { countedReview, type ReviewStatus, reviewStatuses, reviewStatusesOf, securityPass } from "./review-trust";
+import {
+	countedReview,
+	type ReviewStatus,
+	reviewStatuses,
+	reviewStatusesOf,
+	passExempt,
+	securityPass,
+} from "./review-trust";
 
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
@@ -41,7 +48,8 @@ function stateOf(number: string, paged: boolean): string {
 	return `{
 	url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
 	baseRef { target { ... on Commit { tree { entries { name oid } } } } }
-	headRepository { nameWithOwner }
+	baseRepository { id }
+	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
 	timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
@@ -243,8 +251,15 @@ export async function pullRequestStatus(
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
-	if (status.author?.access !== "write")
-		status.securityPass = await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
+	if (status.author?.access !== "write") {
+		// GraphQL's `Bot` is REST's `user.type === "Bot"`; any other actor type, or a deleted fork, needs a pass.
+		const bot = first!.author != null && object(first!.author).__typename === "Bot";
+		const headRepo = first!.headRepository == null ? null : string(object(first!.headRepository).id);
+		const inBase = headRepo === string(object(first!.baseRepository).id);
+		status.securityPass = passExempt({ bot, inBase })
+			? "exempt"
+			: await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
+	}
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
 	const signaled =
 		known.signals?.head === first!.headRefOid
