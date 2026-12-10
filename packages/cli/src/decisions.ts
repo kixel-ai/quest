@@ -264,8 +264,10 @@ export interface SessionDecisions {
  */
 export async function readDecisions(sources: DecisionRead): Promise<SessionDecisions> {
 	const { repository, sessions, bystanders, pulls, seated } = sources;
-	// Only a seat quest started, or a review thread token-max flags, reads a PR without writing its `## Decisions`.
-	const writes = ({ session }: Bystander) => !seated(session) && !session.review;
+	// Only a seat quest started, a sub-agent of one, or a review thread token-max flags, reads a PR without writing its
+	// `## Decisions`. A sub-agent shares its parent's harness and host, so its parent's seat is looked up by ID alone.
+	const writes = ({ session }: Bystander) =>
+		!seated(session) && (session.parent === null || !seated({ ...session, id: session.parent })) && !session.review;
 	const writers = sessions.filter(writes).map((each): Present => ({ ...each, pins: each.record.pulls }));
 	const worked = new Set(writers.flatMap((each) => candidates(each, pulls)));
 	const named = sessions.flatMap((each) =>

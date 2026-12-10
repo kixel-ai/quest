@@ -804,6 +804,15 @@ describe("readDecisions", () => {
 		expect(found.unclaimed).toEqual([]);
 	});
 
+	test("a review seat's sub-agent never competes with the writer", async () => {
+		const writer = on("s1", 0, 10);
+		const child = on("s9", 4, 6, { parent: "s3" });
+		expect(entries(await read([writer, child], [[5, decisions("- Agent: a\n")]], [on("s3", 1, 9)]))).toEqual([
+			[["s1", 1, new Date(at(5)).toISOString(), 0]],
+			[],
+		]);
+	});
+
 	test("a sub-agent on the branch with its parent leaves the entry to the parent", async () => {
 		const parent = on("s1", 0, 10);
 		const child = on("s9", 4, 6, { parent: "s1" });

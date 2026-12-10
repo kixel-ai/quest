@@ -248,8 +248,9 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		} catch (error) {
 			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}
-	// Kept apart from the queue entry, which goes once sent, so a later pass still knows the seat only read its PR.
-	if (reviewed) saveSeat(env, stopped.harness, stopped.session, reviewed.role ?? "reviewing");
+	// Kept apart from the queue entry, which goes once sent, so a later pass still knows the seat only read its PR. A
+	// stop with no role, as `quest agent`'s Antigravity writer, filled no seat.
+	if (reviewed?.role) saveSeat(env, stopped.harness, stopped.session, reviewed.role);
 	const dir = enqueue(env, {
 		harness: stopped.harness,
 		session: stopped.session,

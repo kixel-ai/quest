@@ -1988,6 +1988,9 @@ test("the sender posts each Agent: entry its session's PR body edits introduced 
 	const seat = { harness: "claude", session: "rev", cwd: root, start: Date.parse("2026-11-06T10:00:00Z") };
 	queue({ ...seat, role: "reviewing", pull: null, branch: "quest/m0/b" }, env);
 	expect(readSeat(env, "claude", "rev")).toBe("reviewing");
+	// `quest agent`'s Antigravity writer is queued with no role, so it fills no seat.
+	queue({ ...seat, harness: "agy", session: "writer", pull: null, branch: "quest/m0/b" }, env);
+	expect(readSeat(env, "agy", "writer")).toBeNull();
 	const { deps } = sender(env, 200, [session("s1", "quest/m0/b"), session("rev", "quest/m0/b")], () => {}, [opened]);
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
 	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 2, decisions: 1 })]);
