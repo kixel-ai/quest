@@ -41,7 +41,3 @@ Implementation design:
 ## Closes
 
 - [#1742](https://github.com/kixel-ai/quest/issues/1742)
-
-## Related
-
-- [Poll active merge queue builds adaptively in quest land watch](/quest/m0/land-event-driven-watch.md) - cuts active-build check-to-land polling latency alongside parallel stacking

@@ -1057,8 +1057,11 @@ never touch each other's PRs; a second daemon on the same base refuses to start.
 QUEST_LAND_KEY=/run/credentials/quest-land/key quest land watch --app-id 1039466 --fixer /path/to/fixer-wrapper
 ```
 
-Once a minute it reads the base's open PRs and their merge queue removals since
-its last pass, and comments once on each PR the queue dropped, naming GitHub's
+It polls every 60s when idle and adapts to 5-10s (backing off on low API quota)
+while a merge-queue build or fixer is active, using lightweight ETag-revalidated
+check reads between 60s full passes on the own queue. Each full pass refreshes
+the base's rules, reads open PRs and their merge queue removals since its last
+pass, and comments once on each PR the queue dropped, naming GitHub's
 reason. For a failed or timed-out `merge_group` build, it finds the PR's last
 merge group's runs (branch `gh-readonly-queue/<base>/pr-<n>-<base-sha>`) and
 quotes each failing job, its failed step, and its log's tail; at build
@@ -1146,25 +1149,20 @@ the cause the fixer named for a failed build it requeued unchanged (`flaky`,
 cause. Its failure signature is the test or step the fixer names, compared
 without quoting or repeated whitespace, falling back to the failing job and
 step, or, for a conflict, the base it conflicted with. The pick keeps going
-while each round makes progress: an `unchanged` round, the failure a fix
-addressed recurring right after it, three `flaky` re-enqueues in a
-row, or a second `environment` round in the pick hand it back. An
-`environment` round spends none of the flaky budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`. A `base`
-round spends none of the flaky budget either: if the base branch is still on
-the broken commit, the watcher records that `(baseSha, failure)` signature in
-`base-parking.json`, parks the PR on its removal record with one comment
-(naming the likely culprit commit range since the last green base build when
-known) instead of re-enqueuing it onto the same broken base, and parks further
-queued PRs failing the same comparable signature without spawning duplicate
-fixers, while non-matching and base-fixing PRs still run normally. Two
-consecutive unrelated PR drops at the same base SHA with a matched specific
-task or test signature (never a coarse wrapper step such as `Check and test`
-alone) trigger a targeted check of that base SHA's runs and check runs and
-auto-park only once confirmed failing on the base SHA itself. Once the base
-advances past the broken SHA, parked PRs whose picks still stand automatically
-re-enqueue; if the base already moved while a `base` fixer ran, it re-enqueues
-at once. A crashed
+while each round makes progress. An `unchanged` round, the failure a fix
+addressed recurring right after it, three unchanged re-enqueues in a row
+judged `flaky` or `base`, or a second `environment` round hands it back.
+`environment` spends none of the requeue budget, and its handback asks for
+the runner's health to be checked rather than for `/quest-iterate`.
+
+If the fixer finds the failure on the base and the base still points to that
+commit, the watcher parks the PR's round, frees the fixer slot, and posts one
+comment with the last known green commit range for the failing workflow when
+available. Further queue drops with the same comparable failure on that base
+park without spawning a fixer. Non-matching PRs can still build and land.
+Once the base advances, the watcher re-enqueues parked PRs whose picks still
+stand without spending their requeue budget. If the base moved while the
+fixer was still running, the watcher applies the usual requeue rules. A crashed
 fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as

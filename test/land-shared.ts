@@ -561,6 +561,7 @@ export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FA
 	const id = (forge.repo.actionRuns ?? []).length + 1;
 	(forge.repo.actionRuns ??= []).push({
 		id,
+		workflow_id: 1,
 		name: "Queue",
 		head_branch: queueBranch("main", number),
 		head_sha: sha,
@@ -624,7 +625,7 @@ export function queueSetup(
 	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
 	const pass = async (minutes = 0, fix?: FixContext) => {
-		const forged = await forge.deps({ checks: "write", actions: "write" });
+		const forged = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
 		const deps: GitHubDependencies = {
 			...forged,
 			now: () => now + minutes * 60_000,

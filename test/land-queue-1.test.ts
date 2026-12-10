@@ -18,7 +18,16 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import {
+	activeBuildChanged,
+	LOST_PUSH_GRACE,
+	LOST_PUSH_RETRIES,
+	ownPass,
+	QUEUE_CHECK,
+	queueBranch,
+} from "../packages/cli/src/land-queue";
+import { memoryResponseCache } from "../packages/cli/src/land-daemon";
+import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
@@ -176,17 +185,13 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("excludes base rounds from the flaky requeue limit without breaking a flaky streak or repeated checks", () => {
-		const rounds = [round("base"), round("flaky"), round("flaky")];
-		expect(stopRule(rounds, round("base"))).toBeUndefined();
-		expect(stopRule([round("base"), round("base")], round("base"))).toBeUndefined();
-		expect(stopRule([round("fixed")], round("base"))).toBeUndefined();
+	test("exempts parked rounds while counting flaky and unparked base re-enqueues", () => {
+		const rounds = [round("base"), round("parked"), round("flaky")];
+		expect(stopRule(rounds, round("parked"))).toBeUndefined();
+		expect(stopRule(rounds, round("base"))).toBe("requeued");
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("flaky"), round("base")], round("flaky", "test b"))).toBeUndefined();
-		expect(stopRule([round("flaky"), round("base"), round("flaky")], round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
-		expect(stopReason("requeued", round("flaky"))).not.toContain("the base may need a fix");
+		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
 	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
 		expect(stopRule([], round("environment"))).toBeUndefined();
@@ -696,5 +701,58 @@ describe("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 2"]);
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
+	});
+
+	test("ownPass returns structured pass states and activeBuildChanged uses conditional REST polls", async () => {
+		const { forge, queue } = queueSetup();
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const statuses: number[] = [];
+		const baseDeps = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
+		const cache = memoryResponseCache();
+		const deps = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				if (req.method === "GET" && new URL(req.url).pathname.endsWith("/check-runs"))
+					statuses.push(res.status);
+				return res;
+			}) as typeof fetch,
+		};
+		queue.token = async () => deps.token;
+
+		// Empty queue is idle with no active build snapshot.
+		const idle = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(idle.state).toBe("idle");
+		expect(idle.activeBuild).toBeUndefined();
+
+		// Starting a build returns active with an activeBuild digest primed from REST.
+		forge.pull("Adaptive", { "adaptive.txt": "yes\n" });
+		const started = await ownPass(REPOSITORY, "main", queue, deps);
+		forge.settle();
+		const sha = queued(forge, 1)!;
+		(forge.repo.commitRuns ??= {})[sha] = [];
+		expect(started.state).toBe("active");
+		expect(started.activeBuild?.commit).toBe(sha);
+		expect(started.activeBuild?.checkStatuses).toBe(true);
+		expect(started.activeBuild?.digest).toMatch(/^[0-9a-f]{64}$/);
+
+		// Unchanged lightweight polls revalidate with 304 Not Modified right from the first poll.
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(statuses).toEqual([200, 304, 304]);
+
+		// A passing check run changes the digest, wakes immediately, and landing returns immediate.
+		clock += 10_000;
+		report(forge, 1, "SUCCESS");
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(true);
+		const landed = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(landed.state).toBe("immediate");
+		expect(landed.activeBuild).toBeUndefined();
+		expect(landed.lines.some((line) => line.startsWith("landed 1 "))).toBe(true);
 	});
 });

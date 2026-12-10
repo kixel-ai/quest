@@ -62,7 +62,7 @@ import {
 } from "./land-fixer";
 import { push, remoteHead } from "./land-head";
 import { committedSources } from "./tree";
-import { excerpt, save } from "./land-daemon";
+import { excerpt, IDLE_DELAY, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
 	type Disable,
@@ -76,14 +76,11 @@ import {
 	writeKnownFlaky,
 } from "./land-watch-flaky";
 import {
-	confirmBaseFailure,
+	type CulpritRange,
 	type DropSignature,
 	extractDropSignature,
 	findBrokenBase,
 	findCulpritRange,
-	hasComparableEvidence,
-	noteRecentDrop,
-	type ParkedBase,
 	parkingComment,
 	pruneBaseParking,
 	recordBrokenBase,
@@ -127,6 +124,8 @@ interface WatchJob extends Process {
 	runs?: string[];
 	/** Comparable failure signature captured from the removal's failing jobs and log at launch. */
 	dropSignature?: DropSignature;
+	/** Workflows whose failure the fixer diagnosed. */
+	workflows?: number[];
 	/** A clean merge of the base with the quest merge driver, which needs no fixer; `result` holds its head. */
 	merged?: boolean;
 	result?: FixResult;
@@ -136,8 +135,8 @@ interface WatchJob extends Process {
 	requeuing?: string;
 	/** How GitHub took the head back, once it did: the round succeeded, and only its comments may remain. */
 	requeued?: LandingReceipt["outcome"];
-	/** The broken base SHA this round parked the PR on, recorded before posting the parking comment. */
-	parked?: string;
+	/** This finished round is held until its base SHA changes, freeing the fixer slot. */
+	parked?: { culprit?: CulpritRange; announced?: true };
 	/** Why the round ended in a handback, recorded before posting it, so a restart keeps the reason. */
 	handback?: string;
 	/** A finding or decision on the head handed it back, so its marker says `unanswered_signal`. */
@@ -148,6 +147,8 @@ interface WatchJob extends Process {
 	regenerated?: string;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
+	/** Epoch milliseconds of the last failed collection attempt, so retries wait at least {@link IDLE_DELAY}. */
+	failedAt?: number;
 }
 
 /**
@@ -243,15 +244,6 @@ const removalPath = (state: string, number: number) => join(state, `removal-${nu
 export function readRemoval(state: string, number: number): Removal | undefined {
 	const path = removalPath(state, number);
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Removal) : undefined;
-}
-
-/** Every removal currently parked waiting for its broken base SHA to advance, oldest first. */
-export function parkedRemovals(state: string): Removal[] {
-	return readdirSync(state)
-		.filter((name) => REMOVAL.test(name))
-		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
-		.filter((removal) => removal.failure !== undefined && removal.parked !== undefined)
-		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
 }
 
 /**
@@ -400,8 +392,62 @@ function jobs(state: string): Map<string, WatchJob> {
 	return new Map(
 		readdirSync(state)
 			.filter((name) => JOB.test(name))
-			.map((name) => [name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob]),
+			.map((name) => [name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob] as const)
+			.sort(([, a], [, b]) => a.dropped.localeCompare(b.dropped) || a.entry.number - b.entry.number),
 	);
+}
+
+const retryWaiting = (job: WatchJob, now: number) =>
+	job.failedAt !== undefined && now - job.failedAt >= 0 && now - job.failedAt < IDLE_DELAY;
+
+const pausedResult = (job: WatchJob, paused: boolean) =>
+	paused &&
+	!job.handback &&
+	!job.error &&
+	job.requeuing === undefined &&
+	job.result !== undefined &&
+	job.result.action !== "handback";
+
+/** Held picks whose check should show why they are waiting. */
+export function parkedPicks(state: string, ref: string) {
+	return [...jobs(state).values()]
+		.filter((job) => job.parked && !job.handback && !job.requeued && job.base.ref === ref)
+		.map(({ entry, base, failure, result, parked }) => ({
+			entry,
+			base: base.sha,
+			failure: result?.failure ?? failure,
+			culprit: parked!.culprit,
+		}));
+}
+
+/** Whether at least one background fixer job in `state` is active (not paused on a runner pause or waiting for retry). */
+export function activeFixes(state: string, now: number): boolean {
+	if (!existsSync(state)) return false;
+	const paused = pausedUntil(state, now) !== undefined;
+	for (const job of jobs(state).values()) {
+		if (!job.parked && !pausedResult(job, paused) && !retryWaiting(job, now)) return true;
+	}
+	return false;
+}
+
+/** Whether any recorded fixer job in `state` is ready to collect now (excluding paused results and retry cooldowns). */
+export function readyFixes(state: string, now: number): boolean {
+	if (!existsSync(state)) return false;
+	const paused = pausedUntil(state, now) !== undefined;
+	for (const [name, job] of jobs(state)) {
+		if (job.parked || pausedResult(job, paused) || retryWaiting(job, now)) continue;
+		const path = join(state, name);
+		if (
+			job.result !== undefined ||
+			job.error !== undefined ||
+			job.handback !== undefined ||
+			job.terminating !== undefined ||
+			existsSync(`${path}.exit`) ||
+			(job.identity !== undefined && (!job.pid || identity(job.pid) !== job.identity))
+		)
+			return true;
+	}
+	return false;
 }
 
 /**
@@ -421,8 +467,6 @@ export async function advanceFixes(
 	// Reset first, so a reset test's flakes this pass count from zero.
 	const output = await resetDisables(github, repository, base.ref, state, context, deps);
 	pruneBaseParking(state, base.sha);
-	// Resume or prune parked PRs before collecting new rounds so a moved base unblocks them first.
-	output.push(...(await advanceParked(github, repository, base, state, deps, queue)));
 	// Collect first, so a finished job's slot is free, and a clean merge once it is made.
 	output.push(...(await collectAll(github, base, state, context, deps, queue)));
 	const waiting = readdirSync(state)
@@ -430,42 +474,7 @@ export async function advanceFixes(
 		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
 		.filter((removal) => removal.failure && removal.taken === undefined)
 		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
-	// Track consecutive unrelated `failed_checks` drops at `base.sha` and confirm suspected base breaks on `base.sha`.
-	for (const removal of waiting) {
-		const failure = removal.failure!;
-		if (failure.reason === "merge_conflict" || removal.runner) continue;
-		if (failure.plan.base.sha !== base.sha) continue;
-		const dropSig = extractDropSignature(removal.jobs, { path: removal.log });
-		const target = noteRecentDrop(state, {
-			number: removal.number,
-			event: removal.event,
-			at: removal.at,
-			head: removal.head,
-			baseSha: base.sha,
-			signature: dropSig,
-		});
-		if (target && !findBrokenBase(state, base.sha, target)) {
-			if (await confirmBaseFailure(github, repository, base.sha, target, deps.warn)) {
-				const culprit = await findCulpritRange(
-					github,
-					context.root,
-					repository,
-					base.ref,
-					base.sha,
-					state,
-					deps.warn,
-				);
-				recordBrokenBase(state, {
-					baseSha: base.sha,
-					signature: target,
-					failure: target.label,
-					confirmedBy: "base_check",
-					culprit,
-				});
-			}
-		}
-	}
-	let running = [...jobs(state).values()].filter((job) => job.checkout !== "").length;
+	let running = [...jobs(state).values()].filter((job) => job.checkout !== "" && !job.parked).length;
 	// A runner pause takes no dropped PR until it ends, so none goes back to a runner known to be failing.
 	for (const removal of waiting) {
 		if (pausedUntil(state, deps.now())) break;
@@ -475,167 +484,6 @@ export async function advanceFixes(
 	}
 	output.push(...(await collectAll(github, base, state, context, deps, queue, true)));
 	output.push(...(await advanceDisables(github, repository, state, context, deps, queue)));
-	return output;
-}
-
-/**
- * Advance every parked PR: drop those whose pick ended, finish interrupted parking comments while `base`
- * stays on the broken SHA, and automatically requeue parked PRs once `base` advances past it.
- */
-async function advanceParked(
-	github: GitHub,
-	repository: string,
-	base: { ref: string; sha: string },
-	state: string,
-	deps: GitHubDependencies,
-	queue: QueueMode,
-): Promise<string[]> {
-	const output: string[] = [];
-	const plan = { repository };
-	for (const removal of parkedRemovals(state)) {
-		const parked = removal.parked!;
-		if (parked.baseRef !== base.ref) continue;
-		const entry = removal.failure!.plan.queue[0];
-		const number = removal.number;
-		const marked = { number, enabledAt: entry.enabledAt };
-		const clearPark = (taken: string) => {
-			const { parked: _, ...rest } = removal;
-			save(removalPath(state, number), { ...rest, taken } satisfies Removal);
-		};
-		const announceResume = async (outcome: LandingReceipt["outcome"]): Promise<string[]> => {
-			if (outcome === "merged") {
-				clearPark("closed");
-				return [`dropped ${number} closed`];
-			}
-			const how =
-				outcome === "armed"
-					? `armed auto-merge on this pull request at ${removal.head}, so it joins the back of the merge queue once its required checks pass`
-					: `re-enqueued this pull request at ${removal.head}, at the back of the merge queue`;
-			await post(
-				github,
-				plan,
-				marked,
-				`quest land watch: ${fixerText(parked.baseRef)} advanced past ${parked.baseSha.slice(0, 12)} to ${base.sha.slice(0, 12)}, so ${how}.`,
-				`resumed ${parked.marker}`,
-				MERGER,
-			);
-			clearPark("resumed");
-			return [`requeued ${number} ${removal.head}`];
-		};
-		try {
-			if (parked.requeued !== undefined) {
-				output.push(...(await announceResume(parked.requeued)));
-				continue;
-			}
-			const pull = await readPull(github, entry.id);
-			const why =
-				pull.state !== "OPEN"
-					? "closed"
-					: string(pull.baseRefName) !== parked.baseRef
-						? "retargeted"
-						: string(pull.headRefOid) !== removal.head
-							? "pushed"
-							: queued(pull, removal.at) && parked.requeuing === undefined
-								? "picked"
-								: undefined;
-			if (why) {
-				clearPark(why);
-				if (why !== "picked") endPick(state, number, entry.enabledAt);
-				output.push(`dropped ${number} ${why}`);
-				continue;
-			}
-			if (isHeld(pull) && !(parked.requeuing !== undefined && queued(pull, removal.at))) {
-				clearPark("held");
-				endPick(state, number, entry.enabledAt);
-				await sayHeld(github, repository, marked, deps.warn);
-				output.push(`dropped ${number} held`);
-				continue;
-			}
-			if (base.sha === parked.baseSha) {
-				if (!parked.commented) {
-					await post(github, plan, marked, parkingComment(repository, parked), parked.marker, MERGER);
-					parked.commented = true;
-					save(removalPath(state, number), removal);
-				}
-				continue;
-			}
-			// Base advanced past `parked.baseSha`: hold only while a runner pause is in force before asking GitHub.
-			if (parked.requeuing === undefined && pausedUntil(state, deps.now())) continue;
-			const record =
-				history(state, number)?.pick === entry.enabledAt
-					? history(state, number)!
-					: { pick: entry.enabledAt, rounds: [] };
-			if (!record.rounds.some((item) => item.after === removal.head))
-				saveRound(state, number, record, {
-					job: parked.marker,
-					outcome: "base",
-					before: removal.head,
-					after: removal.head,
-					failure: parked.failure,
-				});
-			try {
-				if (parked.requeuing === undefined) {
-					parked.requeuing = removal.head;
-					save(removalPath(state, number), removal);
-				}
-				parked.requeued = await requeue(github, entry.id, removal.head, parked.baseRef, removal.at, queue, {
-					carried: carriedBy(state, number, removal.head),
-				});
-				save(removalPath(state, number), removal);
-				output.push(...(await announceResume(parked.requeued)));
-			} catch (failure) {
-				if (failure instanceof Held) {
-					clearPark("held");
-					endPick(state, number, entry.enabledAt);
-					await sayHeld(github, repository, marked, deps.warn);
-					output.push(`dropped ${number} held`);
-				} else if (failure instanceof FixerRefusal) {
-					const unreviewed = failure instanceof ReviewRefusal;
-					const signaled = failure instanceof SignalRefusal;
-					const currentRecord = history(state, number) ?? { pick: entry.enabledAt, rounds: [] };
-					if (unreviewed)
-						save(historyPath(state, number), { ...currentRecord, paused: removal.head } satisfies History);
-					else
-						saveRound(state, number, currentRecord, {
-							job: `resume-${parked.marker}`,
-							outcome: "handback",
-							before: removal.head,
-							failure: parked.failure,
-						});
-					const text = `${clip(failure.message, unreviewed ? 1000 : 300, ".")} Recommendation: ${
-						unreviewed
-							? "run /quest-review on its head before picking it again."
-							: "run /quest-iterate before picking it again."
-					}`;
-					await post(
-						github,
-						plan,
-						marked,
-						`${MERGER}: ${fixerText(text, Number.POSITIVE_INFINITY)}`,
-						`handback ${parked.marker}`,
-						MERGER,
-						signaled ? "unanswered_signal" : unreviewed ? "unreviewed" : "failed_checks",
-					);
-					clearPark("handback");
-					output.push(`handback ${number}`);
-				} else {
-					throw failure;
-				}
-			}
-		} catch (error) {
-			parked.failures = (parked.failures ?? 0) + 1;
-			if (parked.failures >= COLLECTION_ATTEMPTS) {
-				deps.warn(
-					`quest land watch: set aside parked ${number} after ${COLLECTION_ATTEMPTS} failed attempts: ${String(error)}`,
-				);
-				clearPark("set aside");
-				output.push(`set aside ${number}`);
-			} else {
-				save(removalPath(state, number), removal);
-				deps.warn(`quest land watch: parked ${number} pending: ${String(error)}`);
-			}
-		}
-	}
 	return output;
 }
 
@@ -654,11 +502,20 @@ async function collectAll(
 ): Promise<string[]> {
 	const output: string[] = [];
 	for (const [name, job] of jobs(state)) {
-		if (decided && job.checkout !== "") continue;
+		if (decided && (job.checkout !== "" || job.parked?.announced)) continue;
+		if (retryWaiting(job, deps.now())) continue;
 		const path = join(state, name);
 		try {
 			output.push(...(await collect(github, base, state, path, job, context, deps, queue)));
 		} catch (error) {
+			// A parked pick owns no fixer slot and must survive forge outages, including while re-enqueuing.
+			if (job.parked) {
+				job.failedAt = deps.now();
+				save(path, job);
+				deps.warn(`quest land watch: parked ${job.entry.number} pending: ${String(error)}`);
+				continue;
+			}
+
 			// A round that keeps failing, as when GitHub refuses its handback, is set aside, so it frees its
 			// fixer slot for the other dropped PRs. Only the pass's full collection counts, once.
 			if (!decided) job.failures = (job.failures ?? 0) + 1;
@@ -670,9 +527,10 @@ async function collectAll(
 				output.push(`set aside ${job.entry.number}`);
 				continue;
 			}
-			// Once a round has asked GitHub to take its head back, or parked it on a broken base, it never
-			// becomes a handback on an error, and the next pass retries it idempotently.
-			if (job.requeuing !== undefined || job.parked !== undefined) {
+			// Once a round has asked GitHub to take its head back, it may already be in the queue: it never
+			// becomes a handback on an error, and the next pass retries it, which re-enqueues only if needed.
+			if (job.requeuing !== undefined) {
+				job.failedAt = deps.now();
 				save(path, job);
 				deps.warn(`quest land watch: fixer round ${name} pending: ${String(error)}`);
 				continue;
@@ -683,6 +541,8 @@ async function collectAll(
 				save(path, job);
 				output.push(...(await collect(github, base, state, path, job, context, deps, queue)));
 			} catch (failure) {
+				job.failedAt = deps.now();
+				save(path, job);
 				deps.warn(`quest land watch: handback pending for ${name}: ${String(failure)}`);
 			}
 		}
@@ -781,41 +641,35 @@ async function take(
 	// to quests that base finished, as the quest merge driver's merge does, needing no fixer.
 	const relink =
 		!conflict && removal.unmerged !== base.sha && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
-	const dropSig = conflict ? undefined : extractDropSignature(removal.jobs, { path: removal.log });
+	const dropSig = conflict ? undefined : extractDropSignature(removal.jobs, removal.log);
 	// A failed build matching a confirmed broken base SHA parks immediately with no fixer spawn or fixer slot.
 	if (!conflict && !relink && current.sha === base.sha) {
 		const broken = findBrokenBase(state, base.sha, dropSig);
 		if (broken) {
-			const record =
-				history(state, number)?.pick === entry.enabledAt
-					? history(state, number)!
-					: { pick: entry.enabledAt, rounds: [] };
-			const marker = `parked ${removal.event}`;
-			saveRound(state, number, record, {
-				job: marker,
-				outcome: "base",
-				before: removal.head,
-				after: removal.head,
+			if (history(state, number)?.pick !== entry.enabledAt)
+				save(historyPath(state, number), { pick: entry.enabledAt, rounds: [] } satisfies History);
+			const name = `watch-job-${deps.now().toString(36)}-${number}.json`;
+			save(join(state, name), {
+				checkout: "",
+				started: deps.now(),
+				repository,
+				base,
+				entry,
+				dropped: removal.at,
+				reason: "failed_checks",
+				log: removal.log,
 				failure: broken.failure,
-			});
-			const parked: ParkedBase = {
-				baseSha: base.sha,
-				baseRef: base.ref,
-				failure: broken.failure,
-				attribution: MERGER,
-				marker,
-				...(broken.culprit ? { culprit: broken.culprit } : {}),
-			};
-			const saved: Removal = { ...removal, taken: "parked", parked };
-			save(removalPath(state, number), saved);
-			try {
-				await post(github, { repository }, entry, parkingComment(repository, parked), marker, MERGER);
-				parked.commented = true;
-				save(removalPath(state, number), saved);
-			} catch (error) {
-				deps.warn(`quest land watch: parking comment on ${number} pending: ${String(error)}`);
-			}
-			return `parked ${number} ${base.sha}`;
+				result: {
+					number,
+					action: "requeue",
+					cause: "base",
+					reason: broken.failure,
+					agent: MERGER,
+				},
+				parked: { culprit: broken.culprit },
+			} satisfies WatchJob);
+			mark(`parked ${name}`);
+			return undefined;
 		}
 	}
 	// Without a fixer slot, only a base merge not yet tried on that base can go ahead.
@@ -948,7 +802,14 @@ async function take(
 			reason: conflict ? "merge_conflict" : "failed_checks",
 			log,
 			failure: conflict ? conflictFailure(base.sha) : jobFailure(removal),
-			...(conflict ? {} : { runs: removal.jobs.map((item) => item.url) }),
+			...(conflict
+				? {}
+				: {
+						runs: removal.jobs.map((item) => item.url),
+						workflows: removal.jobs.flatMap((item) =>
+							item.workflowId === undefined ? [] : [item.workflowId],
+						),
+					}),
 			...(dropSig ? { dropSignature: dropSig } : {}),
 		};
 		const name = `job-${basename(checkout)}`;
@@ -1064,13 +925,15 @@ async function collect(
 			finish(path, job);
 			return [`dropped ${number} closed`];
 		}
-		const what = job.merged
-			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
-			: result.action === "fixed"
-				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
-				: result.agent === MERGER
-					? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
-					: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
+		const what = job.parked
+			? `unchanged, after ${fixerText(job.base.ref)} advanced past ${job.base.sha.slice(0, 12)} to ${currentBase.sha.slice(0, 12)}`
+			: job.merged
+				? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
+				: result.action === "fixed"
+					? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
+					: result.agent === MERGER
+						? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
+						: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
 		const carried =
 			job.regenerated === undefined
 				? ""
@@ -1084,25 +947,12 @@ async function collect(
 		return [`requeued ${number} ${head}`];
 	};
 	if (job.requeued && result) return announce(job.requeued, result);
-	if (job.parked !== undefined) {
-		const parked = readRemoval(state, number)?.parked;
-		await note();
-		if (parked && !parked.commented) {
-			await post(github, plan, marked, parkingComment(job.repository, parked), parked.marker, MERGER);
-			const existing = readRemoval(state, number);
-			if (existing?.parked) {
-				existing.parked.commented = true;
-				save(removalPath(state, number), existing);
-			}
-		}
-		finish(path, job);
-		return [`parked ${number} ${job.parked}`];
-	}
 	const pull = await readPull(github, entry.id);
 	const current = string(pull.headRefOid);
 	const record = history(state, number);
 
 	if (pull.state !== "OPEN") {
+		if (job.parked) endPick(state, number, entry.enabledAt);
 		finish(path, job);
 		return [`dropped ${number} closed`];
 	}
@@ -1137,6 +987,11 @@ async function collect(
 	};
 	// A head this round already asked GitHub to queue, and GitHub took, stays: the hold came after it.
 	if (isHeld(pull) && !(job.requeuing !== undefined && queued(pull, job.dropped))) return leave();
+	if (ended && job.parked) {
+		endPick(state, number, entry.enabledAt);
+		finish(path, job);
+		return [`dropped ${number} ended`];
+	}
 	if (ended) {
 		await note();
 		await post(
@@ -1149,6 +1004,55 @@ async function collect(
 		);
 		finish(path, job);
 		return [`dropped ${number} ended`];
+	}
+	const conflict = job.reason === "merge_conflict";
+	const failure = conflict || !result ? job.failure : (result.failure ?? job.failure);
+	if (
+		!job.parked &&
+		!job.handback &&
+		!job.error &&
+		job.requeuing === undefined &&
+		!conflict &&
+		result?.action === "requeue" &&
+		result.cause === "base" &&
+		currentBase.sha === job.base.sha
+	) {
+		const culprit = await findCulpritRange(
+			github,
+			context.root,
+			job.repository,
+			job.base,
+			job.workflows ?? [],
+			state,
+			deps.warn,
+		);
+		if (job.dropSignature)
+			recordBrokenBase(state, { baseSha: job.base.sha, signature: job.dropSignature, failure, culprit });
+		job.parked = { culprit };
+		save(path, job);
+	}
+	if (job.parked && !job.handback) {
+		if (job.checkout) {
+			rmSync(job.checkout, { recursive: true, force: true });
+			rmSync(`${path}.exit`, { force: true });
+			job.checkout = "";
+			save(path, job);
+		}
+		if (currentBase.sha === job.base.sha && job.requeuing === undefined) {
+			if (job.parked.announced) return [];
+			await note();
+			await post(
+				github,
+				plan,
+				marked,
+				parkingComment(job.repository, job.base, failure, job.parked.culprit),
+				`parked ${name}`,
+				MERGER,
+			);
+			job.parked.announced = true;
+			save(path, job);
+			return [`parked ${number} ${job.base.sha}`];
+		}
 	}
 	// A runner pause holds a round that would go back to the queue, so none lands on a runner known to be
 	// failing; a later pass collects it once the pause ends. One that already asked GitHub to re-enqueue finishes.
@@ -1164,23 +1068,21 @@ async function collect(
 
 	let handback = job.handback ?? job.error;
 	let round: Round | undefined;
-	let baseOutcome = false;
 	const said: string[] = [];
-	const conflict = job.reason === "merge_conflict";
-	const failure = conflict || !result ? job.failure : (result.failure ?? job.failure);
 	if (!handback && result) {
 		// Requeued unchanged, a failed build fails for the cause the fixer named; one it named no cause
 		// outside the PR for, like a conflict that still conflicts, gets no new commit and goes back.
-		const outcome: Outcome = job.merged
-			? "merged"
-			: result.action === "fixed"
-				? "fixed"
-				: result.action === "requeue"
-					? conflict
-						? "unchanged"
-						: (result.cause ?? "unchanged")
-					: "handback";
-		baseOutcome = outcome === "base";
+		const outcome: Outcome = job.parked
+			? "parked"
+			: job.merged
+				? "merged"
+				: result.action === "fixed"
+					? "fixed"
+					: result.action === "requeue"
+						? conflict
+							? "unchanged"
+							: (result.cause ?? "unchanged")
+						: "handback";
 		// Only a flaky verdict counts for its test across every PR, whatever becomes of this pick.
 		if (outcome === "flaky" && result.action === "requeue")
 			said.push(
@@ -1206,68 +1108,6 @@ async function collect(
 			? { job: name, outcome: "handback", before: entry.head, failure, rule }
 			: { job: name, outcome, before: entry.head, failure, ...(outcome === "handback" ? {} : { after: head }) };
 		saveRound(state, number, record!, round);
-	}
-
-	// A `cause: "base"` verdict while the base has not advanced parks the PR and suppresses duplicate fixers.
-	if (!handback && baseOutcome && result && result.action === "requeue" && currentBase.sha === job.base.sha) {
-		const culprit = await findCulpritRange(
-			github,
-			context.root,
-			job.repository,
-			job.base.ref,
-			job.base.sha,
-			state,
-			deps.warn,
-		);
-		if (hasComparableEvidence(job.dropSignature))
-			recordBrokenBase(state, {
-				baseSha: job.base.sha,
-				signature: job.dropSignature,
-				failure,
-				confirmedBy: "fixer",
-				culprit,
-			});
-		const marker = `parked ${name}`;
-		const parked: ParkedBase = {
-			baseSha: job.base.sha,
-			baseRef: job.base.ref,
-			failure,
-			attribution,
-			marker,
-			...(culprit ? { culprit } : {}),
-		};
-		const existing = readRemoval(state, number);
-		const recordRemoval: Removal = existing
-			? { ...existing, taken: "parked", parked }
-			: {
-					event: `fixer ${name}`,
-					at: job.dropped,
-					number,
-					url: entry.url,
-					reason: job.reason,
-					actor: MERGER,
-					head: entry.head,
-					current: entry.head,
-					pick: { by: "", at: entry.enabledAt },
-					verdict: "fix",
-					jobs: [],
-					log: job.log,
-					failure: {
-						plan: { repository: job.repository, base: job.base, queue: [entry], eject: [] },
-						reason: job.reason,
-					},
-					taken: "parked",
-					parked,
-				};
-		save(removalPath(state, number), recordRemoval);
-		job.parked = job.base.sha;
-		save(path, job);
-		await note();
-		await post(github, plan, marked, parkingComment(job.repository, parked), marker, MERGER);
-		recordRemoval.parked!.commented = true;
-		save(removalPath(state, number), recordRemoval);
-		finish(path, job);
-		return [...said, `parked ${number} ${job.base.sha}`];
 	}
 
 	if (!handback && result && result.action !== "handback") {
