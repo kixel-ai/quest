@@ -172,6 +172,9 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(review).toMatch(/disable auto-merge if enabled before pushing/);
 	expect(review).toMatch(/`low`\/`medium` writer PR.*matching the base's current `RISK\.md`.*skip the review round/);
 	expect(review).toMatch(
+		/`high` writer PR with only such commits, push and run `quest review --carry <passed-sha> --reason <what changed> --base <remote>\/<base>`.*falling back to a normal round if it refuses/,
+	);
+	expect(review).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);
 });

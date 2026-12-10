@@ -504,6 +504,15 @@ function deps(world: World): GitHubDependencies {
 			}
 			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
 			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
+			// A commit's tree and parents, from the upstream repository.
+			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
+			if (commit && world.origin) {
+				const [tree, ...parents] = git(world.origin, "rev-list", "--no-walk", "--format=%T %P", commit[1]!)
+					.split("\n")[1]!
+					.split(" ")
+					.filter(Boolean);
+				return Response.json({ sha: commit[1], tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
+			}
 			// A PR's files, from the upstream repository when the world has one.
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
@@ -1852,7 +1861,11 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
-			expect(handback).toContain(`${why}, and no quest review status covers it (GitHub lists none on ${fixed}).`);
+			expect(handback).toContain(
+				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
+			);
+			// The fixer's own edit to high.txt is no `quest check --fix` replay on the reviewed head.
+			expect(handback).toContain(` replayed on ${head}. Recommendation`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1933,7 +1946,69 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
+			);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				` replayed on ${earlier}. Recommendation: run /quest-review on its head before picking it again.`,
+			);
+		}
+	});
+
+	test("a fix that only replays quest check --fix on a reviewed high head carries its review", async () => {
+		const misleveled = "# [S] One\n\n## Goal\n\nOne.\n\n### Waiting\n\n- Maintainer: pick the name\n";
+		for (const extra of [false, true]) {
+			const { repo, state, fix, context } = setup();
+			repo.advance({
+				"RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n",
+				"quest/one.md": misleveled,
+			});
+			const base = repo.main();
+			const head = repo.pull(5, { "high.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
+			const target = reviewTarget(
+				{ owner: "upstream", repo: "project" },
+				git(repo.origin, "merge-base", "refs/heads/main", head),
+				head,
+			);
+			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+			github.reviews = {
+				[head]: [
+					{
+						state: "SUCCESS",
+						description: `${risk}: passed`,
+						targetUrl: target,
+						createdAt: at(0),
+						creator: { __typename: "User", login: "maintainer" },
+					},
+				],
+			};
+			github.now = Date.parse(at(6));
+			// The fixer promotes the heading as quest check --fix does, and with `extra`, edits a line of its own too.
+			const promoted = misleveled.replace("### Waiting", "## Waiting") + (extra ? "\nMore.\n" : "");
+			fix.round(
+				5,
+				fixScript("quest/one.md").replace("printf 'fixed\\n'", `printf '${promoted.replaceAll("\n", "\\n")}'`),
+			);
+			await watchPass(REPOSITORY, { state }, deps(github), context);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (extra) {
+				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+				expect(github.comments[5].at(-1)!.body).toContain(`${fixed()} is not`);
+				continue;
+			}
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`on ${head} byte for byte, so that commit's quest review covers it`,
 			);
 		}
 	});
