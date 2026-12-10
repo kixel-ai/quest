@@ -630,9 +630,16 @@ export async function securityPass(counted: Counted | null, body: string): Promi
 }
 
 /**
+ * Whether a contributor's head needs no security pass: a bot's head in the base repository itself, since only an
+ * installed App can push there, so it is its installer's, unlike a bot's fork or deleted fork.
+ */
+export function passExempt(author: { bot: boolean; inBase: boolean }): boolean {
+	return author.bot && author.inBase;
+}
+
+/**
  * Whether `head`, the head of `pr`, may run on a maintainer's host or land: always when its author, as GitHub shows them
- * now, can push to the base, or is a bot whose head is in the base repository itself (only an installed App can push
- * there, so it is its installer's, unlike a bot's fork or deleted fork); otherwise only once a security pass clears the
+ * now, can push to the base or is {@link passExempt}; otherwise only once a security pass clears the
  * head and the PR body GitHub holds now, which `body` names so a caller can refuse a later edit. `uncleared` says why it
  * may not, or is null. Read live, since an indexed copy may lag a body edit or a fork's deletion.
  */
@@ -642,7 +649,7 @@ export async function contributorClearance(
 	head: string,
 ): Promise<{ trusted: true } | { trusted: false; login: string; body: string; uncleared: string | null }> {
 	const author = await pullAuthor(github, pr, pr.number);
-	if (author.writer || (author.bot && author.inBase)) return { trusted: true };
+	if (author.writer || passExempt(author)) return { trusted: true };
 	const sha = head.toLowerCase();
 	const { counted, skipped } = await countedReview(github, pr, sha, await reviewStatuses(github, pr), {
 		report: false,

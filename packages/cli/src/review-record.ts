@@ -1000,6 +1000,7 @@ export function reviewRun(
 		},
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
+		level: reviewed.level,
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

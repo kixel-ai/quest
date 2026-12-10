@@ -1952,18 +1952,18 @@ exec sh -c "$*"
 			[1, 2, 0],
 			[1, 5.5, 0],
 		]);
-		// The routed Sol reviewer over #10, #5, #6, and #3, each branch's latest record, with its first rounds; its
-		// session and sub-agent price it on #10.
-		const sol = report.reviewers.find((r) => r.size === "L" && r.model === "gpt-6.2-sol" && r.seat !== "shadow")!;
+		// The routed Sol reviewer over #10, #5, #6, #3, and the unsized #13, each branch's latest record, at no level,
+		// since a body's record names none, with its first rounds; its session and sub-agent price it on #10.
+		const sol = report.reviewers.find((r) => r.level === null && r.model === "gpt-6.2-sol" && r.seat !== "shadow")!;
 		expect([sol.reviewed, sol.tally.rounds, sol.firstRounds, sol.spent.pulls, sol.spent.cost]).toEqual([
-			4,
-			9,
-			{ pulls: 4, findings: { high: 4, medium: 0, low: 0 } },
+			5,
+			11,
+			{ pulls: 5, findings: { high: 5, medium: 0, low: 0 } },
 			1,
 			1.25,
 		]);
 		expect(
-			report.reviewers.filter((r) => r.size === "L").map((r) => [r.model, r.effort, r.seat === "shadow"]),
+			report.reviewers.filter((r) => r.level === null).map((r) => [r.model, r.effort, r.seat === "shadow"]),
 		).toEqual([
 			["claude-opus-5-5", "high", false],
 			["gpt-6.2-sol", "high", false],
@@ -2003,7 +2003,7 @@ exec sh -c "$*"
 			"rounds 2.0, findings 3 (high 1, medium 1, low 1): fixed 2, refuted 1, open 0, first rounds 0: 0; 0 land fixes, 1 later fixes; ~$2.00 per merged PR over 1",
 		);
 		expect(text).toContain(
-			"   L  Codex        gpt-6.2-sol      high            4 reviewed: rounds 2.3, findings 8 (high 4, medium 1, low 3): fixed 4, refuted 2, settled 1, open 1, first rounds 4: 4 (high 4); ~$1.25 per PR reviewed over 1\n",
+			"   -  Codex        gpt-6.2-sol      high            5 reviewed: rounds 2.2, findings 10 (high 5, medium 1, low 4): fixed 5, refuted 3, settled 1, open 1, first rounds 5: 5 (high 5); fixed 1.0 per PR; ~$1.25 per PR reviewed over 1\n     7-day escapes 0/3 (0%)\n",
 		);
 		// Spend split among seats nothing told apart is shown, so the text report does not hide it.
 		sol.spent.split = 0.5;
@@ -2104,6 +2104,7 @@ exec sh -c "$*"
 			number,
 			run: `codex:r${number}:1`,
 			head: "c".repeat(40),
+			level: null,
 			tier: "high",
 			classified: "medium",
 			reason: "It moves money.",
@@ -2132,7 +2133,8 @@ exec sh -c "$*"
 			round: 1,
 			severity,
 			outcome,
-			count: 1,
+			path: `src/${severity}.ts`,
+			line: 1,
 		});
 		// A review run from a detached checkout reaches no branch, so only its posted run ties it to its PR.
 		const detached = {
@@ -2149,7 +2151,12 @@ exec sh -c "$*"
 			],
 			posted: {
 				runs: [
-					run(40, { classifier: CLASSIFIER, classifierHarness: "claude", riskFile: "0123456789ab" }),
+					run(40, {
+						level: "XL",
+						classifier: CLASSIFIER,
+						classifierHarness: "claude",
+						riskFile: "0123456789ab",
+					}),
 					// #10's posted run stands over its body's record.
 					run(10, { tier: "low", classified: "low" }),
 					// #2, a culprit older than the window, was reviewed after posts began.
@@ -2204,7 +2211,7 @@ exec sh -c "$*"
 		const role = (id: string) => forty.sessions.find((s) => s.session === id)?.role;
 		expect([role(REVIEWER), role(THIRD), role(CLASSIFIER)]).toEqual(["reviewing", "reviewing", "classifying"]);
 		// The third seat counts in the reviewer rollup.
-		const third = report.reviewers.find((r) => r.size === "XL" && r.seat === "third")!;
+		const third = report.reviewers.find((r) => r.level === "XL" && r.seat === "third")!;
 		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
 		// A posted run names only the tier after any override, so its change has no known source.
 		const high = report.tiers.find((t) => t.tier === "high")!;
@@ -2223,9 +2230,114 @@ exec sh -c "$*"
 		// Its tier, predicted at review, reads beside the severity its fix's line says resulted.
 		expect(usageLines(report).join("\n")).toMatch(/ {3}#2 {3}tier medium, severity high, XS, /);
 		expect(queries).toHaveLength(3);
-		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND number IN \([^)]*\b2\b/);
+		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND (v\.)?number IN \([^)]*\b2\b/);
 		expect(usageLines(report).join("\n")).toContain(
 			"  review: Claude Code, claude-opus-5-5, high effort, third; round 1, score 7/10; rounds 1, first round 1 (medium 1); findings 1 (medium 1): fixed 0, refuted 0, settled 1, open 0",
+		);
+	});
+
+	test("reports each level's reviewers by the model and effort that ran them, an override's included", async () => {
+		const SOL = "66666666-0000-4000-8000-000000000001";
+		const OPUS = "66666666-0000-4000-8000-000000000002";
+		const ASTRA = "66666666-0000-4000-8000-000000000003";
+		const OPUS2 = "66666666-0000-4000-8000-000000000004";
+		const branch = {
+			branches: [{ name: "quest/m0/q", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:01:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+		};
+		const run = (run: string, head: string, level: string) => ({
+			number: 41,
+			run,
+			head: head.repeat(40),
+			level,
+			tier: "medium",
+			classified: "medium",
+			reason: "r",
+			riskFile: null,
+			classifier: null,
+			classifierHarness: null,
+			carried: 0,
+		});
+		const round = (run: string, session: string, round: number, model: string, effort: string, seat: string) => ({
+			number: 41,
+			run,
+			harness: model.startsWith("gpt") ? "codex" : "claude",
+			session,
+			round,
+			model,
+			effort,
+			seat,
+			score: 8,
+		});
+		const finding = (session: string, round: number, path: string, line: number, outcome: string) => ({
+			number: 41,
+			harness: session === SOL || session === ASTRA ? "codex" : "claude",
+			session,
+			round,
+			severity: "medium",
+			outcome,
+			path,
+			line,
+		});
+		const fix =
+			"Fix.\n\n## Caused by\n\n- [acme/proj#41](https://github.com/acme/proj/pull/41) - missed it\n\n## Models\n\n- Size: S\n";
+		const { root, deps, sessions } = setup({
+			pulls: [
+				pr(41, "quest/m0/q", "Change.\n\n## Models\n\n- Size: M\n", "2026-11-06T00:00:00Z"),
+				pr(42, "fix/q", fix, "2026-11-08T00:00:00Z", {
+					merged_at: "2026-11-09T00:00:00Z",
+					closed_at: "2026-11-09T00:00:00Z",
+					updated_at: "2026-11-09T00:00:00Z",
+				}),
+			],
+			sessions: [
+				exported(SOL, "gpt-6.2-sol", "xhigh", 3, branch),
+				exported(OPUS, "claude-opus-5-5", "medium", 2, branch),
+				exported(ASTRA, "gpt-6.2-astra", "xhigh", 5, branch),
+				exported(OPUS2, "claude-opus-5-5", "medium", 1, branch),
+			],
+			posted: {
+				runs: [run("r1", "a", "M"), run("r2", "b", "M")],
+				rounds: [
+					round("r1", SOL, 1, "gpt-6.2-sol", "xhigh", "pick"),
+					round("r1", OPUS, 1, "claude-opus-5-5", "medium", "second"),
+					// `--model` put Astra in the pick's seat for the next round; it counts as itself.
+					round("r2", ASTRA, 2, "gpt-6.2-astra", "xhigh", "pick"),
+					round("r2", OPUS2, 2, "claude-opus-5-5", "medium", "second"),
+				],
+				findings: [
+					// Both seats raised it, 2 lines apart: unique to neither.
+					finding(SOL, 1, "src/a.ts", 10, "fixed"),
+					finding(OPUS, 1, "src/a.ts", 12, "fixed"),
+					// Only Sol raised it, and it was fixed.
+					finding(SOL, 1, "src/b.ts", 5, "fixed"),
+					// Only Opus raised it, but it was refuted.
+					finding(OPUS, 1, "src/c.ts", 5, "refuted"),
+					finding(ASTRA, 2, "src/d.ts", 1, "fixed"),
+				],
+			},
+		});
+		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		const rows = report.reviewers
+			.filter((r) => r.level === "M")
+			.map((r) => [
+				r.model,
+				r.effort,
+				r.seat,
+				r.reviewed,
+				r.firstRounds.findings.medium,
+				r.tally.fixed,
+				r.unique,
+				[r.escaped, r.judged],
+				r.spent.cost,
+			]);
+		expect(rows).toEqual([
+			["claude-opus-5-5", "medium", "second", 1, 2, 1, { pulls: 1, findings: 0 }, [1, 1], 3],
+			["gpt-6.2-astra", "xhigh", "pick", 1, 0, 1, { pulls: 1, findings: 1 }, [1, 1], 5],
+			["gpt-6.2-sol", "xhigh", "pick", 1, 2, 2, { pulls: 1, findings: 1 }, [1, 1], 3],
+		]);
+		expect(usageLines(report).join("\n")).toContain(
+			"fixed 2.0 per PR; unique 1 over 1 shared PRs; ~$3.00 per PR reviewed over 1\n     7-day escapes 1/1 (100%)\n",
 		);
 	});
 
