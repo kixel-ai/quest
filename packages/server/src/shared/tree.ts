@@ -7,7 +7,6 @@ import {
 	isEpic,
 	isQuest,
 	parse,
-	parked,
 	size,
 	waits,
 } from "@kixel-ai/quest-core/core";
@@ -35,21 +34,13 @@ export async function writeTree(
 		const scheduled_until = dates.sort().at(-1) ?? null;
 		const waiting = waits(doc).map((w) => w.text);
 		const epic = isEpic(docs, doc);
-		const state_after_schedule = parked(docs, doc)
-			? "parked"
-			: !afterSchedules.has(doc.path)
-				? "blocked"
-				: waiting.length
-					? "waiting"
-					: "ready";
+		const state_after_schedule = !afterSchedules.has(doc.path) ? "blocked" : waiting.length ? "waiting" : "ready";
 		const state =
-			state_after_schedule === "parked"
-				? "parked"
-				: scheduled_until && scheduled_until > today
-					? "scheduled"
-					: state_after_schedule !== "blocked" && claims.has(doc.path)
-						? "claimed"
-						: state_after_schedule;
+			scheduled_until && scheduled_until > today
+				? "scheduled"
+				: state_after_schedule !== "blocked" && claims.has(doc.path)
+					? "claimed"
+					: state_after_schedule;
 		return {
 			repository,
 			repository_id,

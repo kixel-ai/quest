@@ -128,6 +128,11 @@ export interface Doc {
 	 * not it carries a link.
 	 */
 	entries: Entry[];
+	/**
+	 * Lines inside `## Goal` or `## Waiting` that reference `quest-plan`,
+	 * which `quest check` rejects so unplanned work becomes an issue instead.
+	 */
+	planMentions: { line: number; section: "Goal" | "Waiting" }[];
 }
 
 /**
@@ -226,9 +231,6 @@ export function questRole(doc: Doc): QuestRole {
 	if (explicit !== undefined) return explicit;
 	return entries(doc, "Audit").length > 0 ? "advice" : "code";
 }
-
-/** The section that sets work aside: nothing under it is offered until the section is deleted. */
-export const PARKED = "Parked";
 
 /** The section holding the date a quest waits for before it can start. */
 export const SCHEDULED = "Scheduled";
@@ -455,6 +457,7 @@ export function parse(path: string, text: string): Doc {
 	const offLevel: Heading[] = [];
 	const links: Link[] = [];
 	const found: Entry[] = [];
+	const planMentions: { line: number; section: "Goal" | "Waiting" }[] = [];
 	let entry: Entry | null = null;
 	let section: string | null = null;
 
@@ -665,9 +668,33 @@ export function parse(path: string, text: string): Doc {
 		if (block && entry && !heading) entry.text += " ";
 	};
 
-	for (const child of tree.children) walk(child, false);
+	const QUEST_PLAN = /(?:^|[^\w-])quest-plan(?![\w-])/i;
+	const checkPlanMention = (node: Nodes, sec: "Goal" | "Waiting") => {
+		if (!QUEST_PLAN.test(rendered(node))) return;
+		const start = node.position?.start.line ?? 1;
+		const end = node.position?.end.line ?? start;
+		let matched = false;
+		for (let line = start; line <= end; line++) {
+			if (QUEST_PLAN.test(lines[line - 1] ?? "")) {
+				planMentions.push({ line, section: sec });
+				matched = true;
+			}
+		}
+		if (!matched) planMentions.push({ line: start, section: sec });
+	};
 
-	return { path, title, headings, offLevel, links, entries: found };
+	for (const child of tree.children) {
+		walk(child, false);
+		if ((section === "Goal" || section === "Waiting") && child.type !== "heading" && child.type !== "definition") {
+			if (child.type === "list") {
+				for (const item of child.children) checkPlanMention(item, section);
+			} else {
+				checkPlanMention(child, section);
+			}
+		}
+	}
+
+	return { path, title, headings, offLevel, links, entries: found, planMentions };
 }
 
 /**

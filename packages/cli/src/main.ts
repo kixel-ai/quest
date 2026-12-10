@@ -23,7 +23,6 @@ import {
 	hosts,
 	label,
 	lookup,
-	parked,
 	parseRiskFile,
 	questBranch,
 	ready,
@@ -746,10 +745,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				warn(`blocked by ${label(blocker)}`);
 			}
 		}
-		if (parked(docs, doc)) {
-			// Parking holds back the whole plan on purpose, so splitting a piece out would undo it.
-			warn(`${path} is parked; unpark it by deleting the '## Parked' section that holds it back`);
-		} else if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
 			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
 			warn(
@@ -785,12 +781,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Rank ready quests by milestone priority, distinct transitive dependents, then path order. " +
 				"Given a path, print what blocks that quest instead.\n\n" +
 				"A quest is ready only when neither it nor any epic above it, milestones included, has a ## Required " +
-				"section, a ## Parked item, or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
+				"section or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
-				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
@@ -899,8 +895,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("waiting")
 		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
 		.description(
-			"List every quest with a ## Waiting section, except one that it or an epic above it parks with a " +
-				"## Parked item, and every open draft PR handed back with one: those " +
+			"List every quest with a ## Waiting section and every open draft PR handed back with one: those " +
 				"waiting on the maintainer first, then milestone priority, distinct " +
 				"transitive dependents as quest unblocked counts them, ready before blocked, then path order, with " +
 				"drafts after quests by PR number. A draft ranks as the quest its branch carries, or last when it " +
@@ -914,7 +909,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
 				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
-				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
 				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +

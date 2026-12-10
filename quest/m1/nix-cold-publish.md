@@ -42,5 +42,5 @@ Decided 2026-12-10 (maintainer, /quest-run): agent took the wait; released `kixe
 
 ## Related
 
-- [Nix cache migration](/quest/m1/nix-cache.md) - tracks the hostname transfer.
+- [Nix cache migration](/quest/m2/nix-cache.md) - tracks the hostname transfer.
 - [#1626](https://github.com/kixel-ai/quest/issues/1626) - the `524` self-copy timeout on `/push/refresh`, tracked separately.
