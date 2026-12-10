@@ -143,17 +143,21 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
 	const pull = { repository: "acme/widget", number: 5 };
-	expect(await knownWriters(pull, null, { env, fetch, home: "/nonexistent" })).toEqual([
-		"claude-opus-5-5",
-		"gpt-6.2-sol",
-	]);
+	const deps = {
+		env,
+		fetch,
+		home: "/nonexistent",
+		pullModels: async () => null,
+		warn: (message: string) => {
+			throw new Error(message);
+		},
+	};
+	expect(await knownWriters(pull, null, deps)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
 	// No token in the environment or the config directory, which would otherwise be this host's own.
-	expect(
-		await knownWriters(pull, null, { env: { XDG_CONFIG_HOME: "/nonexistent" }, fetch, home: "/nonexistent" }),
-	).toEqual([]);
-	expect(await knownWriters(undefined, null, { env, fetch, home: "/nonexistent" })).toEqual([]);
+	expect(await knownWriters(pull, null, { ...deps, env: { XDG_CONFIG_HOME: "/nonexistent" } })).toEqual([]);
+	expect(await knownWriters(undefined, null, deps)).toEqual([]);
 	// A configured server that refuses fails the review rather than dropping the writer.
-	await expect(
-		knownWriters(pull, null, { env: { ...env, QUEST_QUERY_TOKEN: "wrong" }, fetch, home: "/nonexistent" }),
-	).rejects.toThrow(/HTTP 401/);
+	await expect(knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } })).rejects.toThrow(
+		/HTTP 401/,
+	);
 });
