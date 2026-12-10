@@ -1,5 +1,5 @@
-// `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists and publish the store paths Kixel
-// Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
+// `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists, or take the store paths a job built,
+// and publish the store paths Kixel Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
 // The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
 // and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused at least another 23 days.
 import { spawn } from "node:child_process";
@@ -451,11 +451,17 @@ export function flakeAttribute(entry: string, system: string): string {
 	return [kind, system, ...rest].join(".");
 }
 
-/** Builds and publishes the `[repo] cache` outputs of the repository holding `root`. */
-export async function push(root: string, io: PushIO): Promise<void> {
+/**
+ * Publishes the closures of `paths`, store paths the job built and keeps rooted, or without any, builds and publishes
+ * the `[repo] cache` outputs of the repository holding `root`.
+ */
+export async function push(root: string, io: PushIO, paths: string[] = []): Promise<void> {
+	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
+	if (bad.length > 0)
+		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
-	const outputs = rootManifest(top)?.repo.cache ?? [];
-	if (outputs.length === 0)
+	const outputs = paths.length > 0 ? [] : (rootManifest(top)?.repo.cache ?? []);
+	if (paths.length === 0 && outputs.length === 0)
 		throw new Error(
 			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
 		);
@@ -465,7 +471,7 @@ export async function push(root: string, io: PushIO): Promise<void> {
 	const work = mkdtempSync(join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"));
 	try {
 		const system = await io.nix.system();
-		const roots: string[] = [];
+		const roots = [...paths];
 		for (const [i, entry] of outputs.entries()) {
 			const attr = flakeAttribute(entry, system);
 			io.stderr(`quest: building ${attr}\n`);

@@ -379,6 +379,25 @@ test("a private push writes only nix-private and names no reused path", async ()
 	]);
 });
 
+test("given store paths, a push builds nothing and publishes their closures, quest.toml's cache aside", async () => {
+	const { dir, fake, io, nixLog } = setup({ claims: { repository_visibility: "private" } });
+	await push(dir, io, [PATHS.a]);
+	// A's closure is A, B, and C; the shell, which only the manifest names, stays out.
+	expect(nixLog.filter((line) => !line.startsWith("dump"))).toEqual([]);
+	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
+		"POST /push/missing private 3",
+		"POST /push/upload private 3",
+		...Array(3).fill("POST /push/narinfo private 1"),
+	]);
+
+	// Store paths only, refused before any request, without reading quest.toml.
+	const bad = setup({ manifest: '[repo]\nmerge = "main"\n' });
+	await expect(push(bad.dir, bad.io, [PATHS.a, "./result"])).rejects.toThrow(
+		"quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ./result",
+	);
+	expect(bad.fake.requests).toEqual([]);
+});
+
 test("a push fails before building without a token, and with Kixel Quest's reason when it refuses", async () => {
 	const bare = setup();
 	bare.io.env = {};
