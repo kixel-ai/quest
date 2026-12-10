@@ -119,10 +119,13 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
  * tools are `run_command`, `write_file`, `edit_file`, and `ask_question`. Its
  * PreToolUse output can only allow, deny, or ask, so it adds no context, and
  * it blocks in every writable mode: `--dangerously-skip-permissions`,
- * `accept-edits`, and the default.
+ * `accept-edits`, and the default. SessionStart keeps where each conversation
+ * started, and Stop notes the branch it reached and queues its record.
  */
 export const AGY_HOOKS: readonly HookEntry[] = [
+	{ event: "SessionStart", command: AGY_HOOK_COMMAND },
 	{ event: "PreToolUse", matcher: "run_command|write_file|edit_file|ask_question", command: AGY_HOOK_COMMAND },
+	{ event: "Stop", command: AGY_HOOK_COMMAND },
 ];
 
 /** The named hook Quest owns in Antigravity's `hooks.json`, whose top-level keys each name one. */
@@ -644,31 +647,44 @@ const AGY_ARGUMENTS: Record<string, readonly string[]> = {
 	ask_question: ["questions"],
 };
 
+/** The fields of Antigravity's hook input that Quest reads; every event carries the conversation's. */
+interface AgyHookInput {
+	hookEventName?: unknown;
+	cwd?: unknown;
+	conversationId?: unknown;
+	transcriptPath?: unknown;
+	toolCall?: { name?: unknown; args?: unknown } | null;
+}
+
 /**
- * What `quest hook --agy` prints for the Antigravity hook input in `text`: in a
- * repository that uses Quest, a PreToolUse deny naming each rule the call
- * breaks, as `hook` gives Claude Code and Codex, and otherwise nothing, which
- * lets the call through. Antigravity runs a call whose hook fails, exits
- * nonzero, or prints something other than JSON, so a failure here denies the
- * call instead, naming why, in a repository that uses Quest, or in any when
- * the input names no cwd. It also denies on an empty object or decision, so
- * nothing is printed to let a call through.
+ * What `quest hook --agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest, and
+ * otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
+ * Antigravity runs a call whose hook fails, exits nonzero, or prints something other than JSON, so a PreToolUse
+ * failure denies the call instead, naming why, as does any input that names no cwd. It also denies on an empty object
+ * or decision, so nothing is printed to let a call through. SessionStart and Stop, which Antigravity lets go on
+ * whatever the hook does, print nothing and throw on failure, for Antigravity to log.
  */
-export function agyHook(text: string): string {
+export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env): string {
+	let value: AgyHookInput | null;
 	try {
-		const value = JSON.parse(text) as {
-			hookEventName?: unknown;
-			cwd?: unknown;
-			toolCall?: { name?: unknown; args?: unknown } | null;
-		} | null;
+		value = JSON.parse(text) as AgyHookInput | null;
 		// Antigravity before 1.5.4 sends neither field, so no repository can be told apart.
 		if (typeof value?.cwd !== "string" || value.hookEventName === undefined)
 			throw new Error("the hook's input names no cwd or hookEventName; upgrade Antigravity to 1.5.4 or later");
-		// Only a repository that uses Quest has its calls checked, or denied when they cannot be.
-		if (questRoot(value.cwd) === null) return "";
+	} catch (error) {
+		return agyDeny(error);
+	}
+	// Only a repository that uses Quest has its calls checked, or denied when they cannot be, and its sessions kept.
+	const root = questRoot(value.cwd);
+	if (root === null) return "";
+	if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
+		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env);
+		return "";
+	}
+	try {
 		if (value.hookEventName !== "PreToolUse")
 			throw new Error(
-				`quest hook --agy handles only PreToolUse, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
+				`quest hook --agy handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
 			);
 		const call = value.toolCall;
 		if (typeof call?.name !== "string" || !isObject(call.args))
@@ -682,9 +698,36 @@ export function agyHook(text: string): string {
 		const rules = broken({ tool: call.name, input: args, cwd: value.cwd });
 		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
 	} catch (error) {
-		const reason = `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`;
-		return JSON.stringify({ decision: "deny", reason });
+		return agyDeny(error);
 	}
+}
+
+const agyDeny = (error: unknown) =>
+	JSON.stringify({
+		decision: "deny",
+		reason: `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
+	});
+
+/**
+ * Keep where an Antigravity conversation started, or, at its stop, note the branch it reached, as a Codex stop does,
+ * and queue its record, which token-max prices from its transcript. A native subagent is a conversation of its own,
+ * so it is kept and queued too. Its stop says nothing the person would see, so the queue's notices wait for a hook
+ * whose output is shown.
+ */
+function agyLifecycle(root: string, value: AgyHookInput & { cwd: string }, env: NodeJS.ProcessEnv): void {
+	const session = value.conversationId;
+	const transcript = value.transcriptPath;
+	if (typeof session !== "string" || session === "" || typeof transcript !== "string" || transcript === "")
+		throw new Error(
+			`expected an Antigravity ${value.hookEventName} hook's JSON input with conversationId and transcriptPath`,
+		);
+	if (value.hookEventName === "SessionStart") {
+		keepStart(root, "agy", session, transcript, env);
+		return;
+	}
+	const branch = git(value.cwd, ["branch", "--show-current"]);
+	if (branch !== "") reachBranch(env, "agy", session, branch);
+	queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true });
 }
 
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */

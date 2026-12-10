@@ -3121,8 +3121,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
 				"One call runs on a branch (or quest) at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
-				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
-				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
+				"with its level, the models it passed over, and each session it started and, for agy, the tokens it reported, which " +
+				"count, priced at the model's API list rate or marked incomplete where no rate is known, only where token-max " +
+				"lists no transcript for the session. Each " +
 				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
@@ -3627,12 +3628,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's PreToolUse, whose run_command, write_file, edit_file, and ask_question " +
-				"calls get the same checks, with no context, sampling, or routing. Antigravity runs a call whose hook fails, " +
-				"so instead of exiting 1 it denies the call, naming why.",
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
+				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
+				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.option("--agy", "The event is Antigravity's PreToolUse")
+		.option("--agy", "The event is Antigravity's")
 		.action((options: { codex?: boolean; agy?: boolean }) => {
 			if (options.agy) {
 				if (options.codex) throw new UsageError("--agy and --codex name different agents");

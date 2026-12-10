@@ -1,24 +1,14 @@
-# [S] Bump token-max for Antigravity (agy) transcript support
+# [S] Verify live Antigravity (agy) spend reconciles in quest usage
 
 ## Goal
 
-Update the `token-max` pin in `flake.lock` once [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) adds Antigravity (`agy`) transcript discovery and pricing to `token-max sessions`, and verify `token-max sessions` emits priced `agy` records in this checkout's dev shell and a real delegated `agy` session's spend reconciles completely (no `or more`) to its PR in `quest usage`.
-
-Non-goals: building `quest`'s `agy` session parsing or hooks (covered by [agy-delegated-spend.md](/quest/m1/agy-delegated-spend.md)); fixing where the real records differ from that quest's fixtures is in scope.
+Verify a real native and a real delegated Antigravity (`agy`) session's spend reconciles completely (no `or more`) to its PR in `quest usage` and in the sender's records, bumping the `token-max` pin in `flake.lock` only if the pinned one's records fall short.
 
 ## Plan
 
-- Run `nix flake update token-max` once [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) merges on `kixel-ai/token-max`.
-- Update `mise.toml` / `mise.lock` if `quest mise --check` reports drift.
-- Verification: `just check` and `just test` pass, and a real delegated `agy` session's spend reconciles cleanly to its PR in `quest usage`.
-
-## Waiting
-
-- kixel-ai/token-max: land Antigravity (`agy`) transcript discovery and pricing in [kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417); clear once `kixel-ai/token-max`'s default branch emits `harness: "agy"` records in `token-max sessions`.
-
-## Required
-
-- [Capture token spend from delegated and native Antigravity (agy) writer sessions](/quest/m1/agy-delegated-spend.md) - parses, attributes, and deduplicates the `agy` records this pin provides
+- `token-max` 0.1.1, already pinned, emits priced `harness: "antigravity"` records keyed by conversation ID, with subagents under `parent` ([kixel-ai/token-max#417](https://github.com/kixel-ai/token-max/issues/417) closed as shipped by [kixel-ai/token-max#294](https://github.com/kixel-ai/token-max/pull/294)); `quest` reads them as `agy`.
+- Run one native `agy` session with `quest setup`'s hooks through a PR, and check `quest usage --pr` and the sender's upload attribute it with complete spend; fix where the real records or hook inputs differ from the fixtures in `test/send.test.ts` and `test/hooks.test.ts`.
+- Verification: `just check` and `just test` pass, and the live sessions reconcile.
 
 ## Closes
 

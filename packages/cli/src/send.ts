@@ -34,7 +34,7 @@ import {
 	parseHeartbeat,
 	parseUpload,
 } from "@kixel-ai/quest-core/core";
-import { type Untracked, untrackedSession } from "./advise";
+import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import { scrapeCacheMetrics } from "./cache-metrics";
 import {
@@ -147,11 +147,20 @@ function once(env: NodeJS.ProcessEnv, key: string, notice: string): string | nul
 	return notice;
 }
 
-/** The first instant a transcript records, epoch ms, or null when it records none. */
-function transcriptStart(path: string): number | null {
+/** The field each harness's transcript lines stamp their instant in. */
+const STAMPS: Record<string, RegExp> = {
+	claude: /"timestamp"\s*:\s*"([^"]+)"/,
+	codex: /"timestamp"\s*:\s*"([^"]+)"/,
+	agy: /"created_at"\s*:\s*"([^"]+)"/,
+};
+
+/** The first instant a `harness` transcript records, epoch ms, or null when it records none. */
+function transcriptStart(harness: string, path: string): number | null {
+	const stamp = STAMPS[harness];
+	if (stamp === undefined) throw new Error(`quest cannot read a ${harness} transcript`);
 	let found: number | null = null;
 	eachLine(path, (line) => {
-		const at = /"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1];
+		const at = stamp.exec(line)?.[1];
 		const ms = at === undefined ? NaN : Date.parse(at);
 		if (Number.isNaN(ms)) return true;
 		found = ms;
@@ -237,7 +246,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
-		const first = transcriptStart(stopped.transcript);
+		const first = transcriptStart(stopped.harness, stopped.transcript);
 		if (first === null) throw new Error(`${stopped.transcript} records no instant, so its session cannot be read`);
 		start = first;
 	}
@@ -832,18 +841,19 @@ async function sendTo(
 			const pulls: Pull[] = await updatedPulls(client, repository, from);
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
-			// Sessions token-max cannot read, built from the tokens their queue entries carry.
+			// Sessions token-max does not list, built from the tokens their queue entries carry.
 			// Sorted by start, then session, since the queue's files are named at random and list in no set order.
-			const untracked = [...bySession(group).values()]
-				.flatMap((pending) =>
+			const untracked = unlisted(
+				[...bySession(group).values()].flatMap((pending) =>
 					pending.untracked
 						? [untrackedSession({ ...pending, cwd: pending.root, untracked: pending.untracked })]
 						: [],
-				)
-				.sort((a, b) => {
-					const [x, y] = [`${a.harness}\0${a.id}`, `${b.harness}\0${b.id}`];
-					return a.start - b.start || (x < y ? -1 : x > y ? 1 : 0);
-				});
+				),
+				kept,
+			).sort((a, b) => {
+				const [x, y] = [`${a.harness}\0${a.id}`, `${b.harness}\0${b.id}`];
+				return a.start - b.start || (x < y ? -1 : x > y ? 1 : 0);
+			});
 			for (const s of untracked) byId.set(`${s.harness}\0${s.id}`, s);
 			for (const q of group) {
 				const session = byId.get(`${q.pending.harness}\0${q.pending.session}`);

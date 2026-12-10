@@ -3205,10 +3205,10 @@ on, and Codex and Claude read the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
-`advising`, which `quest usage` reports too. `token-max` reads no `agy`
-transcript, so an `agy` session's spend is the tokens it reported, priced at
-the model's API list rate, or marked incomplete where quest knows none. It
-exits 3 when no advisor could run.
+`advising`, which `quest usage` reports too. An `agy` session's spend is
+token-max's price for its transcript, else, where token-max lists none, the
+tokens it reported, priced at the model's API list rate, or marked incomplete
+where quest knows none. It exits 3 when no advisor could run.
 
 ## Audit cost and accuracy
 
@@ -3244,7 +3244,7 @@ spawned thread is a session of its own, so a quest a sub-agent worked on
 carries its own cost, not its coordinator's. A reviewer or classifier session
 that the window's posted review runs name on exactly one PR belongs to that PR in
 that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
-Code or Codex session to the PR whose head branch it last names, from the
+Code, Codex, or Antigravity (token-max's `antigravity`, quest's `agy`) session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
 session must also be this repository's, as a Codex log recorded at its start,
@@ -3526,10 +3526,10 @@ fork's included, and sent on the fork itself for a fork's own PR, as is a sub-ag
 counted as one. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
-`quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
-`agy` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
-model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
-transcript to prune, until a PR opens on its branch.
+`quest advise` queues each session it starts the same way, with the role advising, answered or not. An `agy` session's
+queue entry also carries the tokens its turns reported, which the sender prices at the model's API list rate, marking the
+cost incomplete where quest knows none, only where token-max lists no transcript for it; token-max's record, priced from
+the whole transcript, wins, so a session never counts twice. It keeps such a session until a PR opens on its branch.
 
 Kixel Quest refuses a whole upload naming a repository it does not index or
 the sender cannot read, so the sender asks `GET /forge` which repositories it
@@ -4359,12 +4359,15 @@ as the reason:
   or more options none of which ends with `(Recommended)` (for `ask_question`,
   whose own tool description puts the mark first, starts or ends with it).
 
-Antigravity gets only this `PreToolUse` hook, running `quest hook --agy` on
+Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
 its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
 its hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --agy` denies the call instead, naming why; only a
-`quest` missing from its `PATH` lets calls through unchecked.
+`quest` missing from its `PATH` lets calls through unchecked. Its `SessionStart`
+and `Stop` hooks keep where each conversation started and the branch it
+reached, and queue its record, which `token-max` prices from the
+conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command

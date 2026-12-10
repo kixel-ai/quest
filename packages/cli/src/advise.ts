@@ -856,6 +856,15 @@ export function untrackedSession(input: {
 	};
 }
 
+/**
+ * The `untracked` sessions `listed` lacks: token-max's record of a session, priced from its whole transcript, outranks
+ * the tokens its turns reported, so neither report nor sender counts it twice.
+ */
+export function unlisted(untracked: Session[], listed: Session[]): Session[] {
+	const ids = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
+	return untracked.filter((s) => !ids.has(`${s.harness}\0${s.id}`));
+}
+
 /** A session a quest command started and kept on the branch, which `quest usage` counts in its role. */
 export interface KeptSession extends AdviseSession {
 	role: "reviewing" | "advising";
