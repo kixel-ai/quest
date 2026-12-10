@@ -112,8 +112,8 @@ Opus `medium` (amended 2026-12-03: Grok dropped from the ladder and its reviewer
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`; `L` Sol `xhigh` + Opus `high`; `XL` Astra `high` +
 Opus `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` (amended 2026-12-03: Neon and Fable dropped
 from every review level and no level from `M` up falls back, keeping Neon's usage for the maintainer, since Neon raised few valid findings the
-other seats missed and Fable fewer than Opus at several times the cost; amended 2026-12-04: Sol's third seat dropped from `XL` and `XXL`, capping every level at two seats, and Round 2+ runs in fresh scoped CLI sessions)
-(review levels); advice runs Neon, then
+other seats missed and Fable fewer than Opus at several times the cost; amended 2026-12-04: Sol's third seat dropped from `XL` and `XXL`, capping every level at two seats, and Round 2+ runs in fresh scoped CLI sessions);
+advice runs Neon, then
 Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012); amended 2026-12-07 below to pilot Neon high ahead of Sol on `L` and `XL`) (rejected: the 0–6 rung

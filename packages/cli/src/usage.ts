@@ -150,8 +150,6 @@ interface PullRow {
 	 * rounds, rather than its body's record, whose tallies span every PR from its branch.
 	 */
 	posted: boolean;
-	/** Its reviewers' rounds by level, model, and effort; a body's record gives one per seat, at no level. */
-	cells: ReviewCell[];
 	/** The risk tier the record names for its head, null when it names none. */
 	risk: RecordedRisk | null;
 	/** Why part of its `## Review` record could not be read: its reviewers, its tier, or both, which it then lacks. */
@@ -1068,8 +1066,8 @@ function pullRow(
 	posted: PostedReview | undefined,
 ): PullRow {
 	const own = recorded(each.body);
-	const { review, cells, risk, unreadReview } = posted
-		? { review: posted.review, cells: posted.cells, risk: posted.risk, unreadReview: null }
+	const { review, risk, unreadReview } = posted
+		? { review: posted.review, risk: posted.risk, unreadReview: null }
 		: bodyReview(each);
 	return {
 		number: each.number,
@@ -1088,7 +1086,6 @@ function pullRow(
 		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
 		review,
 		posted: posted !== undefined,
-		cells,
 		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
@@ -1105,7 +1102,7 @@ function pullRow(
  * cannot read is reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart,
  * so a garbled line in one keeps the other.
  */
-function bodyReview(each: Pull): Pick<PullRow, "review" | "cells" | "risk" | "unreadReview"> {
+function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview"> {
 	const unread: string[] = [];
 	let review: PullRow["review"] = [];
 	try {
@@ -1116,17 +1113,7 @@ function bodyReview(each: Pull): Pick<PullRow, "review" | "cells" | "risk" | "un
 	const named = recordedRisk(each.body);
 	if (named !== null && "malformed" in named) unread.push(named.malformed);
 	const risk = named === null || "malformed" in named ? null : named;
-	const cells = review.map(({ harness, model, effort, seat, sessions, tally }): ReviewCell => ({
-		level: null,
-		harness,
-		model,
-		effort,
-		seat,
-		sessions,
-		tally,
-		unique: null,
-	}));
-	return { review, cells, risk, unreadReview: unread.length ? unread.join("; ") : null };
+	return { review, risk, unreadReview: unread.length ? unread.join("; ") : null };
 }
 
 const add = (to: Tokens, from: Tokens) => {
@@ -1718,7 +1705,21 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 	);
 }
 
-function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
+/** Each PR's posted cells, else its body record's seats at no level, with no unique count. */
+const cellsOf = (each: PullRow, posted: PostedReviews): ReviewCell[] =>
+	posted.get(each.number)?.cells ??
+	each.review.map(({ harness, model, effort, seat, sessions, tally }) => ({
+		level: null,
+		harness,
+		model,
+		effort,
+		seat,
+		sessions,
+		tally,
+		unique: null,
+	}));
+
+function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 	const rows = new Map<string, ReviewerRow>();
 	const latest = tallied(pulls, () => true);
 	const row = (cell: ReviewCell) => {
@@ -1740,10 +1741,11 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 		}));
 	};
 	for (const each of pulls) {
+		const cells = cellsOf(each, posted);
 		// A session its record names, or that one's sub-agent, is that cell's, so two seats of one model and effort,
 		// or one seat's rounds at two levels, are told apart.
 		const named = (session: SessionRow) => {
-			const at = each.cells.findIndex(
+			const at = cells.findIndex(
 				(cell) =>
 					(session.session !== null && cell.sessions.includes(session.session)) ||
 					(session.parent !== null && cell.sessions.includes(session.parent)),
@@ -1753,14 +1755,14 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 		const reviewing = each.sessions
 			.filter((session) => session.role === "reviewing")
 			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, seat: named(session) })));
-		for (const [i, spent] of share(reviewing, each.cells)) {
-			const to = row(each.cells[i]!).spent;
+		for (const [i, spent] of share(reviewing, cells)) {
+			const to = row(cells[i]!).spent;
 			to.pulls++;
 			to.split += spent.split;
 			add(to, spent);
 		}
 		if (!latest.has(each)) continue;
-		for (const cell of each.cells.filter((cell) => cell.tally !== null)) {
+		for (const cell of cells.filter((cell) => cell.tally !== null)) {
 			const to = row(cell);
 			to.reviewed++;
 			count(to, [cell.tally!]);
@@ -2341,7 +2343,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		pulls: rows,
 		spend: spendRows(rows),
 		accuracy: accuracyRows(rows),
-		reviewers: reviewerRows(rows),
+		reviewers: reviewerRows(rows, posted),
 		arms: await armRows(
 			rows,
 			byNumber,

@@ -14,6 +14,7 @@ import {
 	type Tier,
 	storedSize,
 } from "@kixel-ai/quest-core/core";
+import { canonicalModel } from "./models-record";
 import { type QueryDependencies, query } from "./query";
 import { type Counts, HARNESSES, type ReviewSummary } from "./review-record";
 import { SEVERITIES } from "./review";
@@ -343,30 +344,26 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 						Math.abs(other.finding.line - finding.line) <= SAME_LINES),
 			);
 		const cells = seats.flatMap((seat) =>
-			grouped(seat, (round) => JSON.stringify([runOf(round).level, round.model, round.effort])).map(
-				(cell): ReviewCell => {
-					const multi = cell.filter(shared);
-					return {
-						level: runOf(cell[0]!).level,
-						harness: harness(cell[0]!.harness),
-						model: cell[0]!.model,
-						effort: cell[0]!.effort,
-						seat: cell[0]!.seat,
-						sessions: [...new Set(cell.map((round) => round.session))],
-						tally: tallyOf(cell, seat[0]!, found).tally,
-						unique:
-							multi.length === 0
-								? null
-								: multi.reduce(
-										(sum, round) =>
-											sum +
-											(found.get(roundId(round)) ?? []).filter((each) => unique(round, each))
-												.length,
-										0,
-									),
-					};
-				},
-			),
+			grouped(seat, (round) =>
+				JSON.stringify([runOf(round).level, canonicalModel(round.model), round.effort]),
+			).map((cell): ReviewCell => {
+				const multi = cell.filter(shared);
+				return {
+					level: runOf(cell[0]!).level,
+					harness: harness(cell[0]!.harness),
+					model: canonicalModel(cell[0]!.model),
+					effort: cell[0]!.effort,
+					seat: cell[0]!.seat,
+					sessions: [...new Set(cell.map((round) => round.session))],
+					tally: tallyOf(cell, seat[0]!, found).tally,
+					unique:
+						multi.length === 0
+							? null
+							: multi.flatMap((round) =>
+									(found.get(roundId(round)) ?? []).filter((each) => unique(round, each)),
+								).length,
+				};
+			}),
 		);
 		result.set(number, {
 			review,
@@ -403,10 +400,8 @@ export async function readPostedReviews(
 		repository,
 		[...new Set(numbers)].sort((a, b) => a - b),
 	);
-	const [runs, rounds, findings] = await Promise.all([
-		query(sql.runs, "json", deps),
-		query(sql.rounds, "json", deps),
-		query(sql.findings, "json", deps),
-	]);
+	// Ingest stores a run before its rounds, so runs read after the rounds hold every run those rounds name.
+	const [rounds, findings] = await Promise.all([query(sql.rounds, "json", deps), query(sql.findings, "json", deps)]);
+	const runs = await query(sql.runs, "json", deps);
 	return postedReviews(parseRuns(runs), parseRounds(rounds), parseFindings(findings));
 }
