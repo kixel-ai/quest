@@ -415,7 +415,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
+				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +

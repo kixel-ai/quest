@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
@@ -313,6 +313,217 @@ const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
 /** What separates a dev shell's hook output from the environment `env -0` prints after it. */
 const MARK = "\0quest-env\0";
 
+/** Schema version of cached dev-shell environment deltas; raise whenever the delta shape or semantics change. */
+export const DEV_SHELL_ENV_SCHEMA_VERSION = 1;
+
+/**
+ * Stable non-secret caller variables passed to `nix develop` when capturing a dev shell's environment delta and
+ * hashed into its cache key. Everything secret or session-ephemeral stays out of the capture subprocess and is
+ * merged live from the caller's environment at runtime.
+ */
+export const SHELL_STABLE_VARIABLES = [
+	"PATH",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"NIX_USER_CONF_FILES",
+	"NIX_CONFIG",
+	"NIX_REMOTE",
+	"NIX_SSL_CERT_FILE",
+	"SSL_CERT_FILE",
+	"XDG_CACHE_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"XDG_STATE_HOME",
+	"XDG_CONFIG_DIRS",
+	"XDG_DATA_DIRS",
+	"SYSTEMROOT",
+	"WINDIR",
+	"COMSPEC",
+	"PATHEXT",
+	"USERPROFILE",
+	"APPDATA",
+	"LOCALAPPDATA",
+];
+
+/** Path-list variables whose dev-shell additions prepend to the caller's live value rather than replacing it. */
+const PREPEND_VARIABLES = new Set(["PATH", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"]);
+
+/** Exact names of secret, session-ephemeral, or transient variables never persisted in a dev-shell env delta. */
+const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([
+	...SESSION,
+	...TRANSIENT,
+	"SSH_AUTH_SOCK",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"CLAUDE_CODE_SESSION_ID",
+	"CODEX_THREAD_ID",
+	"XDG_RUNTIME_DIR",
+	"DBUS_SESSION_BUS_ADDRESS",
+	"TERM",
+]);
+
+/** Prefixes of secret or session-ephemeral variables never persisted in a dev-shell env delta. */
+const SENSITIVE_OR_EPHEMERAL_PREFIXES = ["AWS_", "QUEST_GATE_", "MBX_"];
+
+/** Suffixes identifying credential or session variables never persisted to disk, even if a hook exports them. */
+const SENSITIVE_NAME_PATTERN =
+	/(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|AUTH_SOCK|SESSION_ID|THREAD_ID)$/;
+
+/** Whether `name` is a secret, session-ephemeral, or transient variable that must never be cached on disk. */
+export function isSensitiveOrEphemeralEnv(name: string): boolean {
+	const upper = name.toUpperCase();
+	if (SENSITIVE_OR_EPHEMERAL_NAMES.has(name) || SENSITIVE_OR_EPHEMERAL_NAMES.has(upper)) return true;
+	if (SENSITIVE_OR_EPHEMERAL_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
+	return SENSITIVE_NAME_PATTERN.test(upper);
+}
+
+/** Non-secret environment delta produced by a repository's dev shell relative to its sanitized base environment. */
+export interface DevShellEnvDelta {
+	version: number;
+	/** Variables added or replaced by the dev shell. */
+	set: Record<string, string>;
+	/** Path-list prefixes prepended by the dev shell (joined with `delimiter` ahead of the caller's live value). */
+	prepend: Record<string, string>;
+	/** Non-secret base variables explicitly unset by the dev shell. */
+	unset: string[];
+}
+
+function canonicalPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+/**
+ * Minimal non-secret base environment passed to `nix develop` for shell capture: only {@link SHELL_STABLE_VARIABLES},
+ * with any ephemeral `MBX_CARGO_SHIM_DIR` entry stripped from `PATH`.
+ */
+export function sanitizeShellBase(env: NodeJS.ProcessEnv): Record<string, string> {
+	const fold = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name);
+	const allowed = new Set(SHELL_STABLE_VARIABLES.map(fold));
+	const base: Record<string, string> = {};
+	for (const [name, value] of Object.entries(env)) {
+		if (value === undefined || !allowed.has(fold(name))) continue;
+		base[name] = value;
+	}
+	const shim = env.MBX_CARGO_SHIM_DIR?.replace(/[\\/]+$/, "");
+	if (shim && base.PATH !== undefined) {
+		const cleaned = base.PATH.split(delimiter)
+			.filter((segment) => segment.replace(/[\\/]+$/, "") !== shim)
+			.join(delimiter);
+		if (cleaned === "") delete base.PATH;
+		else base.PATH = cleaned;
+	}
+	return base;
+}
+
+/**
+ * Extract only the non-secret environment delta `captured` introduces over `base`, stripping any secret, session,
+ * or transient variable names so nothing sensitive is ever written to disk.
+ */
+export function diffShellEnvironment(base: Record<string, string>, captured: Record<string, string>): DevShellEnvDelta {
+	const set: Record<string, string> = {};
+	const prepend: Record<string, string> = {};
+	const unset: string[] = [];
+	for (const name of Object.keys(captured).sort()) {
+		if (isSensitiveOrEphemeralEnv(name)) continue;
+		const value = captured[name]!;
+		const previous = base[name];
+		if (previous === value) continue;
+		if (PREPEND_VARIABLES.has(name)) {
+			if (previous !== undefined && previous !== "" && value.endsWith(`${delimiter}${previous}`)) {
+				prepend[name] = value.slice(0, value.length - previous.length - delimiter.length);
+				continue;
+			}
+			if ((previous === undefined || previous === "") && value !== "") {
+				prepend[name] = value;
+				continue;
+			}
+		}
+		set[name] = value;
+	}
+	for (const name of Object.keys(base).sort()) {
+		if (isSensitiveOrEphemeralEnv(name)) continue;
+		if (!(name in captured)) unset.push(name);
+	}
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset };
+}
+
+/**
+ * Construct the runtime task environment by merging `liveCarried` (supplying live credentials, session IDs, and
+ * caller paths) with the cached non-secret `delta`.
+ */
+export function applyShellEnvironmentDelta(
+	liveCarried: Record<string, string>,
+	delta: DevShellEnvDelta,
+): Record<string, string> {
+	const merged: Record<string, string> = { ...liveCarried };
+	for (const name of delta.unset) {
+		if (!isSensitiveOrEphemeralEnv(name)) delete merged[name];
+	}
+	for (const [name, value] of Object.entries(delta.set)) {
+		if (!isSensitiveOrEphemeralEnv(name)) merged[name] = value;
+	}
+	for (const [name, prefix] of Object.entries(delta.prepend)) {
+		if (isSensitiveOrEphemeralEnv(name)) continue;
+		const current = merged[name];
+		merged[name] = current ? `${prefix}${delimiter}${current}` : prefix;
+	}
+	return merged;
+}
+
+/** Cache key for a dev-shell environment delta: `(schemaVersion, drvPath, canonicalTop, stableNonSecretHash)`. */
+export function devShellEnvKey(drvPath: string, top: string, sanitizedBase: Record<string, string>): string {
+	const canonicalTop = canonicalPath(top);
+	const stableEntries = Object.keys(sanitizedBase)
+		.sort()
+		.map((name) => {
+			const value = sanitizedBase[name]!;
+			return name === "HOME" ? [name, value, canonicalPath(value)] : [name, value];
+		});
+	const stableNonSecretHash = digest({
+		platform: process.platform,
+		arch: process.arch,
+		env: stableEntries,
+	});
+	return digest({
+		schemaVersion: DEV_SHELL_ENV_SCHEMA_VERSION,
+		drvPath,
+		canonicalTop,
+		stableNonSecretHash,
+	});
+}
+
+/** Validate a persisted {@link DevShellEnvDelta}, returning `undefined` on any schema mismatch, corruption, or forbidden key. */
+export function parseDevShellEnvDelta(value: unknown): DevShellEnvDelta | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const raw = value as Record<string, unknown>;
+	const keys = Object.keys(raw);
+	if (keys.length !== 4 || !["version", "set", "prepend", "unset"].every((key) => key in raw)) return undefined;
+	if (raw.version !== DEV_SHELL_ENV_SCHEMA_VERSION) return undefined;
+	const readMap = (entry: unknown): Record<string, string> | undefined => {
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+		const out: Record<string, string> = {};
+		for (const [name, item] of Object.entries(entry as Record<string, unknown>)) {
+			if (name === "" || typeof item !== "string" || isSensitiveOrEphemeralEnv(name)) return undefined;
+			out[name] = item;
+		}
+		return out;
+	};
+	const set = readMap(raw.set);
+	const prepend = readMap(raw.prepend);
+	if (set === undefined || prepend === undefined || !Array.isArray(raw.unset)) return undefined;
+	const unset: string[] = [];
+	for (const item of raw.unset) {
+		if (typeof item !== "string" || item === "" || isSensitiveOrEphemeralEnv(item)) return undefined;
+		unset.push(item);
+	}
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset };
+}
+
 /**
  * The environment a command `nix develop` runs in the flake at `top` gets, starting from `base`, once the shell's
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
@@ -362,6 +573,32 @@ export function shellEnvironment(
 		else environment[name] = value;
 	}
 	return environment;
+}
+
+/**
+ * Capture or reuse the sanitized non-secret dev-shell environment delta for `drvPath` at `top`, merging `liveCarried`
+ * at runtime so live credentials and session variables never enter the capture subprocess or disk cache.
+ */
+export async function cachedShellEnvironment(options: {
+	nix: string;
+	top: string;
+	drvPath: string;
+	env: NodeJS.ProcessEnv;
+	liveCarried: Record<string, string>;
+	useCache: boolean;
+	log?: NixLog;
+}): Promise<Record<string, string>> {
+	const sanitizedBase = sanitizeShellBase(options.env);
+	const cache = options.useCache ? devShellEnvCache(options.env) : null;
+	const key = cache === null ? null : devShellEnvKey(options.drvPath, options.top, sanitizedBase);
+	if (cache !== null && key !== null) {
+		const hit = await cache.get(key);
+		if (hit !== undefined) return applyShellEnvironmentDelta(options.liveCarried, hit);
+	}
+	const captured = shellEnvironment(options.nix, options.top, sanitizedBase, options.log);
+	const delta = diffShellEnvironment(sanitizedBase, captured);
+	if (cache !== null && key !== null) await cache.set(key, delta);
+	return applyShellEnvironmentDelta(options.liveCarried, delta);
 }
 
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
@@ -643,18 +880,39 @@ export function digest(material: unknown): string {
 /** The cache's size bound; past it, the least recently used passes go first. */
 const LIMIT = 256 * 1024 * 1024;
 
+/** The dev-shell environment delta cache's size bound. */
+const DEV_SHELL_ENV_LIMIT = 16 * 1024 * 1024;
+
+/** Create and verify a single-UID `0o700` cache directory under `$XDG_CACHE_HOME/quest/<subpath>`. */
+function privateCacheDirectory(env: NodeJS.ProcessEnv, subpath: string, reason: string): string {
+	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", subpath);
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	const info = statSync(directory);
+	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
+		throw new Error(`${directory} must belong to this user and be writable by no one else, since ${reason}`);
+	return directory;
+}
+
 /**
  * This user's task cache, at `$XDG_CACHE_HOME/quest/tasks`, else `~/.cache/quest/tasks`. A pass it holds is
  * trusted as if the task ran, so it refuses a directory another user owns or can write.
  */
 export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
-	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "tasks");
-	mkdirSync(directory, { recursive: true, mode: 0o700 });
-	const info = statSync(directory);
-	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
-		throw new Error(
-			`${directory} must belong to this user and be writable by no one else, since quest test trusts every pass it holds`,
-		);
+	const directory = privateCacheDirectory(env, "tasks", "quest test trusts every pass it holds");
 	// An entry no current `quest` wrote fails to parse, which reads as a miss.
 	return diskCache(directory, parseTaskResult, LIMIT);
+}
+
+/**
+ * This user's dev-shell environment delta cache, at `$XDG_CACHE_HOME/quest/dev-shell-env`, else
+ * `~/.cache/quest/dev-shell-env`. Entries hold only non-secret deltas and are trusted for keyed task execution, so
+ * it refuses a directory another user owns or can write.
+ */
+export function devShellEnvCache(env: NodeJS.ProcessEnv): DiskCache<DevShellEnvDelta> {
+	const directory = privateCacheDirectory(
+		env,
+		"dev-shell-env",
+		"quest test executes keyed tasks with the dev-shell environment it holds",
+	);
+	return diskCache(directory, parseDevShellEnvDelta, DEV_SHELL_ENV_LIMIT);
 }

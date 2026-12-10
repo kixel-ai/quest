@@ -49,15 +49,16 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
+	SHELL_STABLE_VARIABLES,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 	type TreeFile,
+	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
 	inputFiles,
-	shellEnvironment,
 	shellVariables,
 	taskCache,
 	treeFiles,
@@ -385,15 +386,11 @@ const KEYED_VARIABLES = [
 const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
 
 /**
- * The caller's variables the dev shell's captured environment starts from, unrecorded: where it runs, as whom, and how
- * Nix, Quest's gate, and mbx reach their state and credentials, none of which a passing result depends on. A location
- * varies by session, such as `TMPDIR`, so keying it would miss every time. `PATH` differs between a host's sessions
- * while a keyed task takes its tools from the dev shell, which puts its own first. Windows needs its own to start any
- * program.
+ * Secret and session-ephemeral carried variables: merged live into keyed tasks from `io.env` at runtime, never
+ * passed to `nix develop` during dev-shell capture, never hashed into the dev-shell env cache key, and never
+ * persisted to disk.
  */
-const CARRIED_VARIABLES = [
-	"PATH",
-	"HOME",
+const CARRIED_EPHEMERAL_VARIABLES = [
 	"CARGO_HOME",
 	"CARGO_TARGET_DIR",
 	"CARGO_BUILD_TARGET_DIR",
@@ -403,33 +400,22 @@ const CARRIED_VARIABLES = [
 	"GITHUB_TOKEN",
 	"CLAUDE_CODE_SESSION_ID",
 	"CODEX_THREAD_ID",
-	"NIX_USER_CONF_FILES",
-	"XDG_CONFIG_DIRS",
-	"XDG_DATA_DIRS",
-	"USER",
-	"LOGNAME",
 	"TERM",
 	"TMPDIR",
-	"XDG_CACHE_HOME",
-	"XDG_CONFIG_HOME",
-	"XDG_DATA_HOME",
-	"XDG_STATE_HOME",
 	"XDG_RUNTIME_DIR",
 	"DBUS_SESSION_BUS_ADDRESS",
-	"NIX_CONFIG",
-	"NIX_REMOTE",
-	"NIX_SSL_CERT_FILE",
-	"SSL_CERT_FILE",
-	"SYSTEMROOT",
-	"WINDIR",
-	"COMSPEC",
-	"PATHEXT",
-	"USERPROFILE",
-	"APPDATA",
-	"LOCALAPPDATA",
 	"TEMP",
 	"TMP",
 ];
+
+/**
+ * The caller's variables carried into keyed tasks unrecorded: where it runs, as whom, and how Nix, Quest's gate,
+ * and mbx reach their state and credentials, none of which a passing result depends on. Only the stable non-secret
+ * subset ({@link SHELL_STABLE_VARIABLES}) enters the dev-shell capture; secret and session-ephemeral variables are
+ * merged live at runtime so separate sessions and CI jobs share the cached dev-shell delta without writing secrets
+ * to disk.
+ */
+const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...CARRIED_EPHEMERAL_VARIABLES];
 
 /**
  * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
@@ -604,16 +590,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const value = action();
 		return [value, io.now() - begun];
 	};
+	const timedAsync = async <T>(action: () => Promise<T>): Promise<[T, number]> => {
+		const begun = io.now();
+		const value = await action();
+		return [value, io.now() - begun];
+	};
 	let shell: ReturnType<typeof devShell> | null = null;
 	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, io.env, nixStats ?? undefined));
-	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
-	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
-	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
-	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
+	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
+	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
+	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
+	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
+	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
+	// (and `--no-cache` bypasses the cache altogether).
 	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	const useShellEnvCache = manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
-		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
+		[captured, devShellCaptureMs] = await timedAsync(() =>
+			cachedShellEnvironment({
+				nix: nix!,
+				top,
+				drvPath: shell!,
+				env: io.env,
+				liveCarried: carried,
+				useCache: useShellEnvCache,
+				log: nixStats ?? undefined,
+			}),
+		);
 	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
