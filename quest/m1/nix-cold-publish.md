@@ -24,7 +24,7 @@ Checked 2026-12-08 (maintainer, /quest-run): Workers Logs from `kixel-quest-cach
 
 Repaired in [#1701](https://github.com/kixel-ai/quest/pull/1701): every B2 call a `/push/*` request makes goes through `retrying` (`packages/cache/src/b2.ts`), which resends a `429`, `500`, or `503` up to 3 tries in all with jittered exponential backoff from about 250 ms, then returns B2's last answer, which fails the request naming B2's code as before. A `524` self-copy ([#1626](https://github.com/kixel-ai/quest/issues/1626)) and Nix substitution reads bypass this policy. `packages/cache/test/cache.test.ts` covers recovery within the tries, failure after the last, and both exclusions.
 
-Remaining: once `kixel-quest-cache` runs a version carrying #1701 (check `X-Cache-Worker-Version` on a `nix.kixel.quest` answer), verify an uncached private publish and its substitution, and check Workers Logs for `Nix cache push failed` entries during a B2 burst. If bursts still outlast the retries (375 to 1125 ms of waits plus three round-trips) and fail runs, reopen the rejected lower `/push/missing` fan-out or longer backoff as a maintainer decision.
+Remaining: verify an uncached private publish and its substitution against the released version, and check Workers Logs for `Nix cache push failed` entries during a B2 burst. If bursts still outlast the retries (375 to 1125 ms of waits plus three round-trips) and fail runs, reopen the rejected lower `/push/missing` fan-out or longer backoff as a maintainer decision.
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
@@ -34,9 +34,7 @@ Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without re
 
 Decided 2026-12-08 (maintainer, /quest-run): ✅ retry B2 `429`/`500`/`503` per call inside the Worker (about 3 tries, short exponential backoff with jitter, then fail loudly), superseding the 2026-12-05 deferral of Worker retries (rejected: retries plus lower `/push/missing` fan-out; lower fan-out only).
 
-## Waiting
-
-- Maintainer (action): release `kixel-quest-cache` from a `main` commit carrying [#1701](https://github.com/kixel-ai/quest/pull/1701) (its rollout is separate from the site's `deploy` workflow), and verify `X-Cache-Worker-Version` on `curl -sI https://nix.kixel.quest/nix-cache-info` names the new version.
+Decided 2026-12-10 (maintainer, /quest-run): agent took the wait; released `kixel-quest-cache` from `main` at [39c55b5a](https://github.com/kixel-ai/quest/commit/39c55b5a5221115f526dc44d750ea9c9b87ba92f), which carries [#1701](https://github.com/kixel-ai/quest/pull/1701), as version `f4b7ebc8-5047-472f-a67d-56fda9da4259` (tagged `39c55b5a5221`, 100% at 16:45 UTC) through `wrangler versions upload` and `wrangler versions deploy`, which skip the route sync that `cloudflare-admin-token` cannot do. Before the release, the package's tests passed on that commit, `wrangler.jsonc` was unchanged since `aa55b11b`, and `wrangler secret list` held its 38 required secrets. Afterwards, `curl -sI https://nix.kixel.quest/nix-cache-info` answers 200 with `X-Cache-Worker-Version: f4b7ebc8-…`, and the routes answered as after the previous release: a narinfo miss 404, `/private/nix-cache-info` and unauthenticated `/push/missing` 401, `/tasks/lookup` 400, and `/mbx/credentials` 401. Workers Logs stay enabled and persisted.
 
 ## Closes
 
