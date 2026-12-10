@@ -247,7 +247,9 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 		breakages: [],
 	});
 	expect(
-		await select("SELECT session, role, breaker_verdict, breaker_summary FROM v_priced_sessions ORDER BY session"),
+		await select(
+			"SELECT session, role, breaker_verdict, breaker_summary FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
+		),
 	).toEqual([
 		{ session: "b1", role: "breaking", breaker_verdict: "reproduced", breaker_summary: "races on close" },
 		{ session: "b2", role: "breaking", breaker_verdict: "clean", breaker_summary: null },

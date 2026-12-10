@@ -33,7 +33,8 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - On `reproduced`, evaluate the reproducer skeptically like a blocking finding: normally fix the root cause (keeping the reproducer as a permanent regression test when existing suites do not already cover that contract or race; on the next head, re-verify the prior reproducer passes first rather than blindly multiplying redundant tests) and return to step 3; if the reproducer falsely flags an intended behavior change or unpromised assumption, refute it with hard evidence via maintainer decision (`QUEST_USER_ASKED=1` acceptance) rather than reverting intended work.
   - On exit 3 (Codex outage), handle like a reviewer outage (keep draft, record under `## Waiting`).
 - **Telemetry emission & tests:**
-  - Emit `"breaking"` session records with `breakerVerdict` and `breakerSummary` (removing them from `Unsent` in `packages/server/test/wire.ts`; no `arm` wire field).
+  - Emit `"breaking"` session records with `breakerVerdict` and `breakerSummary` (removing them and `records.role=breaking` / `decisions.actor.role=breaking` from `Unsent` / `Unemitted` in `packages/server/test/wire.ts`; no `arm` wire field).
+  - Keep the legacy Worker's upload (`legacy` in `packages/cli/src/send.ts`) free of the breaker fields and `breaking` sessions, which its strict parser refuses.
   - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal without both takeover and live `security-pass clear`, credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
 
 ## Required
