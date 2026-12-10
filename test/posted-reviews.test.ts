@@ -11,6 +11,7 @@ const run = (run: string, fields: object = {}) => ({
 	classified: "low",
 	reason: "r",
 	riskFile: null,
+	overridden: null,
 	classifier: null,
 	classifierHarness: null,
 	carried: 0,
@@ -95,4 +96,17 @@ test("the posted review query names only well-formed PRs, and its rows parse str
 	expect(() => parseFindings(lines({ ...finding, outcome: "lost" }))).toThrow('outcome is "lost"');
 	expect(() => parseFindings(lines({ ...finding, severity: undefined }))).toThrow("has no severity");
 	expect(() => parseRuns(lines(run("r1", { classifier: "k" })))).toThrow("without its harness");
+});
+
+test("a run naming the tier before any override attributes a change; one posted before that leaves it unattributed", () => {
+	const latest = (fields: object) => postedReviews(parseRuns(lines(run("r1", fields))), [], []).get(7)!;
+	// The maintainer overrode a reviewer's raise to medium down to low.
+	expect(latest({ tier: "low", overridden: "medium" })).toMatchObject({
+		risk: { tier: "low", classified: "low", overridden: "medium" },
+		unattributed: false,
+	});
+	// No override: the tier before it is the tier itself.
+	expect(latest({ overridden: "medium" })).toMatchObject({ risk: { overridden: null }, unattributed: false });
+	expect(latest({})).toMatchObject({ risk: { overridden: null }, unattributed: true });
+	expect(() => latest({ overridden: "dire" })).toThrow('overridden tier is "dire"');
 });

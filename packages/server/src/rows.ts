@@ -228,6 +228,8 @@ export function reviews(
 			classified: r.risk.classified,
 			risk_reason: r.risk.reason,
 			risk_file: r.risk.riskFile,
+			// The tier before any override, so a run that names none is told from one posted before senders said.
+			overridden: r.risk.overridden === undefined ? null : (r.risk.overridden ?? r.risk.tier),
 			classifier_harness: classifier?.harness ?? null,
 			classifier_model: classifier?.model ?? null,
 			classifier_effort: classifier?.effort ?? null,

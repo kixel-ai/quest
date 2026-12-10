@@ -881,6 +881,7 @@ export function reviewRun(
 					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }
 					: null,
 			riskFile: riskFileId(risk.classified.riskFile),
+			overridden: risk.overridden ?? null,
 		},
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,

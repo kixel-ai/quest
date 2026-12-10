@@ -843,6 +843,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 			shape<NonNullable<PostedRisk["classifier"]>>({ harness: name, model: name, effort: name, session: name }),
 		),
 		riskFile: nullable(name),
+		overridden: maybe(nullable(tier)),
 	}),
 	outcome: oneOf(RUN_OUTCOMES),
 	rounds: list(

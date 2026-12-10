@@ -2036,6 +2036,7 @@ exec sh -c "$*"
 			classified: "medium",
 			reason: "It moves money.",
 			riskFile: null,
+			overridden: null,
 			classifier: null,
 			classifierHarness: null,
 			carried: 0,
@@ -2078,8 +2079,9 @@ exec sh -c "$*"
 			posted: {
 				runs: [
 					run(40, { classifier: CLASSIFIER, classifierHarness: "claude", riskFile: "0123456789ab" }),
-					// #10's posted run stands over its body's record.
-					run(10, { tier: "low", classified: "low" }),
+					// #10's posted run stands over its body's record, and names the tier a reviewer raised before the
+					// maintainer's override.
+					run(10, { tier: "low", classified: "medium", overridden: "high" }),
 					// #2, a culprit older than the window, was reviewed after posts began.
 					run(2, { tier: "medium", classified: "medium" }),
 				],
@@ -2142,6 +2144,12 @@ exec sh -c "$*"
 		);
 		const ten = report.pulls.find((p) => p.number === 10)!;
 		expect([ten.posted, ten.risk?.tier, ten.review.map((r) => r.score)]).toEqual([true, "low", [10]]);
+		// A run naming the tier before the override tells the reviewer's raise from the maintainer's override.
+		const low = report.tiers.find((t) => t.tier === "low")!;
+		expect([low.raised, low.overridden, low.changed]).toEqual([1, 1, 0]);
+		expect(usageLines(report).join("\n")).toContain(
+			"  risk: low, It moves money.; raised from medium by a reviewer; overridden from high by the maintainer\n",
+		);
 		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);
 		// The out-of-window culprit's tier and reviewers come from its posted run, its body's garbled record aside.
 		expect(report.breakages.find((b) => b.culprit?.number === 2)!.culprit).toMatchObject({

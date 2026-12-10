@@ -109,6 +109,11 @@ export interface PostedRisk {
 	 * Null where a run does not say, which Kixel Quest counts as it always has; the post may leave the field out.
 	 */
 	riskFile: string | null;
+	/**
+	 * The tier the reviews settled on before the maintainer's override set `tier`, null where none did; absent on a run
+	 * posted before senders said, which tells neither apart. One present is strict, `null` included.
+	 */
+	overridden?: Tier | null;
 }
 
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
@@ -314,7 +319,7 @@ function postedRisk(value: unknown): PostedRisk {
 	const { fail, isObject, text, oneOf, exact } = review;
 	if (!isObject(value)) return fail("the risk");
 	// A `quest` before the `## Low` list still sends the class its classifier named, which counts for nothing now.
-	exact(value, ["tier", "reason", "classified", "class", "classifier", "riskFile"], "the risk");
+	exact(value, ["tier", "reason", "classified", "class", "classifier", "riskFile", "overridden"], "the risk");
 	const named = value.riskFile ?? null;
 	const file =
 		named === null || (typeof named === "string" && /^(?:[0-9a-f]{12}|none)$/.test(named))
@@ -338,6 +343,9 @@ function postedRisk(value: unknown): PostedRisk {
 		classified: oneOf(value.classified, TIERS, "the classified tier"),
 		classifier,
 		riskFile: file,
+		...("overridden" in value && {
+			overridden: value.overridden === null ? null : oneOf(value.overridden, TIERS, "the overridden tier"),
+		}),
 	};
 }
 

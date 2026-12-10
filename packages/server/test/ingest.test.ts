@@ -308,7 +308,15 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		number: 7,
 		head: sha(7),
 		base: { ref: "main", sha: sha(1) },
-		risk: { tier: "medium", reason: "touches the CLI", classified: "low", classifier: null, riskFile: "none" },
+		// No override, so the tier before it is the run's own.
+		risk: {
+			tier: "medium",
+			reason: "touches the CLI",
+			classified: "low",
+			classifier: null,
+			riskFile: "none",
+			overridden: null,
+		},
 		outcome: "findings open",
 		rounds: [
 			{
@@ -350,13 +358,14 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	});
 	expect(
-		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
+		await select("SELECT repository_id, run, tier, classified, overridden, level, risk_file, host FROM review_runs FINAL"),
 	).toEqual([
 		{
 			repository_id: 41,
 			run: "codex:r1:2",
 			tier: "medium",
 			classified: "low",
+			overridden: "medium",
 			level: "M",
 			risk_file: "none",
 			host: "laptop",
