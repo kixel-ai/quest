@@ -81,8 +81,8 @@ checkpoints and outages to count by hand:
     ([kixel-ai/token-max#281](https://github.com/kixel-ai/token-max/pull/281)),
     marks its cost `or more`, as `quest usage` does, in its label and
     table, so no reader takes it for a point on the cost frontier.
-  - Local reviewers, one point per `reviewers` row (PR size, harness,
-    model, effort, shadow): cost per PR reviewed, `spent.cost /
+  - Local reviewers, one point per `reviewers` row (review level, `-`
+    where unknown, harness, model, effort, seat): cost per PR reviewed, `spent.cost /
     spent.pulls`, against findings per reviewed PR (`tally.findings` over
     `reviewed`) and the share fixed, `tally.fixed` over the findings
     settled one way or another (fixed, refuted, or settled).
