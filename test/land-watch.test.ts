@@ -13,13 +13,34 @@ import { GitHub, type GitHubDependencies } from "../packages/core/src/github/cli
 import { bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
-import { privateRepository } from "../packages/cli/src/land-daemon";
-import { jobsSection, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
 import {
+	ACTIVE_MAX_DELAY,
+	ACTIVE_MIN_DELAY,
+	activePollDelay,
+	daemonLoop,
+	IDLE_DELAY,
+	memoryResponseCache,
+	privateRepository,
+	type RateLimit,
+	recordRateLimit,
+} from "../packages/cli/src/land-daemon";
+import {
+	createWatchIteration,
+	jobsSection,
+	SETTLE,
+	watchPass as runWatchPass,
+	watchPermissions,
+} from "../packages/cli/src/land-watch";
+import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
+
+const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
+import {
+	activeFixes,
 	clip,
 	endPick,
 	type FixContext,
 	HELD,
+	readyFixes,
 	readRemoval,
 	refuseContributor,
 	runnerFailure,
@@ -1077,24 +1098,35 @@ test("a signaled pick leaves the queue even when GitHub refuses its comment, whi
 	expect(first).toHaveLength(2);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
-	// Out of the queue now; the kept comment still goes, once.
+	// A fast active pass 5s later waits out the 60s retry cooldown before retrying the refused comment.
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+	// Out of the queue now; once 60s elapse, the kept comment still goes, once.
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.comments[30][0].body).toContain("<!-- quest land: unanswered_signal -->");
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 
-	// A comment GitHub keeps refusing is set aside after three passes.
+	// A comment GitHub keeps refusing is set aside after three passes spaced at least 60s apart.
 	state = tempDir();
 	github = signaled();
 	github.now = Date.parse(at(4));
 	github.refuse = Array(4).fill("#30 quest land watch: ended");
 	expect((await watchPass(REPOSITORY, { state }, deps(github)))[1]).toMatch(/^unsaid 30 /);
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([expect.stringMatching(/^unsaid 30 /)]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
 		expect.stringMatching(/^set aside the signal comment on 30 after 3 refusals: /),
 	]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
 
@@ -1702,11 +1734,15 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		github.dropEnqueueReply = true;
 		github.unreadable = (pull) => pull.queued !== undefined;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
-		// A session takes it now: the head GitHub already took back stays queued.
+		// A session takes it now: the head GitHub already took back stays queued, and the retry waits 60s.
 		pull.labels = ["quest:active"];
-		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried.
+		github.now += IDLE_DELAY;
+		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried after 60s.
 		github.refuse = ["re-enqueued this pull request"];
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += 5_000;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		const [line] = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 		expect(line).toBe(`requeued 5 ${fixed}`);
@@ -2989,9 +3025,21 @@ git commit -qm 'disable render_timeout'`;
 			}) as typeof fetch;
 			return dependencies;
 		};
-		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++)
+		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++) {
+			// A fast active tick 5s after a failure does not burn another collection attempt.
+			if (pass > 1) {
+				github.now += 5_000;
+				expect(readyFixes(state, github.now)).toBe(false);
+				expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+				github.now += IDLE_DELAY;
+			}
 			expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		}
 		expect(fix.calls()).toHaveLength(1);
+		github.now += 5_000;
+		expect(readyFixes(state, github.now)).toBe(false);
+		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual(["set aside 5", "fixing 6"]);
 		expect(
 			readdirSync(state).filter((name) => name.startsWith("watch-job-") && name.endsWith(".json")),
@@ -3133,4 +3181,281 @@ Failing jobs:
 
 - [Job 1](https://github.com/o/r/actions/runs/1/job/2)
 `);
+});
+
+describe("adaptive active-build polling", () => {
+	test("watchPass reports active while a PR is in GitHub's merge queue or a fixer is running, and idle when clear", async () => {
+		const state = tempDir();
+		const github = world([{ number: 1, head: HEAD, removals: [], enqueues: [], queued: at(0) }]);
+		const active = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(active.state).toBe("active");
+		expect(active.inQueue).toBe(true);
+
+		github.pulls = [];
+		const idle = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(idle.state).toBe("idle");
+		expect(idle.inQueue).toBe(false);
+
+		// A recorded fixer job keeps watchPass active when a fixer is configured, and idle when not.
+		writeFileSync(
+			join(state, "watch-job-1.json"),
+			JSON.stringify({ pid: process.pid, checkout: join(state, "c"), entry: { number: 1 } }),
+		);
+		const withoutFixer = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(withoutFixer.state).toBe("idle");
+		const withFixer = await runWatchPass(REPOSITORY, { state }, deps(github), {
+			root: privateRepository(state),
+			fixer: "/bin/true",
+			jobs: 1,
+			effort: "low",
+			timeout: 60,
+			tags: [],
+			branches: [],
+			token: async () => "tok",
+			read: async () => "",
+		});
+		expect(withFixer.state).toBe("active");
+		expect(withFixer.inQueue).toBe(false);
+	});
+
+	test("own-queue daemonLoop polls active builds every 5s with conditional 304s, wakes immediately on check completion, and respects rate-limit and error backoff", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("Fast land", { "fast.txt": "ok\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const delays: number[] = [];
+		const warnings: string[] = [];
+		const limits = new Map<string, RateLimit>();
+		const requests: { method: string; path: string; status: number; ifNoneMatch: string | null }[] = [];
+		const baseDeps = await forge.deps(watchPermissions(false, true).api);
+		const cache = memoryResponseCache();
+		let failNext = false;
+		let simulatedQuota: { remaining: number; limit: number } = { remaining: 4800, limit: 5000 };
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: (line) => warnings.push(line),
+			sleep: async (ms) => {
+				delays.push(ms);
+				clock += ms;
+			},
+			fetch: (async (input, init) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				const headers = new Headers(res.headers);
+				headers.set("x-ratelimit-resource", "core");
+				headers.set("x-ratelimit-limit", String(simulatedQuota.limit));
+				headers.set("x-ratelimit-remaining", String(simulatedQuota.remaining));
+				headers.set("x-ratelimit-reset", String(Math.floor((clock + 3600_000) / 1000)));
+				recordRateLimit(limits, headers);
+				const url = new URL(req.url);
+				requests.push({
+					method: req.method,
+					path: url.pathname,
+					status: res.status,
+					ifNoneMatch: req.headers.get("if-none-match"),
+				});
+				return new Response(res.status === 304 ? null : await res.text(), {
+					status: res.status,
+					statusText: res.statusText,
+					headers,
+				});
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			warn: (line) => warnings.push(line),
+		});
+
+		let ticks = 0;
+		let graphqlBeforePolls = 0;
+		await daemonLoop(
+			async () => {
+				ticks++;
+				if (failNext) {
+					failNext = false;
+					throw new Error("simulated pass failure");
+				}
+				const result = await iteration();
+				forge.settle();
+				if (ticks === 1) {
+					// Tick 1: started build -> active, sleeps 5s.
+					expect(result).toBe("active");
+					const sha = queued(forge, 1)!;
+					(forge.repo.commitRuns ??= {})[sha] = [];
+					graphqlBeforePolls = requests.filter((r) => r.path === "/graphql").length;
+					// Drop remaining quota to 20% before tick 2's poll so tick 2 backs off to 10s.
+					simulatedQuota = { remaining: 1000, limit: 5000 };
+				} else if (ticks === 2) {
+					// Tick 2: lightweight REST poll (200 with ETag), zero GraphQL calls; sleeps 10s due to 20% quota.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					simulatedQuota = { remaining: 4800, limit: 5000 };
+				} else if (ticks === 3) {
+					// Tick 3: conditional If-None-Match gets 304 Not Modified, zero GraphQL calls; sleeps 5s again.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					const lastCheckRuns = requests.filter((r) => r.path.endsWith("/check-runs")).at(-1);
+					expect(lastCheckRuns?.status).toBe(304);
+					expect(lastCheckRuns?.ifNoneMatch).toBeTruthy();
+					// Now checks pass! Next tick wakes immediately to full pass and lands.
+					report(forge, 1, "SUCCESS");
+				} else if (ticks === 4) {
+					// Tick 4: lightweight poll sees check completion -> immediately runs full pass -> lands -> immediate (0ms sleep)!
+					expect(result).toBe("immediate");
+					expect(warnings.some((w) => w.startsWith("landed 1 "))).toBe(true);
+				} else if (ticks === 5) {
+					// Tick 5: immediate post-land refresh pass -> queue is now empty -> idle (60s sleep)!
+					expect(result).toBe("idle");
+					// Trigger consecutive pass failures on ticks 6-7 to verify exponential backoff (1s, 2s).
+					failNext = true;
+				}
+				return result;
+			},
+			trackedDeps,
+			() => ticks >= 6,
+			() => activePollDelay(limits.values(), clock),
+		);
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, ACTIVE_MIN_DELAY, IDLE_DELAY, 1000]);
+	});
+
+	test("own-queue daemon runs a safety-net full pass after 60s even when check state has not changed, and never skips an immediate post-land pass while a fixer runs", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("First", { "first.txt": "1\n" });
+		forge.pull("Second", { "second.txt": "2\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const baseDeps = await forge.deps(watchPermissions(false, true).api);
+		let graphqlCount = 0;
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache: memoryResponseCache(),
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input, init) => {
+				const url = new URL(new Request(input, init).url);
+				if (url.pathname === "/graphql") graphqlCount++;
+				return baseDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const fix: FixContext = {
+			root: queue.root,
+			fixer: "/bin/true",
+			jobs: 1,
+			effort: "low",
+			timeout: 60,
+			tags: [],
+			branches: [],
+			token: queue.token,
+			read: queue.read,
+		};
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			fix,
+			warn: () => {},
+		});
+
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		const sha1 = queued(forge, 1)!;
+		(forge.repo.commitRuns ??= {})[sha1] = [];
+		const afterFirstFull = graphqlCount;
+
+		// At +5s: lightweight REST probe only, zero GraphQL calls.
+		clock += 5_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBe(afterFirstFull);
+
+		// At +60s: safety-net full pass runs even though checks are unchanged.
+		clock += 55_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBeGreaterThan(afterFirstFull);
+
+		// Simulate an active background fixer running alongside PR 1 landing.
+		writeFileSync(
+			join(queue.state, "watch-job-99.json"),
+			JSON.stringify({
+				pid: process.pid,
+				started: clock,
+				checkout: join(queue.state, "c"),
+				entry: { number: 99 },
+			}),
+		);
+		clock += 5_000;
+		report(forge, 1, "SUCCESS");
+		expect(await iteration()).toBe("immediate");
+		forge.settle();
+
+		// Immediate follow-up pass at +0ms must run a full pass (starting PR 2), not fast-path on the running fixer.
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		expect(queued(forge, 2)).toBeTruthy();
+	});
+
+	test("paused non-handback fixer results and retry-cooling jobs do not trigger fast wakeups", () => {
+		const state = tempDir();
+		const now = Date.parse("2026-04-12T12:00:00Z");
+		const pauseUntil = new Date(now + 30 * 60_000).toISOString();
+		writeFileSync(
+			join(state, "runner-health.json"),
+			JSON.stringify({
+				seen: {},
+				paused: {
+					runner: "r1",
+					since: new Date(now).toISOString(),
+					until: pauseUntil,
+					numbers: [1, 2],
+					failure: "disk full",
+				},
+			}),
+		);
+		const jobPath = join(state, "watch-job-10.json");
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				result: { number: 10, action: "fixed", head: "a".repeat(40) },
+			}),
+		);
+		writeFileSync(`${jobPath}.exit`, "0");
+		// While the runner pause holds, a collected non-handback result neither triggers fast wakeups nor stays active.
+		expect(readyFixes(state, now)).toBe(false);
+		expect(activeFixes(state, now)).toBe(false);
+		// Once the runner pause expires, it wakes immediately to collect and requeue.
+		expect(readyFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+		expect(activeFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+
+		// A failed collection in its 60s retry cooldown also suppresses fast wakeups until 60s elapse.
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				handback: "comment failed",
+				failures: 1,
+				failedAt: now,
+			}),
+		);
+		expect(readyFixes(state, now + 5_000)).toBe(false);
+		expect(activeFixes(state, now + 5_000)).toBe(false);
+		expect(readyFixes(state, now + IDLE_DELAY)).toBe(true);
+		expect(activeFixes(state, now + IDLE_DELAY)).toBe(true);
+	});
 });

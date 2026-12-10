@@ -62,7 +62,7 @@ import {
 } from "./land-fixer";
 import { push, remoteHead } from "./land-head";
 import { committedSources } from "./tree";
-import { excerpt, save } from "./land-daemon";
+import { excerpt, IDLE_DELAY, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
 	type Disable,
@@ -131,6 +131,8 @@ interface WatchJob extends Process {
 	regenerated?: string;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
+	/** Epoch milliseconds of the last failed collection attempt, so retries wait at least {@link IDLE_DELAY}. */
+	failedAt?: number;
 }
 
 /**
@@ -378,6 +380,47 @@ function jobs(state: string): Map<string, WatchJob> {
 	);
 }
 
+const retryWaiting = (job: WatchJob, now: number) =>
+	job.failedAt !== undefined && now - job.failedAt >= 0 && now - job.failedAt < IDLE_DELAY;
+
+const pausedResult = (job: WatchJob, paused: boolean) =>
+	paused &&
+	!job.handback &&
+	!job.error &&
+	job.requeuing === undefined &&
+	job.result !== undefined &&
+	job.result.action !== "handback";
+
+/** Whether at least one background fixer job in `state` is active (not paused on a runner pause or waiting for retry). */
+export function activeFixes(state: string, now: number): boolean {
+	if (!existsSync(state)) return false;
+	const paused = pausedUntil(state, now) !== undefined;
+	for (const job of jobs(state).values()) {
+		if (!pausedResult(job, paused) && !retryWaiting(job, now)) return true;
+	}
+	return false;
+}
+
+/** Whether any recorded fixer job in `state` is ready to collect now (excluding paused results and retry cooldowns). */
+export function readyFixes(state: string, now: number): boolean {
+	if (!existsSync(state)) return false;
+	const paused = pausedUntil(state, now) !== undefined;
+	for (const [name, job] of jobs(state)) {
+		if (pausedResult(job, paused) || retryWaiting(job, now)) continue;
+		const path = join(state, name);
+		if (
+			job.result !== undefined ||
+			job.error !== undefined ||
+			job.handback !== undefined ||
+			job.terminating !== undefined ||
+			existsSync(`${path}.exit`) ||
+			(job.identity !== undefined && (!job.pid || identity(job.pid) !== job.identity))
+		)
+			return true;
+	}
+	return false;
+}
+
 /**
  * Start the fixer on the dropped PRs waiting for it, oldest removal first, then collect the jobs that
  * finished. A conflict, or a failed build whose dangling links all go to quests its base finished, is first merged
@@ -429,6 +472,7 @@ async function collectAll(
 	const output: string[] = [];
 	for (const [name, job] of jobs(state)) {
 		if (decided && job.checkout !== "") continue;
+		if (retryWaiting(job, deps.now())) continue;
 		const path = join(state, name);
 		try {
 			output.push(...(await collect(github, state, path, job, context, deps, queue)));
@@ -447,6 +491,7 @@ async function collectAll(
 			// Once a round has asked GitHub to take its head back, it may already be in the queue: it never
 			// becomes a handback on an error, and the next pass retries it, which re-enqueues only if needed.
 			if (job.requeuing !== undefined) {
+				job.failedAt = deps.now();
 				save(path, job);
 				deps.warn(`quest land watch: fixer round ${name} pending: ${String(error)}`);
 				continue;
@@ -457,6 +502,8 @@ async function collectAll(
 				save(path, job);
 				output.push(...(await collect(github, state, path, job, context, deps, queue)));
 			} catch (failure) {
+				job.failedAt = deps.now();
+				save(path, job);
 				deps.warn(`quest land watch: handback pending for ${name}: ${String(failure)}`);
 			}
 		}

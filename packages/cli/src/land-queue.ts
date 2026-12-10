@@ -1,11 +1,13 @@
 // The watcher's own serial queue, for a base without GitHub's merge queue, such as a private repository on
 // GitHub Team: test one pick at a time on top of the base in the repository's queue workflow, then land
 // exactly the tested tree with the App.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	GitHub,
 	type GitHubDependencies,
+	link,
 	object,
 	type ObjectValue,
 	type RequiredCheck,
@@ -60,8 +62,16 @@ import {
 	type Removal,
 	removalLog,
 } from "./land-watch";
-import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads, runnerFailure } from "./land-watch-fix";
+import { excerpt, type PassState, save } from "./land-daemon";
+import {
+	activeFixes,
+	advanceFixes,
+	endPick,
+	type FixContext,
+	readRemoval,
+	requeuedHeads,
+	runnerFailure,
+} from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -143,10 +153,63 @@ function readBuild(state: string): Build | undefined {
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Build) : undefined;
 }
 
-/** One pass of the own queue, and the PRs it changed. `again` asks for the next pass at once, as after a landing. */
-interface Pass {
+/** Snapshot of an actively building own-queue commit, for lightweight conditional check polling between full passes. */
+export interface ActiveBuild {
+	/** The test commit SHA currently building on the queue branch. */
+	commit: string;
+	/** Whether any required check accepts commit statuses (no pinned app), so `/commits/:sha/status` is polled too. */
+	checkStatuses: boolean;
+	/** SHA-256 digest of the commit's REST check-runs (and optional status) response from the last full pass. */
+	digest: string;
+}
+
+/** One pass of the own queue: its log lines, daemon cadence state, and active build snapshot when one is running. */
+export interface OwnPassResult {
 	lines: string[];
-	again: boolean;
+	state: PassState;
+	/** Present when a non-stalled build is actively in flight and eligible for lightweight check polling. */
+	activeBuild?: ActiveBuild;
+}
+
+/**
+ * SHA-256 digest of commit `sha`'s REST check-runs (and commit statuses when `checkStatuses` is true).
+ * Conditional GETs revalidate by ETag via {@link ResponseCache} so unchanged polls return 304 at zero REST quota.
+ */
+async function commitChecksDigest(
+	github: GitHub,
+	repository: Repository,
+	sha: string,
+	checkStatuses: boolean,
+): Promise<string> {
+	const name = `${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
+	const hash = createHash("sha256");
+	const append = async (path: string) => {
+		for (let next: string | undefined = path; next;) {
+			const response = await github.request(next);
+			hash.update(await response.text());
+			hash.update("\0");
+			next = link(response, "next");
+		}
+	};
+	await append(`/repos/${name}/commits/${sha}/check-runs?filter=all&per_page=100`);
+	if (checkStatuses) await append(`/repos/${name}/commits/${sha}/status?per_page=100`);
+	return hash.digest("hex");
+}
+
+/**
+ * Check whether an active own-queue build needs a full pass: returns `true` when its commit's conditional REST
+ * check-runs (or commit-status) response changed since `active.digest`, or its on-disk build record changed.
+ */
+export async function activeBuildChanged(
+	repository: Repository,
+	queue: Pick<OwnQueue, "state">,
+	active: ActiveBuild,
+	deps: GitHubDependencies,
+): Promise<boolean> {
+	const current = readBuild(queue.state);
+	if (!current?.test || current.test.commit !== active.commit || current.drop) return true;
+	const digest = await commitChecksDigest(new GitHub(deps), repository, active.commit, active.checkStatuses);
+	return digest !== active.digest;
 }
 
 /** The pass's GitHub, its repository's name, the App's login, and the queue's own settings. */
@@ -605,13 +668,14 @@ export async function ownPass(
 	queue: OwnQueue,
 	deps: GitHubDependencies,
 	fix?: FixContext,
-): Promise<Pass> {
+): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	const own = new Queue(repository, base, queue, deps, app, fix !== undefined);
 	const { state } = queue;
 	let build = readBuild(state);
 	let again = false;
+	let probeDigest: string | undefined;
 	if (build?.drop) {
 		await own.finishDrop(build);
 		build = undefined;
@@ -698,6 +762,14 @@ export async function ownPass(
 			build = await own.start(plan, entry, build.lost && { pushes: build.lost.pushes, stalled: false });
 			again ||= build === undefined;
 		} else {
+			// Capture the REST digest before checking authoritative GraphQL status so any check completion after this
+			// read is detected on the very next lightweight poll.
+			probeDigest = await commitChecksDigest(
+				github,
+				repository,
+				build.test!.commit,
+				required.some((need) => need.app === null),
+			);
 			const status = await own.status(build, required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
@@ -724,6 +796,7 @@ export async function ownPass(
 					await own.clear(build.branch);
 					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
 					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
+					probeDigest = undefined;
 					again ||= build === undefined;
 				} else if (lost) {
 					// No run to time out, so nothing for the land fixer: hold the pick and say why.
@@ -813,11 +886,33 @@ export async function ownPass(
 		});
 	}
 	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
-	if (fix)
-		own.lines.push(
-			...(await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method })),
-		);
-	return { lines: own.lines, again };
+	let fixedLines: string[] = [];
+	if (fix) {
+		fixedLines = await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method });
+		own.lines.push(...fixedLines);
+	}
+	if (
+		!build &&
+		!own.landing &&
+		fixedLines.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "))
+	)
+		again = true;
+	const checkStatuses = required.some((need) => need.app === null);
+	const activeBuild: ActiveBuild | undefined =
+		!again && build?.test && !build.lost?.stalled
+			? {
+					commit: build.test.commit,
+					checkStatuses,
+					digest:
+						probeDigest ?? (await commitChecksDigest(github, repository, build.test.commit, checkStatuses)),
+				}
+			: undefined;
+	const passState: PassState = again
+		? "immediate"
+		: activeBuild !== undefined || (fix !== undefined && activeFixes(state, deps.now()))
+			? "active"
+			: "idle";
+	return { lines: own.lines, state: passState, ...(activeBuild ? { activeBuild } : {}) };
 }
 
 /**
