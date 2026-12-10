@@ -12,6 +12,8 @@ Non-goals: digests on `task_cache_events`, `ui_task_cache`, or `host_gate_runs`;
 
 Decided 2026-12-08 (maintainer, `/quest-run`, [kixel-ai/quest#1092](https://github.com/kixel-ai/quest/pull/1092#issuecomment-7541519094)): ✅ keep the remote task cache PR parked and record an input digest and a passed flag on cache-savings task rows, then re-measure (rejected: keep parked without a schema change; close it).
 
+Amended 2026-12-10 (maintainer, `/quest-plan` CI velocity overhaul): ✅ superseded the hold on [kixel-ai/quest#1092](https://github.com/kixel-ai/quest/pull/1092); remote task caching now unblocks and lands immediately without waiting on `v_cache_repeats` (the 2026-12-08 0 s sample covered ~8 hours with only one Linux host running task-cached work and predated same-host loopback and tailnet agent + CI runner sharing). This epic continues independently to measure cross-host and cross-runner cache repeat savings in production once deployed.
+
 Shared design, settled here for every child:
 
 - **Wire.** `UnitSaving` (`packages/core/src/core/host-metrics.ts`) gains four optional fields, as `cargoBaselines` is optional on its run:
@@ -22,8 +24,8 @@ Shared design, settled here for every child:
 - **Three deploy-ordered changes, not one.** `server-skew` refuses a PR whose sender posts a field its merge base's parser does not take, and hosts and the server deploy separately. So the server expands first with the fields under `Unsent`, its deployment is verified, and only then does `quest test` send them (rejected: one PR, which `server-skew` fails; a sender that probes the server and falls back at runtime).
 - **No contract step.** The fields stay optional and an absent one stores `NULL`: `Unsent` needs them optional while the server leads, and requiring them afterwards would cost another deploy-ordered change with no gain to the measurement.
 - **A pass is for its digest.** A passing `ran` unit keeps its digest only when `quest test` would cache the pass: its reports are valid and its inputs did not change while it ran. So a row with a digest and `passed` true always names a pass another host could have reused.
-- **Privacy.** This is the first time a host sends digests off the machine (the `/tasks/lookup` client is parked). A digest is a SHA-256 over the unit's inputs, the caller's keyed variables among them by value, in the format `/tasks/lookup` takes; it travels only in `POST /ingest/host-metrics` from hosts with `hostMetrics` on.
+- **Privacy.** This sends task digests off the machine alongside `/tasks/lookup` once [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) lands. A digest is a SHA-256 over the unit's inputs, the caller's keyed variables among them by value, in the format `/tasks/lookup` takes; it travels only in `POST /ingest/host-metrics` from hosts with `hostMetrics` on.
 
 ## Related
 
-- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - the parked remote cache whose worth this measures
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - the remote cache whose cross-host repeat savings this measures (unparked 2026-12-10; no longer blocked here)

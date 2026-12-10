@@ -26,4 +26,10 @@ Decided 2026-11-27 (maintainer, `/quest-run`), since Kixel Quest has no task-res
 
 Amended 2026-11-28 (maintainer, `/quest-plan`, aligned with the earlier change): pulled [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) from `m1` into `m0/ci/` with `m0` auth (protected GitHub Actions OIDC writes, two-phase outer trusted queue-runner digest verification/upload outside credential-free candidate sandboxes, and `quest login` read-only hits).
 
+Amended 2026-12-10 (maintainer, `/quest-plan` CI velocity overhaul and Round 1 review):
+- Unparked [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) ([kixel-ai/quest#1092](https://github.com/kixel-ai/quest/pull/1092)) without waiting on `v_cache_repeats`, shipping protected OIDC writes (`main`/`nightly`/`stable`) and read-only queue/agent lookups first.
+- Kept local `~/.cache/quest/tasks` single-UID (no shared-group disk cache); same-host (loopback) and cross-host (tailnet) agent + CI runner pass sharing both run over the token-gated HTTP backend in [Support fast tailnet and loopback HTTP backend for quest test remote task cache](/quest/m0/task-cache-tailnet.md).
+- Superseded the 2026-11-28 two-phase outer candidate sandbox strictly for maintainer/writer-authored heads: direct queue-runner and agent/workstation cache writes are permitted only on writer-authored heads, while external-contributor heads (including Haiku-cleared runs and land-fixer/agent runs on external PRs) stay read-only (`--no-local-cache`, no write token in environment).
+- Kept `ci/` in `m0` alongside the other CI, merge-queue, cache, and gate velocity quests (aligned with [Move quest's claimed m0 epics to m1](/quest/m0/m0-blocks-releases.md)).
+
 This epic finishes once every child lands and a real repository validates `quest.lib.mkFlake`, `quest fmt`, `quest test --tier gate`, `quest cache push`, and content-addressed crate skipping end to end.
