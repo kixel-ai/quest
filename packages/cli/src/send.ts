@@ -28,7 +28,6 @@ import {
 	type RecordUpload,
 	type Repository,
 	type Routing,
-	type Role,
 	type SessionRecord,
 	INGEST,
 	parseDecisions,
@@ -53,7 +52,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
-import { readRouting, readStarted, saveRouting } from "./routing";
+import { readRouting, readStarted, saveRouting, saveSeat } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -66,6 +65,7 @@ import {
 	fold,
 	heading,
 	key,
+	seated,
 	readPull,
 	currentStarts,
 	startOf,
@@ -248,6 +248,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		} catch (error) {
 			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}
+	// Kept apart from the queue entry, which goes once sent, so a later pass still knows the seat only read its PR.
+	if (reviewed) saveSeat(env, stopped.harness, stopped.session, reviewed.role ?? "reviewing");
 	const dir = enqueue(env, {
 		harness: stopped.harness,
 		session: stopped.session,
@@ -925,22 +927,20 @@ async function sendTo(
 			}
 			if (emit.size === 0) continue;
 			const incomplete = incompleteTrees(emit, byId);
-			const recordsOf = (emitted: Set<Session>) =>
-				sessionRecords({
-					repository: key(repository),
-					sessions: [...kept, ...untracked],
-					evidence: exported,
-					pulls,
-					waits,
-					calls,
-					emit: emitted,
-					since,
-					pins,
-					routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
-					rulesVersion: rulesOf(bySession(group), byId),
-					started,
-				});
-			const records = recordsOf(emit);
+			const records = sessionRecords({
+				repository: key(repository),
+				sessions: [...kept, ...untracked],
+				evidence: exported,
+				pulls,
+				waits,
+				calls,
+				emit,
+				since,
+				pins,
+				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
+				rulesVersion: rulesOf(bySession(group), byId),
+				started,
+			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const ingest = url.endsWith("/ingest");
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
@@ -952,12 +952,8 @@ async function sendTo(
 				repository,
 				client,
 				records,
-				// Every session's role, so one of a review's seats sent in an earlier pass still only reads.
-				everyone: () => {
-					const all = [...kept, ...untracked];
-					const roles = recordsOf(new Set(all.filter((s) => s.id !== null)));
-					return all.map((s) => [s, roles.get(s)?.role ?? null] as const);
-				},
+				sessions: [...kept, ...untracked],
+				pins,
 				pulls,
 				notes,
 				started,
@@ -1332,8 +1328,10 @@ interface GroupDecisions {
 	repository: Repository;
 	client: GitHub;
 	records: Map<Session, SessionRecord>;
-	/** Every session read and its record's role, which an edit a session of `records` was on with them leaves unclaimed. */
-	everyone: () => (readonly [Session, Role | null])[];
+	/** Every session read, which an edit a writing session of `records` was on with them leaves unclaimed. */
+	sessions: Session[];
+	/** The group's queued seats, by `harness\0id`. */
+	pins: Pins;
 	pulls: Pull[];
 	notes: string[];
 	/** Where each session started. */
@@ -1370,14 +1368,14 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const { decisions } = await readDecisions({
 		repository: name,
 		sessions,
-		bystanders: read
-			.everyone()
-			.filter(([session]) => !records.has(session))
-			.map(([session, role]) => ({ session, start: startOf(session, started), known: known(session), role })),
+		bystanders: read.sessions
+			.filter((session) => !records.has(session))
+			.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
 		pulls,
 		// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
 		// does, with nothing sent yet to send again.
 		history: (numbers) => bodyHistory(read.client, repository, numbers),
+		seated: (s) => seated(s, read.pins, env),
 	});
 	return decisions.flatMap((list) => firstSent(list, dir, true));
 }

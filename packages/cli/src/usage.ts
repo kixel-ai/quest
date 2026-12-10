@@ -38,7 +38,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
-import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
+import { type RemoteState, type Started, readRemoteState, readRouting, readSeat, readStarted } from "./routing";
 import {
 	type DecidingSession,
 	type DecisionRow,
@@ -1213,6 +1213,15 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
+ * Whether a session of this host filled a seat `quest review` or `quest advise` started, which only reads its PR: as
+ * the seat kept when it was queued says, or a pin naming its role, as for one queued before seats were kept.
+ */
+export const seated = (session: Session, pins: Pins | undefined, env: NodeJS.ProcessEnv): boolean =>
+	session.host === null &&
+	session.id !== null &&
+	(pinOf(session, pins)?.role !== undefined || readSeat(env, session.harness, session.id) !== null);
+
+/**
  * Branch `name`, reached at `first`, epoch ms, in each of `known` to try in order: those the session fetched from, then
  * the fork origin it pushes to, which counts only where none headed from the repository a Codex log recorded does, as
  * a branch of the same name may be the upstream's.
@@ -2082,6 +2091,8 @@ interface DecisionReport {
 	unclaimed: Usage["unclaimedEntries"];
 	/** This host's other sessions, which make an edit they were on ambiguous. */
 	bystanders: Session[];
+	/** Whether a session filled a seat `quest review` or `quest advise` started. */
+	seated: (session: Session) => boolean;
 	/** Where each session started. */
 	started?: StartedOf;
 	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
@@ -2124,9 +2135,10 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 		sessions: deciding,
 		bystanders: bystanders
 			.filter((s) => s.host === null && !records.has(s))
-			.map((session) => ({ session, start: startOf(session, started), known: known(session), role: null })),
+			.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
 		pulls,
 		history: (numbers) => bodyHistory(client, repository, numbers),
+		seated: report.seated,
 	});
 	const kept = join(stateDirectory(process.env), "decisions");
 	const reported = (number: number | null, at: string) =>
@@ -2275,6 +2287,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			unread: unreadDecisions,
 			unclaimed: unclaimedEntries,
 			bystanders: sessions,
+			seated: (s) => seated(s, pins, process.env),
 			started,
 			known,
 		});
@@ -2644,7 +2657,7 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
+		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for asked decisions, which are left out above:`,
 		report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
 	);
 	section(

@@ -226,8 +226,6 @@ export interface Bystander {
 	session: Session;
 	start: Started | null;
 	known: string[] | null;
-	/** Its record's role, or null for one with no record, which counts as a writer unless token-max flags a review. */
-	role: Role | null;
 }
 
 /** One session whose decisions are read, as `readDecisions` takes it. */
@@ -248,6 +246,8 @@ export interface DecisionRead {
 	pulls: Pull[];
 	/** Reads PRs' body histories, as `bodyHistory` does. */
 	history: (numbers: number[]) => Promise<Map<number, BodyVersion[]>>;
+	/** Whether a session filled a seat `quest review` or `quest advise` started, as `readSeat` keeps it. */
+	seated: (session: Session) => boolean;
 }
 
 /** Each of `sources.sessions`' decisions, asked then unasked, and the edits whose entries none could claim. */
@@ -263,9 +263,10 @@ export interface SessionDecisions {
  * edit that carries an entry claims nothing, so it counts once, and one removed later still counts.
  */
 export async function readDecisions(sources: DecisionRead): Promise<SessionDecisions> {
-	const { repository, sessions, bystanders, pulls } = sources;
-	const present = (each: DecidingSession): Present => ({ ...each, role: each.record.role, pins: each.record.pulls });
-	const writers = sessions.map(present).filter(writes);
+	const { repository, sessions, bystanders, pulls, seated } = sources;
+	// Only a seat quest started, or a review thread token-max flags, reads a PR without writing its `## Decisions`.
+	const writes = ({ session }: Bystander) => !seated(session) && !session.review;
+	const writers = sessions.filter(writes).map((each): Present => ({ ...each, pins: each.record.pulls }));
 	const worked = new Set(writers.flatMap((each) => candidates(each, pulls)));
 	const named = sessions.flatMap((each) =>
 		askedDecisions({ repository, ...each, pulls, history: new Map() }).flatMap((d) =>
@@ -276,7 +277,7 @@ export async function readDecisions(sources: DecisionRead): Promise<SessionDecis
 	const history = numbers.length > 0 ? await sources.history(numbers) : new Map<number, BodyVersion[]>();
 	const asked = sessions.map((each) => askedDecisions({ repository, ...each, pulls, history }));
 	const claims = sessions.map((): { at: number; number: number; body: string }[] => []);
-	const everyone = [...writers, ...bystanders.map((each) => ({ ...each, pins: [] })).filter(writes)];
+	const everyone = [...writers, ...bystanders.filter(writes).map((each) => ({ ...each, pins: [] }))];
 	const unclaimed: UnclaimedEdit[] = [];
 	for (const pull of pulls.filter((p) => worked.has(p.number))) {
 		const read = history.get(pull.number) ?? [];
@@ -284,7 +285,7 @@ export async function readDecisions(sources: DecisionRead): Promise<SessionDecis
 		const seen = new Set<string>();
 		let previous: string[] = [];
 		versions.forEach((version, i) => {
-			const entries = agentEntries(version.body);
+			const entries = [...new Set(agentEntries(version.body))];
 			const added = entries.filter((entry) => !seen.has(entry));
 			const removed = previous.filter((entry) => !entries.includes(entry));
 			for (const entry of entries) seen.add(entry);
@@ -358,18 +359,12 @@ export async function readDecisions(sources: DecisionRead): Promise<SessionDecis
 	return { decisions, unclaimed };
 }
 
-/** A session as claiming reads it: its role, and the PRs it is pinned to where it names no branch, as Antigravity's. */
+/** A writing session as claiming reads it, with the PRs its record names, which `onPull` reads for one with no transcript. */
 interface Present extends Bystander {
 	pins: number[];
 }
 
-/** The roles whose sessions only read a PR, as `quest review`'s seats do, so never write its `## Decisions`. */
-const READING: readonly Role[] = ["reviewing", "classifying", "advising"];
-
-/** Whether a session may have written a PR body's entries: none that only reads it, as one of a review's seats. */
-const writes = ({ role, session }: Present) => (role === null ? !session.review : !READING.includes(role));
-
-/** The PRs a session may have edited: those it is pinned to, and those headed from a branch it reached. */
+/** The PRs a session may have edited: those its record names, and those headed from a branch it reached. */
 function candidates({ session, start, pins }: Present, pulls: Pull[]): number[] {
 	const names = new Set(reachedBranches(session, start).map((b) => b.name));
 	return [...pins, ...pulls.filter((p) => names.has(p.branch)).map((p) => p.number)];
@@ -378,13 +373,13 @@ function candidates({ session, start, pins }: Present, pulls: Pull[]): number[] 
 /**
  * Whether a session of this host was on `pull`'s branch at `at`, epoch ms: begun by then, since a session makes its
  * edit after its first line, and ended no more than `CLOCK_SKEW` before, as a transcript may stop short of the edit.
- * One that names no branch, as an Antigravity writer, is on the PRs it is pinned to.
+ * One with no transcript, as an Antigravity writer quest launched, is on the PRs its record names from its pin.
  */
 function onPull(present: Present, pulls: Pull[], pull: Pull, at: number): boolean {
 	const { session, start, known, pins } = present;
 	if (session.host !== null || session.id === null) return false;
 	if (at < session.start || at > session.end + CLOCK_SKEW) return false;
-	if (reachedBranches(session, start).length === 0) return pins.includes(pull.number);
+	if (session.files.length === 0 && reachedBranches(session, start).length === 0) return pins.includes(pull.number);
 	const when = Math.max(Math.min(at, session.end), session.start, pull.created);
 	const branch = branchAt(session, start, when);
 	return (

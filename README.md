@@ -3665,8 +3665,9 @@ version of the `quest` that queued the session, `unknown` for a session queued b
 Each `Agent:` entry under a PR body's `## Decisions` is one unasked `local-choice` decision, numbered apart from the
 asked ones by when it was introduced: the session that claims it is the one session of this host on the PR's branch
 when the body edit that first held the entry's text landed, begun by then and ended no more than a minute before,
-other than one that only reads the PR, as `quest review`'s seats do (a session naming no branch, as an Antigravity
-writer, is on the PR it is pinned to, and a sub-agent on it with its parent leaves it to
+other than a seat `quest review` or `quest advise` started, which only reads the PR (queueing one keeps its seat
+under `$XDG_STATE_HOME/quest/seats`, so a later pass still knows it), or a review thread token-max flags (a session
+with no transcript, as an Antigravity writer, is on the PR it is pinned to, and a sub-agent on it with its parent leaves it to
 the parent), with the same seat, arm, and rules as its asked decisions, its `## Waiting`
 items as that edit left them, and the prompts the session had asked on the PR by then. A later edit carrying the entry
 claims nothing, so it counts once however many sessions rewrite the body, and one removed later still counts. An edit

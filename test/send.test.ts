@@ -42,7 +42,7 @@ import {
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
-import { saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { readSeat, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
 import { run, tempDir } from "./fixture";
@@ -1983,9 +1983,14 @@ test("the sender posts each Agent: entry its session's PR body edits introduced 
 		closed_at: null,
 		body: "## Decisions\n\n- Agent: kept the old flag\n",
 	};
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/b")], () => {}, [opened]);
+	// A review seat ran on the branch through the edit; its kept seat says it only read the PR.
+	const root = checkout();
+	const seat = { harness: "claude", session: "rev", cwd: root, start: Date.parse("2026-11-06T10:00:00Z") };
+	queue({ ...seat, role: "reviewing", pull: null, branch: "quest/m0/b" }, env);
+	expect(readSeat(env, "claude", "rev")).toBe("reviewing");
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/b"), session("rev", "quest/m0/b")], () => {}, [opened]);
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1 })]);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 2, decisions: 1 })]);
 	expect(posts).toEqual([
 		{
 			token: "Bearer secret",

@@ -652,12 +652,9 @@ describe("readDecisions", () => {
 		start: null,
 		known: ["acme/proj"],
 	});
-	const bystander = (s: Session, role: Role | null = null) => ({
-		session: s,
-		start: null,
-		known: ["acme/proj"],
-		role,
-	});
+	const bystander = (s: Session) => ({ session: s, start: null, known: ["acme/proj"] });
+	/** The sessions `quest review` or `quest advise` started, as their kept seats name them. */
+	const SEATED = new Set(["s3", "s5"]);
 	const decisions = (body: string) => `Intro.\n\n## Decisions\n\n${body}\n## Models\n\n- Size: M\n`;
 	/** Decisions read with `history`, recording the PRs whose history was asked for. */
 	const sources = (more: Partial<DecisionRead> & { versions?: Map<number, BodyVersion[]> }) => {
@@ -674,6 +671,7 @@ describe("readDecisions", () => {
 					asked.push(numbers);
 					return versions;
 				},
+				seated: (s) => SEATED.has(s.id!),
 				...rest,
 			}),
 		};
@@ -720,8 +718,9 @@ describe("readDecisions", () => {
 					`Rewritten.\n\n${decisions("- Agent: a\n- Agent: b\n- Agent: c\n")}\n## Waiting\n\n- Maintainer: ok?\n`,
 				],
 				[26, decisions("- Agent: a\n- Agent: c\n")],
-				// Restoring b adds nothing, since an edit already held it.
+				// Restoring b adds nothing, since an edit already held it, and an entry pasted twice counts once.
 				[27, decisions("- Agent: a\n- Agent: b\n- Agent: c\n")],
+				[28, decisions("- Agent: a\n- Agent: b\n- Agent: c\n- Agent: d\n- Agent: d\n")],
 			],
 		);
 		expect(entries(found)).toEqual([
@@ -729,7 +728,10 @@ describe("readDecisions", () => {
 				["s1", 1, new Date(at(5)).toISOString(), 0],
 				["s1", 2, new Date(at(5)).toISOString(), 0],
 			],
-			[["s2", 1, new Date(at(25)).toISOString(), 1]],
+			[
+				["s2", 1, new Date(at(25)).toISOString(), 1],
+				["s2", 2, new Date(at(28)).toISOString(), 0],
+			],
 		]);
 		expect(found.unclaimed).toEqual([]);
 		const [entry] = found.decisions[1]!;
@@ -751,7 +753,7 @@ describe("readDecisions", () => {
 		});
 		// The entries' words never leave the host, and the store's own parser takes them beside asked decisions.
 		expect(JSON.stringify(found.decisions)).not.toContain("Agent");
-		expect(parseDecisions({ decisions: found.decisions.flat() }).decisions).toHaveLength(3);
+		expect(parseDecisions({ decisions: found.decisions.flat() }).decisions).toHaveLength(4);
 	});
 
 	test("a reworded entry, a shared branch, or an entry older than the edits read claims nothing, and says so", async () => {
@@ -787,14 +789,14 @@ describe("readDecisions", () => {
 
 	test("a session begun after the edit, or one that only reads the PR, never competes for it", async () => {
 		const writer = on("s1", 0, 10);
-		// `quest review`'s seats start in the same checkout moments after the writer's edit, or run through it, and
-		// one sent in an earlier pass is a bystander whose record still names its role.
+		// `quest review`'s seats start in the same checkout moments after the writer's edit, or run through it, whether
+		// sent with the writer or in an earlier pass, whatever role their records were inferred.
 		const found = await sources({
-			sessions: [deciding(writer), deciding(on("s3", 1, 9), "reviewing")],
+			sessions: [deciding(writer), deciding(on("s3", 1, 9), "iterating")],
 			bystanders: [
 				bystander(on("s2", 5.25, 9)),
 				bystander(on("s4", 1, 9, { review: true })),
-				bystander(on("s5", 1, 9), "classifying"),
+				bystander(on("s5", 1, 9)),
 			],
 			versions: new Map([[7, [{ at: at(5), body: decisions("- Agent: a\n") }]]]),
 		}).read;
@@ -837,7 +839,13 @@ describe("readDecisions", () => {
 			versions: new Map([[8, [{ at: at(6), body: decisions("- Agent: a\n") }]]]),
 		});
 		expect((await pinned.read).decisions[0]!.map((d) => [d.actor.harness, d.number])).toEqual([["agy", 8]]);
-		const reader = sources({ sessions: [deciding(on("s3", 0, 10), "reviewing")] });
+		const reader = sources({ sessions: [deciding(on("s3", 0, 10))] });
+		// A `/quest-review` session, whose record says reviewing, still writes the body.
+		const reviewing = sources({
+			sessions: [deciding(on("s6", 0, 10), "reviewing")],
+			versions: new Map([[7, [{ at: at(5), body: decisions("- Agent: a\n") }]]]),
+		});
+		expect((await reviewing.read).decisions[0]!.map((d) => d.actor.role)).toEqual(["reviewing"]);
 		expect(await reader.read).toEqual({ decisions: [[]], unclaimed: [] });
 		expect(reader.asked).toEqual([]);
 	});
