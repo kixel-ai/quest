@@ -1523,7 +1523,12 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 		};
 	});
 	const all = [...explicit, ...generated];
-	const ch = (s: number | null) => (s === null ? null : iso(t0 + s * 1000).replace("T", " ").replace("Z", ""));
+	const ch = (s: number | null) =>
+		s === null
+			? null
+			: iso(t0 + s * 1000)
+					.replace("T", " ")
+					.replace("Z", "");
 	await insert(
 		db,
 		"cache_savings",

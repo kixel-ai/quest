@@ -592,13 +592,15 @@ test("a unit takes a digest, pass flag, and lookup and finish times only under t
 		finishedAt: iso(T0 + 20),
 	};
 	const hit = { ...savings(T0).units[0]!, digest, passed: null, lookedUpAt: iso(T0 + 10), finishedAt: null };
-	const parse = (unit: object) =>
-		parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
+	const parse = (unit: object) => parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
 	expect(parse(ran).units[0]).toEqual(ran as UnitSaving);
 	expect(parse(hit).units[0]).toEqual(hit as UnitSaving);
 	// Absent fields stay absent, as an upload from a sender that predates them carries none.
 	expect(parse(savings(T0).units[0]!).units[0]).toEqual(savings(T0).units[0] as UnitSaving);
-	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({ digest: null, lookedUpAt: null });
+	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({
+		digest: null,
+		lookedUpAt: null,
+	});
 	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is malformed");
 	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is malformed");
 	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
