@@ -24,8 +24,8 @@ type Unsent = { reviews: "carried" | "overridden"; decisions: "outcome" | "dispu
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	// The parser refuses a note above low severity.
-	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
+	// The parser refuses a note above low severity, and no sender posts a run's `overridden` tier yet.
+	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high" | `runs.risk.overridden=${string}`;
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
 	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
 };
