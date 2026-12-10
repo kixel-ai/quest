@@ -1,12 +1,12 @@
 -- Three factory metrics over data already ingested: each PR's wall-clock lifecycle, PR escapes after a tiebreaker
 -- dismissed a finding on them, and a comparison across Quest builds (`rules_version`). Plain views, as 0023 explains,
--- each naming v_landed, v_breakages, and v_priced_sessions (or sessions) at most once, as 0024 explains: where two
--- parts need one source, it is read once and its rows gathered into arrays the parts unpack.
+-- each naming v_landed, v_breakages, and v_priced_sessions at most once, as 0024 explains: where two parts need one
+-- of them, it is read once and its rows gathered into arrays the parts unpack.
 
 -- Each PR's lifecycle from its claim to its merge. The sequential stages run between observed instants: the earliest
 -- implementing session's start (claim), the PR's opening, its reviewer seats' first start and last end (else, for the
--- start alone, its first GitHub review), the start of the merge queue attempt that landed it (its first entry after
--- its last drop), and its landing as v_landed trusts it. Each stage is null when either instant is unobserved and zero
+-- start alone, its first GitHub review), the start of the merge queue attempt that landed it (its first entry at or
+-- after its last drop, which a requeue can share), and its landing as v_landed trusts it. Each stage is null when either instant is unobserved and zero
 -- when they arrive out of order. Overlapping measured waits sit beside them: iterating sessions' time, answer waits of
 -- decisions answered by the landing, and agents' person and merge-queue waits from sessions that measured their waits
 -- (a sender that could not read them sends none, and a row stored before timing existed has none).
@@ -56,7 +56,7 @@ worked AS (
 	GROUP BY id, unresolved, number
 ), queued AS (
 	SELECT id, unresolved, number,
-		minOrNullIf(at, state IN ('queued', 'testing') AND ifNull(at > dropped_at, true)) AS queued_at
+		minOrNullIf(at, state IN ('queued', 'testing') AND ifNull(at >= dropped_at, true)) AS queued_at
 	FROM (
 		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2)) AS id,
 			if(id = 0, repository, '') AS unresolved, number, state, at,
@@ -165,57 +165,45 @@ CREATE OR REPLACE VIEW ui_rules_deltas AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 	v -> coalesce(nullIf(v, ''), 'unknown') AS build,
--- Each PR's sessions: the build its landing counts under, and each session's share as (build, cost, complete, session,
--- start).
-prs AS (
-	SELECT id, unresolved, number, any(posted) AS seen,
-		argMaxIf(version, start, role IN ('implementing', 'iterating')) AS writer,
-		groupArray((version, cost, cost_complete, (harness, session), start)) AS shares
+spend AS (
+	SELECT id, unresolved, any(posted) AS seen, version, uniqExact(number) AS spent_prs, sum(cost) AS spend,
+		uniqExactIf((harness, session), NOT cost_complete) AS incomplete_sessions, min(start) AS first_seen
 	FROM (
 		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-			if(id = 0, repository, '') AS unresolved, repository AS posted, number, build(rules_version) AS version, role,
-			start, cost / length(pulls) AS cost, cost_complete, harness, session
+			if(id = 0, repository, '') AS unresolved, repository AS posted, number, build(rules_version) AS version, start,
+			cost / length(pulls) AS cost, cost_complete, harness, session
 		FROM v_priced_sessions ARRAY JOIN pulls AS number
+	)
+	GROUP BY id, unresolved, version
+),
+-- The sessions table itself, not v_priced_sessions again: its build and start are all a landing's attribution needs.
+writers AS (
+	SELECT id, unresolved, number, argMax(build(rules_version), start) AS version
+	FROM (
+		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+			if(id = 0, repository, '') AS unresolved, number, rules_version, start
+		FROM sessions FINAL ARRAY JOIN pulls AS number
+		WHERE role IN ('implementing', 'iterating')
 	)
 	GROUP BY id, unresolved, number
 ), landed AS (
 	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS shown, number,
-		toNullable(min(landed_at)) AS landed_at
+		min(landed_at) AS landed_at
 	FROM v_landed GROUP BY id, unresolved, number
 ), bugs AS (
 	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, culprit AS number, groupArray(at) AS found
 	FROM v_breakages WHERE culprit != 0
 	GROUP BY id, unresolved, number
-),
--- Each PR's landing, under its writer's build, and its sessions' shares, under theirs, as one item each:
--- (build, landed, mature, escaped, share, cost, complete, session, start), the last four set only for a share.
-items AS (
-	SELECT id, unresolved, number, seen, tupleElement(item, 1) AS version, tupleElement(item, 2) AS merged,
-		tupleElement(item, 3) AS mature, tupleElement(item, 4) AS escaped, tupleElement(item, 5) AS share,
-		tupleElement(item, 6) AS cost, tupleElement(item, 7) AS complete, tupleElement(item, 8) AS session,
-		tupleElement(item, 9) AS start
-	FROM (
-		SELECT if(l.landed_at IS NULL, p.id, l.id) AS id, if(l.landed_at IS NULL, p.unresolved, l.unresolved) AS unresolved,
-			if(l.landed_at IS NULL, p.number, l.number) AS number, if(l.landed_at IS NULL, p.seen, l.shown) AS seen,
-			ifNull(l.landed_at <= now64(3) - INTERVAL 7 DAY, false) AS ripe,
-			arrayConcat(
-				if(ifNull(l.landed_at <= now64(3), false),
-					[(build(p.writer), true, ripe,
-						ripe AND arrayExists(t -> t BETWEEN assumeNotNull(l.landed_at) AND assumeNotNull(l.landed_at) + INTERVAL 7 DAY, b.found),
-						false, 0::Float64, true, ('', ''), CAST(NULL, 'Nullable(DateTime64(3, \'UTC\'))'))],
-					[]),
-				arrayMap(s -> (tupleElement(s, 1), false, false, false, true, tupleElement(s, 2), tupleElement(s, 3),
-					tupleElement(s, 4), toNullable(tupleElement(s, 5))), p.shares)) AS list
-		FROM landed AS l
-		FULL OUTER JOIN prs AS p ON p.id = l.id AND p.unresolved = l.unresolved AND p.number = l.number
-		LEFT JOIN bugs AS b ON b.id = l.id AND b.unresolved = l.unresolved AND b.number = l.number
-	) ARRAY JOIN list AS item
-), spend AS (
-	SELECT id, unresolved, any(seen) AS seen, version, minIf(start, share) AS first_seen,
-		countIf(merged) AS merged, countIf(mature) AS mature, countIf(escaped) AS escapes,
-		uniqExactIf(number, share) AS spent_prs, sum(cost) AS spend,
-		uniqExactIf(session, share AND NOT complete) AS incomplete_sessions
-	FROM items GROUP BY id, unresolved, version
+), merges AS (
+	SELECT l.id AS id, l.unresolved AS unresolved, any(l.shown) AS seen, build(w.version) AS version, count() AS merged,
+		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature,
+		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY
+			AND arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.found)) AS escapes
+	FROM landed AS l
+	LEFT JOIN writers AS w ON w.id = l.id AND w.unresolved = l.unresolved AND w.number = l.number
+	LEFT JOIN bugs AS b ON b.id = l.id AND b.unresolved = l.unresolved AND b.number = l.number
+	WHERE l.landed_at <= now64(3)
+	GROUP BY id, unresolved, version
 ), runs AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, repository AS posted, number, head, run, build(rules_version) AS version
@@ -253,10 +241,11 @@ SELECT multiIf(id = 0, unresolved, mapContains(names, id), names[id],
 	sum(settled_findings) AS settled, sum(refuted_findings) AS refuted, sum(prs) AS spent_prs, sum(cost) AS spend_usd,
 	sum(incomplete) AS incomplete_sessions
 FROM (
-	SELECT id, unresolved, seen, version, first_seen AS first, merged AS merged_prs, mature AS mature_prs,
-		escapes AS escaped_prs, 0 AS reviewed, 0 AS review_rounds, 0 AS settled_findings, 0 AS refuted_findings,
+	SELECT id, unresolved, seen, version, toNullable(first_seen) AS first, 0 AS merged_prs, 0 AS mature_prs,
+		0 AS escaped_prs, 0 AS reviewed, 0 AS review_rounds, 0 AS settled_findings, 0 AS refuted_findings,
 		spent_prs AS prs, spend AS cost, incomplete_sessions AS incomplete
 	FROM spend
+	UNION ALL SELECT id, unresolved, seen, version, NULL, merged, mature, escapes, 0, 0, 0, 0, 0, 0, 0 FROM merges
 	UNION ALL SELECT id, unresolved, seen, version, NULL, 0, 0, 0, reviewed_prs, rounds, settled, refuted, 0, 0, 0 FROM reviews
 )
 GROUP BY id, unresolved, version

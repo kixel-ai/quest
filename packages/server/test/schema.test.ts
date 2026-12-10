@@ -1003,9 +1003,9 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		host: "build",
 	});
 	await insert(db, "queue_events", [
-		// A first attempt dropped before the re-review: queue time starts with the attempt that landed.
+		// A first attempt dropped and requeued in the same poll: queue time starts with the attempt that landed.
 		queued("queued", 9 * DAY),
-		queued("dropped", 8 * DAY + HOUR),
+		queued("dropped", 3 * DAY),
 		queued("queued", 3 * DAY),
 		queued("testing", 3 * DAY - HOUR),
 		queued("landed", 2 * DAY),
