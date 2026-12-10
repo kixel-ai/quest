@@ -1443,12 +1443,15 @@ describe("security pass", () => {
 	test("a writer's PR reports none", async () => {
 		const found = await read({}, {});
 		expect(found.line).toBeUndefined();
-		expect(found.status.securityPass).toBeNull();
+		expect(found.status).toMatchObject({ securityPass: null, securityPassExempt: false });
 	});
 
 	test("a bot's head in the base repository is exempt, whatever review status sits on it", async () => {
 		const bot = { author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE", body: "Bump." };
-		expect((await read(bot, {})).line).toBe("security-pass exempt");
+		const bare = await read(bot, {});
+		expect(bare.line).toBe("security-pass exempt");
+		// A pinned client that predates the exemption drops its field and prints the pass beneath, failing closed.
+		expect(bare.status).toMatchObject({ securityPass: "missing", securityPassExempt: true });
 		const failed = reviewStatus("FAILURE", await attested("failed", "Bump."), A);
 		expect((await read(bot, { [A]: failed })).line).toBe("security-pass exempt");
 		const clear = reviewStatus("SUCCESS", await attested("clear", "Bump.", "passed"), A);

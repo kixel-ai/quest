@@ -623,7 +623,7 @@ async function boundStatus(
  * itself counts, never one on another commit with its diff, since every new head needs a pass of its own. It is
  * `stale-body` once the body differs from the one the pass read, and `missing` when no such status names a pass.
  */
-export async function securityPass(counted: Counted | null, body: string): Promise<Exclude<SecurityPass, "exempt">> {
+export async function securityPass(counted: Counted | null, body: string): Promise<SecurityPass> {
 	const security = counted?.state === "current" ? counted.attested.security : undefined;
 	if (security === undefined) return "missing";
 	return security.body === (await bodyDigest(body)) ? security.pass : "stale-body";

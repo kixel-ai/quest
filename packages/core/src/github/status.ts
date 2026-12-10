@@ -256,9 +256,8 @@ export async function pullRequestStatus(
 		const bot = first!.author != null && object(first!.author).__typename === "Bot";
 		const headRepo = first!.headRepository == null ? null : string(object(first!.headRepository).id);
 		const inBase = headRepo === string(object(first!.baseRepository).id);
-		status.securityPass = passExempt({ bot, inBase })
-			? "exempt"
-			: await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
+		status.securityPassExempt = passExempt({ bot, inBase });
+		status.securityPass = await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
 	}
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
 	const signaled =
@@ -539,6 +538,7 @@ function summarize(
 		risk: null,
 		unrecorded: null,
 		securityPass: null,
+		securityPassExempt: false,
 		reactions,
 		threads,
 		signals: [],
