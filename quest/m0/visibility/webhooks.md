@@ -24,14 +24,13 @@ Decided 2026-12-08 ([maintainer](https://github.com/kixel-ai/quest/pull/1708#iss
 
 Decided 2026-12-10 (maintainer, /quest-run): agent took the wait and verified the rest of it from the server host. The running `kixel-quest` service (active since 2026-12-10 07:42 UTC) has `QUEST_QUEUE_SENDER`, `QUEST_INTERNAL_OWNERS`, and `GITHUB_APP_ID` set and no `GITHUB_WEBHOOK_FORWARD_URL`, in both its unit and its process environment. The App API (`/app/hook/config`, `/app/hook/deliveries`, called with the server's App key) shows the webhook URL as `https://kixel.quest/webhooks/github`. All of the latest 3,000 deliveries (15:56 to 16:44 UTC) answered 204, including 215 `pull_request`, 136 `push`, and 38 `delete`, so they verify against the server's `GITHUB_WEBHOOK_SECRET`. `SELECT max(updated_at) FROM pulls FINAL` through `quest query` was seconds old. `quest sync-tree kixel-ai/rust2-std-swift` failed with HTTP 409 on its default-branch ref before writing anything, `gh api` shows that both `kixel-ai/rust2-std-swift` and `kixelated/skills` are empty repositories (`size: 0`, no branches, and contents answer "This repository is empty"), so `kixelated/skills` was not synced. Neither has a tree to seed, which is why neither has a `quest_trees` row.
 
-Once the waits below clear, a PR deletes this quest.
+Decided 2026-12-10 (maintainer, /quest-run, [comment](https://github.com/kixel-ai/quest/pull/1737#issuecomment-7595157089)): ✅ drop the `quest_trees` check for the empty `kixel-ai/rust2-std-swift` and `kixelated/skills`, whose first `main` push touching `quest/` writes their row through the webhook, the path all 281 existing trees took; no App private-key rotation is added (rejected: keep waiting for their rows; rotate the App key).
+
+Once the wait below clears, a PR deletes this quest.
 
 ## Waiting
 
 - Maintainer (action): confirm the App's webhook secret was rotated to the server's fresh secret rather than one the legacy Worker still holds (an agent cannot check this, because Worker secrets are write-only and every delivery already verifies against the server's secret), or rotate it now: set a new secret on the server host, restart `kixel-quest`, and set the App's secret back-to-back, relying on hourly redelivery to cover the gap. Then delete this item. The agent didn't rotate it because that production change wasn't part of the handed-over wait.
-- Maintainer: `kixel-ai/rust2-std-swift` and `kixelated/skills` are empty repositories, so `quest sync-tree` cannot give them a `quest_trees` row. Should this quest still wait for their rows?
-  - Drop the check (Recommended) - there is nothing to seed, and the webhook writes their first row on the first `main` push touching `quest/`, the same path all 281 existing trees took
-  - Keep waiting - this quest stays open until someone pushes `quest/` to both repositories
 
 ## Related
 
