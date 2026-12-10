@@ -542,7 +542,7 @@ async function failedBuild(
 		)
 	).filter((run) => string(run.head_branch).startsWith(prefix) && string(run.created_at) <= at);
 	runs.sort((a, b) => string(a.created_at).localeCompare(string(b.created_at)));
-	const last = runs.findLast((run) => run.head_sha === before?.oid) ?? runs.at(-1);
+	const last = runs.filter((run) => run.head_sha === before?.oid).at(-1) ?? runs.at(-1);
 	if (!last) return { jobs: [] };
 	const built = string(last.head_branch).slice(prefix.length);
 	const group = runs.filter((item) => item.head_sha === last.head_sha);
