@@ -150,8 +150,6 @@ interface PullRow {
 	 * rounds, rather than its body's record, whose tallies span every PR from its branch.
 	 */
 	posted: boolean;
-	/** Whether its posted runs predate naming the tier before an override, so a change to `risk` has no known source. */
-	unattributed: boolean;
 	/** The risk tier the record names for its head, null when it names none. */
 	risk: RecordedRisk | null;
 	/** Why part of its `## Review` record could not be read: its reviewers, its tier, or both, which it then lacks. */
@@ -271,9 +269,8 @@ interface TierRow {
 	/** PRs whose tier the maintainer overrode, a reading of how often the tier is wrong. */
 	overridden: number;
 	/**
-	 * PRs whose posted runs name a tier other than the classifier's, which a reviewer or the maintainer set: a run
-	 * posted before runs named the tier before an override names only the tier after it, so neither `raised` nor
-	 * `overridden` counts them.
+	 * PRs whose posted runs name a tier other than the classifier's, which a reviewer or the maintainer set: a posted
+	 * run names only the tier after any override, so neither `raised` nor `overridden` counts them.
 	 */
 	changed: number;
 	/** PRs a later PR names under `## Caused by`. */
@@ -1080,7 +1077,6 @@ function pullRow(
 		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
 		review,
 		posted: posted !== undefined,
-		unattributed: posted?.unattributed ?? false,
 		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
@@ -1885,13 +1881,13 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 				merged: rows.filter((each) => each.state === "merged").length,
 				raised: rows.filter(
 					(each) =>
-						!each.unattributed &&
+						!each.posted &&
 						each.risk !== null &&
 						riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
 				).length,
 				overridden: rows.filter((each) => each.risk?.overridden != null).length,
 				changed: rows.filter(
-					(each) => each.unattributed && each.risk !== null && each.risk.tier !== each.risk.classified,
+					(each) => each.posted && each.risk !== null && each.risk.tier !== each.risk.classified,
 				).length,
 				culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 				person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
@@ -1973,10 +1969,10 @@ export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<numb
 
 /**
  * How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both; or,
- * from `unattributed` runs, which name only the tier after any override, a change by either.
+ * from `posted` runs, which name only the tier after any override, a change by either.
  */
-function riskNote(risk: RecordedRisk, unattributed: boolean): string {
-	if (unattributed)
+function riskNote(risk: RecordedRisk, posted: boolean): string {
+	if (posted)
 		return risk.tier === risk.classified ? "" : `; changed from ${risk.classified} by a reviewer or the maintainer`;
 	const reviewed = risk.overridden ?? risk.tier;
 	return [
@@ -2433,7 +2429,7 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.unattributed)}`);
+		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
