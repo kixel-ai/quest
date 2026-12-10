@@ -11,10 +11,11 @@ import type {
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
+	TranscriptUpload,
 	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
-import { sessionTiming } from "@kixel-ai/quest-core/core";
+import { sessionTiming, transcriptLines } from "@kixel-ai/quest-core/core";
 
 import type { Sender } from "./auth";
 
@@ -402,6 +403,25 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 			at: instant(e.at, "an event's time"),
 			duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
 			reason: e.reason,
+			host: sender.host,
+		})),
+	};
+}
+
+/** A transcript chunk's lines, one row each, keyed by the line's byte offset so a resent line replaces its row. */
+export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
+	const key = {
+		repository_id: u64(upload.repositoryId, "the repository ID"),
+		harness: upload.harness,
+		session: upload.session,
+		file: upload.file,
+	};
+	return {
+		transcripts: transcriptLines(upload).map(({ offset, line }) => ({
+			...key,
+			byte_offset: u64(offset, "a line's offset"),
+			line,
+			repository: upload.repository,
 			host: sender.host,
 		})),
 	};

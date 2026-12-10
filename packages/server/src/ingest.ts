@@ -4,7 +4,8 @@
 // server times on receipt, so a retried one is a second beat naming the same ended sessions.
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
-// for its own run attempt in a repository of an allowed owner.
+// for its own run attempt in a repository of an allowed owner. A transcript chunk is stored only for a repository the
+// Kixel Quest App admits, so a server with none admitted stores none.
 
 import { INGEST, TASK_CACHE_EVENTS_PATH, type IngestKind } from "@kixel-ai/quest-core/core";
 
@@ -14,6 +15,7 @@ import { bounded, json } from "./shared/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
+import { admitted } from "./shared/repositories";
 import { taskCacheEvent } from "./task-cache";
 import { PARSERS } from "./wire";
 
@@ -41,24 +43,38 @@ export interface IngestConfig {
 /** Who authorized a post. */
 type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims };
 
-/** Each endpoint's rows from its parsed body; `/ingest/ci` may refuse its poster with a reason. */
+/** A post's rows, and the GitHub ID of the repository that must be admitted to store them, null for none. */
+interface Post {
+	rows: rows.Rows;
+	admit: number | null;
+}
+
+/** Rows any repository may store; the Worker retirement moves records and reviews onto admission. */
+const open = (written: rows.Rows | string): Post | string =>
+	typeof written === "string" ? written : { rows: written, admit: null };
+
+/** Each endpoint's post from its parsed body; `/ingest/ci` may refuse its poster with a reason. */
 const ENDPOINTS: {
-	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => rows.Rows | string;
+	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => Post | string;
 } = {
-	records: (body, sender, now) => rows.records(PARSERS.records(body), sender, now),
+	records: (body, sender, now) => open(rows.records(PARSERS.records(body), sender, now)),
 	reviews: (body, sender, now) => {
 		const upload = PARSERS.reviews(body);
 		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
-		return rows.reviews(upload, sender, new Date(now).toISOString(), ids);
+		return open(rows.reviews(upload, sender, new Date(now).toISOString(), ids));
 	},
-	decisions: (body) => rows.decisions(PARSERS.decisions(body)),
-	quota: (body, sender, now) => rows.quota(PARSERS.quota(body, now), sender),
-	heartbeats: (body, sender, now) => rows.heartbeat(PARSERS.heartbeats(body), sender, now),
-	queue: (body, sender) => rows.queue(PARSERS.queue(body), sender),
-	"host-metrics": (body, sender, now) => hostMetrics(PARSERS["host-metrics"](body, now), sender),
+	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
+	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
+	heartbeats: (body, sender, now) => open(rows.heartbeat(PARSERS.heartbeats(body), sender, now)),
+	queue: (body, sender) => open(rows.queue(PARSERS.queue(body), sender)),
+	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
+	transcripts: (body, sender) => {
+		const upload = PARSERS.transcripts(body);
+		return { rows: rows.transcripts(upload, sender), admit: upload.repositoryId };
+	},
 	ci: (body, poster) => {
 		const upload = PARSERS.ci(body);
-		if (poster.kind === "token") return rows.ci(upload, poster.sender.host);
+		if (poster.kind === "token") return open(rows.ci(upload, poster.sender.host));
 		const { claims } = poster;
 		const { run } = upload;
 		// A job posts only its own run attempt, as the token names it, so a token minted in one repository, run, or ref
@@ -73,7 +89,7 @@ const ENDPOINTS: {
 			run.branch !== branch
 		)
 			return `the token is for ${claims.repository} run ${claims.runId} attempt ${claims.attempt} (${claims.event} on ${branch} at ${claims.sha}), not the posted run`;
-		return rows.ci(upload, ACTIONS_HOST);
+		return open(rows.ci(upload, ACTIONS_HOST));
 	},
 };
 
@@ -121,7 +137,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	const { limit } = INGEST[kind];
 	const body = await bounded(request, limit);
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
-	let parsed: rows.Rows | string;
+	let parsed: Post | string;
 	try {
 		const value: unknown = JSON.parse(body);
 		const now = config.now();
@@ -137,7 +153,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 			typeof parsed !== "string" &&
 			config.queueSender === `${poster.sender.person}@${poster.sender.host}`
 		) {
-			parsed.queue_landings = parsed
+			parsed.rows.queue_landings = parsed.rows
 				.queue_events!.filter((e) => e.state === "landed")
 				.map(({ repository, repository_id, base, number, candidate, at }) => ({
 					repository,
@@ -155,13 +171,15 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (typeof parsed === "string") return refuse(403, parsed);
 	const counts: Record<string, number> = {};
 	try {
-		for (const [table, values] of Object.entries(parsed)) {
+		if (parsed.admit !== null && !(await admitted(config.db, parsed.admit)))
+			return refuse(403, `repository ${parsed.admit} is not one the Kixel Quest App admits here`);
+		for (const [table, values] of Object.entries(parsed.rows)) {
 			counts[table] = values.length;
 			if (values.length > 0) await insert(config.db, table, values);
 		}
 	} catch (error) {
-		console.error(`${path}: the insert failed`, error);
-		return refuse(502, "the database refused or did not answer the insert; retry later", { "Retry-After": "60" });
+		console.error(`${path}: the admission check or insert failed`, error);
+		return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 	}
 	return json(200, { rows: counts });
 }

@@ -407,4 +407,5 @@ export {
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export { type TranscriptLine, type TranscriptUpload, parseTranscript, transcriptLines } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

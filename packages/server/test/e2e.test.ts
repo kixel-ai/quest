@@ -144,6 +144,17 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		}
 	for (const event of CANONICAL["task-cache"])
 		expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
+	// No sender posts transcripts yet (wire.ts's `Unposted`), so the endpoint lands a chunk of its own.
+	const transcript = {
+		repositoryId: REPOSITORY_ID,
+		repository: "kixel-ai/quest",
+		harness: "claude",
+		session: "s1",
+		file: "s1.jsonl",
+		offset: 0,
+		text: '{"type":"user"}\n{"type":"assistant","text":"é"}\n',
+	};
+	expect((await post("transcripts", transcript, INGEST_SECRET)).status).toBe(200);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
 	expect(await read("SELECT session, host, rules_version FROM v_sessions ORDER BY session")).toEqual([
@@ -179,6 +190,10 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	expect(await read("SELECT context, exit FROM v_host_gate_runs ORDER BY context")).toEqual([
 		{ context: "agent", exit: 0 },
 		{ context: "manual", exit: 1 },
+	]);
+	expect(await read("SELECT session, byte_offset, line, host FROM transcripts ORDER BY byte_offset")).toEqual([
+		{ session: "s1", byte_offset: 0, line: '{"type":"user"}', host: "laptop" },
+		{ session: "s1", byte_offset: 16, line: '{"type":"assistant","text":"é"}', host: "laptop" },
 	]);
 	expect(await read("SELECT task, lookups, hits FROM task_cache_events ORDER BY task")).toEqual([
 		{ task: "test", lookups: 1, hits: 1 },
