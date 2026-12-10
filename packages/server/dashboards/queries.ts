@@ -175,7 +175,7 @@ export const queries = {
 	rulesSpend: {
 		title: "Spend per PR by Quest build",
 		description:
-			"Lifetime, by each session's Quest build (rules_version), newest first. Select a build for its full comparison on Bugs & Follow-ups.",
+			"Lifetime, by each session's Quest build (rules_version), newest first. Select a build to compare builds for the selected repository on Bugs & Follow-ups.",
 		sql: `SELECT rules_version, min(first_seen) AS first_used, sum(spent_prs) AS prs, sum(spend_usd) AS total_usd,
 			total_usd / nullIf(prs, 0) AS per_pr_usd, (sum(incomplete_sessions) = 0)::Bool AS total_usd_complete,
 			total_usd_complete AS per_pr_usd_complete

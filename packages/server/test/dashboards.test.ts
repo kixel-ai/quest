@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { render } from "../dashboards/build";
 import { PR_DETAIL, UID_PREFIX, dashboards } from "../dashboards/dashboards";
-import { DATASOURCE, type Panel } from "../dashboards/grafana";
+import { DATASOURCE, type Link, type Panel } from "../dashboards/grafana";
 import { queries } from "../dashboards/queries";
 import { ALL, interpolate, macroArgs } from "./grafana";
 
@@ -121,6 +121,17 @@ test("every query and variable reads the ClickHouse data source with variables i
 			.map((query) => query.sql)
 			.sort(),
 	);
+});
+
+test("Quest build rows open Bugs & Follow-ups for the selected repository", () => {
+	const links = dashboards.flatMap((d) =>
+		panels(d.panels).flatMap((p) =>
+			(p.fieldConfig?.overrides ?? [])
+				.filter((o) => o.matcher.options === "rules_version")
+				.flatMap((o) => o.properties.flatMap((property) => property.value as Link[])),
+		),
+	);
+	expect(links.map((link) => link.url)).toEqual(["/d/quest-quality?${repo:queryparam}"]);
 });
 
 test("open PR, PR cost, lifecycle, and dismissal escape rows link to PR Detail", () => {

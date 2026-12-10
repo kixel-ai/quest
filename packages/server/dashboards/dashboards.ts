@@ -105,7 +105,14 @@ const cost = dashboard({
 		table("questCost", { w: 12, h: 10 }),
 		table("prCost", { w: 12, h: 10 }, { title: prDetail }),
 		bars("lifecycleStages", { w: 12, h: 10 }, { unit: "ms", hidden: ["prs"] }),
-		table("rulesSpend", { w: 12, h: 10 }, { rules_version: { title: "Bugs & Follow-ups", url: `/d/${QUALITY}` } }),
+		table(
+			"rulesSpend",
+			{ w: 12, h: 10 },
+			{
+				// The selected repository's comparison, not every repository's.
+				rules_version: { title: "Bugs & Follow-ups", url: `/d/${QUALITY}?\${repo:queryparam}` },
+			},
+		),
 		table("lifecycle", { w: 24, h: 10 }, { number: prDetail }),
 	],
 });

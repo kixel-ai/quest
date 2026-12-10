@@ -1481,9 +1481,8 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 	]);
 	expect(stages.filter((row) => Number(row.prs) > 0)).toEqual([
 		{ stage: "claim", prs: 1, median_ms: DAY, p90_ms: DAY },
+		// Its session measured no waits, so they count as unobserved, not as zero.
 		{ stage: "total", prs: 1, median_ms: 2 * DAY, p90_ms: 2 * DAY },
-		{ stage: "person wait", prs: 1, median_ms: 0, p90_ms: 0 },
-		{ stage: "agent queue wait", prs: 1, median_ms: 0, p90_ms: 0 },
 	]);
 	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
 	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
