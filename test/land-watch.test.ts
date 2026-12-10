@@ -1862,8 +1862,10 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
 			expect(handback).toContain(
-				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); replaying`,
+				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
 			);
+			// The fixer's own edit to high.txt is no `quest check --fix` replay on the reviewed head.
+			expect(handback).toContain(` replayed on ${head}. Recommendation`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1944,7 +1946,10 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
+			);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				` replayed on ${earlier}. Recommendation: run /quest-review on its head before picking it again.`,
 			);
 		}
 	});
