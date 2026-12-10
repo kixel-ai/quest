@@ -29,9 +29,9 @@ const read = (sql: string) => rows(grafana, sql, { max_execution_time: "10", use
 // store, as Grafana would send it: with All, and with each variable set to an option its own query lists (the populated
 // repositories and hosts, and their milestones and PRs) or Unattributed. Every panel but PR Detail's, whose PRs the fixture
 // gives no disputes or breakages, shows rows for some setting. Wall-clock latency varies with host load, so `pages.ts`
-// measures it instead of the gate.
-test("every dashboard variable and panel reads the populated store as Grafana's user", async () => {
-	for (const dashboard of dashboards) {
+// measures it instead of the gate. One test per dashboard, so each has its own timeout as dashboards gain panels.
+for (const dashboard of dashboards) {
+	test(`${dashboard.uid}: every variable and panel reads the populated store as Grafana's user`, async () => {
 		const selected: Record<string, Value> = {};
 		const options: Record<string, string[]> = {};
 		for (const variable of dashboard.templating.list) {
@@ -64,5 +64,5 @@ test("every dashboard variable and panel reads the populated store as Grafana's 
 			}
 			if (dashboard.uid !== PR_DETAIL) expect(filled, `${dashboard.uid}: ${panel.title}`).toBe(true);
 		}
-	}
-});
+	});
+}

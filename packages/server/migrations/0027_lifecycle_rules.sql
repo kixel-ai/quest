@@ -6,10 +6,11 @@
 -- Each PR's lifecycle from its claim to its merge. The sequential stages run between observed instants: the earliest
 -- implementing session's start (claim), the PR's opening, its reviewer seats' first start and last end (else, for the
 -- start alone, its first GitHub review), the start of the merge queue attempt that landed it (its first entry at or
--- after its last drop, which a requeue can share), and its landing as v_landed trusts it. Each stage is null when either instant is unobserved and zero
--- when they arrive out of order. Overlapping measured waits sit beside them: iterating sessions' time, answer waits of
--- decisions answered by the landing, and agents' person and merge-queue waits from sessions that measured their waits
--- (a sender that could not read them sends none, and a row stored before timing existed has none).
+-- after its last drop, which a requeue can share), and its landing as v_landed trusts it. Each stage is null when
+-- either instant is unobserved and zero when they arrive out of order. Overlapping measured waits sit beside them:
+-- iterating sessions' time (less sub-agents', which run within their iterating parent's), answer waits of decisions
+-- answered by the landing, and agents' person and merge-queue waits from sessions that measured their waits (a sender
+-- that could not read them sends none, and a row stored before timing existed has none).
 -- review_runs.ingested_at is no review time: the R2 backfill shifts it back a century and a resend overwrites it.
 CREATE OR REPLACE VIEW ui_pr_lifecycle AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
@@ -22,7 +23,7 @@ reviewed AS (
 worked AS (
 	SELECT id, unresolved, number,
 		minOrNullIf(start, NOT reviewing AND role = 'implementing') AS claimed_at,
-		sumOrNullIf(duration_ms, NOT reviewing AND role = 'iterating') AS iterate_ms,
+		sumOrNullIf(duration_ms, NOT reviewing AND role = 'iterating' AND NOT nested) AS iterate_ms,
 		sumOrNullIf(person, NOT reviewing AND measured) AS person_wait_ms,
 		sumOrNullIf(queue, NOT reviewing AND measured) AS queue_wait_ms,
 		minOrNullIf(start, reviewing) AS review_started_at, maxOrNullIf(end, reviewing) AS review_ended_at
@@ -31,9 +32,13 @@ worked AS (
 			tupleElement(key, 4) AS number, start, end, duration_ms, role,
 			tupleElement(timing, 'wait_ms') IS NOT NULL AS measured,
 			tupleElement(timing, 'waits_by_kind_ms')['person'] AS person,
-			tupleElement(timing, 'waits_by_kind_ms')['merge-queue'] AS queue
+			tupleElement(timing, 'waits_by_kind_ms')['merge-queue'] AS queue,
+			-- A sub-agent with no skill of its own inherits its parent's role and PRs, and runs within the parent's time.
+			has(groupArrayIf((harness, session), NOT reviewing AND role = 'iterating')
+				OVER (PARTITION BY id, unresolved, number), (harness, ifNull(parent, ''))) AS nested
 		FROM (
-			SELECT s.start AS start, s.end AS end, s.duration_ms AS duration_ms, s.role AS role, s.timing AS timing,
+			SELECT s.harness AS harness, s.session AS session, s.parent AS parent, s.start AS start, s.end AS end,
+				s.duration_ms AS duration_ms, s.role AS role, s.timing AS timing,
 				if(s.repository_id != 0, s.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= s.named_at, aliases[s.repository]), 2)) AS own,
 				arrayConcat(arrayMap(n -> (false, own, if(own = 0, s.repository, ''), n), s.pulls),
 					arrayMap(k -> (true, tupleElement(k, 1), tupleElement(k, 2), tupleElement(k, 3)), r.keys)) AS keys

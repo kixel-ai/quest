@@ -959,6 +959,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			waits: [wait("person", 8 * DAY - 3 * HOUR, 30 * 60_000), wait("merge-queue", 3 * DAY, 10 * 60_000)],
 			timing: measured({ person: 30 * 60_000, "merge-queue": 10 * 60_000 }),
 		}),
+		// A sub-agent of the iterating session runs within its time.
+		session({
+			repository,
+			session: "life-iter-sub",
+			parent: "life-iter",
+			role: "iterating",
+			pulls: [1],
+			start: at(8 * DAY - 3 * HOUR),
+			end: at(8 * DAY - 3 * HOUR - 30 * 60_000),
+		}),
 		// Its sender could not read its waits, so PR 3's waits are unknown, not zero.
 		session({ repository, session: "life-unread", pulls: [3], start: at(7 * DAY), end: at(7 * DAY - HOUR) }),
 	]);
