@@ -157,7 +157,7 @@ test("a review counts the PR's recorded writer, and reads none without the query
 	expect(await knownWriters(pull, null, { ...deps, env: { XDG_CONFIG_HOME: "/nonexistent" } })).toEqual([]);
 	expect(await knownWriters(undefined, null, deps)).toEqual([]);
 	// A configured server that refuses fails the review rather than dropping the writer.
-	await expect(
-		knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } }),
-	).rejects.toThrow(/HTTP 401/);
+	await expect(knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } })).rejects.toThrow(
+		/HTTP 401/,
+	);
 });
