@@ -1050,9 +1050,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
-				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
-				"Quest's hooks kept, it notes the claimed branch in $XDG_STATE_HOME/quest/started, so the session's " +
-				"record names the PR though its rollout names only the branch it started on.\n\n" +
+				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
+				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
+				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though its transcript names only " +
+				"the branch it started in.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +

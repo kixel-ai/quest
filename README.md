@@ -3256,7 +3256,7 @@ those either gave another session in that exact directory, as a Codex log record
 unattributed. A Codex session whose log recorded the upstream its origin fetched
 from also counts toward a PR headed from the fork its origin pushed to, when no
 PR from the upstream heads its branch. A session's branches are those its transcript names with those
-Quest's Codex hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
+Quest's Codex and Antigravity hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
 branches head no PR is tied by the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
@@ -4320,11 +4320,13 @@ says when. A new session's `SessionStart` (startup or clear) and a Claude Code
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
 [record](#session-records) still names its repository and PR once the checkout
-is deleted. A Codex rollout names only the branch a session started on, so
-Codex's `Stop` and `SubagentStop` hooks also note there each branch a turn ends
-on in the hook's checkout, and `quest start` notes the branch it claims for a
-lone Codex session (`CODEX_THREAD_ID` set without `CLAUDE_CODE_SESSION_ID`);
-`quest usage` and its records match those branches to PRs too.
+is deleted. Codex and Antigravity transcripts name only the branch a session
+started on, so Codex's `Stop` and `SubagentStop` hooks and Antigravity's `Stop`
+hook also note there each branch a turn ends on in the hook's checkout, and
+`quest start` notes the branch it claims for a lone Codex or Antigravity session
+(only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
+`CLAUDE_CODE_SESSION_ID`); `quest usage` and its records match those branches to
+PRs too.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
