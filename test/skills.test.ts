@@ -279,6 +279,7 @@ test("import requires write access, triages adversarially, asks only open decisi
 	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
 	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
 	expect(body).toMatch(/blank-line spacing.*never one dense paragraph/);
+	expect(body).toMatch(/after any `External issue`\/`Author unconfirmed` flag, lead with the full URL/);
 	expect(body).toMatch(/Omit any verification section, code walk-through, or file\/line citations/);
 	expect(body).toMatch(
 		/proposed approach and one-sentence Goal.*in the selectable options.*offering milestone choices/,
@@ -289,7 +290,7 @@ test("import requires write access, triages adversarially, asks only open decisi
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 	const run = skill("run")!.body;
 	expect(run).toMatch(
-		/blank-line spaced with no verification recap or milestone choices and approaches\/Goals in the selectable options/,
+		/Ask every remaining issue as one self-contained question per issue, blank-line spaced with no verification recap or milestone choices and approaches\/Goals in the selectable options/,
 	);
 	expect(run).not.toMatch(/one compact paragraph|milestone\/size/);
 	expect(run).toMatch(
