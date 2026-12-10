@@ -5,7 +5,7 @@ Report machine-level or upstream-shipped files (e.g. `quest`'s rules/stubs) as f
 
 Gather first (since last baseline date, or past month):
 - **Models & harnesses** from PR `## Models`, Kixel Quest review rounds, and `## Review` records.
-- **Official guidance**: verify and read all links in `quest guide prompting` plus current pages for any other harness/model observed.
+- **Official guidance**: verify and read [Claude memory](https://code.claude.com/docs/en/memory), [Claude best practices](https://code.claude.com/docs/en/best-practices), [Claude skills](https://code.claude.com/docs/en/skills), [Claude prompting](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) and model pages, [Codex AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [Codex skills](https://learn.chatgpt.com/docs/build-skills), [Codex prompting](https://learn.chatgpt.com/docs/prompting), [the newest GPT model](https://developers.openai.com/api/docs/guides/latest-model), [Agent Skills](https://agentskills.io/specification), [agents.md](https://agents.md), plus current pages for any other harness/model observed.
 - **Evidence**: review findings and `## Caused by` from `quest usage --since` / Kixel Quest / PR bodies / `quest/review/` records, plus this repo's user corrections (`quest messages --since`, never `--all`) and session transcripts across hosts. Read no other repo's data and never quote verbatim (give counts and paraphrase).
 
 Look for:

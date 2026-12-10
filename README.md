@@ -145,14 +145,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role` or `## Audit`), its writer A/B `arm` and
-`cohort`, and the ranked `models` that run it, as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -231,6 +231,7 @@ ci - [M] Audit scheduled CI and cold builds
 docs - [M] Audit the docs
 instructions - [XL] Audit agent instructions
 invariants - [L] Audit invariants
+brainstorm - [L] Brainstorm simplifications and bold bets
 ```
 
 `deps` reviews new releases, upstream health, held-back majors, and
@@ -240,9 +241,11 @@ step, test, build second, and artifact byte against what it earns; `ci` trims
 nightly, release-gate, and dispatched jobs to essential signal and fixes every
 cold build a cache should cover; `docs` checks claims, examples, links, and
 exports against the code; `invariants` checks the assumptions whose violation
-would cost the most; and `instructions` cuts, consolidates, and rewrites the
+would cost the most; `instructions` cuts, consolidates, and rewrites the
 files agents load against each harness's and model's official guidance and how
-agents followed them. `quest audit <name>` prints
+agents followed them; and `brainstorm` steps back across code, `quest/`, and
+telemetry to surface deletions, simplifications, undercut decisions, and bold
+spikes (like all `## Audit` quests, it runs on the `advice` ladder, Neon first). `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
 one.
 
@@ -726,6 +729,7 @@ comes last, and a missing value prints as `-`:
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, or `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass. Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear`, except for a bot's head in the base repository, which needs no pass (a bot's fork head does). |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -1292,7 +1296,7 @@ repository borrows from the daemon's own. It ignores fixer configuration and nev
 follows the fixer's Git alternates. Pack indexes are rebuilt with
 `git index-pack` rather than trusted; the fetch into the daemon's repository
 checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover` on a line of its own, gets no fixer, whose checks would run it, and is handed back: no security pass has read it. The watcher's own merge of the base runs nothing and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
+`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository, gets no fixer, whose checks would run it, and is handed back, unless a writer's PR comment opens `Maintainer decision: takeover` on a line of its own and a security pass clears that head and the PR body as GitHub holds them now (`security-pass clear`); no commit's author counts, since a fork can forge one. A repair, or the watcher's own merge of the base, moves such a head, so it goes back for a fresh `/quest-review` instead of into the queue. Forks refusing maintainer edits, refused pushes, invalid results,
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
@@ -1386,7 +1390,10 @@ rewrite any guard that lives there. For a queue workflow on a private runner,
 `--refuse-forks` ejects each pick whose head is in a fork, or in a deleted
 repository, before its build is pushed, ending a build already under way:
 it disarms the PR's auto-merge and comments that fork pull requests cannot use
-the private runner, leaving the pick to a maintainer.
+the private runner, leaving the pick to a maintainer. Every pass also ejects a
+contributor's pick (`security_pass`) unless a security pass clears its head and
+PR body as GitHub holds them now (`security-pass clear`), and checks again just
+before landing it; a bot's head in the base repository needs none.
 
 A failed build, a build still running after `--timeout` minutes (60), or a
 conflict the quest merge driver cannot merge drops the pick as GitHub's queue
@@ -2253,10 +2260,12 @@ a release tag's commit, never a branch:
 - `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
   Cargo shim on `PATH` against a remote cache, whose key every later step sees
   as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
-  `mbx-version` it installed. With `auth: oidc`, a job of a public repository
-  whose owner Kixel Quest's cache admits, granting `id-token: write`, trades
-  its OIDC token at `https://kixel.quest/mbx/credentials` for a key to the
-  shared public bucket that expires six hours after it is minted, writing only
+  `mbx-version` it uses: the input's, or when that is empty, the `mbx` already
+  on `PATH`, else the latest release. With `auth: oidc`, a job of a public
+  repository whose owner Kixel Quest's cache admits, granting
+  `id-token: write`, trades its OIDC token at
+  `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
+  that expires six hours after it is minted, writing only
   from a protected `main`'s push or schedule; any other owner is refused with
   403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
   `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
@@ -2472,7 +2481,7 @@ high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
 high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
 splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
 high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
-`null`.
+`null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2574,8 +2583,9 @@ no level runs Opus at `low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
-a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, or when the body is over 20,000 characters, which
+a failure is a high finding titled `Security pass:`, so a head with none open has passed it, which its `quest review` status
+attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
+reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
 which reads no forge, tells no reviewer.
 
@@ -2612,7 +2622,13 @@ edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and epics count for
 nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
-them. The first reviewer whose
+them. Then, `--size` included, an XS or S change of more than 300 changed
+lines, or an M one of more than 800, is raised one size, since such changes
+caused fixes as often as the next size's PRs did, and the `size` line says
+`raised from` with the line count; the lines leave out lockfiles (such as
+`bun.lock`, `Cargo.lock`, `flake.lock`, `mise.lock`, and `uv.lock`), files the
+merge base's `.gitattributes` marks `linguist-generated`, and binary files,
+which the line names, quoted, up to three, and a rename counts only its edits. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it. The writers are every model Kixel Quest records the open PR's implementing
@@ -2720,10 +2736,10 @@ that runs a reviewer adding one, so a reviewer's new session gains no rounds; an
 the prefix on an unlocked branch moves nothing. A PR's own build is never
 locked.
 
-From the branch's second round on, once both seats have reviewed the head and
+From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
-them, given its own findings, the review rules, and the author's responses, and
+them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
@@ -2741,8 +2757,8 @@ redesign flag print `next decide` with the ruling and lock the branch at once,
 whatever its round; until an attested `--accept` settles it, even with no
 finding left open, a later run of the same diff that cross-checks nothing keeps
 it. A cross-check that fails or replies unusably disputes nothing, leaving its
-peer's findings open. The first round never cross-checks, and a `--harness` run
-alone has no peer to check against. Each cross-check is queued as reviewing and each
+peer's findings open. A `--harness` run alone has no peer to check against.
+Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
 review state.
 
@@ -3055,10 +3071,16 @@ exiting 1.
 
 ## Ask for advice
 
-`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
-approach when a branch is stuck. The maintainer requests it with `/quest-advice`
-from a PR decision, a stalled review, or a disputed merge pick. The maintainer
-decides whether to act on its advice.
+`quest advise` asks a stronger model, read-only, about a PR decision, a fresh
+approach when a branch is stuck, or (with `--quest <path>`) a pre-start
+critique of a quest plan against the current base codebase before coding starts.
+It prioritizes the best long-term architectural direction and simplicity, and
+may challenge settled maintainer decisions when codebase reality clashes with
+them or a meaningfully simpler alternative exists. The maintainer requests
+branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
+pre-start `quest advise --quest <path>` on ready `code` quests marked
+`advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
+`L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3069,20 +3091,35 @@ recommendation Key the cache by content hash
 ...
 ```
 
-State the choices and constraints, or what was tried and where it is stuck.
-`-` reads the question from stdin. The advisor also reads the change, the quest
-file its branch names, the open PR's body, the saved review rounds, and the base's
-`AGENTS.md` and `REVIEW.md`. It compares two or three approaches and recommends
-one. The verdict is `keep` to retain the current design when no findings are
-open, `revise` to change the PR (including scope or architecture), `accept` to
-accept the review's open findings, or `drop` to close the PR.
-`--limit` passes an explicit limit the request states, such as "fix the
-packaging only", and the advisor says whether its recommendation goes past it.
+```console
+$ quest advise --quest quest/m1/foo.md
+level L
+advisor agy gemini-4-neon high
+verdict revise
+challenge_settled_decision false
+headline Tighten the cross-crate contract before coding
+...
+```
 
-One model advises, chosen by the PR's review level: its size, one step down
+State the choices and constraints, or what was tried and where it is stuck
+(optional extra focus with `--quest`). `-` reads the question from stdin, and
+`--json` prints the advice as JSON. On a branch, the advisor also reads the
+change, the quest file its branch names, the open PR's body, the saved review
+rounds, and the base's `AGENTS.md` and `REVIEW.md`. It compares two or three
+approaches and recommends one. The verdict is `keep` to retain the current
+design when no findings are open, `revise` to change the PR (including scope or
+architecture), `accept` to accept the review's open findings, or `drop` to
+close the PR. `--limit` passes an explicit limit the request states, such as
+"fix the packaging only", and the advisor says whether its recommendation goes
+past it. With `--quest <path>`, the advisor reads the quest and its epic README
+against the base tree and returns `proceed`, `revise`, or `drop`, whether it
+challenges a settled decision, concrete risks with code evidence, and proposed
+plan changes.
+
+One model advises, chosen by the quest's declared size for `--quest` (defaulting to `M` if unsized), or by the PR's review level for branch advice: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
-(its exploration draw included). Before any review, or with no PR, the level is
-its size's at medium risk, the size `quest review` reads, planned quests included. The first model that
+(its exploration draw included). Before any review, or with no PR, branch advice uses
+its size's at medium risk, the size `quest review` reads, planned quests and oversized diffs included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
@@ -3150,7 +3187,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
 prices the sessions, at each model's API list price, which subscriptions do
 not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
 spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. `quest usage` ties each Claude
+carries its own cost, not its coordinator's. A reviewer or classifier session
+that the window's posted review runs name on exactly one PR belongs to that PR in
+that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
@@ -3171,9 +3210,17 @@ of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
 [`quest records sender`](#session-records) would send, and its role comes from
 it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size, its risk tier and
-whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer the
-`quest review` record names, with its latest round and score and its tally of
-findings across every round, marked `shadow` or `second` for those seats, where a merged PR whose last round left only low
+whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
+seat, with its latest round and score and its tally of
+findings across every round, marked `shadow`, `second`, or `third` for those seats. The tier, seats, and the
+reviewer and classifier sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
+read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
+them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
+the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
+only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch,
+and a posted tier that differs from the classifier's reads as changed by a reviewer or the maintainer, since a
+post names only the tier after any override. A PR reviewed before
+runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
 whose `## Caused by` names it at the start of a bullet, as
@@ -3227,7 +3274,7 @@ and spend on a model no line names, such as a sub-agent on a smaller model,
 to the line that took the most. Spend that fits several lines goes to the
 first line when an implementing session spent it and to the later ones when an
 iterating one did. Local reviewers roll up the same way, by the
-PR's size and each reviewer's harness, model, effort, and shadow mark: PRs
+PR's size and each reviewer's harness, model, effort, and seat: PRs
 reviewed, tallies, first rounds, and reviewing cost per PR, where a session
 the record names, or its sub-agent, goes to that reviewer. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose

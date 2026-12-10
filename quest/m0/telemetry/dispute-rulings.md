@@ -24,4 +24,3 @@ Tests: each ruling links to its round and seats; `quest usage --json` reports pe
 ## Required
 
 - [Cross-host score-progress stall detection and verdict invariant](/quest/m0/advise-stop-sender.md) - posts the tiebreaker disputes and binding rulings this reads
-- [Quest usage reads posted reviews from Kixel Quest](/quest/m0/telemetry/usage-reviews.md) - gives `quest usage` the posted runs a ruling is read from

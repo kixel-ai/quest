@@ -43,8 +43,9 @@ try {
 	if (problems.length > 0) {
 		console.error(
 			"check: senders and the server deploy separately, so expand before contracting: land a server that accepts a " +
-				"new field or path before any sender posts it, and stop every sender posting one before the server " +
-				"refuses it, listing such a field under Unsent in packages/server/test/wire.ts meanwhile",
+				"new field, enum value, or path before any sender posts it, and stop every sender posting one before the " +
+				"server refuses it, listing such a field under Unsent, or value under Unemitted, in " +
+				"packages/server/test/wire.ts meanwhile",
 		);
 		process.exitCode = 1;
 	}

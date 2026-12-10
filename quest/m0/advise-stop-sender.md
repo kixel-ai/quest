@@ -13,7 +13,7 @@ Non-goals: `+1` level step-up arbitration on stall (superseded 2026-12-05 by [Ro
 
 ## Plan
 
-Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)), settled by the maintainer in [the plan PR](https://github.com/kixel-ai/quest/pull/1498#issuecomment-7468995327): this quest holds only the CLI sender change. The server ingest and schema changes moved to [ingest](https://github.com/kixel-ai/quest/pull/1507), and verifying the deployed ingest moved to [its rollout](/quest/m0/advise-stop-rollout.md), which this quest `Required`s. No release can ship a sender that posts `disputes`, `rulesVersion`, or the other new fields before production ingest accepts them.
+Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)), settled by the maintainer in [the plan PR](https://github.com/kixel-ai/quest/pull/1498#issuecomment-7468995327): this quest holds only the CLI sender change. The server ingest and schema changes moved to [ingest](https://github.com/kixel-ai/quest/pull/1507), and the deployed ingest was verified 2026-12-08 to store and read back `level`, `disputes`, `rulesVersion`, finding `body`, round `notes`, and a same-upload `"refuted"` outcome (see [kixel-ai/quest#1707](https://github.com/kixel-ai/quest/pull/1707)).
 
 Amended 2026-12-05 (maintainer, `/quest-plan` after the 5-host review and advisor audit):
 
@@ -34,7 +34,7 @@ This decision authorizes the edits needed in `assets/skills/review.md`, `assets/
 
 Agent's choices, for the implementer to revisit (the wire schema choices moved to [ingest](https://github.com/kixel-ai/quest/pull/1507)):
 
-- **Cross-session state:** Read the PR's posted review runs (`level`, `disputes`, `rulesVersion`, per-seat scores, findings with bodies, and low-severity notes) from Kixel Quest (via [Usage reviews](/quest/m0/telemetry/usage-reviews.md)) merged with `.git/quest/review/` so session restarts (host changes, base merges, `REVIEW.md` edits, tier rises) never reset the score trajectory, dispute history, checkpoint lock, or highest level reached. Persist per-round `score` and `level` in local `.git/quest/review/` round records as well.
+- **Cross-session state:** Read the PR's posted review runs (`level`, `disputes`, `rulesVersion`, per-seat scores, findings with bodies, and low-severity notes) from Kixel Quest (via `packages/cli/src/posted-reviews.ts`) merged with `.git/quest/review/` so session restarts (host changes, base merges, `REVIEW.md` edits, tier rises) never reset the score trajectory, dispute history, checkpoint lock, or highest level reached. Persist per-round `score` and `level` in local `.git/quest/review/` round records as well.
 - **Monotonic level floor:** Compute the PR's effective level as `max(exploredLevel, highestLevelEverRunOnPr)`, comparing by index in the level order (`XS`..`XL`) and skipping absent or null posted values. Never drop to a lower level on a later head even if its diff shrinks or reclassifies lower.
 - **Verdict parser invariant & `SCALE`:** This quest solely owns `SCALE` and `verdict()` in `packages/cli/src/review.ts`. Reject any reviewer reply with `score >= 9` that reports any `high` or `medium` finding, keeping `>= 9/10` strictly reserved for clean heads (`10`) or `low`/nit-only heads (`9`).
 - **Nit-fix round:** After review passes on `H1` and the writer pushes nit fixes as `H2`, `quest review` runs the level's seats at their lowest effort in fresh scoped CLI sessions on the `H1..H2` diff, asking whether `H2` holds only nit fixes and whether they changed anything else. It runs only when every seat `H2`'s level requires reviewed `H1` under the same rules digest; a tier rise or rules change runs ordinary review at normal effort instead. Each seat's verdict carries an explicit nit-only answer, and it posts an ordinary run and `quest review` status only when every seat answers yes, so `packages/core/src/github/review-trust.ts`, `packages/cli/src/review-record.ts`, and the land gate need no change. A seat answering no or leaving the answer out, or reporting a `high`/`medium` finding, returns the PR to full-effort rounds without stalling, and the first full-effort round after it is every seat's new baseline.
@@ -44,6 +44,4 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Required
 
-- [Verify production ingest stores cross-host stall detection's review runs](/quest/m0/advise-stop-rollout.md) - production must accept the posted `disputes` and `rulesVersion` fields before a release ships this sender
 - [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - posts the level each review ran at, which the cross-host level floor reads
-- [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs (with scores, levels, disputes, and outcomes) across hosts

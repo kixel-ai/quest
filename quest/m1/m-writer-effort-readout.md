@@ -15,10 +15,6 @@ Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effo
 
 - Writer cohort: Wait until both arms reach about 685 merged PRs with a full 7-day escape window. Check `judged` in the pooled usage readout.
 
-## Required
-
-- [Usage reads posted reviews](/quest/m0/telemetry/usage-reviews.md) - first-round findings for the cohort's local reviews
-
 ## Related
 
 - [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L245-L310) - the audit and agreed primary metric

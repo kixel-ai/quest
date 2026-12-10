@@ -2034,7 +2034,7 @@ function failed(c: Ctx, what: string, err: unknown): Response {
 	return c.text(`${what}: ${err instanceof Error ? err.message : String(err)}`, 502);
 }
 
-// Merge: lands or picks the card as the person, or pushes its follow-up answers for a second tap on an ungated base.
+// Merge: lands or picks the card as the person.
 app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", member, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
@@ -2042,11 +2042,7 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", member, async 
 	const form = await readForm(c);
 	const card = await cards.find(c.env, fanout.index(c.env, at.repositoryId), at.repositoryId, at.number, "waiting");
 	if (!card || card.head !== form.get("head") || card.base !== form.get("base")) return c.text(MOVED, 409);
-	// A card with no Merge, as a fork's whose decisions offer no inputs, is refused before its answers are read.
-	const refused = cards.blocked(card);
-	if (refused !== null) return c.text(`Not merged, since ${refused}`, 409);
-	const answered = cards.parseMerge(card, form);
-	if (typeof answered === "string") return c.text(answered, 400);
+	if (form.get("shown") !== cards.shown(card)) return c.text("The card changed since it was shown; look again.", 400);
 	const now = Date.now();
 	const tap = {
 		number: at.number,
@@ -2054,7 +2050,9 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", member, async 
 		head: card.head,
 		base: card.base,
 		shown: cards.shown(card),
-		answered,
+		// No answers, which an object a deploy back still reads and this one ignores. Such an object also refuses the tap as
+		// a changed card, since this deploy's `shown` lacks its follow-ups, until it moves to this deploy.
+		answered: [],
 	};
 	const token = await auth.userToken(c.env, me.githubId, now);
 	try {

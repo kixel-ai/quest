@@ -216,11 +216,12 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	expect(contextPack("review").body).not.toContain("Give the three");
 });
 
-/** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
-test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
+/** Branch advice stays maintainer-requested at stalled/decision prompts, and direct `/quest-advice --quest` stays read-only. */
+test("no skill runs branch quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
 	const advice = skill("advice")!;
 	expect(advice.description).toMatch(/Use only when the user asks/);
-	expect(advice.description).toMatch(/advice on a PR decision or a fresh approach to a stuck branch/);
+	expect(advice.description).toMatch(/advice on a PR decision, a stuck branch, or a quest plan critique/);
+	expect(advice.body).toMatch(/stay strictly read-only/);
 	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(

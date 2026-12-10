@@ -34,12 +34,12 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 - A decision is consequential, and yours to ask, never to take, when it changes or chooses a public API, wire format, or schema beyond what the task specifies, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Carrying the assigned change everywhere an explicit repository rule requires (such as mirroring it across packages for parity or updating API snapshots) is part of the task, not a new choice or scope change. Ask each separately with context and a recommendation (`quest guide questions`); if unable to prompt, list it in your report and PR `## Waiting`.
 - Minor local choices need no ask, with no count cap: record each in PR `## Decisions` as `Agent: ...`.
-- Challenge a plan when findings undercut it; when recorded decisions conflict, follow the newest and note it in the PR body. Confirm closing an open PR separately and comment on it.
+- Challenge plans and settled decisions when reality clashes or a simpler option exists; on conflicts, follow the newest and note it in PR. Confirm PR closes and comment why.
 - Link every issue, PR, and commit shown to the user by full URL, never bare `#123`.
 
 ## Pull requests & Quests
 
-- Before pushing, run the checks your changes affect locally (PRs run no CI; the merge queue is the gate) and confirm the PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
+- Run the narrowest check covering each edit (wider for shared dependencies, feature flags, or wire contracts), rerun only what failed, and reread output instead of rerunning. Before marking a PR ready, run `/quest-review` and the full local checks once on its final head. Push only to an open PR (a merged one is recreated). More PR rules: `quest context pr`.
 - In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. Follow-ups are never session tasks. Add each in-repo one as a quest in the PR that finds it, per `quest guide` Creation (an issue where there is no `quest/`; with no PR of your own, report it), and file cross-repo ones as GitHub issues. First verify each against the code, `quest/`, and open PRs, and drop speculative ones ("when a user asks", unrequested parity, unverified nice-to-haves). Search open issues before filing; file in this repository's owner's repositories or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
 
 ## Checked

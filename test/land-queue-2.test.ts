@@ -14,7 +14,10 @@ import { git, eventFile, queued, report, shown, queueSetup, behind, questOnPath 
 
 questOnPath();
 
-describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+// Spawns a fixer wrapper, a POSIX shell script, directly, as only the Linux host does.
+const posix = test.skipIf(process.platform === "win32");
+
+describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("a lost merge response is confirmed from the PR and never merged again", async () => {
 		const { forge, pass, intercept } = setup();
@@ -33,7 +36,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual([]);
 	});
 
-	test("the land fixer's requeue arms auto-merge pinned to the head, at the back of the queue", async () => {
+	posix("the land fixer's requeue arms auto-merge pinned to the head, at the back of the queue", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
@@ -69,7 +72,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass(0, fix)).toEqual(["building 1"]);
 	});
 
-	test("the land fixer's requeue hands back a head a finding drew while it ran", async () => {
+	posix("the land fixer's requeue hands back a head a finding drew while it ran", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const tools = tempDir();
