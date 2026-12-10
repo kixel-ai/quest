@@ -114,7 +114,7 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/** The tokens of a session token-max cannot read, as an agy advisor's, which the sender prices itself. */
+	/** The tokens an agy session reported, which the sender prices itself only where token-max lists no transcript for it. */
 	untracked?: Untracked;
 	/**
 	 * On a resend, the instant, epoch ms, its earlier upload read PRs from, so the resend reads at least as far back and
@@ -1594,14 +1594,23 @@ function rulesOf(stops: Map<string, Pending>, byId: Map<string, Session>): (sess
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, and a later untracked snapshot outlasts an earlier one, whichever is read last.
+ * round before that PR opened, a later untracked snapshot outlasts an earlier one, and one carrying untracked tokens
+ * outlasts one carrying none, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		sessions.set(name, (recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) ? kept! : pending);
+		// An agent's stop carrying the tokens it reported outlasts its harness's own stop of the same session, which
+		// carries none, so the fallback survives where token-max lists no transcript.
+		const untrackedOnly = kept?.untracked !== undefined && pending.untracked === undefined;
+		sessions.set(
+			name,
+			(recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) || untrackedOnly
+				? kept!
+				: pending,
+		);
 	}
 	return sessions;
 }

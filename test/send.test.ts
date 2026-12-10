@@ -1954,6 +1954,35 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 	]);
 });
 
+test("an agy agent's reported tokens outlast its own Stop hook's entry where token-max lists no transcript", async () => {
+	const env = home();
+	const root = checkout();
+	const path = join(tempDir(), "transcript.jsonl");
+	writeFileSync(path, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	const untracked = {
+		model: "gemini-4-neon",
+		effort: "high",
+		input: 100,
+		cached: 0,
+		output: 10,
+		end: start + 60_000,
+	};
+	// Queue files list in no set order, so several sessions make either order of the two entries show.
+	const ids = ["w1", "w2", "w3", "w4", "w5", "w6"];
+	for (const session of ids) {
+		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
+		queue({ harness: "agy", session, cwd: root, start, pull: null, branch: "quest/m0/a", untracked }, env);
+		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
+	}
+	const { deps, uploads } = sender(env, 200, []);
+	await sendPass(deps);
+	const records = parseWorkerUpload(uploads[0]!.body).records;
+	expect(records.map((r) => [r.session, r.branch, r.models[0]!.output])).toEqual(
+		ids.map((id) => [id, "quest/m0/a", 10]),
+	);
+});
+
 /** A transcript in which the session asked one question and the person took the recommendation a minute later. */
 function askedTranscript(): string {
 	const questions = [

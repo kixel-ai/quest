@@ -485,8 +485,8 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 }
 
 /**
- * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. A harness filter
- * passed to token-max reads its names from here, so it cannot drop one quest counts.
+ * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. Any harness filter
+ * passed to token-max must take its names from here, so it never drops one quest counts.
  */
 export const TOKEN_MAX_HARNESSES: ReadonlyMap<string, string> = new Map([
 	["claude", "claude"],

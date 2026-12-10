@@ -711,8 +711,8 @@ const agyDeny = (error: unknown) =>
 /**
  * Keep where an Antigravity conversation started, or, at its stop, note the branch it reached, as a Codex stop does,
  * and queue its record, which token-max prices from its transcript. A native subagent is a conversation of its own,
- * so it is kept and queued too. Its stop says nothing the person would see, so the queue's notices wait for a hook
- * whose output is shown.
+ * so it is kept and queued too. Antigravity shows nothing a Stop hook prints, so the queue's notices wait for a Claude
+ * Code or Codex hook, which a user of Antigravity alone never runs.
  */
 function agyLifecycle(root: string, value: AgyHookInput & { cwd: string }, env: NodeJS.ProcessEnv): void {
 	const session = value.conversationId;
@@ -725,9 +725,16 @@ function agyLifecycle(root: string, value: AgyHookInput & { cwd: string }, env: 
 		keepStart(root, "agy", session, transcript, env);
 		return;
 	}
-	const branch = git(value.cwd, ["branch", "--show-current"]);
-	if (branch !== "") reachBranch(env, "agy", session, branch);
+	// A branch that cannot be noted, as in a directory deleted during the turn, still leaves the record to queue.
+	let noted: unknown = null;
+	try {
+		const branch = git(value.cwd, ["branch", "--show-current"]);
+		if (branch !== "") reachBranch(env, "agy", session, branch);
+	} catch (error) {
+		noted = error;
+	}
 	queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true });
+	if (noted !== null) throw noted;
 }
 
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */

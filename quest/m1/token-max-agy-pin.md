@@ -10,6 +10,10 @@ Verify a real native and a real delegated Antigravity (`agy`) session's spend re
 - Run one native `agy` session with `quest setup`'s hooks through a PR, and check `quest usage --pr` and the sender's upload attribute it with complete spend; fix where the real records or hook inputs differ from the fixtures in `test/send.test.ts` and `test/hooks.test.ts`.
 - Verification: `just check` and `just test` pass, and the live sessions reconcile.
 
+## Required
+
+- [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - makes a delegated session's spend reachable on its PR
+
 ## Closes
 
 - [#1655](https://github.com/kixel-ai/quest/issues/1655)

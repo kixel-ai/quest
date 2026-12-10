@@ -762,6 +762,10 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 	// Signed in nowhere, the stop queues nothing, and says so only where a hook's output is shown.
 	expect(event("Stop", { terminationReason: "NO_TOOL_CALL" })).toBe("");
 	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a"]);
+	// `quest start` notes the claim, whose worktree the conversation's own checkout never switches to.
+	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" }, "quest/m0/b", 1)).toBe(true);
+	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1", CODEX_THREAD_ID: "x1" }, "quest/m0/c")).toBe(false);
+	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a", "quest/m0/b"]);
 	// Outside Quest nothing is kept; an input naming no conversation fails for Antigravity to log, letting it stop.
 	expect(event("SessionStart", { cwd: checkout(null), conversationId: "c2" })).toBe("");
 	expect(readStarted(env, "agy", "c2")).toBeNull();
