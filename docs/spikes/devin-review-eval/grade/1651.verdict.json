@@ -1,3 +1,0 @@
-{"pr": 1651, "verdicts": {
- "E1": {"verdict": "invalid", "issue": "fix-only-culprit-blank-repository", "why": "0017's v_pr_cost also labelled the key from s.seen (empty for a fix-only key via LEFT JOIN default) and never used p.repository (packages/server/migrations/0017_repository_identity.sql), so 0024_flat_cost_views.sql:52 preserves existing output rather than regressing it."}
-}}

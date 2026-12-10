@@ -61,4 +61,4 @@ Running any Devin model, the Sol mirror included, needs the reply schema in the 
 
 ## Reproduce
 
-The scripts, jobs, eval patch, per-run results, blind grading packets, verdicts, and model key are at [`docs/spikes/devin-review-eval/`](https://github.com/kixel-ai/quest/tree/ARTIFACTS/docs/spikes/devin-review-eval) in the commit that measured them. Apply `eval.diff`, set `QUEST_SOURCE` to a clone holding the historical commits, run `all.sh`, then `python3 score.py` to recompute the tables from `grade/`.
+The scripts, jobs, eval patch, per-run results, blind grading packets, verdicts, and model key are in [`docs/spikes/devin-review-eval/` at 0e94d28](https://github.com/kixel-ai/quest/tree/0e94d28180bb547cac9306c9ad930ecbbfb50b0d/docs/spikes/devin-review-eval), which this report's PR keeps reachable. Apply `eval.diff`, set `QUEST_SOURCE` to a clone holding the historical commits, run `all.sh`, then `python3 score.py` to recompute the tables from `grade/`.

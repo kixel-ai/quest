@@ -1,4 +1,0 @@
-{"pr": 1577, "verdicts": {
-"E1": {"verdict": "invalid", "issue": "sigkill-cleared-before-pipes-close", "why": "The finally that clears killing (review.ts:2289-2293) runs only after Promise.all over child.exited and both stdout/stderr decodes settles (review.ts:2276-2283), so the SIGKILL timer stays armed until the pipes close, as before."},
-"C1": {"verdict": "minor", "issue": "windows-taskkill-failure-waits", "why": "forward now stores a signalProcess failure in forwardError (review.ts:2251-2256) and only throws after the child exits (review.ts:2284), whereas before it rejected immediately, so a Windows host blocking taskkill waits on the reviewer; an unlikely policy-dependent case."}
-}}
