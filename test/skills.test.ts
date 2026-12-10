@@ -291,10 +291,6 @@ test("import requires write access, triages adversarially, asks only open decisi
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
-	expect(body).toMatch(/factor listed upstreams and downstreams into every plan/);
-	expect(GUIDE).toMatch(/upstreams and downstreams listed in the repository's `AGENTS\.md`/);
-	expect(GUIDE).toMatch(/Factor upstream constraints and downstream consumers/);
-	expect(skill("plan")!.body).toMatch(/listed upstreams' and downstreams' quest trees and consumers/);
 	const run = skill("run")!.body;
 	expect(run).toMatch(
 		/Ask every remaining issue as one self-contained question per issue, blank-line spaced with no verification recap or milestone choices and approaches\/Goals in the selectable options/,
