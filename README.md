@@ -4386,8 +4386,8 @@ gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
-subagent, or session ends, Claude Code's and Codex's hooks queue the session's
-[record](#session-records). For that record, the `PreToolUse` hook and a
+subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
+queue the session's [record](#session-records). For that record, the `PreToolUse` hook and a
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.

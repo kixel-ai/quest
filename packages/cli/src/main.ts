@@ -2147,8 +2147,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
-				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
-				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex, last reached as Quest noted, else the one it started on, when " +
+				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
+				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -3521,7 +3521,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a timeout: just under the 1h prompt-cache TTL. " +
 				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
 				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
-				"The start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
+				"Claude Code's and Codex's start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
 				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
@@ -3625,8 +3625,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
-				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
