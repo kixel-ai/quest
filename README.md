@@ -2197,6 +2197,11 @@ key: each request carries the job's GitHub Actions OIDC token for the audience
 `kixel.quest`, each NAR goes straight to storage through a URL Kixel Quest
 presigns, and Kixel Quest signs each narinfo.
 
+Given store paths instead (`quest cache push /nix/store/...`), it builds
+nothing and publishes their closures: outputs the job built itself, such as
+with `--override-input` or from a flake outside the repository root, which
+`[repo] cache` cannot name. The job keeps each one rooted until the push ends.
+
 ```yaml
 jobs:
   cache:

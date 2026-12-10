@@ -544,13 +544,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
-		.summary("Build the flake outputs quest.toml's [repo] cache lists and publish them to nix.kixel.quest")
+		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
+		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
 		.description(
 			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +
 				"devShells.default or packages.default, for this host's system: a dev shell through nix develop " +
 				"--profile, whose closure holds everything nix develop needs, and anything else through nix build. " +
 				"Then publish every path of their closures that Kixel Quest's Nix cache at https://nix.kixel.quest " +
-				"lacks, holding no storage key and no signing key.\n\n" +
+				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
+				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
+				"job keeps each one rooted until the push ends.\n\n" +
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
@@ -566,15 +569,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
-		.action(() => {
-			pending = cachePush(root(), {
-				env: process.env,
-				stderr: out.stderr,
-				fetch: (url, init) => fetch(url, init),
-				sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
-				now: Date.now,
-				nix: realNix,
-			}).then(
+		.action((paths: string[]) => {
+			pending = cachePush(
+				root(),
+				{
+					env: process.env,
+					stderr: out.stderr,
+					fetch: (url, init) => fetch(url, init),
+					sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
+					now: Date.now,
+					nix: realNix,
+				},
+				paths,
+			).then(
 				() => 0,
 				(error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
