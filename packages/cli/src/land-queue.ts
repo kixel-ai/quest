@@ -61,7 +61,16 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads, runnerFailure } from "./land-watch-fix";
+import {
+	advanceFixes,
+	endPick,
+	type FixContext,
+	parkedRemovals,
+	readRemoval,
+	requeuedHeads,
+	runnerFailure,
+} from "./land-watch-fix";
+import { noteGreenBase, parkedQueueView } from "./land-watch-base";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -509,6 +518,7 @@ class Queue {
 			this.deps.warn(
 				`CRITICAL: GitHub ${method} #${number} at ${result.sha} ${landed.faults.join(", and ")}. It stays merged`,
 			);
+		noteGreenBase(state, result.sha);
 		this.lines.push(`landed ${number} ${result.sha}`);
 		await this.end(build, landedView(result.sha), prepared.head);
 	}
@@ -516,7 +526,11 @@ class Queue {
 	/** Settle a fallback landing, finished or not. */
 	async fallen(build: Build, done: string | null): Promise<void> {
 		if (done) this.lines.push(done);
-		if (done?.startsWith("landed ")) return this.end(build, landedView(done.split(" ")[2]));
+		if (done?.startsWith("landed ")) {
+			const sha = done.split(" ")[2];
+			noteGreenBase(this.queue.state, sha);
+			return this.end(build, landedView(sha));
+		}
 		// The base moved or the pick left the queue: the next pass rebuilds or forgets it. A refused push
 		// ejected the PR, with its comment.
 		return this.end(
@@ -758,11 +772,17 @@ export async function ownPass(
 		}
 	}
 
+	const parkedAtBase = () =>
+		parkedRemovals(state).filter(
+			(removal) => removal.parked!.baseRef === base && removal.parked!.baseSha === plan.base.sha,
+		);
+	const parked = new Map(parkedAtBase().map((removal) => [removal.number, removal.parked!]));
+
 	// After a landing, the next pick waits for the next pass, which reads the base it moved to, and
 	// rebuilds first a pick whose landing found the base moved.
 	if (!build && !own.landing) {
 		for (const entry of plan.queue) {
-			if (held.has(entry.number) || own.ended.has(entry.number)) continue;
+			if (held.has(entry.number) || parked.has(entry.number) || own.ended.has(entry.number)) continue;
 			build = await own.start(plan, entry);
 			if (build) break;
 			again = true;
@@ -770,7 +790,9 @@ export async function ownPass(
 	}
 
 	const open = new Set<number>();
-	const picks = plan.queue.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number));
+	const picks = plan.queue.filter(
+		(entry) => !held.has(entry.number) && !parked.has(entry.number) && !own.ended.has(entry.number),
+	);
 	for (const entry of plan.queue) {
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
@@ -792,11 +814,13 @@ export async function ownPass(
 						title: "Held",
 						summary: "Another session holds this pull request; it keeps its place until the hold clears.",
 					}
-				: {
-						status: "queued",
-						title: ordinal(picks.indexOf(entry), picks.length),
-						summary: `The queue tests one pull request at a time on top of ${base}, in the order they were picked; ${picks.indexOf(entry)} ahead of this one.`,
-					},
+				: parked.has(entry.number)
+					? parkedQueueView(parked.get(entry.number)!)
+					: {
+							status: "queued",
+							title: ordinal(picks.indexOf(entry), picks.length),
+							summary: `The queue tests one pull request at a time on top of ${base}, in the order they were picked; ${picks.indexOf(entry)} ahead of this one.`,
+						},
 		);
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
@@ -812,11 +836,24 @@ export async function ownPass(
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
 		});
 	}
+	if (fix) {
+		const fixLines = await advanceFixes(own.name, plan.base, state, fix, deps, {
+			kind: "own",
+			method: queue.method,
+		});
+		own.lines.push(...fixLines);
+		for (const line of fixLines) {
+			if (line.startsWith("requeued ")) {
+				open.add(Number(line.split(" ")[1]));
+				again = true;
+			}
+		}
+	}
+	for (const removal of parkedAtBase()) {
+		open.add(removal.number);
+		await own.show(removal.number, removal.head, parkedQueueView(removal.parked!));
+	}
 	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
-	if (fix)
-		own.lines.push(
-			...(await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method })),
-		);
 	return { lines: own.lines, again };
 }
 

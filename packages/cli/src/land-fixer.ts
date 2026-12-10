@@ -207,25 +207,26 @@ export function saveRound(state: string, number: number, record: History, round:
 /**
  * Why a pick stops being fixed while each round still changes something: a round with no new commit
  * for a failure with no cause outside the PR (`unchanged`), the failure a fix addressed recurring right
- * after it (`repeated`), `REQUEUE_LIMIT` flaky or base re-enqueues in a row (`requeued`), or the
+ * after it (`repeated`), `REQUEUE_LIMIT` flaky re-enqueues in a row (`requeued`), or the
  * runner's environment failing the pick a second time (`environment`).
  */
 export type StopRule = "unchanged" | "repeated" | "requeued" | "environment";
 /**
- * The unchanged flaky or base re-enqueues in a row that hand a PR back, so a real nondeterministic bug
- * in it, or a base that keeps failing it, reaches a person.
+ * The unchanged flaky re-enqueues in a row that hand a PR back, so a real nondeterministic bug
+ * in it reaches a person.
  */
 export const REQUEUE_LIMIT = 3;
 const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly string[]).includes(outcome);
 
 /**
  * The stop rule `round` fires after `rounds`, the pick's earlier rounds, if any. A re-enqueue resets
- * neither of the other rules: the failure a fix addressed recurring after flaky rounds is still a
+ * neither of the other rules: the failure a fix addressed recurring after flaky or base rounds is still a
  * repeat. A runner's environment gets one retry per pick, in case a healthy runner takes the build,
- * and spends none of the flaky budget. A fixer's own handback needs no rule.
+ * and spends none of the flaky budget. A broken base (`base`) parks the PR until the base moves (or
+ * requeues once it already moved) and spends none of the flaky budget. A fixer's own handback needs no rule.
  */
 export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
-	if (round.outcome === "handback") return undefined;
+	if (round.outcome === "handback" || round.outcome === "base") return undefined;
 	if (round.outcome === "unchanged") return "unchanged";
 	// The runner's verdict stands even on a step a fix just addressed: a broken cache fails that step too.
 	if (round.outcome === "environment")
@@ -237,15 +238,14 @@ export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failur
 	)
 		return "repeated";
 	if (!requeue(round.outcome)) return undefined;
-	const counted = rounds.filter((item) => item.outcome !== "environment");
+	const counted = rounds.filter((item) => item.outcome !== "environment" && item.outcome !== "base");
 	let streak = 1;
 	for (let index = counted.length - 1; index >= 0 && requeue(counted[index].outcome); index--) streak++;
 	return streak >= REQUEUE_LIMIT ? "requeued" : undefined;
 }
 
 /**
- * A handback's reason, naming the stop rule `round` fired; a requeue limit names the last round's cause.
- * Worded so `fixerText` quotes it unchanged.
+ * A handback's reason, naming the stop rule `round` fired. Worded so `fixerText` quotes it unchanged.
  */
 export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failure">): string {
 	switch (rule) {
@@ -254,11 +254,7 @@ export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failu
 		case "repeated":
 			return `stop rule (repeated failure): ${round.failure} failed again right after the round that addressed it`;
 		case "requeued":
-			return `stop rule (requeue limit): the failure was requeued unchanged ${REQUEUE_LIMIT} times in a row, last ${
-				round.outcome === "base"
-					? "because the base fails it too; the base may need a fix"
-					: "judged flaky; it may be a real nondeterministic bug"
-			}`;
+			return `stop rule (requeue limit): the failure was requeued unchanged ${REQUEUE_LIMIT} times in a row, last judged flaky; it may be a real nondeterministic bug`;
 		case "environment":
 			return `stop rule (runner environment): the runner's environment failed it again after one retry, last at ${round.failure}`;
 	}

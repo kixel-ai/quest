@@ -43,6 +43,7 @@ import {
 	type RunnerFailure,
 	runnerFailure,
 } from "./land-watch-fix";
+import type { ParkedBase } from "./land-watch-base";
 import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
@@ -141,6 +142,8 @@ export interface Removal {
 	unmerged?: string;
 	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
 	runner?: RunnerFailure;
+	/** When parked waiting for `base` to advance past a broken base SHA; cleared once resumed or dropped. */
+	parked?: ParkedBase;
 }
 
 /** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */

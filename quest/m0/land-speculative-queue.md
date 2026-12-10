@@ -45,4 +45,3 @@ Implementation design:
 ## Related
 
 - [Poll active merge queue builds adaptively in quest land watch](/quest/m0/land-event-driven-watch.md) - cuts active-build check-to-land polling latency alongside parallel stacking
-- [Park base-blamed PRs in quest land until the base advances](/quest/m0/land-base-parking.md) - prevents a broken base from wasting parallel runner capacity on doomed PRs

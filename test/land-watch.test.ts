@@ -20,10 +20,18 @@ import {
 	endPick,
 	type FixContext,
 	HELD,
+	parkedRemovals,
 	readRemoval,
 	refuseContributor,
 	runnerFailure,
 } from "../packages/cli/src/land-watch-fix";
+import {
+	extractDropSignature,
+	matchesBrokenBase,
+	noteGreenBase,
+	readBaseParking,
+	sharedTarget,
+} from "../packages/cli/src/land-watch-base";
 import {
 	type FlakyTest,
 	firstMilestone,
@@ -111,11 +119,25 @@ interface Run {
 	head_sha: string;
 	created_at: string;
 	conclusion: string | null;
+	status?: string;
+	run_attempt?: number;
+	workflow_id?: number;
 	jobs: Job[];
 }
 interface World {
 	pulls: Pull[];
 	runs: Run[];
+	/** Check runs returned by `GET /commits/:sha/check-runs`, for base-SHA confirmation tests. */
+	baseChecks?: Record<
+		string,
+		{
+			id?: number;
+			name: string;
+			status?: string;
+			conclusion: string | null;
+			output?: { title?: string; summary?: string; text?: string };
+		}[]
+	>;
 	comments: Record<number, { user: { login: string }; body: string }[]>;
 	/** Requests the fake answered, as `METHOD path`. */
 	requests: string[];
@@ -448,13 +470,31 @@ function deps(world: World): GitHubDependencies {
 				throw new Error(`unexpected query: ${query}`);
 			}
 			if (path === "/repos/upstream/project/actions/runs") {
-				expect(url.searchParams.get("event")).toBe("merge_group");
-				const [from, to] = url.searchParams.get("created")!.split("..");
+				const event = url.searchParams.get("event");
+				const sha = url.searchParams.get("head_sha");
+				const branch = url.searchParams.get("branch");
+				const created = url.searchParams.get("created");
+				if (event) expect(event).toBe("merge_group");
+				const [from, to] = created ? created.split("..") : [undefined, undefined];
 				return Response.json({
 					workflow_runs: world.runs
-						.filter((run) => run.created_at >= from && run.created_at <= to)
-						.map(({ jobs: _, ...run }) => ({ ...run, status: "completed" })),
+						.filter(
+							(run) =>
+								(!from || (run.created_at >= from && run.created_at <= to!)) &&
+								(!sha || run.head_sha === sha) &&
+								(!branch || run.head_branch === branch),
+						)
+						.map(({ jobs: _, ...run }) => ({ status: "completed", ...run })),
 				});
+			}
+			const baseCheckRuns = /^\/repos\/upstream\/project\/commits\/([0-9a-f]{40})\/check-runs$/.exec(path);
+			if (baseCheckRuns) {
+				const check_runs = (world.baseChecks?.[baseCheckRuns[1]!] ?? []).map((item, index) => ({
+					id: item.id ?? index + 1,
+					status: item.status ?? "completed",
+					...item,
+				}));
+				return Response.json({ check_runs });
 			}
 			const jobs = /^\/repos\/upstream\/project\/actions\/runs\/(\d+)\/jobs$/.exec(path);
 			if (jobs) {
@@ -1538,9 +1578,9 @@ git add '${file}'
 git commit -qm 'mechanical fix'
 printf '[{"number":%s,"action":"fixed","head":"%s","reason":"add the missing file","failure":"${failure}"}]' "$2" "$(git rev-parse HEAD)" > quest-land-result.json
 `;
-/** A fixer round that requeues the PR unchanged for `cause`, naming render_timeout, disabling it at HEAD if asked. */
-const requeueScript = (cause?: string) =>
-	`printf '[{"number":%s,"action":"requeue","reason":"healthy","failure":"just test: render_timeout"${cause ? `,"cause":"${cause}"` : ""},"comment":"render_timeout timed out under load."}]' "$2" > quest-land-result.json
+/** A fixer round that requeues the PR unchanged for `cause`, naming `failure`. */
+const requeueScript = (cause?: string, failure = "just test: render_timeout") =>
+	`printf '[{"number":%s,"action":"requeue","reason":"healthy","failure":"${failure}"${cause ? `,"cause":"${cause}"` : ""},"comment":"render_timeout timed out under load."}]' "$2" > quest-land-result.json
 `;
 const flakyScript = requeueScript("flaky");
 
@@ -1936,7 +1976,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 				[earlier]: [status("SUCCESS", "passed", 0)],
 			};
 			github.now = Date.parse(at(6));
-			fix.round(5, requeueScript("base"));
+			fix.round(5, requeueScript("flaky"));
 			await watchPass(REPOSITORY, { state }, deps(github), context);
 			await exited(state);
 			github.now = Date.parse(at(10));
@@ -2434,12 +2474,45 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			github.now = Date.parse(at(minute + 2));
 			return watchPass(REPOSITORY, { state }, deps(github), context);
 		};
-		// The same test fails on the base twice, then on the runner: never a flaky verdict, but still rounds.
-		expect(await drop(5, 10, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
+		// When the base already advanced before a `cause: "base"` fixer finished, it requeues immediately
+		// with no flaky verdict and zero requeue-limit cost.
+		const dropMovedBase = async (number: number, minute: number, script: string) => {
+			fix.round(number, script);
+			const currentBase = repo.main();
+			const pull = github.pulls.find((item) => item.number === number);
+			const removal = {
+				id: `R${minute}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: heads[number - 5],
+			};
+			if (pull) {
+				pull.queued = undefined;
+				pull.removals.push(removal);
+			} else
+				github.pulls.push({
+					number,
+					head: heads[number - 5],
+					enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
+					removals: [removal],
+				});
+			github.runs.push({ ...failedRun(number, at(minute - 2), currentBase), id: minute });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`removed ${number} failed_checks fix`,
+				`fixing ${number}`,
+			]);
+			await exited(state);
+			repo.advance({ [`base-${minute}.txt`]: "moved\n" });
+			github.now = Date.parse(at(minute + 2));
+			return watchPass(REPOSITORY, { state }, deps(github), context);
+		};
+		expect(await dropMovedBase(5, 10, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
 		expect(github.comments[5].at(-1)!.body).toContain(
 			"unchanged, since the land fixer found the failure on the base too: `just test: render_timeout`",
 		);
-		expect(await drop(5, 20, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
+		expect(await dropMovedBase(5, 20, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
 		// The runner's round spends none of the flaky budget, but gets only one retry.
 		expect(await drop(5, 30, requeueScript("environment"))).toEqual([`requeued 5 ${heads[0]}`]);
 		expect(await drop(5, 35, requeueScript("environment"))).toEqual(["handback 5"]);
@@ -3108,6 +3181,480 @@ git commit -qm 'disable render_timeout'`;
 		expect(github.comments[8]).toHaveLength(2);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+
+	test("parks a cause: base PR until the base advances, suppresses duplicate fixers, and preserves REQUEUE_LIMIT", async () => {
+		const { repo, state, fix, context } = setup();
+		const goodBase = repo.main();
+		repo.advance({ "broken.ts": "const x: number = 'bad';\n" });
+		const brokenBase = repo.main();
+		const heads = [5, 6, 7, 8].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const gateRun = (number: number, id: number, created: string, log: string): Run => ({
+			id,
+			name: "Queue build",
+			head_branch: `gh-readonly-queue/main/pr-${number}-${brokenBase}`,
+			head_sha: GROUP,
+			created_at: created,
+			conclusion: "failure",
+			jobs: [
+				{
+					id: id * 10,
+					name: "Build",
+					status: "completed",
+					conclusion: "failure",
+					steps: [{ name: "Check and test", conclusion: "failure" }],
+					log,
+				},
+			],
+		});
+		const greenMainRun: Run = {
+			id: 1,
+			name: "CI",
+			head_branch: "main",
+			head_sha: goodBase,
+			created_at: at(-10),
+			conclusion: "success",
+			jobs: [],
+		};
+		const pull5: Pull = {
+			number: 5,
+			head: heads[0],
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R5", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: heads[0] },
+			],
+		};
+		const github = {
+			...world([pull5], [greenMainRun, gateRun(5, 50, at(3), "quest: tsc failed in 1.2s: exit 1\n")]),
+			origin: repo.origin,
+		};
+		fix.round(5, requeueScript("base", "[tests.tsc]"));
+		github.now = Date.parse(at(6));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"fixing 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(8));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`parked 5 ${brokenBase}`]);
+		expect(github.mutations).toEqual([]);
+		expect(parkedRemovals(state).map((item) => item.number)).toEqual([5]);
+		const parkComment5 = github.comments[5].at(-1)!.body;
+		expect(parkComment5).toContain(`parked this pull request without re-enqueuing it`);
+		expect(parkComment5).toContain(brokenBase.slice(0, 12));
+		expect(parkComment5).toContain(`${goodBase.slice(0, 12)}..${brokenBase.slice(0, 12)}`);
+		expect(parkComment5).not.toContain("<!-- quest land:");
+
+		// A second PR failing the same confirmed (baseSha, [tests.tsc]) parks immediately with zero fixer spawns.
+		// A third PR failing a different task (format) still gets its own fixer, and a merge conflict is not paused.
+		const pull6: Pull = {
+			number: 6,
+			head: heads[1],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{ id: "R6", createdAt: at(9), reason: "failed_checks", actor: "github-merge-queue", before: heads[1] },
+			],
+		};
+		const pull7: Pull = {
+			number: 7,
+			head: heads[2],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{ id: "R7", createdAt: at(10), reason: "failed_checks", actor: "github-merge-queue", before: heads[2] },
+			],
+		};
+		const pull8: Pull = {
+			number: 8,
+			head: heads[3],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{
+					id: "R8",
+					createdAt: at(11),
+					reason: "merge_conflict",
+					actor: "github-merge-queue",
+					before: heads[3],
+				},
+			],
+		};
+		github.pulls.push(pull6, pull7, pull8);
+		github.runs.push(
+			gateRun(6, 60, at(8), "quest: tsc failed in 0.9s: exit 1\n"),
+			gateRun(7, 70, at(9), "quest: format failed in 0.4s: exit 1\n"),
+		);
+		fix.round(7, requeueScript("flaky", "[tests.format]"));
+		github.now = Date.parse(at(12));
+		const pass2 = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(pass2).toContain(`parked 6 ${brokenBase}`);
+		expect(pass2).toContain("fixing 7");
+		expect(pass2.some((line) => line.startsWith("requeued 8 "))).toBe(true);
+		// PR 6 never spawned a fixer.
+		expect(fix.calls().map((call) => call.split(" ").at(-1))).toEqual(["5", "7"]);
+		await exited(state);
+		github.now = Date.parse(at(13));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 7 ${heads[2]}`]);
+
+		// Restart while base is still broken: parked PRs stay parked with no duplicate comments.
+		const comments5Before = github.comments[5].length;
+		const comments6Before = github.comments[6].length;
+		github.now = Date.parse(at(14));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.comments[5]).toHaveLength(comments5Before);
+		expect(github.comments[6]).toHaveLength(comments6Before);
+		expect(parkedRemovals(state).map((item) => item.number)).toEqual([5, 6]);
+
+		// Once main advances, parked PRs automatically requeue without counting toward REQUEUE_LIMIT.
+		repo.advance({ "broken.ts": "const x: number = 1;\n" });
+		const healedBase = repo.main();
+		github.now = Date.parse(at(15));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			`requeued 5 ${heads[0]}`,
+			`requeued 6 ${heads[1]}`,
+		]);
+		expect(parkedRemovals(state)).toEqual([]);
+		expect(readBaseParking(state).broken).toEqual([]);
+		expect(github.comments[5].at(-1)!.body).toContain(
+			`advanced past ${brokenBase.slice(0, 12)} to ${healedBase.slice(0, 12)}`,
+		);
+		// Parked base rounds do not consume the PR's REQUEUE_LIMIT flaky budget.
+		for (let round = 1; round <= REQUEUE_LIMIT; round++) {
+			pull5.queued = undefined;
+			pull5.removals.push({
+				id: `RF${round}`,
+				createdAt: at(20 + round * 4),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: heads[0],
+			});
+			github.runs.push({ ...failedRun(5, at(19 + round * 4), healedBase), id: 200 + round });
+			fix.round(5, requeueScript("flaky", "flaky test"));
+			github.now = Date.parse(at(21 + round * 4));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"fixing 5",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(22 + round * 4));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				round < REQUEUE_LIMIT ? `requeued 5 ${heads[0]}` : "handback 5",
+			]);
+		}
+	});
+
+	test("two unrelated PRs on a healthy base do not auto-park each other and still run fixers", async () => {
+		for (const mode of ["coarse", "passing-rerun"] as const) {
+			const { repo, state, fix, context } = setup();
+			const base = repo.main();
+			const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+			const log = mode === "coarse" ? "build failed with exit 1\n" : "quest: tsc failed in 1.0s: exit 1\n";
+			const gateRun = (number: number, id: number, created: string): Run => ({
+				id,
+				name: "Queue build",
+				head_branch: `gh-readonly-queue/main/pr-${number}-${base}`,
+				head_sha: GROUP,
+				created_at: created,
+				conclusion: "failure",
+				jobs: [
+					{
+						id: id * 10,
+						name: "Build",
+						status: "completed",
+						conclusion: "failure",
+						steps: [{ name: "Check and test", conclusion: "failure" }],
+						log,
+					},
+				],
+			});
+			const baseRuns: Run[] =
+				mode === "passing-rerun"
+					? [
+							// Earlier failure superseded by a passing rerun on the same baseSha.
+							{
+								id: 10,
+								workflow_id: 99,
+								run_attempt: 1,
+								name: "CI",
+								head_branch: "main",
+								head_sha: base,
+								created_at: at(1),
+								conclusion: "failure",
+								jobs: [
+									{
+										id: 100,
+										name: "Build",
+										status: "completed",
+										conclusion: "failure",
+										steps: [{ name: "Check and test", conclusion: "failure" }],
+										log: "quest: tsc failed in 1.0s: exit 1\n",
+									},
+								],
+							},
+							{
+								id: 11,
+								workflow_id: 99,
+								run_attempt: 2,
+								name: "CI",
+								head_branch: "main",
+								head_sha: base,
+								created_at: at(2),
+								conclusion: "success",
+								jobs: [],
+							},
+						]
+					: [
+							// Coarse wrapper failure with no structured task/test signature must never match alone.
+							{
+								id: 10,
+								workflow_id: 99,
+								name: "Queue build",
+								head_branch: "main",
+								head_sha: base,
+								created_at: at(1),
+								conclusion: "failure",
+								jobs: [
+									{
+										id: 100,
+										name: "Build",
+										status: "completed",
+										conclusion: "failure",
+										steps: [{ name: "Check and test", conclusion: "failure" }],
+										log: "generic exit 1\n",
+									},
+								],
+							},
+						];
+			const pulls: Pull[] = [5, 6].map((number, index) => ({
+				number,
+				head: heads[index],
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{
+						id: `R${number}`,
+						createdAt: at(4 + index),
+						reason: "failed_checks",
+						actor: "github-merge-queue",
+						before: heads[index],
+					},
+				],
+			}));
+			const github = {
+				...world(pulls, [...baseRuns, gateRun(5, 50, at(3)), gateRun(6, 60, at(4))]),
+				origin: repo.origin,
+			};
+			fix.round(5, requeueScript("flaky", "pr-5-only"));
+			fix.round(6, requeueScript("flaky", "pr-6-only"));
+			github.now = Date.parse(at(6));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"removed 6 failed_checks fix",
+				"fixing 5",
+				"fixing 6",
+			]);
+			expect(parkedRemovals(state)).toEqual([]);
+			expect(readBaseParking(state).broken).toEqual([]);
+			await exited(state, 2);
+		}
+	});
+
+	test("two unrelated PRs whose matched task signature fails on baseSha auto-park with culprit range", async () => {
+		const { repo, state, fix, context } = setup();
+		const goodBase = repo.main();
+		repo.advance({ "broken.ts": "const y: string = 42;\n" });
+		const brokenBase = repo.main();
+		const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const gateRun = (number: number, id: number, created: string): Run => ({
+			id,
+			name: "Queue build",
+			head_branch: `gh-readonly-queue/main/pr-${number}-${brokenBase}`,
+			head_sha: GROUP,
+			created_at: created,
+			conclusion: "failure",
+			jobs: [
+				{
+					id: id * 10,
+					name: "Build",
+					status: "completed",
+					conclusion: "failure",
+					steps: [{ name: "Check and test", conclusion: "failure" }],
+					log: "quest: tsc failed in 1.1s: exit 1\n",
+				},
+			],
+		});
+		const baseRuns: Run[] = [
+			{
+				id: 1,
+				workflow_id: 99,
+				name: "CI",
+				head_branch: "main",
+				head_sha: goodBase,
+				created_at: at(-10),
+				conclusion: "success",
+				jobs: [],
+			},
+			{
+				id: 2,
+				workflow_id: 99,
+				name: "CI",
+				head_branch: "main",
+				head_sha: brokenBase,
+				created_at: at(1),
+				conclusion: "failure",
+				jobs: [
+					{
+						id: 20,
+						name: "Check",
+						status: "completed",
+						conclusion: "failure",
+						steps: [{ name: "Check and test", conclusion: "failure" }],
+						log: "quest: tsc failed in 1.0s: exit 1\n",
+					},
+				],
+			},
+		];
+		const pulls: Pull[] = [5, 6].map((number, index) => ({
+			number,
+			head: heads[index],
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{
+					id: `R${number}`,
+					createdAt: at(4 + index),
+					reason: "failed_checks",
+					actor: "github-merge-queue",
+					before: heads[index],
+				},
+			],
+		}));
+		const github = {
+			...world(pulls, [...baseRuns, gateRun(5, 50, at(3)), gateRun(6, 60, at(4))]),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(6));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"removed 6 failed_checks fix",
+			`parked 5 ${brokenBase}`,
+			`parked 6 ${brokenBase}`,
+		]);
+		expect(fix.calls()).toEqual([]);
+		for (const number of [5, 6]) {
+			const comment = github.comments[number].at(-1)!.body;
+			expect(comment).toContain("[tests.tsc]");
+			expect(comment).toContain(`${goodBase.slice(0, 12)}..${brokenBase.slice(0, 12)}`);
+		}
+		repo.advance({ "broken.ts": "const y: string = 'ok';\n" });
+		github.now = Date.parse(at(8));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			`requeued 5 ${heads[0]}`,
+			`requeued 6 ${heads[1]}`,
+		]);
+	});
+
+	test("writer pushes, holds, closes, and retargets drop stale parked entries cleanly, and retries finish comments", async () => {
+		const { repo, state, fix, context } = setup();
+		const brokenBase = repo.main();
+		const heads = [5, 6, 7, 8, 9].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const pulls: Pull[] = [5, 6, 7, 8, 9].map((number, index) => ({
+			number,
+			head: heads[index],
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{
+					id: `R${number}`,
+					createdAt: at(2 + index),
+					reason: "failed_checks",
+					actor: "github-merge-queue",
+					before: heads[index],
+				},
+			],
+		}));
+		const runs: Run[] = [5, 6, 7, 8, 9].map((number, index) => ({
+			...failedRun(number, at(1 + index), brokenBase),
+			id: 10 + index,
+		}));
+		const github = {
+			...world(pulls, runs),
+			origin: repo.origin,
+			// Base check run confirms the specific non-wrapper failure `Check / test` on brokenBase.
+			baseChecks: {
+				[brokenBase]: [{ id: 1, name: "Check / test", conclusion: "failure" }],
+			},
+			// Refuse PR 5's first parking comment to test restart recovery.
+			refuse: ["#5 quest land watch: parked this pull request"],
+		};
+		github.now = Date.parse(at(10));
+		const pass1 = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(pass1).toContain(`parked 5 ${brokenBase}`);
+		expect(parkedRemovals(state).map((item) => item.number)).toEqual([5, 6, 7, 8, 9]);
+		expect(readRemoval(state, 5)!.parked!.commented).toBeUndefined();
+		expect(fix.calls()).toEqual([]);
+
+		// On the next pass while base is still broken, PR 5's interrupted parking comment finishes,
+		// and writer push (6), hold (7), close (8), and retarget (9) drop their parked records cleanly.
+		repo.push(6, { "feature-6.txt": "updated\n" });
+		pulls[2].labels = ["quest:active"];
+		pulls[3].state = "CLOSED";
+		pulls[4].base = "release";
+		github.now = Date.parse(at(11));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"dropped 6 pushed",
+			"dropped 7 held",
+			"dropped 8 closed",
+			"dropped 9 retargeted",
+		]);
+		expect(readRemoval(state, 5)!.parked!.commented).toBe(true);
+		expect(github.comments[5].at(-1)!.body).toContain("parked this pull request");
+		expect(github.comments[7].at(-1)!.body).toContain(HELD);
+		expect(parkedRemovals(state).map((item) => item.number)).toEqual([5]);
+
+		// Advancing main resumes only PR 5.
+		repo.advance({ "fix.txt": "healed\n" });
+		github.now = Date.parse(at(12));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${heads[0]}`]);
+		expect(parkedRemovals(state)).toEqual([]);
+	});
+});
+
+test("extractDropSignature, sharedTarget, and matchesBrokenBase distinguish structured failures from coarse wrappers", () => {
+	const wrapper = [{ workflow: "Queue build", name: "Build", step: "Check and test" }];
+	const coarseA = extractDropSignature(wrapper, { text: "plain exit 1\n" });
+	const coarseB = extractDropSignature(wrapper, { text: "different exit 1\n" });
+	expect(sharedTarget(coarseA, coarseB)).toBeUndefined();
+
+	const tscA = extractDropSignature(wrapper, {
+		text: "quest: tsc failed in 2.1s: exit 1\n== The pull request's own checks on deadbeef ==\nquest: format failed in 0.5s: exit 1\n",
+	});
+	const tscB = extractDropSignature(wrapper, { text: "::error::[tests.tsc] TS2322 type error\n" });
+	const fmt = extractDropSignature(wrapper, { text: "quest: format failed in 0.5s: exit 1\n" });
+	expect(tscA?.tasks).toEqual(["tsc"]);
+	expect(tscB?.tasks).toEqual(["tsc"]);
+	expect(sharedTarget(tscA, tscB)?.tasks).toEqual(["tsc"]);
+	expect(sharedTarget(tscA, fmt)).toBeUndefined();
+
+	const testA = extractDropSignature(wrapper, {
+		text: "test | (fail) suite > test alpha [12ms]\nquest: test failed in 1.0s: exit 1\n",
+	});
+	const testB = extractDropSignature(wrapper, {
+		text: "test | (fail) suite > test beta [12ms]\nquest: test failed in 1.0s: exit 1\n",
+	});
+	expect(sharedTarget(testA, testB)).toBeUndefined();
+	expect(sharedTarget(testA, testA)?.tests).toEqual(["suite > test alpha"]);
+
+	const broken = {
+		baseSha: BASE,
+		jobs: tscA!.jobs,
+		tasks: tscA!.tasks,
+		tests: [],
+		annotations: [],
+		failure: "[tests.tsc]",
+		confirmedBy: "fixer" as const,
+	};
+	expect(matchesBrokenBase(broken, tscB)).toBe(true);
+	expect(matchesBrokenBase(broken, fmt)).toBe(false);
+	expect(matchesBrokenBase(broken, coarseA)).toBe(false);
+	expect(extractDropSignature([])).toBeUndefined();
+	const state = tempDir();
+	noteGreenBase(state, BASE);
+	expect(readBaseParking(state).lastGreen).toBe(BASE);
 });
 
 test("a flaky test's follow-up quest is named for the test and written from a fixed template", () => {

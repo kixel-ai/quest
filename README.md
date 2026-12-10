@@ -1147,10 +1147,24 @@ cause. Its failure signature is the test or step the fixer names, compared
 without quoting or repeated whitespace, falling back to the failing job and
 step, or, for a conflict, the base it conflicted with. The pick keeps going
 while each round makes progress: an `unchanged` round, the failure a fix
-addressed recurring right after it, three `flaky` or `base` re-enqueues in a
+addressed recurring right after it, three `flaky` re-enqueues in a
 row, or a second `environment` round in the pick hand it back. An
 `environment` round spends none of the flaky budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`. A crashed
+the runner's health to be checked rather than for `/quest-iterate`. A `base`
+round spends none of the flaky budget either: if the base branch is still on
+the broken commit, the watcher records that `(baseSha, failure)` signature in
+`base-parking.json`, parks the PR on its removal record with one comment
+(naming the likely culprit commit range since the last green base build when
+known) instead of re-enqueuing it onto the same broken base, and parks further
+queued PRs failing the same comparable signature without spawning duplicate
+fixers, while non-matching and base-fixing PRs still run normally. Two
+consecutive unrelated PR drops at the same base SHA with a matched specific
+task or test signature (never a coarse wrapper step such as `Check and test`
+alone) trigger a targeted check of that base SHA's runs and check runs and
+auto-park only once confirmed failing on the base SHA itself. Once the base
+advances past the broken SHA, parked PRs whose picks still stand automatically
+re-enqueue; if the base already moved while a `base` fixer ran, it re-enqueues
+at once. A crashed
 fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as
@@ -1418,7 +1432,8 @@ the pick rather than dropping it to the land fixer; a run that starts later gets
 a full `--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
-context: its position, the build in progress with a link to its run, and the
+context: its position, the build in progress with a link to its run, a parked
+wait when waiting for the base to move past a broken commit, and the
 outcome. A queue branch goes, with its unfinished runs cancelled, once its pick
 lands or leaves the queue, and the first pass deletes the queue branches an
 earlier process left behind. Once the base has GitHub's merge queue, the next

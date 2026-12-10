@@ -176,13 +176,17 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts flaky and base re-enqueues toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("flaky")];
-		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
+	test("excludes base rounds from the flaky requeue limit without breaking a flaky streak or repeated checks", () => {
+		const rounds = [round("base"), round("flaky"), round("flaky")];
+		expect(stopRule(rounds, round("base"))).toBeUndefined();
+		expect(stopRule([round("base"), round("base")], round("base"))).toBeUndefined();
+		expect(stopRule([round("fixed")], round("base"))).toBeUndefined();
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
+		expect(stopRule([round("flaky"), round("base")], round("flaky", "test b"))).toBeUndefined();
+		expect(stopRule([round("flaky"), round("base"), round("flaky")], round("flaky"))).toBe("requeued");
 		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+		expect(stopReason("requeued", round("flaky"))).not.toContain("the base may need a fix");
 	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
 		expect(stopRule([], round("environment"))).toBeUndefined();

@@ -28,7 +28,7 @@ function inUse(state: string, names: string[]): Set<string> {
 			const removal = REMOVAL.exec(name);
 			if (!removal) continue;
 			const record = read(name);
-			if (!record.failure || record.taken !== undefined) continue;
+			if (!record.failure || (record.taken !== undefined && record.parked === undefined)) continue;
 			cite(record.log);
 			if (typeof record.unmerged === "string")
 				used.add(`conflict-${removal[1]}-${record.unmerged.slice(0, 12)}.log`);
