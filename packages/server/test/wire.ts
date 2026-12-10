@@ -13,7 +13,11 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { decisions: "outcome" | "disputes" };
+// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+type Unsent = {
+	decisions: "outcome" | "disputes";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
+};
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type

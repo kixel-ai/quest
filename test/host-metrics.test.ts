@@ -5,11 +5,14 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import {
+	type CacheSavingsSummary,
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostMetricsUpload,
 	type HostRollup,
+	type UnitSaving,
 	classifyCgroup,
+	parseHostLogEntry,
 	parseHostMetrics,
 } from "../packages/core/src/core";
 import {
@@ -568,6 +571,47 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow("clock hour");
 	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec's host");
 	expect(broken((c) => delete c.rollups[0].psi)).toThrow("lacks psi");
+});
+
+test("a unit takes a digest, pass flag, and lookup and finish times only under the epic's null and ordering rules", () => {
+	const now = T0 + HOUR;
+	const digest = "a".repeat(64);
+	const ran = {
+		...savings(T0).units[0]!,
+		outcome: "ran",
+		baselineProvenance: null,
+		seconds: 1,
+		cpuMs: 1000,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		digest,
+		passed: false,
+		lookedUpAt: iso(T0 + 10),
+		finishedAt: iso(T0 + 20),
+	};
+	const hit = { ...savings(T0).units[0]!, digest, passed: null, lookedUpAt: iso(T0 + 10), finishedAt: null };
+	const parse = (unit: object) => parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
+	expect(parse(ran).units[0]).toEqual(ran as UnitSaving);
+	expect(parse(hit).units[0]).toEqual(hit as UnitSaving);
+	// Absent fields stay absent, as an upload from a sender that predates them carries none.
+	expect(parse(savings(T0).units[0]!).units[0]).toEqual(savings(T0).units[0] as UnitSaving);
+	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({
+		digest: null,
+		lookedUpAt: null,
+	});
+	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is malformed");
+	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is malformed");
+	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
+	expect(() => parse({ ...hit, outcome: "skipped-diff", passed: false })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: null })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: "yes" })).toThrow("a unit's passed");
+	expect(() => parse({ ...ran, lookedUpAt: iso(T0 - 1) })).toThrow("lookedUpAt is before its run's at");
+	expect(() => parse({ ...ran, finishedAt: iso(T0 + 9) })).toThrow("finishedAt is before its lookedUpAt");
+	expect(() => parse({ ...ran, lookedUpAt: null, finishedAt: iso(T0 - 1) })).toThrow("finishedAt is before");
+	expect(() => parse({ ...hit, finishedAt: iso(T0 + 20) })).toThrow("finishedAt is set though it did not run");
+	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("last week");
 });
 
 test("draining reads only top-level daily logs, skips stale and malformed lines, and resumes at its cursor", () => {
