@@ -526,6 +526,37 @@ fakes(
 	},
 );
 
+fakes("a review uses the PR's Implementer models when the writer query is unavailable", async () => {
+	const s = setup();
+	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: S\n- Implementer: Claude Code, Opus 5.5, high\n" };
+	onGitHub(s.repo, [pull]);
+	const github = globalThis.fetch;
+	const query = "https://query.test";
+	stubEnv("QUEST_INGEST_URL", query);
+	stubEnv("QUEST_QUERY_TOKEN", "reader");
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).origin !== query) return github(input, init);
+		return new Response("temporarily unavailable", { status: 530 });
+	});
+	const args = ["--root", s.repo, "review", "--new"];
+	const warning =
+		"https://query.test/api/query?format=json answered HTTP 530. Using the local transcript and the PR's ## Models for writer lookup.";
+	try {
+		const continued = await quest(...args);
+		expect(continued.code, continued.stderr).toBe(0);
+		expect(continued.stderr).toContain(warning);
+		expect(continued.stdout).toContain("reviewer codex gpt-6.2-sol");
+		for (const size of [[], ["--size", "S"]]) {
+			const avoided = await quest(...args, ...size, "--harness", "claude", "--model", "claude-sonnet-5-5");
+			expect(avoided.code, avoided.stderr).toBe(2);
+			expect(avoided.stderr).toContain(warning);
+			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
+		}
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("the PR's Models record sizes the review", async () => {
 	const s = setup();
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");
