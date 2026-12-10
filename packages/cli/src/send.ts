@@ -40,12 +40,12 @@ import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
 	type BodyVersion,
-	askedDecisions,
+	type DecidingSession,
 	bodyHistory,
 	firstSent,
 	pruneFirstSent,
-	unsent,
 	sessionAnswers,
+	sessionDecisions,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
 import { destination } from "./claims";
@@ -950,6 +950,7 @@ async function sendTo(
 				repository,
 				client,
 				records,
+				sessions: [...kept, ...untracked],
 				pulls,
 				notes,
 				started,
@@ -1324,6 +1325,8 @@ interface GroupDecisions {
 	repository: Repository;
 	client: GitHub;
 	records: Map<Session, SessionRecord>;
+	/** Every session read, which an edit a record's session was on with them leaves unclaimed. */
+	sessions: Session[];
 	pulls: Pull[];
 	notes: string[];
 	/** Where each session started. */
@@ -1333,45 +1336,45 @@ interface GroupDecisions {
 }
 
 /**
- * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
- * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
- * reported separately, so it never holds back its records. No question's words or option labels leave
- * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
+ * The decisions the sessions of `records` made, asked and unasked, each with what it was first sent with, read with
+ * their PRs' body histories from GitHub. A session whose transcript quest cannot read for its answers is sent without
+ * them and reported separately, so it never holds back its records. No question's words, option labels, or entry text
+ * leave this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
-	const { env, repository, records, pulls, notes, started, known } = read;
+	const { env, repository, records, sessions, pulls, notes, started, known } = read;
 	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	const deciding: DecidingSession[] = [];
 	for (const [session, record] of records) {
+		let answers: Asked[] = [];
 		try {
-			const answers = sessionAnswers(session, name);
-			if (!answers?.length) continue;
-			sessions.push({ session, record, answers });
+			answers = sessionAnswers(session, name) ?? [];
 		} catch (error) {
 			notes.push(
-				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
+				`${session.harness} session ${session.id} was sent without its asked decisions: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
+		deciding.push({ session, record, answers, start: startOf(session, started), known: known(session) });
 	}
-	if (sessions.length === 0) return [];
+	if (deciding.length === 0) return [];
 	const build = (history: Map<number, BodyVersion[]>) =>
-		sessions.map((each) =>
-			askedDecisions({
-				repository: name,
-				...each,
-				pulls,
-				history,
-				start: startOf(each.session, started),
-				known: known(each.session),
-			}),
-		);
-	// Only a decision not yet kept needs its PR's body history, so a resend of a kept session reads none.
-	const numbers = build(new Map()).flatMap((decisions) =>
-		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),
-	);
+		sessionDecisions({
+			repository: name,
+			sessions: deciding,
+			bystanders: sessions
+				.filter((s) => !records.has(s))
+				.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
+			pulls,
+			history,
+		}).decisions;
+	// Every PR a session worked on is read, since an entry its body gained since the last send is new.
+	const numbers = [
+		...deciding.flatMap(({ record }) => record.pulls),
+		...build(new Map()).flatMap((decisions) => decisions.flatMap((d) => (d.number === null ? [] : [d.number]))),
+	];
 	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
 	// does, with nothing sent yet to send again.
 	const history = numbers.length

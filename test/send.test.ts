@@ -1966,6 +1966,49 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
+test("the sender posts each Agent: entry its session's PR body edits introduced as one unasked decision", async () => {
+	const env = home();
+	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
+	queue(stopped(checkout()), env);
+	const opened = {
+		number: 8,
+		html_url: "https://github.com/acme/proj/pull/8",
+		title: "B",
+		head: { ref: "quest/m0/b", repo: { full_name: "acme/proj" } },
+		state: "open",
+		draft: true,
+		merged_at: null,
+		created_at: "2026-11-06T10:10:00Z",
+		updated_at: "2026-11-06T11:00:00Z",
+		closed_at: null,
+		body: "## Decisions\n\n- Agent: kept the old flag\n",
+	};
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/b")], () => {}, [opened]);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1 })]);
+	expect(posts).toEqual([
+		{
+			token: "Bearer secret",
+			body: {
+				decisions: [
+					expect.objectContaining({
+						number: 8,
+						session: "s1",
+						index: 1,
+						at: "2026-11-06T10:10:00.000Z",
+						title: "local-choice entry",
+						category: "local-choice",
+						surfaced: false,
+						answer: null,
+						load: { prompts: 0, waiting: 0, answerMs: null },
+					}),
+				],
+			},
+		},
+	]);
+	expect(JSON.stringify(posts)).not.toContain("old flag");
+});
+
 test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
 	const env = home();
 	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
@@ -2019,7 +2062,7 @@ test("decisions never hold back records or refuse the token: what they fail on i
 	expect(await pass(401)).toContain(`${URL_}/decisions refused acme/proj's decisions (401)`);
 	expect(await pass(404)).not.toContain("refused acme/proj's decisions");
 	expect(await pass({ refused: [] }, [transcriptFile('{"type":"user","human"\n')])).toContain(
-		"claude session s1 was sent without its decisions",
+		"claude session s1 was sent without its asked decisions",
 	);
 	// The token still works.
 	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);

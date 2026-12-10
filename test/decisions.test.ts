@@ -4,7 +4,16 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
-import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson } from "../packages/cli/src/decisions";
+import {
+	type BodyVersion,
+	agentEntries,
+	askedDecisions,
+	decisionRows,
+	firstSent,
+	sessionAnswers,
+	sessionDecisions,
+	wilson,
+} from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
@@ -580,6 +589,14 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 			decision(5, { category: "merge-pick", number: 9 }),
 			decision(6, { rulesVersion: "v2" }),
 			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
+			// Made unasked, so it counts toward its row's surfaced share and none of its answers.
+			decision(1, {
+				surfaced: false,
+				recommended: null,
+				picked: null,
+				answer: null,
+				load: { prompts: 0, waiting: 0, answerMs: null },
+			}),
 		],
 		new Map([
 			[7, { merged, escaped: true }],
@@ -588,12 +605,14 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 			[10, { merged, escaped: true }],
 		]),
 	);
-	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
-		["v1", "merge-pick", 1, 1, 1, 1],
-		["v1", "scope", 4, 2, 3, 1],
-		["v2", "scope", 1, 1, 1, 1],
-		["v3", "scope", 1, 1, 1, 1],
+	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.unasked, r.pulls, r.answered, r.agreed])).toEqual([
+		["v1", "merge-pick", 1, 0, 1, 1, 1],
+		["v1", "scope", 4, 1, 2, 3, 1],
+		["v2", "scope", 1, 0, 1, 1, 1],
+		["v3", "scope", 1, 0, 1, 1, 1],
 	]);
+	expect(rows[1]!.surfacedShare).toEqual(wilson(4, 5));
+	expect(rows[0]!.surfacedShare).toEqual(wilson(1, 1));
 	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
 	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
@@ -604,4 +623,193 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	]);
 	expect(rows[1]!.escape).toEqual(wilson(1, 1));
 	expect(rows[3]!.escape).toBeNull();
+});
+
+describe("sessionDecisions", () => {
+	const at = (minute: number) => Date.parse("2026-11-06T10:00:00Z") + minute * 60_000;
+	/** A local session `id` on #7's branch from `from` to `to`, in minutes past 10:00. */
+	const on = (id: string, from: number, to: number, extra: Partial<Session> = {}) =>
+		session([], {
+			id,
+			branches: [{ name: "quest/m0/a", first: at(from), last: at(to) }],
+			start: at(from),
+			end: at(to),
+			...extra,
+		});
+	const deciding = (s: Session, role: Role = "implementing") => ({
+		session: s,
+		record: record(role, [7], "B"),
+		answers: [],
+		start: null,
+		known: ["acme/proj"],
+	});
+	const decisions = (body: string) => `Intro.\n\n## Decisions\n\n${body}\n## Models\n\n- Size: M\n`;
+	const read = (sessions: Session[], versions: [number, string][], bystanders: Session[] = []) =>
+		sessionDecisions({
+			repository: "acme/proj",
+			sessions: sessions.map((s) => deciding(s)),
+			bystanders: bystanders.map((s) => ({ session: s, start: null, known: ["acme/proj"] })),
+			pulls: [pull(7, "")],
+			history: new Map([[7, versions.map(([minute, body]) => ({ at: at(minute), body }))]]),
+		});
+	const entries = (found: ReturnType<typeof read>) =>
+		found.decisions.map((list) => list.map((d) => [d.session, d.index, d.at, d.load.waiting]));
+
+	test("reads each Agent: entry under ## Decisions, joining wrapped lines", () => {
+		expect(
+			agentEntries(
+				[
+					"## Decisions",
+					"",
+					"- Agent: kept the",
+					"  old  flag",
+					"  - nested detail",
+					"- Maintainer: picked D1",
+					"* Agent: one more",
+					"",
+					"## Waiting",
+					"",
+					"- Agent: not a decision",
+				].join("\n"),
+			),
+		).toEqual(["kept the old flag", "one more"]);
+		expect(agentEntries("- Agent: no section\n")).toEqual([]);
+	});
+
+	test("an entry counts once, for the session that introduced it, however many later sessions carry it", () => {
+		const writer = on("s1", 0, 10);
+		const iterator = on("s2", 20, 30);
+		const found = read(
+			[writer, iterator],
+			[
+				[0, "Opened."],
+				[5, decisions("- Agent: a\n- Agent: b\n")],
+				// The iterator rewrites the body, carrying both, adds one, and later drops b, which still counts.
+				[
+					25,
+					`Rewritten.\n\n${decisions("- Agent: a\n- Agent: b\n- Agent: c\n")}\n## Waiting\n\n- Maintainer: ok?\n`,
+				],
+				[26, decisions("- Agent: a\n- Agent: c\n")],
+				// Restoring b adds nothing, since an edit already held it.
+				[27, decisions("- Agent: a\n- Agent: b\n- Agent: c\n")],
+			],
+		);
+		expect(entries(found)).toEqual([
+			[
+				["s1", 1, new Date(at(5)).toISOString(), 0],
+				["s1", 2, new Date(at(5)).toISOString(), 0],
+			],
+			[["s2", 1, new Date(at(25)).toISOString(), 1]],
+		]);
+		expect(found.unclaimed).toEqual([]);
+		const [entry] = found.decisions[1]!;
+		expect(entry).toMatchObject({
+			number: 7,
+			category: "local-choice",
+			surfaced: false,
+			title: "local-choice entry",
+			answer: null,
+			actor: {
+				role: "implementing",
+				model: "claude-opus-5-5",
+				effort: "high",
+				arm: "B",
+				cohort: "advisor-2026-11",
+			},
+			load: { prompts: 0, answerMs: null },
+			rulesVersion: "v1",
+		});
+		// The entries' words never leave the host, and the store's own parser takes them beside asked decisions.
+		expect(JSON.stringify(found.decisions)).not.toContain("Agent");
+		expect(parseDecisions({ decisions: found.decisions.flat() }).decisions).toHaveLength(3);
+	});
+
+	test("a reworded entry, a shared branch, or an entry older than the edits read claims nothing, and says so", () => {
+		const writer = on("s1", 0, 10);
+		const reworded = read(
+			[writer],
+			[
+				[1, decisions("- Agent: a\n")],
+				[2, decisions("- Agent: a, reworded\n")],
+			],
+		);
+		expect(entries(reworded)).toEqual([[["s1", 1, new Date(at(1)).toISOString(), 0]]]);
+		expect(reworded.unclaimed).toEqual([
+			{ number: 7, at: new Date(at(2)).toISOString(), entries: 1, reason: "reworded" },
+		]);
+		// Another session of this host on the branch at the edit, even one not being sent.
+		const shared = read([writer], [[5, decisions("- Agent: a\n")]], [on("s2", 4, 6)]);
+		expect(entries(shared)).toEqual([[]]);
+		expect(shared.unclaimed.map((u) => u.reason)).toEqual(["sessions"]);
+		// Within the clock skew of one session's run but not the other's.
+		expect(entries(read([writer], [[11, decisions("- Agent: a\n")]], [on("s2", 13, 14)]))).toEqual([
+			[["s1", 1, new Date(at(11)).toISOString(), 0]],
+		]);
+		const truncated = read(
+			[writer],
+			Array.from({ length: 100 }, (_, i) => [5, decisions(i < 99 ? "- Agent: a\n" : "- Agent: a\n- Agent: b\n")]),
+		);
+		expect(entries(truncated)).toEqual([[["s1", 1, new Date(at(5)).toISOString(), 0]]]);
+		expect(truncated.unclaimed.map((u) => [u.reason, u.entries])).toEqual([["truncated", 1]]);
+		// An edit no session here was on, as a person's, is not this host's to report.
+		expect(read([writer], [[40, decisions("- Agent: a\n")]])).toEqual({ decisions: [[]], unclaimed: [] });
+	});
+
+	test("a session begun after the edit, or one that only reads the PR, never competes for it", () => {
+		const writer = on("s1", 0, 10);
+		// `quest review`'s seats start in the same checkout moments after the writer's edit, or run through it.
+		const late = on("s2", 5.25, 9);
+		const reviewer = { ...deciding(on("s3", 1, 9)), record: record("reviewing", [7]) };
+		const found = sessionDecisions({
+			repository: "acme/proj",
+			sessions: [deciding(writer), reviewer],
+			bystanders: [
+				{ session: late, start: null, known: ["acme/proj"] },
+				{ session: on("s4", 1, 9, { review: true }), start: null, known: ["acme/proj"] },
+			],
+			pulls: [pull(7, "")],
+			history: new Map([[7, [{ at: at(5), body: decisions("- Agent: a\n") }]]]),
+		});
+		expect(found.decisions.map((list) => list.map((d) => d.session))).toEqual([["s1"], []]);
+		expect(found.unclaimed).toEqual([]);
+	});
+
+	test("a sub-agent on the branch with its parent leaves the entry to the parent", () => {
+		const parent = on("s1", 0, 10);
+		const child = on("s9", 4, 6, { parent: "s1" });
+		expect(entries(read([parent, child], [[5, decisions("- Agent: a\n")]]))).toEqual([
+			[["s1", 1, new Date(at(5)).toISOString(), 0]],
+			[],
+		]);
+	});
+
+	test("an entry numbers apart from asked decisions, counting the prompts on its PR before it", () => {
+		const dir = tempDir();
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:03:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const s = on("s1", 0, 10, { files: [path] });
+		const read = (created: number, history: BodyVersion[]) =>
+			sessionDecisions({
+				repository: "acme/proj",
+				sessions: [{ ...deciding(s), answers: sessionAnswers(s, "acme/proj")! }],
+				bystanders: [],
+				pulls: [{ ...pull(7, decisions("- Agent: a\n")), created: at(created) }],
+				history: new Map([[7, history]]),
+			}).decisions[0]!;
+		const found = read(2, [
+			{ at: at(2), body: "Opened." },
+			{ at: at(5), body: decisions("- Agent: a\n") },
+		]);
+		expect(found.map((d) => [d.surfaced, d.index, d.load.prompts])).toEqual([
+			[true, 1, 1],
+			[false, 1, 1],
+		]);
+		// A PR never edited holds its entries from when it opened.
+		expect(read(4, []).at(-1)).toMatchObject({ surfaced: false, at: new Date(at(4)).toISOString() });
+		// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one to keep.
+		firstSent([found[0]!], dir, true);
+		const later = found.map((d) => ({ ...d, load: { ...d.load, waiting: 5 } }));
+		expect(firstSent(later, dir, true).map((d) => d.load.waiting)).toEqual([0, 5]);
+	});
 });

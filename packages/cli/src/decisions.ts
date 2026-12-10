@@ -1,7 +1,7 @@
-// The decisions a session put to a person, read from its own transcript on this host: each answer to a blocking
-// question becomes a `DecisionRecord`, saying who asked, what they recommended, what the person picked, and how long
-// the person took, for the record sender to post and `quest usage` to roll up, beside the escapes of the PRs they
-// were asked on. Unasked choices and dispute rulings are not read here.
+// The decisions a session made on this host, for the record sender to post and `quest usage` to roll up, beside the
+// escapes of the PRs they concern. Each answer to a blocking question its transcript holds is one asked
+// `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry its PR body
+// edits introduced under `## Decisions` is one unasked `local-choice`. Dispute rulings are not read here.
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,10 +13,11 @@ import {
 	type Role,
 	type SessionRecord,
 	handBackWaits,
+	section,
 } from "@kixel-ai/quest-core/core";
 import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
 import { RECOMMENDED } from "./rules";
-import { type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
 import { digest, readObject, writeObject } from "./user-config";
 import { type Pull, type Session, headedAt } from "./usage";
@@ -186,6 +187,185 @@ function bodyAt(number: number, pulls: Pull[], history: Map<number, BodyVersion[
 	return pulls.find((p) => p.number === number)?.body ?? null;
 }
 
+/** The `Agent:` entries a PR body lists under `## Decisions`, each with its whitespace collapsed. */
+export function agentEntries(body: string): string[] {
+	const bounds = section(body, "Decisions");
+	if (bounds === null) return [];
+	const items: string[] = [];
+	let open: string[] | null = null;
+	for (const line of body.slice(bounds.start, bounds.end).split("\n")) {
+		const item = /^[-*+][ \t]+(.*)$/.exec(line);
+		if (item) {
+			open = /^Agent:/.test(item[1]!) ? [item[1]!.replace(/^Agent:/, "")] : null;
+			if (open) items.push("");
+		} else if (open && /^[ \t]+\S/.test(line) && !/^[ \t]+[-*+][ \t]/.test(line)) open.push(line);
+		else open = null;
+		if (open) items[items.length - 1] = open.join(" ").replace(/\s+/g, " ").trim();
+	}
+	return items.filter((entry) => entry !== "");
+}
+
+/**
+ * Why an edit that introduced `Agent:` entries claims none: several of this host's sessions were on its PR's branch,
+ * it removed an entry as it added one, so it may reword it, or its PR has more edits than are read and the entry is
+ * already in the oldest read.
+ */
+export type UnclaimedReason = "sessions" | "reworded" | "truncated";
+
+/** An edit whose new `Agent:` entries no session claims, and why. */
+export interface UnclaimedEdit {
+	number: number;
+	/** When it landed, ISO 8601 UTC. */
+	at: string;
+	entries: number;
+	reason: UnclaimedReason;
+}
+
+/** One session whose decisions are read, as `sessionDecisions` takes it. */
+export interface DecidingSession {
+	session: Session;
+	record: SessionRecord;
+	/** Its transcript's answers, none where it asked nothing or cannot be indexed. */
+	answers: Asked[];
+	start: Started | null;
+	known: string[] | null;
+}
+
+/** What `sessionDecisions` reads. */
+export interface SessionDecisionSources {
+	repository: string;
+	sessions: DecidingSession[];
+	/** This host's other sessions, which claim nothing but make an edit they were on ambiguous. */
+	bystanders: Omit<DecidingSession, "record" | "answers">[];
+	pulls: Pull[];
+	history: Map<number, BodyVersion[]>;
+}
+
+/**
+ * Each of `sessions`' decisions, asked then unasked, and the edits that introduced entries none could claim. An
+ * `Agent:` entry is claimed by the one session of this host on its PR's branch when the edit first holding its text
+ * landed, as `onPull` says, other than one that only reads the PR; a sub-agent on it with its parent leaves it to the
+ * parent. A
+ * later edit that carries an entry claims nothing, so it counts once, and one removed later still counts.
+ */
+export function sessionDecisions(sources: SessionDecisionSources): {
+	decisions: DecisionRecord[][];
+	unclaimed: UnclaimedEdit[];
+} {
+	const { repository, sessions, bystanders, pulls, history } = sources;
+	const asked = sessions.map((each) => askedDecisions({ repository, ...each, pulls, history }));
+	const claims = sessions.map((): { at: number; number: number; body: string }[] => []);
+	const everyone = [...sessions, ...bystanders];
+	const unclaimed: UnclaimedEdit[] = [];
+	const numbers = new Set(sessions.flatMap(({ record }) => record.pulls));
+	for (const pull of pulls.filter((p) => numbers.has(p.number))) {
+		const read = history.get(pull.number) ?? [];
+		const versions = read.length > 0 ? read : [{ at: pull.created, body: pull.body }];
+		const seen = new Set<string>();
+		let previous: string[] = [];
+		versions.forEach((version, i) => {
+			const entries = agentEntries(version.body);
+			const added = entries.filter((entry) => !seen.has(entry));
+			const removed = previous.filter((entry) => !entries.includes(entry));
+			for (const entry of entries) seen.add(entry);
+			previous = entries;
+			if (added.length === 0) return;
+			const on = everyone.filter((each) => writes(each) && onPull(each, pulls, pull, version.at));
+			const ids = new Set(on.map((each) => `${each.session.harness}\0${each.session.id}`));
+			const claimants = on.filter(({ session: s }) => s.parent === null || !ids.has(`${s.harness}\0${s.parent}`));
+			const reason: UnclaimedReason | null =
+				i === 0 && read.length >= HISTORY_EDITS
+					? "truncated"
+					: removed.length > 0
+						? "reworded"
+						: claimants.length > 1
+							? "sessions"
+							: null;
+			// An edit no session here was on, as another host's or a person's, is not this host's to report.
+			if (claimants.length === 0) return;
+			if (reason !== null) {
+				unclaimed.push({
+					number: pull.number,
+					at: new Date(version.at).toISOString(),
+					entries: added.length,
+					reason,
+				});
+				return;
+			}
+			const mine = sessions.findIndex((each) => each === claimants[0]);
+			if (mine >= 0)
+				claims[mine]!.push(...added.map(() => ({ at: version.at, number: pull.number, body: version.body })));
+		});
+	}
+	const decisions = sessions.map((each, i) => {
+		const { session, record } = each;
+		if (session.id === null) return asked[i]!;
+		const { model, effort } = mainModel(session);
+		const writer = WRITING.includes(record.role) && record.routing?.arm ? record.routing : null;
+		// Stable sort keeps an edit's entries in body order.
+		const unasked = [...claims[i]!]
+			.sort((x, y) => x.at - y.at)
+			.map(({ at, number, body }, j): DecisionRecord => ({
+				repository,
+				number,
+				session: session.id!,
+				index: j + 1,
+				at: new Date(at).toISOString(),
+				// Only that an entry was made leaves the host, never its words.
+				title: "local-choice entry",
+				actor: {
+					role: record.role,
+					harness: session.harness,
+					model,
+					effort,
+					arm: writer?.arm ?? null,
+					cohort: writer?.cohort ?? null,
+				},
+				category: "local-choice",
+				surfaced: false,
+				recommended: null,
+				picked: null,
+				answer: null,
+				load: {
+					prompts: asked[i]!.filter((d) => d.number === number && Date.parse(d.at) <= at).length,
+					waiting: handBackWaits(body).length,
+					answerMs: null,
+				},
+				rulesVersion: record.rulesVersion,
+			}));
+		return [...asked[i]!, ...unasked];
+	});
+	return { decisions, unclaimed };
+}
+
+/** The roles whose sessions only read a PR, as `quest review`'s seats do, so never write its `## Decisions`. */
+const READING: readonly Role[] = ["reviewing", "classifying", "advising"];
+
+/** Whether a session may have written a PR body's entries: none that only reads it, as one of a review's seats. */
+const writes = (each: DecidingSession | Omit<DecidingSession, "record" | "answers">) =>
+	"record" in each ? !READING.includes(each.record.role) : !each.session.review;
+
+/**
+ * Whether a session of this host was on `pull`'s branch at `at`, epoch ms: begun by then, since a session makes its
+ * edit after its first line, and ended no more than `CLOCK_SKEW` before, as a transcript may stop short of the edit.
+ */
+function onPull(
+	{ session, start, known }: Omit<DecidingSession, "record" | "answers">,
+	pulls: Pull[],
+	pull: Pull,
+	at: number,
+): boolean {
+	if (session.host !== null || session.id === null) return false;
+	if (at < session.start || at > session.end + CLOCK_SKEW) return false;
+	const when = Math.max(Math.min(at, session.end), session.start, pull.created);
+	const branch = branchAt(session, start, when);
+	return (
+		branch !== null &&
+		branch.name !== "HEAD" &&
+		headedAt(pulls, session, known, start, branch.name, branch.first, when)?.number === pull.number
+	);
+}
+
 /** The PRs read per query, and the body edits read of each, the newest. */
 const HISTORY_BATCH = 20;
 const HISTORY_EDITS = 100;
@@ -285,6 +465,9 @@ interface FirstSent {
 const firstSentPath = (dir: string, decision: DecisionRecord) =>
 	join(dir, `${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`);
 
+/** Where `firstSent` keeps a decision: an asked one by its index, an unasked one apart, so neither reads as the other. */
+const slot = (d: DecisionRecord) => (d.surfaced ? String(d.index) : `u${d.index}`);
+
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
 
@@ -300,7 +483,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 	const kept = readObject(path) as Record<string, FirstSent>;
 	let added = false;
 	const out = decisions.map((d) => {
-		let was = kept[d.index];
+		let was = kept[slot(d)];
 		if (!was) {
 			was = {
 				number: d.number,
@@ -310,7 +493,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 				cohort: d.actor.cohort,
 				rulesVersion: d.rulesVersion,
 			};
-			kept[d.index] = was;
+			kept[slot(d)] = was;
 			added = true;
 		}
 		return {
@@ -338,14 +521,6 @@ export function pruneFirstSent(dir: string, now: number): void {
 		const each = join(dir, name);
 		if (statSync(each).mtimeMs < oldest) rmSync(each, { force: true });
 	}
-}
-
-/** Those of `decisions`, one session's, that `firstSent` keeps nothing for in `dir` yet. */
-export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord[] {
-	const first = decisions[0];
-	if (!first) return [];
-	const kept = readObject(firstSentPath(dir, first));
-	return decisions.filter((d) => !kept[d.index]);
 }
 
 /** An option's label without the `(Recommended)` mark, so a pick and its recommendation compare alike. */
@@ -401,7 +576,7 @@ function category(a: Answer): DecisionCategory {
 	return "scope";
 }
 
-/** Asked decisions of one rules version, category, and proposing seat, and how the maintainer answered them. */
+/** Decisions of one rules version, category, and proposing seat: how many were asked, and how the maintainer answered. */
 export interface DecisionRow {
 	rulesVersion: string;
 	category: DecisionCategory;
@@ -411,9 +586,12 @@ export interface DecisionRow {
 	effort: string;
 	arm: string | null;
 	cohort: string | null;
-	/** The decisions asked, and the PRs they were asked on, those asked on no one PR left out. */
+	/** The decisions asked and those made unasked, and the PRs they concern, those on no one PR left out. */
 	asked: number;
+	unasked: number;
 	pulls: number;
+	/** The Wilson 95% interval of `asked / (asked + unasked)`, the share surfaced; null while none were made. */
+	surfacedShare: { low: number; high: number } | null;
 	/** Those answered against a recommendation: the N of the agreement rate. */
 	answered: number;
 	agreed: number;
@@ -475,6 +653,7 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 			const { rulesVersion, category, actor } = group[0]!;
 			const count = (answer: DecisionAnswer) => group.filter((d) => d.answer === answer).length;
 			const answered = group.filter((d) => d.answer !== null).length;
+			const asked = group.filter((d) => d.surfaced).length;
 			const agreed = count("agreed");
 			const judged = new Map<number, boolean>();
 			for (const d of group) {
@@ -492,8 +671,10 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 				effort: actor.effort,
 				arm: actor.arm,
 				cohort: actor.cohort,
-				asked: group.length,
+				asked,
+				unasked: group.length - asked,
 				pulls: new Set(group.flatMap((d) => (d.number === null ? [] : [d.number]))).size,
+				surfacedShare: wilson(asked, group.length),
 				answered,
 				agreed,
 				otherOption: count("other-option"),

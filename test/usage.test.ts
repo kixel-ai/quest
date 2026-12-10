@@ -1642,8 +1642,17 @@ exec sh -c "$*"
 		expect([row.sessions, row.cost]).toEqual([3, 3 * known.cost]);
 	});
 
-	test("rolls up the decisions each local session asked in the window by rules, category, and asker", async () => {
-		const { root, deps, sessions } = setup();
+	test("rolls up the decisions each local session made in the window by rules, category, and asker", async () => {
+		// The implementer added an Agent: entry to #10 while on its branch; a later edit carries it.
+		const { root, deps, sessions } = setup({
+			edits: {
+				10: [
+					{ editedAt: "2026-11-06T12:00:00Z", diff: "Body.\n\n## Decisions\n\n- Agent: kept it small\n" },
+					{ editedAt: "2026-11-06T10:05:30Z", diff: "Body.\n\n## Decisions\n\n- Agent: kept it small\n" },
+					{ editedAt: "2026-11-06T10:00:00Z", diff: "Body." },
+				],
+			},
+		});
 		const questions = [
 			{ question: "Which store?", header: "Store", options: [{ label: "R2 (Recommended)" }, { label: "D1" }] },
 		];
@@ -1675,7 +1684,7 @@ exec sh -c "$*"
 		);
 		const local = sessions.map((s) => (s.id === CLAUDE ? { ...s, files: [path] } : s));
 		const report = await usage(root, { since: "2026-11-05" }, deps(local));
-		expect(report.decisions).toEqual([
+		expect(report.decisions.filter((d) => d.category === "scope")).toEqual([
 			{
 				// No send kept the quest the session ran, so its rules are unknown here.
 				rulesVersion: "unknown",
@@ -1687,12 +1696,14 @@ exec sh -c "$*"
 				arm: null,
 				cohort: null,
 				asked: 2,
+				unasked: 0,
 				pulls: 1,
+				surfacedShare: wilson(2, 2),
 				answered: 2,
 				agreed: 1,
 				otherOption: 1,
 				override: 0,
-				agreement: expect.objectContaining({ low: expect.any(Number), high: expect.any(Number) }),
+				agreement: wilson(1, 2),
 				medianAnswerMs: 120_000,
 				// #11 names #10 under `## Caused by`, but opened before #10 merged, so it found no escape; #10 counts once
 				// for its two decisions.
@@ -1701,11 +1712,20 @@ exec sh -c "$*"
 				escape: wilson(0, 1),
 			},
 		]);
-		expect(usageLines(report).join("\n")).toMatch(
-			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
+		expect(report.decisions.map((d) => [d.category, d.asked, d.unasked, d.pulls, d.surfacedShare])).toEqual([
+			["local-choice", 0, 1, 1, wilson(0, 1)],
+			["scope", 2, 0, 1, wilson(2, 2)],
+		]);
+		expect(report.unclaimedEntries).toEqual([]);
+		const text = usageLines(report).join("\n");
+		expect(text).toMatch(
+			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked, 0 unasked on 1 PRs; surfaced 2\/2 \(34-100%\); agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
 		);
-		// Narrowed, each decision counts on the PR it was answered on.
-		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(1);
+		expect(text).toMatch(
+			/local-choice\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+0 asked, 1 unasked on 1 PRs; surfaced 0\/1 \(0-79%\)/,
+		);
+		// Narrowed, each decision counts on the PR it concerns.
+		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(2);
 		expect((await usage(root, { since: "2026-11-05", pr: 11 }, deps(local))).decisions).toEqual([]);
 	});
 

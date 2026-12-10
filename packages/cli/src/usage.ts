@@ -40,14 +40,15 @@ import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
-	type Asked,
 	type BodyVersion,
+	type DecidingSession,
 	type DecisionRow,
-	askedDecisions,
+	type UnclaimedEdit,
 	bodyHistory,
 	decisionRows,
 	firstSent,
 	sessionAnswers,
+	sessionDecisions,
 } from "./decisions";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
@@ -324,10 +325,12 @@ export interface Usage {
 	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
 	unreadPaths: number[];
 	online: OnlineRow[];
-	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
+	/** The decisions this host's reported sessions made in the window, asked or unasked, and how they were answered. */
 	decisions: DecisionRow[];
-	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
+	/** The sessions whose transcripts quest could not read for asked decisions, which `decisions` leaves out. */
 	unreadDecisions: { harness: string; session: string | null; error: string }[];
+	/** The edits in the window that introduced `Agent:` entries no session of this host could claim, and why. */
+	unclaimedEntries: UnclaimedEdit[];
 	/**
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
@@ -2072,6 +2075,10 @@ interface DecisionReport {
 	only: Set<number> | null;
 	/** Where the sessions whose decisions cannot be read are listed. */
 	unread: Usage["unreadDecisions"];
+	/** Where the edits whose entries no session claims are listed. */
+	unclaimed: Usage["unclaimedEntries"];
+	/** This host's other sessions, which make an edit they were on ambiguous. */
+	bystanders: Session[];
 	/** Where each session started. */
 	started?: StartedOf;
 	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
@@ -2079,51 +2086,57 @@ interface DecisionReport {
 }
 
 /**
- * The decisions this host's sessions of `records` asked since the window opened, each as the sender first sent it
- * where it has, else with its PR's body at the answer and an `unknown` rules version, since the quest a past session
- * ran is not known here.
+ * The decisions this host's sessions of `records` made since the window opened, asked and unasked, each as the sender
+ * first sent it where it has, else with its PR's body at the decision and an `unknown` rules version, since the quest
+ * a past session ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread, started, known } = report;
-	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	const { client, repository, pulls, since, records, only, unread, unclaimed, bystanders, started, known } = report;
+	const deciding: DecidingSession[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
+		const each = { session, record, start: startOf(session, started), known: known(session) };
 		if (session.skippedLines > 0 && session.id !== null) {
 			unread.push({
 				harness: session.harness,
 				session: session.id,
 				error: `token-max could not read ${session.skippedLines} of its lines`,
 			});
+			deciding.push({ ...each, answers: [] });
 			continue;
 		}
 		try {
-			const answers = sessionAnswers(session, key(repository));
-			if (answers?.length) asked.push({ session, record, answers });
+			deciding.push({ ...each, answers: sessionAnswers(session, key(repository)) ?? [] });
 		} catch (error) {
 			unread.push({
 				harness: session.harness,
 				session: session.id,
 				error: error instanceof Error ? error.message : String(error),
 			});
+			deciding.push({ ...each, answers: [] });
 		}
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
-		asked.map((each) =>
-			askedDecisions({
-				repository: key(repository),
-				...each,
-				pulls,
-				history,
-				start: startOf(each.session, started),
-				known: known(each.session),
-			}),
-		);
-	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
+		sessionDecisions({
+			repository: key(repository),
+			sessions: deciding,
+			bystanders: bystanders
+				.filter((s) => s.host === null && !records.has(s))
+				.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
+			pulls,
+			history,
+		});
+	const numbers = [
+		...deciding.flatMap(({ record }) => record.pulls),
+		...build(new Map()).decisions.flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number]))),
+	];
 	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
 	const kept = join(stateDirectory(process.env), "decisions");
-	return build(history)
-		.flatMap((list) => firstSent(list, kept, false))
-		.filter((d) => Date.parse(d.at) >= since && (only === null || (d.number !== null && only.has(d.number))));
+	const reported = (number: number | null, at: string) =>
+		Date.parse(at) >= since && (only === null || (number !== null && only.has(number)));
+	const built = build(history);
+	unclaimed.push(...built.unclaimed.filter((edit) => reported(edit.number, edit.at)));
+	return built.decisions.flatMap((list) => firstSent(list, kept, false)).filter((d) => reported(d.number, d.at));
 }
 
 /** The usage report for the GitHub repository of the checkout at `root`'s `origin`. */
@@ -2177,6 +2190,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let folded: Session[] = dropped;
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
+	const unclaimedEntries: Usage["unclaimedEntries"] = [];
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
@@ -2263,6 +2277,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				records: new Map([...records, ...unplaced]),
 				only,
 				unread: unreadDecisions,
+				unclaimed: unclaimedEntries,
+				bystanders: sessions,
 				started,
 				known,
 			}),
@@ -2328,6 +2344,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		online: onlineRows(rows),
 		decisions,
 		unreadDecisions,
+		unclaimedEntries,
 		breakages,
 		unreadCauses: [...unreadCauses],
 		unreadFixes,
@@ -2415,6 +2432,13 @@ const advised = (row: { effort: string; advisor: string | null }) =>
 	row.advisor === null ? row.effort : `${row.effort}, advisor ${row.advisor}`;
 
 /** The report as plain lines: each PR, then the rollups. */
+/** Why an edit's `Agent:` entries went unclaimed, as the report says it. */
+const UNCLAIMED: Record<UnclaimedEdit["reason"], string> = {
+	sessions: "several sessions here were on its branch",
+	reworded: "it removed an entry as it added one, so may reword it",
+	truncated: "its PR has more edits than are read and the entry predates them",
+};
+
 export function usageLines(report: Usage): string[] {
 	const lines = [
 		`${report.repository}, PRs updated and sessions active since ${report.since}; costs (~$) estimate API list prices`,
@@ -2581,7 +2605,7 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
+		"Decisions asked, by rules, category, and asker; surfaced is the 95% Wilson interval of decisions asked rather than made unasked as an Agent: entry under ## Decisions, agreement that of picks matching the recommendation, and escaped the share of the PRs they concern by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
 		table(
 			report.decisions.map((d) => [
 				" ",
@@ -2592,7 +2616,11 @@ export function usageLines(report: Usage): string[] {
 				d.model,
 				d.effort,
 				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
-				`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
+				`${d.asked} asked, ${d.unasked} unasked on ${d.pulls} PRs; surfaced ${d.asked}/${d.asked + d.unasked}${
+					d.surfacedShare === null
+						? ""
+						: ` (${Math.round(100 * d.surfacedShare.low)}-${Math.round(100 * d.surfacedShare.high)}%)`
+				}; agreed ${d.agreed}/${d.answered}${
 					d.agreement === null
 						? ""
 						: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
@@ -2607,6 +2635,10 @@ export function usageLines(report: Usage): string[] {
 	section(
 		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
 		report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
+	);
+	section(
+		`Decisions unclaimed: ${report.unclaimedEntries.length} PR body edits added Agent: entries no session here could claim, left out above:`,
+		report.unclaimedEntries.map((u) => `  #${u.number} ${u.at}: ${u.entries} entries, ${UNCLAIMED[u.reason]}`),
 	);
 	section(
 		"Breakages, by the merged fix naming its culprit under ## Caused by:",
