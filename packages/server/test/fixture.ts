@@ -9,6 +9,8 @@ const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
 // Each repository's ID at the same index, which writers carry beside its name.
 const ids = `[${names.map(repositoryId).join(", ")}]`;
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
+/** Quest builds, `unknown` standing for a post that named none. */
+const BUILDS = "['quest 1.0.0', 'quest 1.1.0', 'unknown']";
 const days = 90;
 
 /** Insert the populated fixture, its instants relative to now. */
@@ -33,13 +35,13 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			if((q + t) % 6 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
-		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw, shell_groups)
+		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % 150), '.md')),
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
-			${pick("['low', 'medium', 'high']", "number")},
+			${pick("['low', 'medium', 'high']", "number")}, ${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
@@ -58,9 +60,19 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			if(number % 20 = 0 OR number % 7 = 0, NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}),
 			NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}
 		FROM numbers(${pulls})`,
-		`INSERT INTO review_runs (repository, repository_id, number, head, run, base_ref, base_sha, level, tier, classified, risk_reason, outcome, host)
+		// Every fifth PR's first run, and every culprit's, carries a tiebreaker's dismissal of its first round's finding.
+		`INSERT INTO review_runs (repository, repository_id, number, head, run, base_ref, base_sha, level, tier, classified, risk_reason, outcome, rules_version, disputes, host)
 		SELECT ${pick(repos, "intDiv(number, 2)")}, ${pick(ids, "intDiv(number, 2)")}, intDiv(number, 2) + 1, leftPad(toString(intDiv(number, 2)), 40, '0'), toString(number % 2),
-			'main', leftPad('0', 40, '0'), 'M', ${pick("['low', 'medium', 'high']", "number")}, 'medium', 'reason', 'passed', 'workstation'
+			'main', leftPad('0', 40, '0'), 'M', ${pick("['low', 'medium', 'high']", "number")}, 'medium', 'reason', 'passed',
+			nullIf(${pick(BUILDS, "intDiv(number, 14)")}, 'unknown'),
+			if(number % 2 = 0 AND (intDiv(number, 2) % 5 = 0 OR intDiv(number, 2) % 37 = 0),
+				concat('[{"roundId":"codex:', toString(4 * intDiv(number, 2)), ':1","finding":1,"path":"src/a.ts","start":null,"end":null,',
+					'"title":"Races","body":"Two writers race.","writer":null,',
+					'"peer":{"harness":"claude","model":"claude-opus-5-5","effort":"high","session":"peer","refutation":"A lock holds."},',
+					'"ruling":{"harness":"claude","model":"claude-fable-5-2","effort":"high","session":"tiebreak","verdict":"dismiss",',
+					'"irreversible":false,"reason":"The lock serializes them."}}]'),
+				'[]'),
+			'workstation'
 		FROM numbers(${2 * pulls})`,
 		`INSERT INTO review_rounds (repository, repository_id, number, head, run, harness, session, round, model, effort, seat, findings, notes)
 		SELECT ${pick(repos, "intDiv(number, 4)")}, ${pick(ids, "intDiv(number, 4)")}, intDiv(number, 4) + 1, leftPad(toString(intDiv(number, 4)), 40, '0'), '',

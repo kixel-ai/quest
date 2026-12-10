@@ -123,15 +123,17 @@ test("every query and variable reads the ClickHouse data source with variables i
 	);
 });
 
-test("open PR and PR cost rows link to PR Detail", () => {
+test("open PR, PR cost, lifecycle, and dismissal escape rows link to PR Detail", () => {
 	const linked = dashboards.flatMap((d) =>
 		panels(d.panels).filter((p) =>
 			JSON.stringify(p.fieldConfig?.overrides ?? []).includes(`/d/${PR_DETAIL}?var-repo=`),
 		),
 	);
 	expect(linked.map((p) => p.title).sort()).toEqual([
+		"Lifecycle per merged PR",
 		"Lifetime cost per PR",
 		"Open pull requests",
+		"PR escapes after a dismissal",
 		"PR review rounds",
 	]);
 });
