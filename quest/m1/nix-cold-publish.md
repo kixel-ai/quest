@@ -36,11 +36,16 @@ Decided 2026-12-08 (maintainer, /quest-run): ✅ retry B2 `429`/`500`/`503` per 
 
 Decided 2026-12-10 (maintainer, /quest-run): agent took the wait; released `kixel-quest-cache` from `main` at [39c55b5a](https://github.com/kixel-ai/quest/commit/39c55b5a5221115f526dc44d750ea9c9b87ba92f), which carries [#1701](https://github.com/kixel-ai/quest/pull/1701), as version `f4b7ebc8-5047-472f-a67d-56fda9da4259` (tagged `39c55b5a5221`, 100% at 16:45 UTC) through `wrangler versions upload` and `wrangler versions deploy`, which skip the route sync that `cloudflare-admin-token` cannot do. Before the release, the package's tests passed on that commit, `wrangler.jsonc` was unchanged since `aa55b11b`, and `wrangler secret list` held its 38 required secrets. Afterwards, `curl -sI https://nix.kixel.quest/nix-cache-info` answers 200 with `X-Cache-Worker-Version: f4b7ebc8-…`, and the routes answered as after the previous release: a narinfo miss 404, `/private/nix-cache-info` and unauthenticated `/push/missing` 401, `/tasks/lookup` 400, and `/mbx/credentials` 401. Workers Logs stay enabled and persisted.
 
+## Scheduled
+
+- 2026-12-17 - one week after the 2026-12-10 `f4b7ebc8` cache Worker release
+
 ## Closes
 
 - [#1261](https://github.com/kixel-ai/quest/issues/1261)
 
 ## Related
 
-- [Nix cache migration](/quest/m1/nix-cache.md) - tracks the hostname transfer.
+- [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - coordinates live per-account private publish and substitution verification
+- [Nix cache migration](/quest/m2/nix-cache.md) - tracks the hostname transfer.
 - [#1626](https://github.com/kixel-ai/quest/issues/1626) - the `524` self-copy timeout on `/push/refresh`, tracked separately.
