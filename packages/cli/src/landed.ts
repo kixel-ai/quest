@@ -103,6 +103,23 @@ function lines(root: string, args: string[]): string[] {
 	return result.stdout.split("\0").filter(Boolean);
 }
 
+/**
+ * The environment that has Git send `token` to github.com, after any configuration the user's environment already
+ * passes, so the token never lands in a command line or a repository's config.
+ */
+export function gitHubAuth(token: string): Record<string, string> {
+	const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
+	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+	return {
+		GIT_CONFIG_COUNT: String(count + 2),
+		// An empty value drops any header the checkout already sends, such as actions/checkout's, which GitHub would reject as a duplicate.
+		[`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
+		[`GIT_CONFIG_VALUE_${count}`]: "",
+		[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
+		[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
+	};
+}
+
 /** The PR head `quest merge` is about to land, and where to fetch it and its base. */
 export interface LandingHead {
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
@@ -155,17 +172,10 @@ export function landingCheck(root: string): LandingCheck {
 		const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 		try {
 			if (!borrowed) run(["init", "--quiet", "--bare"]);
-			// The token rides in the environment, after any configuration the user's environment already passes.
-			const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
-			const basic = Buffer.from(`x-access-token:${head.token}`).toString("base64");
-			run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base, tip], {
-				GIT_CONFIG_COUNT: String(count + 2),
-				// An empty value drops any header the checkout already sends, such as actions/checkout's, which GitHub would reject as a duplicate.
-				[`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
-				[`GIT_CONFIG_VALUE_${count}`]: "",
-				[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
-				[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
-			});
+			run(
+				["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base, tip],
+				gitHubAuth(head.token),
+			);
 			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];
 			if (!based && !headed) return [];
 			let fork: string;

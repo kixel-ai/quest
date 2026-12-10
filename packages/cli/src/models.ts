@@ -146,6 +146,16 @@ export const CLASSIFIERS: readonly ReviewModel[] = [
 	sol("low"),
 ];
 
+/**
+ * The models of `quest security-check`: Haiku's fast pass, which alone clears only a docs/plan-only diff, and the
+ * stronger read-only models every other diff, or a pass Haiku flags or cannot make, escalates to, ranked, so the
+ * first that can run answers. They are the review ladder's strongest Claude and Codex seats below xhigh Opus.
+ */
+export const SECURITY_CHECK: { fast: ReviewModel; escalated: readonly ReviewModel[] } = {
+	fast: { harness: "claude", model: "claude-haiku-5-5", effort: "medium" },
+	escalated: [opus("high"), sol("xhigh")],
+};
+
 const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
 const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
 

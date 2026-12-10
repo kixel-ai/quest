@@ -86,7 +86,7 @@ import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
-import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
@@ -109,6 +109,7 @@ import {
 	type Model,
 	type ModelRole,
 	REVIEWS,
+	SECURITY_CHECK,
 	WRITERS,
 	preStartAdvice,
 	questWriters,
@@ -121,10 +122,12 @@ import {
 	type Started,
 	ReviewerUnavailableError,
 	UnansweredError,
+	ask,
 	review,
 	nextStep,
 	roundLines,
 } from "./review";
+import { securityCheck } from "./security-check";
 import {
 	type Recorded,
 	pullBody,
@@ -1431,7 +1434,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--refuse-forks",
-			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner",
+			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner; without it, a contributor's pick still waits for a security pass, as quest security-check sets, so pass it only where the repository allows no fork builds at all",
 		)
 		.option(
 			"--bump",
@@ -3091,6 +3094,75 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 			},
 		);
+
+	program
+		.command("security-check")
+		.summary("Make a fast, read-only security pass over a contributor's PR")
+		.description(
+			"Make a security pass over the open PR of a contributor who cannot push to the base, so its head may run read-only " +
+				"CI and queue builds before a full quest review: it fetches the head and the base's tip into a scratch bare " +
+				"repository, checking out and running nothing, and reads the whole diff from the merge base " +
+				"(git --attr-source=<empty tree> diff --text, so the head's .gitattributes hides no hunk), the commit messages, " +
+				"and the PR body as data. " +
+				`${SECURITY_CHECK.fast.model} ${SECURITY_CHECK.fast.effort} passes it first, and alone clears only a diff whose every path is ` +
+				"documentation or a quest plan (quest/**/*.md, docs/**/*.md, README.md, CHANGELOG.md, LICENSE*) and no agent " +
+				"instructions; any other diff, or one Haiku flags or cannot pass, escalates to the first of " +
+				`${SECURITY_CHECK.escalated.map((e) => `${e.model} ${e.effort}`).join(", then ")} that can run, whose verdict stands, ` +
+				"and Haiku's flag stands when none can.\n\n" +
+				"It sets the head's quest review status, as a failure recording findings open so no gate counts it as a passing " +
+				"review: 'Risk <tier>, risk file <id>, body <digest>, security clear: findings open', which clears the head and the " +
+				"PR body read now to run (quest status prints security-pass clear), or 'security failed', which blocks it until a " +
+				"new commit or a quest review round. The tier is high when the base's risk file holds a changed path high, else " +
+				"medium. It sets nothing, exiting 1, when no verdict could be made: binary files, submodule updates, a diff that is " +
+				"not UTF-8 or past what a pass reads, a body over 100,000 characters, or no model able to answer. It never " +
+				"replaces a status that already attests a pass of the current body, a failed pass with a clear one, or a passing " +
+				"review with a clear pass of an edited body, which needs quest review again.\n\n" +
+				"Prints 'security clear <head>' or 'security failed <head>' with each finding, 'exempt' for a PR whose author " +
+				"can push (or a bot's head in the base repository), which needs no pass, or the status --dry-run would set. " +
+				"Exits 0 when the head is clear or exempt, 1 when it failed or stays un-cleared, and 2 for invalid arguments. " +
+				FORGE_WRITES +
+				"The token must be a user's with write access to the base repository, since the land gate counts only a writer's status.",
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.option("--dry-run", "Print the status the pass would set without setting it")
+		.action((value: string, options: { dryRun?: boolean }) => {
+			const pull = pullRequest(value, root());
+			const deps = gitHubDependencies(warn);
+			const verdict = (findings: { title: string; file: string; why: string }[]) => {
+				for (const { file, title, why } of findings) print(`finding ${file}: ${title}: ${why}`);
+			};
+			settle(
+				securityCheck(pull, {
+					github: new GitHub(deps),
+					token: deps.token,
+					borrow: root(),
+					ask,
+					env: process.env,
+					dryRun: options.dryRun === true,
+					note: warn,
+				}),
+				(checked) => {
+					if (checked.kind === "exempt") {
+						print(`exempt: ${checked.why}`);
+						return 0;
+					}
+					if (checked.kind === "settled") {
+						print(`security ${checked.pass} ${checked.head} (already set)`);
+						return checked.pass === "clear" ? 0 : 1;
+					}
+					if (checked.kind === "uncleared") {
+						warn(`${checked.head} stays un-cleared for a maintainer: ${checked.why}`);
+						return 1;
+					}
+					const { outcome } = checked;
+					if (outcome.kind === "failed") verdict(outcome.findings);
+					const by = `${outcome.by.harness} ${outcome.by.model} ${outcome.by.effort}`;
+					if (checked.kind === "dry-run") print(`would set: ${checked.description} (by ${by})`);
+					else print(`security ${outcome.kind} ${checked.head} (by ${by})`);
+					return outcome.kind === "clear" ? 0 : 1;
+				},
+			);
+		});
 
 	program
 		.command("advise")

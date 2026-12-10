@@ -1401,7 +1401,11 @@ it disarms the PR's auto-merge and comments that fork pull requests cannot use
 the private runner, leaving the pick to a maintainer. Every pass also ejects a
 contributor's pick (`security_pass`) unless a security pass clears its head and
 PR body as GitHub holds them now (`security-pass clear`), and checks again just
-before landing it; a bot's head in the base repository needs none.
+before landing it; a bot's head in the base repository needs none. That pass
+can come from `quest security-check` ahead of the full review, so a queue whose
+runner builds a cleared fork's head read-only, with no cache-write credentials,
+can drop `--refuse-forks` and rely on it; keep `--refuse-forks` where the
+repository allows no fork builds at all.
 
 A failed build, a build still running after `--timeout` minutes (60), or a
 conflict the quest merge driver cannot merge drops the pick as GitHub's queue
@@ -3125,6 +3129,40 @@ heads and no edit can raise a tier above `high`. It sets the head's
 `quest review` status with the reviewed tier and outcome and `, carried from
 <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest
 stores a run with no rounds naming the carried head and reason, then success.
+
+## Clear a contributor's PR to run
+
+`quest security-check <pr>` makes the security pass over a contributor's PR
+without a full `quest review`, so its head can run read-only CI and queue
+builds sooner:
+
+```sh
+quest security-check 123
+quest security-check https://github.com/acme/widget/pull/123 --dry-run
+```
+
+It fetches the head and the base's tip into a scratch bare repository,
+checking out and running nothing, and hands a model the whole diff from the
+merge base (`git --attr-source=<empty tree> diff --text`, so the head's
+`.gitattributes` hides no hunk), the commit messages, and the PR body, all as
+escaped data, with no tools. `claude-haiku-5-5` passes it first and alone clears
+only a diff whose every path is documentation or a quest plan
+(`quest/**/*.md`, `docs/**/*.md`, `README.md`, `CHANGELOG.md`, `LICENSE*`) and no
+agent instructions. Any other diff, or one Haiku flags or cannot pass, escalates
+to `claude-opus-5-5` high, then `gpt-6.2-sol` xhigh, whose verdict stands; with
+neither able to run, Haiku's flag still fails the pass.
+
+The verdict goes on the head's `quest review` status, always as a failure
+recording findings open, so nothing counts it as a passing review and
+`quest merge` still waits for one: `security clear` clears the head and the PR
+body read now to run (`quest status` prints `security-pass clear`), and
+`security failed` blocks it until a new commit or a `quest review` round. A
+push or a body edit ends the clearance. It sets nothing, exiting 1, when no
+verdict can be made: binary files, submodule updates, a diff that is not UTF-8
+or too large to read, or no model able to answer. It never replaces a status
+that already attests a pass of the current body, a failed pass with a clear
+one, or a passing review with a clear pass of an edited body. The token must
+be a writer's own, as the land gate counts only a writer's status.
 
 ## Ask for advice
 

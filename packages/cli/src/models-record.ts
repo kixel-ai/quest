@@ -1,7 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
 import { SIZES } from "@kixel-ai/quest-core/core";
-import { ADVICE, ARM_NAMES, type Arm, CLASSIFIERS, COHORTS, REVIEWS, WRITERS } from "./models";
+import { ADVICE, ARM_NAMES, type Arm, CLASSIFIERS, COHORTS, REVIEWS, SECURITY_CHECK, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;
 
@@ -70,6 +70,7 @@ const KNOWN = new Map(
 			...Object.values(ADVICE).map((level) => level.models),
 			...COHORTS.flatMap((cohort) => Object.values(cohort.arms)),
 			CLASSIFIERS,
+			[SECURITY_CHECK.fast, ...SECURITY_CHECK.escalated],
 		]
 			.flat()
 			.map(({ model }) => model),
