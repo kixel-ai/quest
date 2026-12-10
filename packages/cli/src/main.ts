@@ -544,7 +544,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
-		.summary("Build the flake outputs quest.toml's [repo] cache lists and publish them to nix.kixel.quest")
+		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
 		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
 		.description(
 			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +

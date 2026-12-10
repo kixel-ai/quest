@@ -451,6 +451,32 @@ export function flakeAttribute(entry: string, system: string): string {
 	return [kind, system, ...rest].join(".");
 }
 
+/** The flake outputs `[repo] cache` lists in the repository holding `root`, and that repository's top. */
+function manifestOutputs(root: string): { top: string; outputs: string[] } {
+	const top = git(root, ["rev-parse", "--show-toplevel"]);
+	const outputs = rootManifest(top)?.repo.cache ?? [];
+	if (outputs.length === 0)
+		throw new Error(
+			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
+		);
+	return { top, outputs };
+}
+
+/** Builds each of `outputs` for this host's system, rooted under `work`, and returns their store paths. */
+async function buildOutputs(io: PushIO, top: string, outputs: string[], work: string): Promise<string[]> {
+	const system = await io.nix.system();
+	const roots: string[] = [];
+	for (const [i, entry] of outputs.entries()) {
+		const attr = flakeAttribute(entry, system);
+		io.stderr(`quest: building ${attr}\n`);
+		// Rooted in the work directory, so a garbage collection while the push runs keeps them.
+		const link = join(work, `root-${i}`);
+		if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
+		else roots.push(...(await io.nix.build(top, attr, link)));
+	}
+	return roots;
+}
+
 /**
  * Publishes the closures of `paths`, store paths the job built and keeps rooted, or without any, builds and publishes
  * the `[repo] cache` outputs of the repository holding `root`.
@@ -458,29 +484,14 @@ export function flakeAttribute(entry: string, system: string): string {
 export async function push(root: string, io: PushIO, paths: string[] = []): Promise<void> {
 	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
 	if (bad.length > 0)
-		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
-	const top = git(root, ["rev-parse", "--show-toplevel"]);
-	const outputs = paths.length > 0 ? [] : (rootManifest(top)?.repo.cache ?? []);
-	if (paths.length === 0 && outputs.length === 0)
-		throw new Error(
-			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
-		);
+		throw new Error(`quest cache push takes only store paths, such as $(readlink -e result): ${bad.join(" ")}`);
+	const manifest = paths.length > 0 ? null : manifestOutputs(root);
 	const token = await Token.open(io);
 	const cache = targetCache(token.claims);
 
 	const work = mkdtempSync(join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"));
 	try {
-		const system = await io.nix.system();
-		const roots = [...paths];
-		for (const [i, entry] of outputs.entries()) {
-			const attr = flakeAttribute(entry, system);
-			io.stderr(`quest: building ${attr}\n`);
-			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
-			const link = join(work, `root-${i}`);
-			if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
-			else roots.push(...(await io.nix.build(top, attr, link)));
-		}
-
+		const roots = manifest === null ? paths : await buildOutputs(io, manifest.top, manifest.outputs, work);
 		const closure = await io.nix.closure(roots);
 		const missing = await lacking(
 			io,
