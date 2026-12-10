@@ -1,13 +1,6 @@
-// Parsing one quest document into the facts every rule reads.
-//
-// This is a real Markdown AST rather than line matching. The shell version
-// that came before it was defeated by a fence longer than three backticks
-// (which inverted its fence tracking and silently skipped the rest of the
-// file), by a `Required` bullet that wrapped onto a second line (which moved
-// the link out of reach of the check that exists to catch it), and by
-// reference-style links (which produced a rendered dependency with no edge).
-// None of those are special cases here; the parser simply reports the
-// structure that Markdown actually has.
+// Parsing one quest document into the facts every rule reads, from a real
+// Markdown AST rather than line matching, so long fences, wrapped bullets, and
+// reference-style links read as GitHub renders them.
 
 import type { ListItem, Nodes, Root } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -45,6 +38,14 @@ export interface Link {
 	 * definition a reference-style link uses. An edit searches it for `target`.
 	 */
 	span: [number, number];
+	/** Source offsets of the whole link, from its opening `[` to past its end. */
+	range: [number, number];
+	/** Source offsets of the link's text as written, between its brackets. */
+	label: [number, number];
+	/** Whether it sits in a heading's text. */
+	heading: boolean;
+	/** Its rendered text, whitespace collapsed. */
+	text: string;
 }
 
 /** One top-level list entry: the shape a `Required` blocker has. */
@@ -155,6 +156,9 @@ export function questBranch(path: string): string {
 export const SIZES = ["XS", "S", "M", "L", "XL"] as const;
 export type Size = (typeof SIZES)[number];
 
+/** A stored review level or size with the retired `XXS` and `XXL` levels read as `XS` and `XL`; others unchanged. */
+export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" : value === "XXL" ? "XL" : value);
+
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
  * it has none, as an epic with children does.
@@ -200,6 +204,29 @@ export function hosts(doc: Doc): Host[] {
 	return HOST.filter((h) => named.has(h));
 }
 
+/** The section naming the model role a quest uses. */
+export const ROLE = "Role";
+
+/** The model roles a quest's `## Role` section may name (`code` is default; `## Audit` quests default to `advice`). */
+export const QUEST_ROLES = ["code", "advice"] as const;
+export type QuestRole = (typeof QUEST_ROLES)[number];
+
+/** The role a `## Role` item names, as `advice` or `advice - why`, or `null` if it names none. */
+export function roleOf(entry: Entry): QuestRole | null {
+	const match = /^(\S+)(?: - .+)?$/.exec(entry.text);
+	const role = match?.[1];
+	return QUEST_ROLES.find((r) => r === role) ?? null;
+}
+
+/** The model role a quest uses: its explicit `## Role` entry, else `advice` when it names a `## Audit`, else `code`. */
+export function questRole(doc: Doc): QuestRole {
+	const explicit = entries(doc, ROLE)
+		.map(roleOf)
+		.find((r): r is QuestRole => r !== null);
+	if (explicit !== undefined) return explicit;
+	return entries(doc, "Audit").length > 0 ? "advice" : "code";
+}
+
 /** The section that sets work aside: nothing under it is offered until the section is deleted. */
 export const PARKED = "Parked";
 
@@ -238,6 +265,11 @@ function isReadme(path: string): boolean {
  */
 export function permanent(path: string): boolean {
 	return isReadme(path) && depth(path) <= 3;
+}
+
+/** Whether `path` is a milestone's README, a README directly in a directory under `quest/`, as `quest/m0/README.md`. */
+export function isMilestone(path: string): boolean {
+	return isReadme(path) && depth(path) === 3;
 }
 
 /**
@@ -396,8 +428,6 @@ export function itemParts(item: ListItem): Part[] {
 
 /** Markdown's tree as GitHub renders it, for quests and PR bodies alike. */
 export function markdown(text: string): Root {
-	// GitHub renders strikethrough and tables, and the Rust parser this replaced
-	// enabled both. It enabled no other GFM syntax.
 	return fromMarkdown(text, {
 		extensions: [gfmStrikethrough(), gfmTable()],
 		mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
@@ -444,6 +474,12 @@ export function parse(path: string, text: string): Doc {
 	const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
 	const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
 	const endOf = (node: Nodes) => node.position?.end.offset ?? text.length;
+	const labelOf = (node: Nodes): [number, number] => {
+		const children = "children" in node ? node.children : [];
+		const first = children.at(0);
+		const last = children.at(-1);
+		return first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1];
+	};
 
 	const addText = (value: string) => {
 		if (heading) {
@@ -470,7 +506,17 @@ export function parse(path: string, text: string): Doc {
 			itemDepth === 0 ? "prose" : fresh && itemDepth === 1 && quoteDepth === 0 ? "entry" : "inside";
 		fresh = false;
 		if (position === "entry" && entry) entry.target = target;
-		links.push({ line: lineOf(node), section, target, position, span });
+		links.push({
+			line: lineOf(node),
+			section,
+			target,
+			position,
+			span,
+			range: [offsetOf(node), endOf(node)],
+			label: labelOf(node),
+			heading: heading !== null,
+			text: collapse(rendered(node)),
+		});
 	};
 
 	const enter = (node: Nodes) => {
@@ -533,9 +579,6 @@ export function parse(path: string, text: string): Doc {
 				addText(node.value);
 				break;
 			case "image":
-				other();
-				addText(node.alt ?? "");
-				break;
 			case "imageReference":
 				other();
 				addText(node.alt ?? "");
@@ -631,7 +674,7 @@ export function parse(path: string, text: string): Doc {
  * The first definition of each reference label, which is the one CommonMark
  * uses, with the span its destination is written in: after the label's `]:`.
  */
-function collectDefinitions(tree: Root, text: string): Map<string, { url: string; span: [number, number] }> {
+export function collectDefinitions(tree: Root, text: string): Map<string, { url: string; span: [number, number] }> {
 	const definitions = new Map<string, { url: string; span: [number, number] }>();
 	const visit = (node: Nodes) => {
 		if (node.type === "definition" && !definitions.has(node.identifier)) {

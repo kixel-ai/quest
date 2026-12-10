@@ -307,6 +307,8 @@ export class FakeGitHub {
 		string,
 		{ state: "SUCCESS" | "FAILURE"; description: string; targetUrl: string; createdAt: string; creator: string }
 	>();
+	/** Each `quest review` status by commit as its REST list names it, newest first: its id and its creator's id. */
+	readonly orders = new Map<string, { id: number; creator: number; context?: string }[]>();
 	/** A combined status by commit that differs from the list, as one read before a new status is posted. */
 	readonly combined = new Map<string, { context: string; state: string }[]>();
 	/** The App's slug as `GET /app` reports it; renaming the App on GitHub changes it. */
@@ -512,6 +514,20 @@ export class FakeGitHub {
 			const repo = this.repos.get(Number(c.req.param("id")));
 			const found = repo ? this.#reaches(c, repo) : null;
 			return found ? permission(c, found, c.req.param("login")) : c.json({ message: "Not Found" }, 404);
+		});
+		this.app.get("/repositories/:id/commits/:sha/statuses", (c) => {
+			const repo = this.repos.get(Number(c.req.param("id")));
+			const found = repo ? this.#reaches(c, repo) : null;
+			if (!found) return c.json({ message: "Not Found" }, 404);
+			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
+			const all = (this.orders.get(c.req.param("sha")) ?? []).map(({ id, creator, context }) => ({
+				id,
+				context: context ?? "quest review",
+				creator: { id: creator },
+			}));
+			const page = Number(c.req.query("page") ?? 1);
+			const size = Number(c.req.query("per_page") ?? 30);
+			return c.json(all.slice((page - 1) * size, page * size));
 		});
 		this.app.get("/app", async (c) => {
 			if (!(await this.#app(c.req.header("Authorization")))) return c.json({ message: "Bad JWT" }, 401);
@@ -1256,7 +1272,19 @@ export class FakeGitHub {
 						return {
 							number: p.number,
 							url: `https://github.com/${r.owner}/${r.name}/pull/${p.number}`,
+							isDraft: p.draft,
+							baseRefName: p.base ?? r.defaultBranch,
+							headRefName: p.head,
 							headRefOid: p.sha,
+							updatedAt: new Date(p.updated).toISOString(),
+							mergeable: "MERGEABLE",
+							body: p.body ?? "",
+							author: { login: p.user },
+							labels: { nodes: p.labels.map((name) => ({ name })) },
+							timelineItems: { nodes: [] },
+							autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge } : null,
+							mergeQueueEntry: null,
+							commits: { nodes: [{ commit: { oid: p.sha, status: null } }] },
 							files: {
 								pageInfo: { hasNextPage: false, endCursor: null },
 								nodes: files.map((f) => ({ path: f.filename, changeType: f.status.toUpperCase() })),
@@ -2121,7 +2149,8 @@ export class FakeGitHub {
 			},
 			headRefName: pull.head,
 			headRefOid: pull.sha,
-			headRepository: { nameWithOwner: pull.repository },
+			baseRepository: { id: `R_${repo.owner}/${repo.name}`.toLowerCase() },
+			headRepository: { id: `R_${pull.repository}`.toLowerCase(), nameWithOwner: pull.repository },
 			mergeable: "MERGEABLE",
 			mergeStateStatus: "BLOCKED",
 			reviewDecision: null,

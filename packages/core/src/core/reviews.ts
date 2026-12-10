@@ -1,4 +1,5 @@
-import { LEVELS, type Level, parser } from "./parse";
+import { SIZES, type Size, storedSize } from "./doc";
+import { parser } from "./parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -19,8 +20,8 @@ export type Severity = (typeof SEVERITIES)[number];
 export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-/** How a posted finding settled: the head fixed it, the author refuted it, or it was left to later work. */
-export const SETTLED = ["fixed", "refuted", "deferred"] as const;
+/** How a posted finding settled, including when a later round or a new session replaced it. */
+export const SETTLED = ["fixed", "refuted", "deferred", "superseded"] as const;
 export type Settled = (typeof SETTLED)[number];
 
 /** One finding a round raised, its lines null where none fits. */
@@ -53,7 +54,31 @@ export interface PostedRound {
 	notes?: PostedFinding[];
 }
 
-/** A finding the writer refuted and its reviewer kept open: the question a higher level arbitrates. */
+/** How the tiebreaker rules on a disputed finding. */
+export const RULINGS = ["uphold", "dismiss"] as const;
+export type RulingVerdict = (typeof RULINGS)[number];
+
+/** A model that took part in a dispute, as its harness names it. */
+export interface PostedModel {
+	harness: string;
+	model: string;
+	effort: string;
+}
+
+/** The tiebreaker's ruling on a peer-refuted finding, and the model that ruled. */
+export interface PostedRuling extends PostedModel {
+	/** The tiebreaker's session. */
+	session: string;
+	verdict: RulingVerdict;
+	/** Whether the finding, if real, is a loss nothing undoes, which only the maintainer may dismiss. */
+	irreversible: boolean;
+	reason: string;
+}
+
+/**
+ * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat's cross-check, which a
+ * tiebreaker may then rule on. At least one refutation is present.
+ */
 export interface PostedDispute {
 	/** The disputed finding's round as `harness:session:round`, as {@link FindingOutcome} names it. */
 	roundId: string;
@@ -64,20 +89,12 @@ export interface PostedDispute {
 	end: number | null;
 	title: string;
 	body: string;
-	/** The writer's refutation. */
-	refutation: string;
-	/** The reviewer's reply to it. */
-	reviewerReply: string;
-}
-
-/** One PR's draw in the level-escalation experiment, and where a stall took it. */
-export interface PostedEscalation {
-	cohort: string;
-	arm: "A" | "B";
-	/** The level the PR started at, below `XXL`. */
-	startingLevel: Level;
-	/** The level a stall stepped it up to, exactly one above `startingLevel`; null for Arm B, which hands the stall back. */
-	escalatedLevel: Level | null;
+	/** The writer's refutation and the reviewer's reply to it; null where the writer refuted nothing. */
+	writer: { refutation: string; reviewerReply: string } | null;
+	/** The peer seat's cross-check refutation and the model that made it, its session null where none was reported. */
+	peer: (PostedModel & { session: string | null; refutation: string }) | null;
+	/** The tiebreaker's ruling on the peer's refutation; null where none ruled. */
+	ruling: PostedRuling | null;
 }
 
 /** The head's risk tier before and after review, and the model that classified it, null when a path or default set it. */
@@ -94,8 +111,8 @@ export interface PostedRisk {
 	riskFile: string | null;
 }
 
-/** One `quest review` run on a PR's head: its classification, and each seat's round (empty only on older low-tier runs). */
-export interface ReviewRun {
+/** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
+interface RunFields {
 	repository: string;
 	number: number;
 	head: string;
@@ -103,15 +120,47 @@ export interface ReviewRun {
 	base: { ref: string; sha: string };
 	risk: PostedRisk;
 	outcome: RunOutcome;
-	rounds: PostedRound[];
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
-	/** The level the run reviewed at. */
-	level?: Level;
-	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
-	escalation?: PostedEscalation;
+	/**
+	 * The id GitHub gave the `quest review` status the run set on its head before posting, which orders one person's
+	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced.
+	 */
+	order?: number;
+	/**
+	 * The GitHub node ID of the failing `quest review` status the run set before posting, which says `unrecorded` until
+	 * the post is stored, so a reader can tell that status's post is stored.
+	 */
+	status?: string;
+}
+
+/** A run whose seats reviewed its head: its classification, and each seat's round (empty only on older low-tier runs). */
+export interface ReviewedRun extends RunFields {
+	rounds: PostedRound[];
+	/** The level the run reviewed at. */
+	level?: Size;
+	disputes?: PostedDispute[];
+}
+
+/**
+ * A `quest review --carry` run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
+ * no rounds, and its outcome and risk are that review's.
+ */
+export interface CarriedRun extends RunFields {
+	outcome: Exclude<RunOutcome, "findings open">;
+	rounds: [];
+	carried: PostedCarry;
+}
+
+/** One `quest review` run on a PR's head; `"carried" in run` tells a carried run from a reviewed one. */
+export type ReviewRun = ReviewedRun | CarriedRun;
+
+/** The reviewed head a carried run's pass comes from, and why the writer found the edits since too trivial to review. */
+export interface PostedCarry {
+	from: string;
+	reason: string;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -126,11 +175,18 @@ export interface FindingOutcome {
 	reason: string;
 }
 
-/** What `quest review` posts at once: its runs, and the outcomes it settled. */
+/**
+ * What `quest review` posts at once: its runs, all on PRs of the one repository whose GitHub ID it carries, as the
+ * sender resolved its name, and the outcomes it settled.
+ */
 export interface ReviewUpload {
+	repositoryId: number;
 	runs: ReviewRun[];
 	outcomes: FindingOutcome[];
 }
+
+/** A review post as the legacy Worker takes it, which predates repository IDs. */
+export type WorkerReviewUpload = Omit<ReviewUpload, "repositoryId">;
 
 const review = parser("review post");
 
@@ -156,14 +212,60 @@ function postedFinding(value: unknown): PostedFinding {
 	return finding;
 }
 
+function postedModel(value: Record<string, unknown>, field: string): PostedModel {
+	const { text } = review;
+	return {
+		harness: harness(value.harness, `${field}'s harness`),
+		model: text(value.model, `${field}'s model`),
+		effort: text(value.effort, `${field}'s effort`),
+	};
+}
+
 function postedDispute(value: unknown): PostedDispute {
-	const { fail, isObject, text, exact, lines, roundId } = review;
+	const { fail, isObject, text, oneOf, exact, flag, lines, roundId } = review;
 	if (!isObject(value)) return fail("a dispute");
 	exact(
 		value,
-		["roundId", "finding", "path", "start", "end", "title", "body", "refutation", "reviewerReply"],
+		["roundId", "finding", "path", "start", "end", "title", "body", "writer", "peer", "ruling"],
 		"a dispute",
 	);
+	let writer: PostedDispute["writer"] = null;
+	if (value.writer !== null) {
+		const w = value.writer;
+		if (!isObject(w)) return fail("a dispute's writer");
+		exact(w, ["refutation", "reviewerReply"], "a dispute's writer");
+		writer = {
+			refutation: text(w.refutation, "a dispute's writer refutation"),
+			reviewerReply: text(w.reviewerReply, "a dispute's reviewer reply"),
+		};
+	}
+	let peer: PostedDispute["peer"] = null;
+	if (value.peer !== null) {
+		const p = value.peer;
+		if (!isObject(p)) return fail("a dispute's peer");
+		exact(p, ["harness", "model", "effort", "session", "refutation"], "a dispute's peer");
+		peer = {
+			...postedModel(p, "a dispute's peer"),
+			session: p.session === null ? null : text(p.session, "a dispute's peer session"),
+			refutation: text(p.refutation, "a dispute's peer refutation"),
+		};
+	}
+	let ruling: PostedDispute["ruling"] = null;
+	if (value.ruling !== null) {
+		const r = value.ruling;
+		if (!isObject(r)) return fail("a dispute's ruling");
+		exact(r, ["harness", "model", "effort", "session", "verdict", "irreversible", "reason"], "a dispute's ruling");
+		ruling = {
+			...postedModel(r, "a dispute's ruling"),
+			session: text(r.session, "a dispute's ruling session"),
+			verdict: oneOf(r.verdict, RULINGS, "a dispute's ruling verdict"),
+			irreversible: flag(r.irreversible, "a dispute's ruling irreversibility"),
+			reason: text(r.reason, "a dispute's ruling reason"),
+		};
+	}
+	if (writer === null && peer === null) fail("a dispute names no refutation");
+	// The tiebreaker rules only on what a peer's cross-check refuted.
+	if (ruling !== null && peer === null) fail("a dispute's ruling has no peer refutation");
 	return {
 		roundId: roundId(value.roundId, "a dispute's round"),
 		finding: ordinal(value.finding, "a dispute's finding"),
@@ -171,28 +273,9 @@ function postedDispute(value: unknown): PostedDispute {
 		...lines(value.start, value.end, "a dispute"),
 		title: text(value.title, "a dispute's title"),
 		body: text(value.body, "a dispute's body"),
-		refutation: text(value.refutation, "a dispute's refutation"),
-		reviewerReply: text(value.reviewerReply, "a dispute's reviewer reply"),
-	};
-}
-
-function postedEscalation(value: unknown): PostedEscalation {
-	const { fail, isObject, text, oneOf, exact } = review;
-	if (!isObject(value)) return fail("the escalation");
-	exact(value, ["cohort", "arm", "startingLevel", "escalatedLevel"], "the escalation");
-	const startingLevel = oneOf(value.startingLevel, LEVELS, "the escalation's starting level");
-	const escalatedLevel =
-		value.escalatedLevel === null ? null : oneOf(value.escalatedLevel, LEVELS, "the escalation's level");
-	const arm = oneOf(value.arm, ["A", "B"] as const, "the escalation's arm");
-	// Arm A steps up one level and Arm B none, and a PR already at the ceiling is never enrolled.
-	if (startingLevel === LEVELS[LEVELS.length - 1]) fail("the escalation starts at the ceiling");
-	if (escalatedLevel !== (arm === "A" ? LEVELS[LEVELS.indexOf(startingLevel) + 1]! : null))
-		fail("the escalation's level does not follow its arm");
-	return {
-		cohort: text(value.cohort, "the escalation's cohort"),
-		arm,
-		startingLevel,
-		escalatedLevel,
+		writer,
+		peer,
+		ruling,
 	};
 }
 
@@ -274,7 +357,9 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"rulesVersion",
-			"escalation",
+			"order",
+			"status",
+			"carried",
 		],
 		"a run",
 	);
@@ -282,30 +367,48 @@ function reviewRun(value: unknown): ReviewRun {
 	if (!isObject(base)) return fail("a run's base");
 	exact(base, ["ref", "sha"], "a run's base");
 	if (!Array.isArray(value.rounds)) return fail("a run's rounds");
-	const run: ReviewRun = {
+	const fields: RunFields = {
 		repository: repository(value.repository, "a run's repository"),
 		number: pull(value.number, "a run's number"),
 		head: sha(value.head, "a run's head"),
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
 		risk: postedRisk(value.risk),
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
-		rounds: value.rounds.map(postedRound),
 	};
-	if (value.level !== undefined) run.level = oneOf(value.level, LEVELS, "a run's level");
+	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
+	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
+	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
+	if (fields.outcome === "passed with no local reviewer" && fields.risk.tier !== "low")
+		fail("only a low head passes with no local reviewer");
+	if (value.carried !== undefined) return carriedRun(fields, value);
+	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
+	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);
 	}
-	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
-	if (value.escalation !== undefined) run.escalation = postedEscalation(value.escalation);
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");
-	if (run.outcome === "passed with no local reviewer" && run.risk.tier !== "low")
-		fail("only a low head passes with no local reviewer");
 	const rounds = new Set(run.rounds.map((r) => `${r.harness}\0${r.session}\0${r.round}`));
 	if (rounds.size !== run.rounds.length) fail("a run holds a round twice");
 	return run;
+}
+
+// A carry runs no reviewer: it repeats an earlier head's pass, so it holds nothing of a review of its own.
+function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedRun {
+	const { fail, isObject, text, exact } = review;
+	const c = value.carried;
+	if (!isObject(c)) return fail("a run's carry");
+	exact(c, ["from", "reason"], "a run's carry");
+	const carried = { from: sha(c.from, "a carry's reviewed head"), reason: text(c.reason, "a carry's reason") };
+	if (carried.from === fields.head) fail("a run carries its own head");
+	if ((value.rounds as unknown[]).length > 0) fail("a carried run holds rounds");
+	if (value.disputes !== undefined) fail("a carried run holds disputes");
+	if (value.level !== undefined) fail("a carried run names a review level");
+	const { outcome } = fields;
+	if (outcome === "findings open") return fail("a carried run has findings open");
+	return { ...fields, outcome, rounds: [], carried };
 }
 
 function findingOutcome(value: unknown): FindingOutcome {
@@ -324,8 +427,23 @@ function findingOutcome(value: unknown): FindingOutcome {
 	};
 }
 
-/** A review post's body, failing whole on any malformed run or outcome, or a round or outcome sent twice. */
+/**
+ * A review post's body, failing whole on any malformed run or outcome, a round or outcome sent twice, or runs naming
+ * more than one repository.
+ */
 export function parseReviews(value: unknown): ReviewUpload {
+	const { fail, isObject, exact, pull } = review;
+	if (!isObject(value)) return fail("the post is not an object");
+	exact(value, ["repositoryId", "runs", "outcomes"], "the post");
+	const repositoryId = pull(value.repositoryId, "the post's repository ID");
+	const upload = parseWorkerReviews({ runs: value.runs, outcomes: value.outcomes });
+	if (new Set(upload.runs.map((run) => run.repository)).size > 1)
+		fail("the post's runs name more than one repository");
+	return { repositoryId, ...upload };
+}
+
+/** {@link parseReviews} for the legacy Worker's body, which names no repository ID. */
+export function parseWorkerReviews(value: unknown): WorkerReviewUpload {
 	const { fail, isObject, exact } = review;
 	if (!isObject(value)) return fail("the post is not an object");
 	exact(value, ["runs", "outcomes"], "the post");

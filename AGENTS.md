@@ -2,8 +2,14 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 
 - Keep always-loaded rules in `assets/CONTEXT.md` (within Claude Code's 10,000-char hook limit), shared workflow sections in `assets/AGENTS.md`, and per-workflow skills in `assets/skills/`.
 - Installing or running a skill never authorizes remote writes or merges beyond the user's request.
-- Plan work on the maintainer's own hosts (services, runners, deploys) in the host-configuration repository, not here; refer to hosts here only by role.
+- Plan work on the maintainer's own hosts (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to individual hosts here only by role.
 - Ask before editing `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or `assets/skills/` unless the user or quest explicitly asks for it.
+- Default to deterministic two-bucket 75/25 A/B splits for substantive model-routing and workflow experiments whenever feasible (independent hashes, 75/25 when confident or 25/75 when piloting; skip for routine wording/prose edits); small samples will not give perfect isolation, but still yield directional signal.
+
+## Upstreams & Downstreams
+
+- **Upstreams**: `kixel-ai/token-max` (`flake.nix`, used by `quest usage`, `quest implementer`, and `quest records sender`).
+- **Downstreams**: `kixel-ai/dotfiles` (private; host config, runners, and global agent rules), and every repository pinning `kixel-ai/quest` — notably `moq-dev/moq`, `moq-dev/moq.pro` (private), `kixel-ai/rind`, `kixel-ai/kixel.ai` (private), `kixel-ai/code` (private), `kixel-ai/rust2`, `kixel-ai/swole`, `moq-dev/studio`, `moq-dev/kodecs`, `moq-dev/web-transport`, `kixel-ai/crabx`, and `kixel-ai/token-max`.
 
 ## Development
 

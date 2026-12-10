@@ -2,7 +2,8 @@ name: nix-cache
 
 # Publishes this repository's dev shell to nix.kixel.quest with the pushed commit's own quest cache push, so hosts and
 # jobs substitute it instead of building it. Nothing waits on it, so it runs on GitHub's runners. Every push runs, not
-# only one changing the flake: the CI cache drops a path 30 days after its last push, and a push that reuses a path keeps it.
+# only one changing the flake: the CI cache drops a path 30 days after its last upload, and a push that reuses a path
+# copies it anew once it is over 7 days old.
 on:
   push:
     branches: [main]
@@ -19,7 +20,6 @@ permissions:
 
 jobs:
   push:
-    # Kixel Quest writes the CI cache only for a protected main run and refuses every other one.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60

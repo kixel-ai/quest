@@ -1,7 +1,7 @@
 // The core's line merge against `git merge-file --diff3`, which it ports, and against merge-ort itself.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -11,20 +11,46 @@ import { type Change, diff } from "../packages/core/src/core/xdiff";
 import { tempDir } from "./fixture";
 import { gitHistory, repository } from "./git-history";
 
-/** Git's merge of the three texts, with the markers `render` writes by default. */
-function git(ours: string, base: string, theirs: string): string {
+/** How many `git merge-file` run at once: each spawn mostly waits on process startup, slowest on Windows. */
+const MERGE_FILES = 8;
+
+/**
+ * Git's merge of each case's ours, base, and theirs texts, with the markers `render` writes by default. Each case
+ * takes its own `git merge-file`, since no batch mode merges several, run a few at a time.
+ */
+async function gitMerges(cases: readonly (readonly [string, string, string])[]): Promise<string[]> {
 	const dir = tempDir();
-	const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
-	writeFileSync(o, ours);
-	writeFileSync(b, base);
-	writeFileSync(t, theirs);
-	const merged = spawnSync(
-		"git",
-		["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", o, b, t],
-		{ encoding: "utf8" },
+	const mergeFile = (i: number) => {
+		const [o, b, t] = ["ours", "base", "theirs"].map((name, at) => {
+			const path = join(dir, `${i}.${name}`);
+			writeFileSync(path, cases[i]![at]!);
+			return path;
+		});
+		const args = ["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", o!, b!, t!];
+		const child = spawn("git", args, { stdio: ["ignore", "pipe", "pipe"] });
+		const [stdout, stderr]: Buffer[][] = [[], []];
+		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		return new Promise<string>((resolve, reject) => {
+			child.once("error", reject);
+			// Its status counts the conflicts; above 127 it failed.
+			child.once("close", (status) => {
+				if (status === null || status > 127) reject(new Error(Buffer.concat(stderr).toString("utf8")));
+				else resolve(Buffer.concat(stdout).toString("utf8"));
+			});
+		});
+	};
+	const merged: string[] = [];
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: MERGE_FILES }, async () => {
+			while (next < cases.length) {
+				const i = next++;
+				merged[i] = await mergeFile(i);
+			}
+		}),
 	);
-	if (merged.status === null || merged.status > 127) throw new Error(merged.stderr);
-	return merged.stdout;
+	return merged;
 }
 
 /**
@@ -68,19 +94,43 @@ async function ortMerges(cases: readonly (readonly [string, string, string])[]):
 	);
 }
 
-/** Git's histogram diff of two texts, as the changes `diff` returns, read from its zero-context hunk headers. */
-function gitHistogram(a: string, b: string): Change[] {
+/**
+ * Git's histogram diff of each pair of texts, as the changes `diff` returns, read from its zero-context hunk headers.
+ * One `git diff --no-index` of two directories diffs every pair, each file `a/<i>` against `b/<i>`.
+ */
+function gitHistograms(pairs: readonly (readonly [string, string])[]): Change[][] {
 	const dir = tempDir();
-	writeFileSync(join(dir, "a"), a);
-	writeFileSync(join(dir, "b"), b);
-	const args = ["diff", "--no-index", "--histogram", "--no-indent-heuristic", "-U0", "a", "b"];
+	for (const side of ["a", "b"]) mkdirSync(join(dir, side));
+	pairs.forEach(([a, b], i) => {
+		writeFileSync(join(dir, "a", String(i)), a);
+		writeFileSync(join(dir, "b", String(i)), b);
+	});
+	// Fixed prefixes, so a user's diff.noprefix or diff.mnemonicPrefix cannot change the headers parsed below.
+	const prefixes = ["--src-prefix=a/", "--dst-prefix=b/"];
+	const args = [
+		"diff",
+		"--no-index",
+		"--no-renames",
+		"--histogram",
+		"--no-indent-heuristic",
+		"-U0",
+		...prefixes,
+		"a",
+		"b",
+	];
 	const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
 	if (out.status !== 0 && out.status !== 1) throw new Error(out.stderr);
-	return [...out.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => {
-		const [chg1, chg2] = [Number(m[2] ?? 1), Number(m[4] ?? 1)];
-		// An empty side names the line before it.
-		return { i1: Number(m[1]) - (chg1 === 0 ? 0 : 1), i2: Number(m[3]) - (chg2 === 0 ? 0 : 1), chg1, chg2 };
-	});
+	// A pair with no changes has no section.
+	const changes = pairs.map((): Change[] => []);
+	for (const section of out.stdout.split(/^(?=diff --git )/m).filter(Boolean)) {
+		const i = Number(/^diff --git a\/a\/(\d+) /.exec(section)![1]);
+		changes[i] = [...section.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => {
+			const [chg1, chg2] = [Number(m[2] ?? 1), Number(m[4] ?? 1)];
+			// An empty side names the line before it.
+			return { i1: Number(m[1]) - (chg1 === 0 ? 0 : 1), i2: Number(m[3]) - (chg2 === 0 ? 0 : 1), chg1, chg2 };
+		});
+	}
+	return changes;
 }
 
 /** The core's merge as merge-ort's: its clean text, or null when it conflicts. */
@@ -146,14 +196,18 @@ function word(next: (n: number) => number): string {
 }
 
 describe("merge", () => {
-	test("matches git merge-file --diff3 on random edits", () => {
-		for (let seed = 1; seed <= 300; seed++) {
-			const next = random(seed);
-			const base = Array.from({ length: next(25) }, () => word(next));
-			const [o, b, t] = [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))];
-			expect(render(merge(o, b, t), 7, true), `seed ${seed}`).toBe(git(o, b, t));
-		}
-	});
+	// 300 seeds in three tests, each with its own timeout, since each seed costs one `git merge-file` spawn.
+	for (const first of [1, 101, 201])
+		test(`matches git merge-file --diff3 on random edits, seeds ${first}-${first + 99}`, async () => {
+			const cases = Array.from({ length: 100 }, (_, i) => {
+				const next = random(first + i);
+				const base = Array.from({ length: next(25) }, () => word(next));
+				return [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))] as const;
+			});
+			const merged = await gitMerges(cases);
+			for (const [i, [o, b, t]] of cases.entries())
+				expect(render(merge(o, b, t), 7, true), `seed ${first + i}`).toBe(merged[i]!);
+		});
 
 	test("merges as git's histogram merge does on random edits, and differs from merge-file where git does", async () => {
 		const cases = Array.from({ length: 1500 }, (_, i) => {
@@ -175,8 +229,8 @@ describe("merge", () => {
 
 	test("diffs as git's histogram diff does, including the groups compaction re-diffs", () => {
 		const words = ["a", "b", "c", "", "}", "x"];
-		for (let seed = 1; seed <= 400; seed++) {
-			const next = random(seed);
+		const pairs = Array.from({ length: 400 }, (_, i) => {
+			const next = random(i + 1);
 			const a = Array.from({ length: 3 + next(10) }, () => `${words[next(words.length)]}\n`);
 			const b = [...a];
 			for (let k = next(4) + 1; k > 0; k--) {
@@ -184,8 +238,11 @@ describe("merge", () => {
 				if (next(2)) b.splice(at, 1);
 				else b.splice(at, 0, `${words[next(words.length)]}\n`);
 			}
-			expect(diff(a, b, "histogram"), `seed ${seed}`).toEqual(gitHistogram(a.join(""), b.join("")));
-		}
+			return [a, b] as const;
+		});
+		const expected = gitHistograms(pairs.map(([a, b]) => [a.join(""), b.join("")] as const));
+		for (const [i, [a, b]] of pairs.entries())
+			expect(diff(a, b, "histogram"), `seed ${i + 1}`).toEqual(expected[i]!);
 	});
 
 	test("settles a conflict whose sides end up the same, as merge-ort does and merge-file --diff3 does not", async () => {
@@ -212,24 +269,31 @@ describe("merge", () => {
 		expect(cases.map(([o, b, t]) => ort(o, b, t))).toEqual(await ortMerges(cases));
 	});
 
-	test("matches git where its heuristics cut a costly diff", () => {
+	test("matches git where its heuristics cut a costly diff", async () => {
 		// Long files, mostly rewritten, push the edit cost past the point git stops searching for the shortest diff.
 		const next = random(7);
 		const base = Array.from({ length: 3000 }, () => String(next(40)));
 		const side = () => base.map((line) => (next(3) === 0 ? String(next(40)) : line));
 		const [o, t] = [side(), side()];
 		const join = (lines: string[]) => `${lines.join("\n")}\n`;
-		expect(render(merge(join(o), join(base), join(t)), 7, true)).toBe(git(join(o), join(base), join(t)));
+		const texts = [join(o), join(base), join(t)] as const;
+		expect(render(merge(...texts), 7, true)).toBe((await gitMerges([texts]))[0]!);
 	});
 
-	test("ends a CRLF file's conflict markers in CRLF as git does, even after a last line without one", () => {
+	test("ends a CRLF file's conflict markers in CRLF as git does, even after a last line without one", async () => {
 		const [o, b, t] = ["a\r\nours", "a\r\nbase", "a\r\ntheirs"];
 		expect(merge(o, b, t)).toEqual([
 			["a\r"],
-			{ ours: ["ours\r"], base: ["base\r"], theirs: ["theirs\r"], crlf: true },
+			{
+				ours: ["ours\r"],
+				base: ["base\r"],
+				theirs: ["theirs\r"],
+				crlf: true,
+				start: { ours: 1, base: 1, theirs: 1 },
+			},
 			[""],
 		]);
-		expect(render(merge(o, b, t), 7, true)).toBe(git(o, b, t));
+		expect(render(merge(o, b, t), 7, true)).toBe((await gitMerges([[o, b, t]]))[0]!);
 	});
 
 	test("keeps a file both sides left alone, or changed alike", () => {
@@ -241,7 +305,13 @@ describe("merge", () => {
 	test("conflicts on edits that touch, as git does", () => {
 		expect(merge("a\nB\nc\n", "a\nb\nc\n", "a\nb\nC\n")).toEqual([
 			["a"],
-			{ ours: ["B", "c"], base: ["b", "c"], theirs: ["b", "C"], crlf: false },
+			{
+				ours: ["B", "c"],
+				base: ["b", "c"],
+				theirs: ["b", "C"],
+				crlf: false,
+				start: { ours: 1, base: 1, theirs: 1 },
+			},
 			[""],
 		]);
 	});

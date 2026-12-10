@@ -1,27 +1,33 @@
 name: Platform
 
-# Runs a repository's macOS and Windows tasks from its quest.toml on
-# GitHub-hosted runners, one job per operating system, and uploads their JUnit
-# XML and metrics as `kixel-metrics-<os>-<arch>` for Kixel Quest. Linux stays on the
+# Runs a repository's macOS and Windows tests from its quest.toml on
+# GitHub-hosted runners, one job per operating system, uploading each job's
+# reports as `kixel-metrics-<os>-<arch>`. A small `post` job per operating
+# system then posts that job's result, JUnit results, and benchmark points to
+# Kixel Quest's /ingest/ci with its own OIDC token. Only `post` holds
+# `id-token: write`, except when a caller explicitly opts macOS into the
+# remote task cache (`no-cache: false`) on a protected `main`, `nightly`, or
+# `stable` push or schedule, which runs macOS in its own job where `quest test`
+# strips OIDC request variables from every task subprocess. Linux stays on the
 # repository's own hosts; this covers only what they cannot run yet.
 #
 # Call it at a release tag or commit, never a branch, so a repository runs only
-# reviewed code it chose:
+# reviewed code it chose, granting the OIDC token the post job needs:
 #
 #   jobs:
 #     platform:
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
 #       permissions:
 #         contents: read
-#         # id-token: write # enable only in a job for protected pushes and schedules
+#         id-token: write
 #       with:
 #         tier: nightly
-#         no-cache: false # opt in when this repository uses the Kixel Quest task cache
+#         no-cache: false # opt in on macOS when quest.toml sets [repo] task_cache
 #
-# A nightly runs every task (`--all`). A release gate, such as a `release`
+# A nightly runs every test (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
-# to run only the tasks the change affects. A Windows task (`nix = false`)
-# installs its own tools, such as through a task it runs after.
+# to run only the tests the change affects. A Windows test (`nix = false`)
+# installs its own tools, such as through a setup step it runs after.
 on:
   workflow_call:
     inputs:
@@ -30,7 +36,7 @@ on:
         required: true
         type: string
       no-cache:
-        description: Bypass the task-result caches. Set false to opt in on macOS for a repository using the Kixel Quest task cache.
+        description: Bypass the task-result caches. Set false to opt in on macOS when quest.toml sets [repo] task_cache.
         default: true
         type: boolean
       os:
@@ -38,11 +44,11 @@ on:
         default: '["macos", "windows"]'
         type: string
       base:
-        description: Run only the tasks a change since this commit affects; empty runs every task.
+        description: Run only the tests a change since this commit affects; empty runs every test.
         default: ""
         type: string
       macos-runner:
-        description: An Apple Silicon runner, since the pinned nixpkgs no longer evaluates on Intel macOS.
+        description: An Apple Silicon runner.
         default: macos-15
         type: string
       windows-runner:
@@ -51,6 +57,10 @@ on:
       timeout-minutes:
         default: 90
         type: number
+      ingest-url:
+        description: The Kixel Quest origin each job posts its results to.
+        default: https://kixel.quest
+        type: string
       environment:
         description: The Environment each job runs in, such as one holding mbx's write key. Empty uses none.
         default: ""
@@ -78,19 +88,35 @@ on:
       MBX_SECRET_ACCESS_KEY:
         required: false
 
-# Inherit the caller's permissions so protected push/schedule callers can grant id-token: write.
-# Set permissions on the calling job to keep its GITHUB_TOKEN at contents: read.
+permissions:
+  contents: read
 
 jobs:
   platform:
     name: ${{ matrix.os }}
+    if: >-
+      ${{ !(!inputs.no-cache && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
+          join(fromJSON(inputs.os), ',') == 'macos') }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os) }}
+        os: >-
+          ${{ fromJSON((!inputs.no-cache && github.ref_protected &&
+              (github.event_name == 'push' || github.event_name == 'schedule') &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
+              (join(fromJSON(inputs.os), ',') == 'macos,windows' || join(fromJSON(inputs.os), ',') == 'windows,macos'))
+              && '["windows"]' || inputs.os) }}
     runs-on: ${{ matrix.os == 'macos' && inputs.macos-runner || inputs.windows-runner }}
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    # Each leg sets only its own operating system's output, and GitHub merges a matrix's outputs.
+    outputs:
+      macos: ${{ steps.outcome.outputs.macos }}
+      windows: ${{ steps.outcome.outputs.windows }}
     defaults:
       run:
         shell: bash
@@ -134,7 +160,11 @@ jobs:
           persist-credentials: false
       # `$/` is this workflow's own repository at the commit running, like the checkout above.
       - uses: $/.github/actions/setup-nix
+      # Static keys, since this job runs the caller's tests and so holds no `id-token: write` to trade for one.
+      - if: ${{ inputs.mbx-remote != '' }}
+        uses: $/.github/actions/setup-mbx
         with:
+          auth: static
           mbx-remote: ${{ inputs.mbx-remote }}
           mbx-endpoint: ${{ inputs.mbx-endpoint }}
           mbx-region: ${{ inputs.mbx-region }}
@@ -154,7 +184,10 @@ jobs:
           # GITHUB_PATH takes a Windows path there, not Git Bash's.
           if [ "$RUNNER_OS" = Windows ]; then dist=$(cygpath -w "$dist"); fi
           echo "$dist" >> "$GITHUB_PATH"
-      - name: Run the tasks
+      - name: Note the start
+        id: start
+        run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
+      - name: Run the tests
         id: run
         working-directory: repo
         env:
@@ -162,23 +195,236 @@ jobs:
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           NO_CACHE: ${{ inputs.no-cache }}
-          CACHE_WRITE: >-
-            ${{ !inputs.no-cache && matrix.os == 'macos' && github.ref_protected &&
-                (github.event_name == 'push' || github.event_name == 'schedule') &&
-                (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/release') }}
         run: |
           args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
-          if [[ "$NO_CACHE" == true || "$OS" == windows ]]; then args+=(--no-cache); fi
-          if [[ "$CACHE_WRITE" != true ]]; then unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; fi
+          if [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
-          quest run "${args[@]}"
-      # Kixel Quest reads each task's and crate's reports below the root. quest run
-      # leaves out and fails on any report it would refuse; the rest upload even
-      # then, or when a task failed. A run whose tasks declare none uploads nothing.
+          quest test "${args[@]}"
+      # The post job reads the reports from this artifact, as the legacy Worker
+      # does until it retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
+        id: upload
         if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kixel-metrics-${{ matrix.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/quest-report
           if-no-files-found: ignore
+      # Last, with the job's status so far, so a failed upload is a failed job
+      # here too, even when a task failed or the job was cancelled.
+      - name: Hand the outcome to the post job
+        id: outcome
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ runner.arch }}
+          STATUS: ${{ job.status }}
+          STARTED: ${{ steps.start.outputs.at }}
+          UPLOADED: ${{ steps.upload.outcome }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          report=false
+          if [ "$UPLOADED" = success ] && [ -n "$(find "$RUNNER_TEMP/quest-report" -type f 2> /dev/null | head -n 1)" ]; then
+            report=true
+          fi
+          ended=$(bun -e 'console.log(new Date().toISOString())')
+          printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
+            "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # Protected macOS pushes and schedules with no-cache: false run in their own job so only they receive id-token: write
+  # to publish task-cache passes; Windows, merge_group, and uncached runs stay in `platform` with contents: read only.
+  platform-cache:
+    name: macos
+    if: >-
+      ${{ !inputs.no-cache && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
+          (join(fromJSON(inputs.os), ',') == 'macos' ||
+           join(fromJSON(inputs.os), ',') == 'macos,windows' ||
+           join(fromJSON(inputs.os), ',') == 'windows,macos') }}
+    runs-on: ${{ inputs.macos-runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      # Only for `quest test`'s task-cache OIDC lookup and upload on this protected branch; stripped from task subprocesses.
+      id-token: write
+    outputs:
+      macos: ${{ steps.outcome.outputs.macos }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the inputs
+        env:
+          TIER: ${{ inputs.tier }}
+          MBX_WRITE: ${{ inputs.mbx-write }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ "$MBX_WRITE" = true ] && [ -z "$ENVIRONMENT" ]; then
+            echo "::error::mbx-write needs an environment that holds the write key and admits only trusted refs" >&2
+            exit 1
+          fi
+          case "$TIER" in nightly | release-gate) ;; *)
+            echo "::error::platform.yml runs the nightly and release-gate tiers, not '$TIER'" >&2
+            exit 1
+            ;;
+          esac
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+          fetch-depth: ${{ inputs.base == '' && 1 || 0 }}
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+      - if: ${{ inputs.mbx-remote != '' }}
+        uses: $/.github/actions/setup-mbx
+        with:
+          auth: static
+          mbx-remote: ${{ inputs.mbx-remote }}
+          mbx-endpoint: ${{ inputs.mbx-endpoint }}
+          mbx-region: ${{ inputs.mbx-region }}
+          mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
+          mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
+          mbx-write: ${{ inputs.mbx-write }}
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Build quest
+        working-directory: quest
+        run: |
+          bun install --frozen-lockfile
+          bun run compile
+          echo "$PWD/dist" >> "$GITHUB_PATH"
+      - name: Note the start
+        id: start
+        run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
+      - name: Run the tests
+        id: run
+        working-directory: repo
+        env:
+          TIER: ${{ inputs.tier }}
+          BASE: ${{ inputs.base }}
+        run: |
+          args=(--tier "$TIER" --os macos --report "$RUNNER_TEMP/quest-report")
+          if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
+          quest test "${args[@]}"
+      - name: Upload the reports
+        id: upload
+        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kixel-metrics-macos-${{ runner.arch }}
+          path: ${{ runner.temp }}/quest-report
+          if-no-files-found: ignore
+      - name: Hand the outcome to the post job
+        id: outcome
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        env:
+          ARCH: ${{ runner.arch }}
+          STATUS: ${{ job.status }}
+          STARTED: ${{ steps.start.outputs.at }}
+          UPLOADED: ${{ steps.upload.outcome }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          report=false
+          if [ "$UPLOADED" = success ] && [ -n "$(find "$RUNNER_TEMP/quest-report" -type f 2> /dev/null | head -n 1)" ]; then
+            report=true
+          fi
+          ended=$(bun -e 'console.log(new Date().toISOString())')
+          printf 'macos={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
+            "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # Posts each platform job as job `<os>-<arch>`, so a run calling this
+  # workflow once per platform keeps each job's results apart. It runs no
+  # repository code, only the pinned quest, which is why it alone holds the
+  # OIDC token. Kixel Quest being down or refusing the post fails only the
+  # post step, and any other failure here only this job, never the run.
+  post:
+    name: post ${{ matrix.os }}
+    needs: [platform, platform-cache]
+    if: ${{ always() }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Only for the token `quest ci post` sends, which Kixel Quest takes for this run attempt alone.
+      id-token: write
+    steps:
+      # A leg that never reached its tasks hands nothing over, and posts nothing.
+      # Re-running only this job reuses an earlier attempt's outcome, which this
+      # attempt's token can't vouch for, so that posts nothing either.
+      - name: Read the platform job's outcome
+        id: leg
+        env:
+          LEG: >-
+            ${{ matrix.os == 'macos' && (needs.platform.outputs.macos || needs.platform-cache.outputs.macos) ||
+                needs.platform.outputs.windows }}
+          OS: ${{ matrix.os }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ -z "$LEG" ]; then
+            echo "The $OS job handed over no outcome, so there is nothing to post."
+            echo "post=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          leg_attempt=$(jq -r .attempt <<< "$LEG")
+          if [ "$leg_attempt" != "$ATTEMPT" ]; then
+            echo "The $OS job ran in attempt $leg_attempt, not this attempt $ATTEMPT, so there is nothing to post."
+            echo "post=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "post=true"
+            jq -r '"arch=\(.arch)", "status=\(.status)", "started=\(.started)", "ended=\(.ended)", "report=\(.report)"' <<< "$LEG"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download the reports
+        if: ${{ steps.leg.outputs.report == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kixel-metrics-${{ matrix.os }}-${{ steps.leg.outputs.arch }}
+          path: ${{ runner.temp }}/quest-report
+      - name: Check out quest
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - if: ${{ steps.leg.outputs.post == 'true' }}
+        uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Install quest's dependencies
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        working-directory: quest
+        run: bun install --frozen-lockfile
+      # quest ci post checks the reports and leaves out none: one it would refuse fails the post.
+      - name: Post the results
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        continue-on-error: true
+        working-directory: quest
+        env:
+          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
+          STATUS: ${{ steps.leg.outputs.status }}
+          STARTED: ${{ steps.leg.outputs.started }}
+          ENDED: ${{ steps.leg.outputs.ended }}
+          JOB: ${{ matrix.os }}-${{ steps.leg.outputs.arch }}
+          REPORT: ${{ steps.leg.outputs.report }}
+        run: |
+          args=(--status "$STATUS" --started-at "$STARTED" --ended-at "$ENDED" --job "$JOB")
+          if [ "$REPORT" = true ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+          bun run --silent quest ci post "${args[@]}"

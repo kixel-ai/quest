@@ -16,7 +16,7 @@ export function pinned(body: string): string | null {
 	return new RegExp(`^${PIN}: ([0-9a-f]{40})$`, "m").exec(body)?.[1] ?? null;
 }
 
-/** Why the gate or the queue removed a PR; `quest status` prints it under `landing-stopped`. `caused_by` comes only from Kixel Quest's queue. */
+/** Why the gate or the queue removed a PR; `quest status` prints it under `landing-stopped`. */
 export type Reason =
 	| "merge_conflict"
 	| "failed_checks"
@@ -29,6 +29,7 @@ export type Reason =
 	| "fork_head"
 	| "unanswered_signal"
 	| "unreviewed"
+	| "security_pass"
 	| "caused_by";
 
 /** The hidden line an ejection comment carries, which `quest status` reads. */

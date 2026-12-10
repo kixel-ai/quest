@@ -1,6 +1,7 @@
 // The shell calls an agent session runs, sampled by Quest's tool hooks around each one: the CPU counter of the
 // session's cgroup, where that cgroup holds the session alone. A session's record groups the calls that overlapped
 // and charges each group what the cgroup used meanwhile, which `quest gate`'s own scopes, outside it, never add to.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path/posix";
 
@@ -31,14 +32,14 @@ export type CallLine = Sample &
 	(
 		| (Caller & { kind: "start"; call: string; command: string })
 		| (Caller & { kind: "end"; call: string; task: string | null })
-		| { kind: "stop"; harness: string; session: string; running: string[] }
+		| { kind: "stop"; harness: string; session: string; agent?: string; running: string[] }
 	);
 
 /** Where the call samples are logged. */
-export const callsDirectory = (env: NodeJS.ProcessEnv = process.env) => logDirectory("calls", env);
+const callsDirectory = (env: NodeJS.ProcessEnv = process.env) => logDirectory("calls", env);
 
 /** Append `line` to today's call log. Throws when it cannot write. */
-export function logCall(line: CallLine, env: NodeJS.ProcessEnv = process.env, now = Date.now()): void {
+export function logCall(line: CallLine, env: NodeJS.ProcessEnv = process.env, now = Date.parse(line.at)): void {
 	appendLog(callsDirectory(env), line, now, "shell call");
 }
 
@@ -111,7 +112,11 @@ function parseCall(line: string): CallLine | null {
 		case "end":
 			return caller && (value.task === null || text(value.task)) ? (value as unknown as CallLine) : null;
 		case "stop":
-			return Array.isArray(value.running) && value.running.every(text) ? (value as unknown as CallLine) : null;
+			return (value.agent === undefined || text(value.agent)) &&
+				Array.isArray(value.running) &&
+				value.running.every(text)
+				? (value as unknown as CallLine)
+				: null;
 		default:
 			return null;
 	}
@@ -234,6 +239,7 @@ export interface OwnedGroup {
 	/** Each call, oldest first, with its session as `harness\0session`, a Claude sub-agent's being its agent ID. */
 	calls: { session: string; call: ShellCall }[];
 	cpu: number | null;
+	groupId?: string;
 	/** Its first call's start, epoch ms. */
 	start: number;
 }
@@ -241,10 +247,20 @@ export interface OwnedGroup {
 /** `group` as `session`'s record holds it: only its own calls, and whether others ran in it too. */
 export function sessionGroup(group: OwnedGroup, session: string): ShellGroup | null {
 	const own = group.calls.filter((c) => c.session === session).map((c) => c.call);
-	return own.length ? { calls: own, cpu: group.cpu, shared: own.length < group.calls.length } : null;
+	return own.length
+		? {
+				calls: own,
+				cpu: group.cpu,
+				shared: own.length < group.calls.length,
+				...(group.groupId === undefined ? {} : { groupId: group.groupId }),
+			}
+		: null;
 }
 
 type Start = Extract<CallLine, { kind: "start" }>;
+
+/** The local tool ID and return day behind a wire call. Neither is sent. */
+export const shellCallKeys = new WeakMap<ShellCall, { call: string; day: string }>();
 
 /**
  * The calls in `lines`, grouped where they overlapped in one cgroup, each group charged what its cgroup used from its
@@ -254,23 +270,33 @@ type Start = Extract<CallLine, { kind: "start" }>;
  */
 export function shellGroups(lines: CallLine[]): OwnedGroup[] {
 	const callKey = (l: { harness: string; session: string; call: string }) => `${l.harness}\0${l.session}\0${l.call}`;
+	const caller = (l: { harness: string; session: string; agent?: string | null }) =>
+		`${l.harness}\0${l.session}\0${l.agent ?? ""}`;
 	const ends = new Map<string, Extract<CallLine, { kind: "end" }>>();
 	const stops = new Map<string, Extract<CallLine, { kind: "stop" }>[]>();
+	const stoppedAt = new Map<string, number>();
 	const last = new Map<string, Sample>();
 	const ms = (s: Sample) => Date.parse(s.at);
 	for (const line of lines) {
 		if (line.kind === "end") ends.set(callKey(line), line);
 		if (line.kind === "stop") {
 			const key = `${line.harness}\0${line.session}`;
-			stops.set(key, [...(stops.get(key) ?? []), line]);
+			if (line.harness === "claude") stops.set(key, [...(stops.get(key) ?? []), line]);
+			const owner = caller(line);
+			stoppedAt.set(owner, Math.max(stoppedAt.get(owner) ?? -Infinity, ms(line)));
 		}
 		if (line.cgroup !== null && ms(line) >= ms(last.get(line.cgroup) ?? line)) last.set(line.cgroup, line);
 	}
-	const calls: { start: Start; end: Sample }[] = [];
+	const calls: { start: Start; end: Sample; returned: Sample }[] = [];
+	const pendingAt = new Map<string, number>();
 	for (const start of lines) {
 		if (start.kind !== "start") continue;
 		const returned = ends.get(callKey(start));
-		if (!returned || ms(returned) < ms(start)) continue;
+		if (!returned || ms(returned) < ms(start)) {
+			if (start.cgroup !== null && ms(start) >= (stoppedAt.get(caller(start)) ?? -Infinity))
+				pendingAt.set(start.cgroup, Math.min(pendingAt.get(start.cgroup) ?? Infinity, ms(start)));
+			continue;
+		}
 		let end: Sample = returned;
 		if (returned.task !== null) {
 			const finished = (stops.get(`${start.harness}\0${start.session}`) ?? [])
@@ -278,7 +304,7 @@ export function shellGroups(lines: CallLine[]): OwnedGroup[] {
 				.sort((a, b) => ms(a) - ms(b))[0];
 			end = finished ?? (start.cgroup === null ? returned : (last.get(start.cgroup) ?? returned));
 		}
-		calls.push({ start, end });
+		calls.push({ start, end, returned });
 	}
 	calls.sort((a, b) => ms(a.start) - ms(b.start));
 	const groups: { calls: typeof calls; end: Sample }[] = [];
@@ -296,18 +322,28 @@ export function shellGroups(lines: CallLine[]): OwnedGroup[] {
 	}
 	return groups.map(({ calls: grouped, end }) => {
 		const first = grouped[0]!.start;
+		// A later upload by the unfinished call's owner will include the whole group's CPU.
+		const closed = first.cgroup !== null && (pendingAt.get(first.cgroup) ?? Infinity) > ms(end);
 		const counted =
-			first.cgroup !== null &&
+			closed &&
 			end.cgroup === first.cgroup &&
 			first.usage !== null &&
 			end.usage !== null &&
 			end.usage >= first.usage;
 		return {
-			calls: grouped.map((c) => ({
-				session: `${c.start.harness}\0${c.start.agent ?? c.start.session}`,
-				call: { command: c.start.command, start: c.start.at, end: c.end.at },
-			})),
+			calls: grouped.map((c) => {
+				const call = { command: c.start.command, start: c.start.at, end: c.end.at };
+				shellCallKeys.set(call, { call: c.start.call, day: c.returned.at.slice(0, 10) });
+				return { session: `${c.start.harness}\0${c.start.agent ?? c.start.session}`, call };
+			}),
 			cpu: counted ? Math.round((end.usage! - first.usage!) / 1000) : null,
+			...(!closed
+				? {}
+				: {
+						groupId: createHash("sha256")
+							.update(JSON.stringify([first.cgroup, ms(first)]))
+							.digest("hex"),
+					}),
 			start: ms(first),
 		};
 	});

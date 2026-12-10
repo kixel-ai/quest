@@ -52,7 +52,7 @@ const owns = (path: string, prefix: string) =>
  */
 export function waiting(c: Ctx): Promise<number | null> {
 	const person = c.var.person as Person | undefined;
-	if (!person) return Promise.resolve(0);
+	if (!person?.member) return Promise.resolve(0);
 	return timing
 		.part("header", () => overview.tally(c.env, person.githubId, Date.now()))
 		.then(
@@ -85,9 +85,10 @@ export async function Page(props: {
 	const { c } = props;
 	const person = c.var.person as Person | undefined;
 	const path = c.req.path;
-	const routes = props.bare
-		? []
-		: ROUTES.filter((r) => r.for === "anyone" || (person && (r.for === "person" || person.maintains.size > 0)));
+	const routes =
+		props.bare || (person && !person.member)
+			? []
+			: ROUTES.filter((r) => r.for === "anyone" || (person && (r.for === "person" || person.maintains.size > 0)));
 	const route = routes.find((r) => r.owns.some((prefix) => owns(path, prefix)));
 	const account = person && ACCOUNT.find((r) => owns(path, r.href));
 	const title = props.title ?? route?.label ?? account?.label;

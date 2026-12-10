@@ -1,7 +1,7 @@
 import { parser } from "./parse";
 
-// A CI post, `POST /ingest/ci`: one run attempt's outcome, its JUnit results, and its benchmark points, which the job
-// uploads itself, so the server downloads no artifacts.
+// A CI post, `POST /ingest/ci`: one job's outcome in a run attempt, its JUnit results, and its benchmark points, which
+// the job uploads itself, so the server downloads no artifacts.
 
 /** How a run attempt ended. */
 export const CI_STATUSES = ["success", "failure", "cancelled", "skipped"] as const;
@@ -23,7 +23,7 @@ export const CI_MESSAGE_LIMIT = 16 * 1024;
 /** The longest name (workflow, branch, task, suite, test, benchmark, ...) a post keeps, in characters. */
 export const CI_NAME_LIMIT = 1024;
 
-/** One run attempt, as GitHub Actions or the merge queue names it. */
+/** One job of a run attempt, as GitHub Actions or the merge queue names it. */
 export interface CiRun {
 	/** The repository as lowercase `owner/repo`. */
 	repository: string;
@@ -31,6 +31,11 @@ export interface CiRun {
 	/** From 1. */
 	attempt: number;
 	workflow: string;
+	/**
+	 * The job, unique within its run attempt, so jobs of one attempt keep separate rows; `""` for a whole attempt, as
+	 * the backfill imports the legacy Worker's.
+	 */
+	job: string;
 	/** The event that started it, such as `push` or `merge_group`. */
 	event: string;
 	/** The ref it ran on, less `refs/heads/` for a branch, as an OIDC token's `ref` names it (`refs/pull/7/merge`). */
@@ -49,7 +54,7 @@ export interface CiRun {
 export interface CiTest {
 	/** The `quest.toml` task that ran it. */
 	task: string;
-	/** The Rust crate it is in, or `""`. */
+	/** The package unit (Cargo crate or npm package) it is in, or `""`. */
 	crate: string;
 	/** Its JUnit `classname` or `testsuite` name, or `""` where the report names none. */
 	suite: string;
@@ -70,14 +75,14 @@ export interface CiBenchmark {
 	upper: number | null;
 }
 
-/** What a job posts once its run attempt ends. */
+/** What a job posts once it ends. */
 export interface CiUpload {
 	run: CiRun;
 	tests: CiTest[];
 	benchmarks: CiBenchmark[];
 }
 
-const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha } = parser("CI post");
+const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
 
 const name = (value: unknown, field: string): string => {
 	const found = text(value, field);
@@ -86,9 +91,6 @@ const name = (value: unknown, field: string): string => {
 
 const bounded = (value: unknown, field: string, limit: number): string =>
 	typeof value === "string" && value.length <= limit ? value : fail(field);
-
-const whole = (value: unknown, field: string, max = Number.MAX_SAFE_INTEGER): number =>
-	Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max ? (value as number) : fail(field);
 
 const finite = (value: unknown, field: string): number =>
 	typeof value === "number" && Number.isFinite(value) ? value : fail(field);
@@ -102,6 +104,7 @@ function run(value: unknown): CiRun {
 			"runId",
 			"attempt",
 			"workflow",
+			"job",
 			"event",
 			"branch",
 			"commit",
@@ -119,6 +122,7 @@ function run(value: unknown): CiRun {
 		runId: whole(value.runId, "the run's ID"),
 		attempt,
 		workflow: name(value.workflow, "the run's workflow"),
+		job: bounded(value.job, "the run's job", CI_NAME_LIMIT),
 		event: name(value.event, "the run's event"),
 		branch: name(value.branch, "the run's branch"),
 		commit: sha(value.commit, "the run's commit"),

@@ -1,3 +1,4 @@
+import { bounded, WHOLE } from "./bounded";
 import * as spend from "./spend";
 
 // GET answers on an installation's token, kept in a Durable Object's storage so each is sent again with its ETag:
@@ -13,10 +14,12 @@ export interface Limits {
 	size: number;
 	/** The largest answer kept, compressed. A larger one is still answered, just never revalidated. */
 	entry: number;
+	/** The most bytes of an answer read whole to keep; a longer one streams through to its reader, never kept. */
+	whole: number;
 }
 
 /** 64 MiB in all, and answers well under a stored row's 2 MB. */
-const LIMITS: Limits = { size: 64 * 1024 * 1024, entry: 1536 * 1024 };
+const LIMITS: Limits = { size: 64 * 1024 * 1024, entry: 1536 * 1024, whole: WHOLE };
 
 /** Headers that describe the bytes as they came over the wire, not the body kept, which `fetch` has already decoded. */
 const WIRE = ["content-encoding", "content-length", "transfer-encoding"];
@@ -88,7 +91,10 @@ export class Cache {
 		if ([200, 404, 410].includes(res.status)) this.#drop(key);
 		const etag = res.headers.get("ETag");
 		if (res.status !== 200 || (etag === null && object === undefined)) return res;
-		const body = await res.arrayBuffer();
+		const read = await bounded(res.body, this.limits.whole);
+		if ("stream" in read)
+			return new Response(read.stream, { status: res.status, statusText: res.statusText, headers: unwired(res) });
+		const body = read.whole.buffer as ArrayBuffer;
 		if (object ? isGitObject(body, object) : settled(res, url, body)) await this.#keep(key, etag ?? "", res, body);
 		return new Response(body, { status: res.status, statusText: res.statusText, headers: unwired(res) });
 	}

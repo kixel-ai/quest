@@ -14,8 +14,8 @@ import { expectRebuilt, resetRaw, viewsOf } from "./raw";
 import { elapse } from "./runs";
 
 // Who may read, post, and spend the App's quota, checked against a model of the rules written apart from the code:
-// members of an allowed account read and act on its repositories, its owners maintain them, and everyone else, signed
-// in or not, gets nothing, through every surface a person or their `quest` reaches.
+// members of an allowed account read and act on its repositories, its owners maintain them, and external contributors
+// can sign in for `/login` and `/tokens` while seeing no dashboards, stats, or repositories.
 
 const KIXEL_AI = 355263551;
 const MOQ_DEV = 248218914;
@@ -215,9 +215,7 @@ beforeEach(async () => {
 	tokens.clear();
 	for (const role of ROLES) {
 		const browser = new Browser();
-		// An outsider is refused at sign-in, so only their row, as one from before this site was internal, is made.
-		if (role === "outsider") await auth.join(env, { id: IDS.outsider, login: role }, NOW);
-		else expect((await browser.signIn(github, role)).headers.get("Location")).toBe("/");
+		expect((await browser.signIn(github, role)).headers.get("Location")).toBe("/");
 		browsers.set(role, browser);
 		tokens.set(role, await issue(IDS[role], "host", NOW));
 	}
@@ -245,20 +243,19 @@ describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
 	test.each(["signed-out", ...ROLES] as const)("%s reads its pages as their accounts allow", async (role) => {
 		const { read, maintain } = may(role, repository);
 		const visitor = browser(role);
-		// Signed out, and signed in as someone who belongs to no allowed account, are sent to sign in.
+		// Signed out is sent to sign in; signed-in visitors without read access get 404.
 		const list = await visitor.fetch(`/list?kind=quest&state=waiting&repo=${name}`);
-		expect(list.status).toBe(read ? 200 : role === "member" || role === "owner" || role === "other" ? 404 : 302);
+		expect(list.status).toBe(read ? 200 : role === "signed-out" ? 302 : 404);
 		if (read) expect((await visitor.page("/")).includes(name)).toBe(true);
 		// The inbox, its prompts, and the queue are an owner's.
 		const inbox = await visitor.fetch(`/inbox?repo=${name}`);
-		expect(inbox.status).toBe(role === "signed-out" || role === "outsider" ? 302 : maintain ? 200 : 404);
+		expect(inbox.status).toBe(role === "signed-out" ? 302 : maintain ? 200 : 404);
 		if (maintain) expect(await inbox.text()).toContain("pick a name");
 	});
 
 	test.each(ROLES)("%s's quest spends the App's quota only where their account is", async (role) => {
 		const { write } = may(role, repository);
 		const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token(role)}` } });
-		if (role === "outsider") return expect(info.status).toBe(401);
 		expect(info.status).toBe(200);
 		expect(((await info.json()) as { repositories: string[] }).repositories.includes(name)).toBe(write);
 		const [owner, repo] = name.split("/");
@@ -281,14 +278,12 @@ describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
 			{ records: [session(`${id}-own`, repository, [1])], breakages: [breakage(repository, "check")] },
 			token(role),
 		);
-		if (role === "outsider") return expect(sent.status).toBe(401);
 		expect(sent.status).toBe(write ? 200 : 404);
 		if (write) expect(await sent.json()).toMatchObject({ records: 1, breakages: 1, refused: [] });
 	});
 });
 
-test("a pre-cutover session and token of someone in no allowed account serve nothing, and a member's are read again", async () => {
-	const stranger = new Browser();
+test("a pre-cutover session and token of someone in no allowed account see no org data, and a member's are read again", async () => {
 	await auth.join(env, { id: IDS.stranger, login: "stranger" }, NOW);
 	await env.DB.prepare("INSERT INTO tokens (github_id, access_token, updated_at) VALUES (?, 'x', ?)")
 		.bind(IDS.stranger, NOW)
@@ -296,11 +291,15 @@ test("a pre-cutover session and token of someone in no allowed account serve not
 	const session = await auth.startSession(env, IDS.stranger, NOW);
 	const held = await issue(IDS.stranger, "host", NOW);
 	const res = await SELF.fetch(`${ORIGIN}/`, { headers: { Cookie: `__Host-session=${session}` }, redirect: "manual" });
-	expect(res.status).toBe(302);
-	expect(res.headers.get("Location")).toBe("/sign-in");
-	expect((await ask("moq-dev/closed", held)).status).toBe(401);
-	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${held}` } })).status).toBe(401);
-	expect(stranger.fetch).toBeDefined();
+	expect(res.status).toBe(200);
+	const html = await res.text();
+	expect(html).toContain("Contributor access");
+	expect(html).not.toContain("moq-dev");
+	expect(html).not.toContain("kixel-ai");
+	expect((await ask("moq-dev/closed", held)).status).toBe(404);
+	const forge = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${held}` } });
+	expect(forge.status).toBe(200);
+	expect(await forge.json()).toEqual({ login: "stranger", repositories: [], slugs: {} });
 	// A member whose row from before the cutover holds no membership yet gets it from GitHub at their next request.
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
 	await env.DB.batch([
@@ -311,36 +310,180 @@ test("a pre-cutover session and token of someone in no allowed account serve not
 });
 
 test.each(["/", "/inbox", "/factory", "/queue", "/list?kind=quest&state=ready"])(
-	"signed out, %s redirects to sign-in",
+	"signed out, %s redirects to sign-in, and an external contributor sees no org data",
 	async (path) => {
 		const res = await new Browser().fetch(path);
 		expect(res.status).toBe(302);
 		expect(res.headers.get("Location")).toMatch(/^\/sign-in(\?back=|$)/);
-		// A signed-in outsider's old session is sent the same way, with nothing of the page.
 		const outsider = await browser("outsider").fetch(path);
-		expect(outsider.status).toBe(302);
-		expect(await outsider.text()).not.toContain("moq-dev");
+		expect(outsider.status).toBe(path === "/" ? 200 : 404);
+		const body = await outsider.text();
+		expect(body).not.toContain("moq-dev");
+		expect(body).not.toContain("kixel-ai");
+		if (path === "/") {
+			expect(body).toContain("Contributor access");
+			expect(body).not.toContain('href="/factory"');
+			expect(body).not.toContain('href="/inbox"');
+		}
 	},
 );
 
-test("signing in is refused with a 403 to someone in no allowed account, and stores nothing of them", async () => {
+test("external contributors can sign in, complete quest login, and get no org stats or admin access", async () => {
 	const visitor = new Browser();
-	const res = await visitor.signIn(github, "stranger");
-	expect(res.status).toBe(403);
-	expect(await res.text()).toContain("Not a member");
+	const signed = await visitor.signIn(github, "stranger");
+	expect(signed.status).toBe(302);
+	expect(signed.headers.get("Location")).toBe("/");
+	expect(await visitor.page("/")).toContain("Contributor access");
+	expect(await visitor.page("/login")).toContain("Approve a host");
+	expect(await visitor.page("/tokens")).toContain("Record tokens");
+	for (const blocked of [
+		"/factory",
+		"/factory/metrics",
+		"/factory/pulls?days=7&set=merged",
+		"/factory/quota?days=7&resource=core",
+		"/list?kind=quest&state=ready",
+		"/inbox",
+		"/queue",
+		"/alerts/keys",
+		"/people",
+		"/repos",
+		"/live",
+	]) {
+		expect((await visitor.fetch(blocked)).status, blocked).toBe(404);
+	}
+	// An outsider with admin = 1 still sees no admin pages or admin bearer routes.
+	expect((await browser("outsider").fetch("/people")).status).toBe(404);
+	expect((await browser("outsider").fetch("/repos")).status).toBe(404);
+	expect((await post("/rebuild", {}, token("outsider"))).status).toBe(403);
 	expect(
-		(await env.DB.prepare("SELECT 1 FROM people WHERE github_id = ?").bind(IDS.stranger).first()) ?? null,
-	).toBeNull();
+		(
+			await SELF.fetch(`${ORIGIN}/repos/${OPEN}/webhook-spend?from=1&to=100`, {
+				headers: { Authorization: `Bearer ${token("outsider")}` },
+			})
+		).status,
+	).toBe(404);
+
+	// Device login works for external contributors when a deadline is supplied.
+	const device = await login.start(env, JSON.stringify({ label: "laptop" }), ORIGIN, NOW);
+	if (!device) throw new Error("expected device code");
+	expect((await visitor.post("/login", { code: device.user_code })).status).toBe(200);
+	const collected = await post("/login/token", { device_code: device.device_code, deadline: NOW + 20_000 });
+	expect(collected.status).toBe(200);
+	const { access_token } = (await collected.json()) as { access_token: string };
+	expect(access_token).toBeTruthy();
+
+	const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${access_token}` } });
+	expect(info.status).toBe(200);
+	expect(await info.json()).toEqual({ login: "stranger", repositories: [], slugs: {} });
+	expect((await ask("moq-dev/open", access_token)).status).toBe(404);
+	expect((await ask("moq-dev/closed", access_token)).status).toBe(404);
+	// Quota and heartbeats drop cleanly without polluting D1 or the raw log.
+	const quotaRes = await post(
+		"/quota",
+		{
+			host: "laptop",
+			at: Math.floor(NOW / 1000),
+			samples: [{ resource: "core", limit: 5000, used: 10, reset: Math.floor(NOW / 1000) + 3600 }],
+		},
+		access_token,
+	);
+	expect(quotaRes.status).toBe(200);
+	expect(await quotaRes.json()).toEqual({ samples: 0 });
 	expect(
-		(await env.DB.prepare("SELECT 1 FROM sessions WHERE github_id = ?").bind(IDS.stranger).first()) ?? null,
-	).toBeNull();
-	expect((await visitor.fetch("/")).status).toBe(302);
+		await env.DB.prepare("SELECT COUNT(*) AS n FROM github_samples WHERE github_id = ?")
+			.bind(IDS.stranger)
+			.first<number>("n"),
+	).toBe(0);
+	const hbRes = await post(
+		"/heartbeats",
+		{ ended: [{ harness: "claude", session: "s1", repository: "moq-dev/open" }] },
+		access_token,
+	);
+	expect(hbRes.status).toBe(200);
+	expect(await hbRes.json()).toMatchObject({ ended: 0, refused: [expect.stringContaining("moq-dev/open")] });
+	expect(
+		await env.DB.prepare("SELECT COUNT(*) AS n FROM heartbeats WHERE sender = ?").bind(IDS.stranger).first<number>("n"),
+	).toBe(0);
+
+	// Missing or malformed deadlines are rejected as invalid_request.
+	const badDevice = await login.start(env, JSON.stringify({ label: "bad-deadline" }), ORIGIN, NOW);
+	if (!badDevice) throw new Error("expected device code");
+	for (const payload of [
+		{ device_code: badDevice.device_code },
+		...[0, -1, "soon", 1.5, null].map((deadline) => ({ device_code: badDevice.device_code, deadline })),
+	]) {
+		const res = await post("/login/token", payload);
+		expect(res.status).toBe(400);
+		expect(await res.json()).toEqual({ error: "invalid_request" });
+	}
 });
 
-test("an invitation not yet accepted is no membership", async () => {
+test("confirmed nonmembers trigger no periodic GitHub membership reads, and pick up new org membership on re-sign-in", async () => {
+	const before = github.listings.get("outsider") ?? 0;
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+	expect((await browser("outsider").fetch("/")).status).toBe(200);
+	expect((await browser("outsider").fetch("/tokens")).status).toBe(200);
+	expect(
+		(await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("outsider")}` } })).status,
+	).toBe(200);
+	const at = Math.floor(Date.now() / 1000);
+	expect(
+		(
+			await post(
+				"/quota",
+				{ host: "x", at, samples: [{ resource: "core", limit: 5000, used: 1, reset: at + 3600 }] },
+				token("outsider"),
+			)
+		).status,
+	).toBe(200);
+	expect(github.listings.get("outsider") ?? 0).toBe(before);
+
+	// Joining an allowed organization takes effect on their next sign-in.
+	github.memberships.set("moq-dev/outsider", "member");
+	const signed = await browser("outsider").signIn(github, "outsider");
+	expect(signed.status).toBe(302);
+	expect((await browser("outsider").fetch("/factory")).status).toBe(200);
+});
+
+test("during a GitHub installation outage, /login and /tokens stay usable while member-gated routes fail closed", async () => {
+	github.installationsDown = true;
+	const visitor = new Browser();
+	const start = await visitor.fetch(`/sign-in?back=${encodeURIComponent("/login")}`);
+	const callback = await visitor.fetch(github.authorize(start.headers.get("Location") ?? "", "stranger"));
+	expect(callback.status).toBe(302);
+	expect(callback.headers.get("Location")).toBe(`${ORIGIN}/login`);
+	// Identity-only routes work immediately during the outage.
+	expect(await visitor.page("/login")).toContain("Approve a host");
+	expect(await visitor.page("/tokens")).toContain("Record tokens");
+	const device = await login.start(env, JSON.stringify({ label: "outage-host" }), ORIGIN, NOW);
+	if (!device) throw new Error("expected device code");
+	expect((await visitor.post("/login", { code: device.user_code })).status).toBe(200);
+	const collected = await post("/login/token", { device_code: device.device_code, deadline: NOW + 20_000 });
+	expect(collected.status).toBe(200);
+	// Member-gated routes fail closed with 503 while membership is unsettled.
+	expect((await visitor.fetch("/")).status).toBe(503);
+	expect((await visitor.fetch("/factory")).status).toBe(503);
+	// A member whose MEMBERSHIP_GRACE lapsed can still open /tokens and revoke a token during the outage.
+	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+	expect((await browser("member").fetch("/")).status).toBe(503);
+	expect((await browser("member").fetch("/tokens")).status).toBe(200);
+	// Signing in again after MEMBERSHIP_GRACE during an outage expires stale memberships instead of keeping them alive
+	// during the retry backoff.
+	const expiredMember = new Browser();
+	expect((await expiredMember.signIn(github, "other")).status).toBe(302);
+	expect((await expiredMember.fetch("/")).status).toBe(503);
+	expect((await expiredMember.fetch("/factory")).status).toBe(503);
+	expect((await expiredMember.fetch("/tokens")).status).toBe(200);
+	github.installationsDown = false;
+});
+
+test("an invitation not yet accepted grants contributor access only, not org membership", async () => {
 	github.memberships.set("moq-dev/stranger", "pending");
-	const res = await new Browser().signIn(github, "stranger");
-	expect(res.status).toBe(403);
+	const visitor = new Browser();
+	const res = await visitor.signIn(github, "stranger");
+	expect(res.status).toBe(302);
+	expect(await visitor.page("/")).toContain("Contributor access");
+	expect((await visitor.fetch("/factory")).status).toBe(404);
 });
 
 test("a person is an owner of their own user account and nothing else", async () => {
@@ -372,7 +515,8 @@ test("a member removed on GitHub stops acting once their membership is read agai
 	vi.setSystemTime(NOW + auth.ACCESS_AGE - 1);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
-	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(404);
+	expect((await browser("member").fetch("/factory")).status).toBe(404);
 	expect((await browser("owner").fetch("/inbox?repo=moq-dev/closed")).status).toBe(404);
 	expect((await browser("owner").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed")).status).toBe(200);
 });
@@ -429,7 +573,7 @@ test("an installation's limit spent down to the members' slice still reads a mem
 	expect(github.listings.get("member") ?? 0).toBeGreaterThan(before);
 });
 
-test("a `quest login` code approved by someone who left every account issues no token", async () => {
+test("a `quest login` code approved by someone who left every account issues a contributor token with no repo access", async () => {
 	const approver = { githubId: IDS.member, session: await auth.startSession(env, IDS.member, NOW) };
 	const device = await login.start(env, JSON.stringify({ label: "laptop" }), ORIGIN, NOW);
 	expect(device).not.toBeNull();
@@ -437,40 +581,20 @@ test("a `quest login` code approved by someone who left every account issues no 
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
 	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
 	const collected = await login.collect(env, body);
-	expect(collected.status).toBe(400);
-});
-
-test("a `quest login` code collected after its approver lapsed keeps the host's old token", async () => {
-	const approver = { githubId: IDS.member, session: await auth.startSession(env, IDS.member, NOW) };
-	const device = await login.start(env, JSON.stringify({ label: "host", transcripts: true }), ORIGIN, NOW);
-	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
-	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
-	expect((await login.collect(env, body)).status).toBe(400);
-	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
-	// Nor is their agreement to share transcripts taken from a code that issued nothing.
-	expect(
-		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?")
-			.bind(IDS.member)
-			.first<number | null>("transcripts_at"),
-	).toBeNull();
-	// The same code, once they belong again, replaces it.
-	await env.DB.prepare(
-		"INSERT INTO org_memberships (github_id, account_id, role, checked_at) VALUES (?, ?, 'member', ?)",
-	)
-		.bind(IDS.member, MOQ_DEV, NOW)
-		.run();
-	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
-	const again = await login.collect(env, body);
-	expect(again).toEqual({ status: 200, body: expect.anything() });
+	expect(collected).toEqual({ status: 200, body: { access_token: expect.any(String), token_type: "Bearer" } });
+	if (collected.status !== 200) return;
+	expect((await ask("moq-dev/closed", collected.body.access_token)).status).toBe(404);
 });
 
 test("an account taken off the allow-list holds none of its members, at once", async () => {
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 	try {
 		await disallow(env, MOQ_DEV, NOW);
-		expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
-		expect((await browser("member").fetch("/")).status).toBe(302);
+		expect((await ask("moq-dev/closed", token("member"))).status).toBe(404);
+		expect((await browser("member").fetch("/factory")).status).toBe(404);
+		const home = await browser("member").page("/");
+		expect(home).toContain("Contributor access");
+		expect(home).not.toContain("moq-dev");
 		// Someone in another allowed account is untouched.
 		expect((await ask("kixel-ai/internal", token("other"))).status).toBe(200);
 	} finally {

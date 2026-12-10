@@ -1,16 +1,22 @@
+import { ciPost as questCiPost } from "../../cli/src/ci-post";
+import { heartbeat } from "../../cli/src/send";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ISSUER, verifier } from "../src/oidc";
 import { startClickHouse, type TestServer } from "./clickhouse";
+import { admit, repositoryId } from "./seed";
 
 const TOKEN = "laptop-token";
 const QUEUE_TOKEN = "land-token";
@@ -33,7 +39,7 @@ let jwksReads = 0;
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader-secret");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -49,7 +55,7 @@ beforeAll(async () => {
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: {
 				readonly: {
 					url: clickhouse.admin.url,
@@ -62,7 +68,7 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(
-					`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}, kixelated@dotted=${digest(DOTTED_TOKEN)}`,
+					`kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
 				),
 				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
 				now: () => NOW,
@@ -141,10 +147,15 @@ const record = (fields: Record<string, unknown> = {}) => ({
 		cohort: "m-writer-effort",
 		passed: [],
 	},
+	rulesVersion: "v0.37.0",
 	...fields,
 });
 
+/** kixel-ai/quest's ID, as admitted. */
+const QUEST_ID = repositoryId("kixel-ai/quest");
+
 test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
+	await admit(db, "kixel-ai/quest");
 	const incident = {
 		repository: "kixel-ai/quest",
 		culprit: null,
@@ -153,8 +164,10 @@ test("records land as sessions and breakages under the token's host, and a retry
 		found: "canary",
 		at: iso(NOW - 120_000),
 	};
-	expect(await postTwice(INGEST.records.path, { records: [record()], breakages: [incident] })).toEqual({
-		rows: { sessions: 1, breakages: 1 },
+	expect(
+		await postTwice(INGEST.records.path, { repositoryId: QUEST_ID, records: [record()], breakages: [incident] }),
+	).toEqual({
+		rows: { sessions: 1, breakage_reports: 1 },
 	});
 	const [session] = await select("SELECT * EXCEPT (ingested_at, raw), raw FROM sessions FINAL");
 	expect(await select("SELECT count() AS n FROM sessions FINAL")).toEqual([{ n: 1 }]);
@@ -162,12 +175,14 @@ test("records land as sessions and breakages under the token's host, and a retry
 		harness: "claude",
 		session: "s1",
 		repository: "kixel-ai/quest",
+		repository_id: QUEST_ID,
 		pulls: [7],
 		size: "L",
 		model: "claude-opus-5-5",
 		effort: "high",
 		arm: "A",
 		cohort: "m-writer-effort",
+		rules_version: "v0.37.0",
 		input_tokens: 11,
 		cache_write_tokens: 22,
 		cache_read_tokens: 33,
@@ -181,9 +196,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		],
 	});
 	expect(JSON.parse(session!.raw as string)).toEqual(record());
-	expect(
-		await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM breakages FINAL"),
-	).toEqual([
+	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
 		{
 			repository: "kixel-ai/quest",
 			culprit: 0,
@@ -193,10 +206,91 @@ test("records land as sessions and breakages under the token's host, and a retry
 			found: "canary",
 		},
 	]);
+	const culprit = { merged: null, tier: null, size: null, writers: [], reviewers: [] };
+	// Only a signed merge attributes a fix: a post naming one, or a fix it replaced, lands nothing at all.
+	for (const claim of [
+		{ ...incident, culprit: { ...culprit, number: 1 }, fix: 3 },
+		{ ...incident, incident: "https://alerts.example/2", culprit: { ...culprit, number: 1 }, replaces: 2 },
+	]) {
+		const refused = await post(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ session: "claim" })],
+			breakages: [claim],
+		});
+		expect(refused.status).toBe(400);
+		expect(await refused.text()).toContain("cannot name a fix");
+	}
+	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 1 }]);
+	expect(await select("SELECT count() AS n FROM sessions WHERE session = 'claim'")).toEqual([{ n: 0 }]);
 	// An unrouted session leaves its routing columns null.
-	await postTwice(INGEST.records.path, { records: [record({ session: "s2", routing: null })], breakages: [] });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "s2", routing: null })],
+		breakages: [],
+	});
 	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([
 		{ size: null, model: null, arm: null },
+	]);
+});
+
+test("per-PR query shares session measurements and keeps historical time unknown", async () => {
+	const at = (ms: number) => iso(NOW + ms);
+	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
+	const newer = record({
+		session: "benchmark",
+		repository: "acme/benchmark",
+		pulls: [41, 42],
+		...interval(0, 10_000),
+		turns: [interval(1000, 7000), interval(6000, 8000)],
+		waits: [
+			{ kind: "gate-run", ...interval(2000, 4000), until: null },
+			{ kind: "pull", ...interval(3500, 6000), until: "checks:passed" },
+			{ kind: "person", ...interval(8500, 9000), until: null },
+		],
+		gated: [{ command: "just check", ...interval(1900, 4000), admitted: at(2000), cpu: 3000.5 }],
+		shell: [
+			{ calls: [{ command: "git status", ...interval(6500, 6501) }], cpu: 13, shared: true },
+			{ calls: [{ command: "rg", ...interval(6600, 6603) }], cpu: 2, shared: false },
+		],
+	});
+	const historical = record({
+		session: "benchmark-old",
+		repository: "acme/benchmark",
+		pulls: [42],
+		...interval(0, 100),
+		waits: null,
+	});
+	// acme/benchmark's ID has no name evidence yet, so its rows show the name the sessions gave.
+	const upload = { repositoryId: repositoryId("acme/benchmark"), records: [newer, historical], breakages: [] };
+	expect(await postTwice(INGEST.records.path, upload)).toEqual({
+		rows: { sessions: 2, breakage_reports: 0 },
+	});
+	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, unknown_ms, observed_cpu_ms,
+		sessions_without_turns, sessions_without_waits, waits_by_kind_ms
+		FROM v_pr_benchmark WHERE repository = 'acme/benchmark' ORDER BY number`);
+	expect(result).toEqual([
+		{
+			number: 41,
+			input_tokens: 5.5,
+			active_ms: 1500,
+			wait_ms: 2250,
+			unknown_ms: 1250,
+			observed_cpu_ms: 1501.25,
+			sessions_without_turns: 0,
+			sessions_without_waits: 0,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
+		{
+			number: 42,
+			input_tokens: 16.5,
+			active_ms: 1500,
+			wait_ms: 2250,
+			unknown_ms: 1350,
+			observed_cpu_ms: 1501.25,
+			sessions_without_turns: 1,
+			sessions_without_waits: 1,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
 	]);
 });
 
@@ -226,7 +320,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 				round: 2,
 				score: 6,
 				rationale: "one bug",
-				findings: [finding("a bug"), finding("another")],
+				findings: [finding("a bug"), finding("carried forward"), finding("still open")],
 				notes: [finding("a nit", "low")],
 			},
 		],
@@ -242,25 +336,262 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcome: "fixed",
 		reason: "fixed in the next head",
 	};
-	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome] })).toEqual({
-		rows: { review_runs: 1, review_rounds: 1, review_findings: 3, finding_outcomes: 1 },
+	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
+	expect(
+		await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [outcome, superseded] }),
+	).toEqual({
+		rows: {
+			review_runs: 1,
+			review_rounds: 1,
+			review_findings: 4,
+			review_round_orders: 0,
+			finding_outcomes: 1,
+			finding_supersessions: 1,
+		},
 	});
-	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
-		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
+	expect(
+		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
+	).toEqual([
+		{
+			repository_id: 41,
+			run: "codex:r1:2",
+			tier: "medium",
+			classified: "low",
+			level: "M",
+			risk_file: "none",
+			host: "laptop",
+		},
 	]);
-	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 2, notes: 1, score: 6 },
+	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
+		{ repository_id: 41, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
 	).toEqual([
 		{ note: false, finding: 1, title: "a bug", line_start: 3 },
-		{ note: false, finding: 2, title: "another", line_start: 3 },
+		{ note: false, finding: 2, title: "carried forward", line_start: 3 },
+		{ note: false, finding: 3, title: "still open", line_start: 3 },
 		{ note: true, finding: 1, title: "a nit", line_start: 3 },
 	]);
-	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL")).toEqual([
-		{ finding: 1, outcome: "fixed" },
+	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [],
+		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
+	});
+	await exec(db, "OPTIMIZE TABLE finding_supersessions FINAL");
+	const effective = (number: number) =>
+		select(`SELECT session, round, finding, outcome FROM v_finding_outcomes WHERE number = ${number}
+			ORDER BY session, round, finding`);
+	expect(await effective(7)).toEqual([
+		{ session: "r1", round: 2, finding: 1, outcome: "fixed" },
+		{ session: "r1", round: 2, finding: 2, outcome: "superseded" },
+		{ session: "r1", round: 2, finding: 3, outcome: "" },
 	]);
+	expect(
+		await select(`SELECT countIf(outcome = 'fixed') AS fixed, countIf(outcome IN ('fixed', 'refuted')) AS judged,
+			countIf(outcome = '') AS open FROM v_finding_outcomes WHERE number = 7`),
+	).toEqual([{ fixed: 1, judged: 1, open: 1 }]);
+
+	// One person's newer ordered session in a seat replaces their older one's open findings, whichever arrives first;
+	// another person's, or a round with no order, replaces nothing.
+	const seated = (session: string, order: number | undefined, titles: string[]) => ({
+		...run,
+		number: 8,
+		...(order !== undefined && { order }),
+		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
+	});
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [seated("newer", 200, ["kept"])], outcomes: [] });
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [seated("older", 100, ["replaced", "fixed"])],
+		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
+	});
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [seated("unordered", undefined, ["open"])],
+		outcomes: [],
+	});
+	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
+	const [newer] = await select<Record<string, unknown>>(
+		"SELECT * EXCEPT ingested_at FROM review_round_orders FINAL WHERE number = 8 AND session = 'newer'",
+	);
+	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, github_id: 2 }]);
+	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
+	// The same round replayed through a Worker backfill names the same GitHub user, at the backfill's century-old
+	// version, so it reads once and the older round it replaced stays superseded.
+	await insert(db, "review_round_orders", [{ ...newer, ingested_at: "1930-01-01 00:00:00.000" }]);
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
+});
+
+test("a run's calibration fields and disputes read back through /api/query, its own refutation passing it", async () => {
+	const finding = {
+		path: "src/b.ts",
+		start: 2,
+		end: 2,
+		severity: "medium",
+		title: "Races",
+		body: "Two writers race.",
+	};
+	const note = { path: "src/b.ts", start: null, end: null, severity: "low", title: "Name it", body: "Clearer." };
+	const dispute = {
+		roundId: "codex:cal:1",
+		finding: 1,
+		path: finding.path,
+		start: finding.start,
+		end: finding.end,
+		title: finding.title,
+		body: finding.body,
+		writer: null,
+		peer: {
+			harness: "claude",
+			model: "claude-opus-5-5",
+			effort: "high",
+			session: "peer",
+			refutation: "A lock holds.",
+		},
+		ruling: {
+			harness: "claude",
+			model: "claude-fable-5-2",
+			effort: "high",
+			session: "tiebreak",
+			verdict: "dismiss",
+			irreversible: false,
+			reason: "The lock at src/b.ts:1 serializes them.",
+		},
+	};
+	const round = (harness: string, session: string, score: number, findings: unknown[]) => ({
+		harness,
+		model: harness === "codex" ? "gpt-5" : "claude-opus-5-5",
+		effort: "high",
+		seat: harness === "codex" ? "pick" : "second",
+		session,
+		round: 1,
+		score,
+		rationale: `Scored ${score}.`,
+		findings,
+		notes: [note],
+	});
+	// The run passed with its one finding only because its own post refutes it; nothing of it was stored before.
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 9,
+		head: sha(9),
+		base: { ref: "main", sha: sha(1) },
+		risk: { tier: "medium", reason: "touches the CLI", classified: "medium", classifier: null, riskFile: "none" },
+		outcome: "passed",
+		rounds: [round("codex", "cal", 8, [finding]), round("claude", "cal2", 9, [])],
+		level: "M",
+		disputes: [dispute],
+		rulesVersion: "quest 2.0.0",
+	};
+	const refuted = {
+		repository: "kixel-ai/quest",
+		number: 9,
+		harness: "codex",
+		session: "cal",
+		round: 1,
+		finding: 1,
+		outcome: "refuted",
+		reason: dispute.ruling.reason,
+	};
+	expect(await select("SELECT count() AS n FROM review_runs FINAL WHERE number = 9")).toEqual([{ n: 0 }]);
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [refuted] });
+
+	const query = async (sql: string) => {
+		const response = await fetch(`${origin}/api/query?format=json`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${QUERY_TOKEN}` },
+			body: sql,
+		});
+		expect(response.status).toBe(200);
+		return (await response.text())
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as Record<string, unknown>);
+	};
+	const [stored] = await query(
+		"SELECT level, rules_version, outcome, disputes FROM review_runs FINAL WHERE number = 9",
+	);
+	expect<Record<string, unknown>>({ ...stored, disputes: JSON.parse(stored!.disputes as string) }).toEqual({
+		level: "M",
+		rules_version: "quest 2.0.0",
+		outcome: "passed",
+		disputes: [dispute],
+	});
+	expect(
+		await query(`SELECT JSONExtractString(d, 'ruling', 'verdict') AS verdict, JSONExtractString(d, 'ruling', 'model') AS model,
+			JSONExtractString(d, 'peer', 'refutation') AS refutation
+			FROM review_runs FINAL ARRAY JOIN JSONExtractArrayRaw(disputes) AS d WHERE number = 9`),
+	).toEqual([{ verdict: "dismiss", model: "claude-fable-5-2", refutation: "A lock holds." }]);
+	expect(
+		await query(
+			"SELECT harness, seat, score, findings, notes FROM review_rounds FINAL WHERE number = 9 ORDER BY harness",
+		),
+	).toEqual([
+		{ harness: "claude", seat: "second", score: 9, findings: 0, notes: 1 },
+		{ harness: "codex", seat: "pick", score: 8, findings: 1, notes: 1 },
+	]);
+	expect(
+		await query(`SELECT harness, note, title, body FROM review_findings FINAL WHERE number = 9
+			ORDER BY harness, note`),
+	).toEqual([
+		{ harness: "claude", note: true, title: "Name it", body: "Clearer." },
+		{ harness: "codex", note: false, title: "Races", body: "Two writers race." },
+		{ harness: "codex", note: true, title: "Name it", body: "Clearer." },
+	]);
+	expect(await query("SELECT finding, outcome, reason FROM v_finding_outcomes WHERE number = 9")).toEqual([
+		{ finding: 1, outcome: "refuted", reason: dispute.ruling.reason },
+	]);
+	expect(
+		await select("SELECT name FROM system.columns WHERE table = 'review_runs' AND name LIKE 'escalation%'"),
+	).toEqual([]);
+});
+
+test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 10,
+		head: sha(11),
+		base: { ref: "main", sha: sha(1) },
+		risk: {
+			tier: "high",
+			reason: `carried from ${sha(10)}`,
+			classified: "high",
+			classifier: null,
+			riskFile: "none",
+		},
+		outcome: "passed",
+		rounds: [],
+		rulesVersion: "quest 2.0.0",
+		carried: { from: sha(10), reason: "fix a typo" },
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
+	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
+	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {
@@ -291,6 +622,21 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
 		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
 	]);
+	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
+	expect(
+		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),
+	).toEqual({ rows: { decisions: 1 } });
+	const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const ruling = {
+		roundId: "claude:s1:2",
+		finding: 1,
+		reviewer: seat,
+		writer: seat,
+		ruledBy: "level",
+		sidedWith: "writer",
+	};
+	const disputed = { ...decision, index: 2, category: "review-dispute", disputes: [ruling] };
+	expect((await post(INGEST.decisions.path, { decisions: [disputed] })).status).toBe(400);
 
 	const at = NOW / 1000 - 60;
 	const quota = {
@@ -328,9 +674,11 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		durationMs: 90_000,
 		reason: "checks failed",
 	};
-	expect(await postTwice(INGEST.queue.path, { events: [event] }, QUEUE_TOKEN)).toEqual({ rows: { queue_events: 1 } });
-	expect(await select("SELECT state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
-		{ state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
+	expect(await postTwice(INGEST.queue.path, { repositoryId: 41, events: [event] }, QUEUE_TOKEN)).toEqual({
+		rows: { queue_events: 1 },
+	});
+	expect(await select("SELECT repository_id, state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
+		{ repository_id: 41, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
 	]);
 });
 
@@ -339,6 +687,7 @@ const ciRun = (fields: Record<string, unknown> = {}) => ({
 	runId: 123456789,
 	attempt: 2,
 	workflow: "release",
+	job: "linux",
 	event: "push",
 	branch: "main",
 	commit: sha(9),
@@ -371,7 +720,7 @@ async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.priv
 	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 	const signed = `${encode({ alg: "RS256", kid })}.${encode({
 		iss: ISSUER,
-		aud: OIDC_AUDIENCE,
+		aud: CI_AUDIENCE,
 		exp: NOW / 1000 + 300,
 		nbf: NOW / 1000 - 10,
 		repository: "Kixel-AI/Quest",
@@ -394,9 +743,24 @@ test("a CI post lands with an ingest token or its own job's OIDC token", async (
 	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
 		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
 	});
-	expect(await select("SELECT run_id, attempt, status, host FROM ci_runs FINAL ORDER BY run_id")).toEqual([
-		{ run_id: 1, attempt: 2, status: "failure", host: "laptop" },
-		{ run_id: 123456789, attempt: 2, status: "failure", host: ACTIONS_HOST },
+	// Another job of the same attempt, starting the same millisecond, keeps its own rows.
+	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1, job: "macos", status: "success" })))).toEqual({
+		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+	});
+	expect(await select("SELECT run_id, attempt, job, status, host FROM ci_runs FINAL ORDER BY run_id, job")).toEqual([
+		{ run_id: 1, attempt: 2, job: "linux", status: "failure", host: "laptop" },
+		{ run_id: 1, attempt: 2, job: "macos", status: "success", host: "laptop" },
+		{ run_id: 123456789, attempt: 2, job: "linux", status: "failure", host: ACTIONS_HOST },
+	]);
+	expect(
+		await select("SELECT job, count() AS n FROM junit_results FINAL WHERE run_id = 1 GROUP BY job ORDER BY job"),
+	).toEqual([
+		{ job: "linux", n: 2 },
+		{ job: "macos", n: 2 },
+	]);
+	expect(await select("SELECT job FROM benchmarks FINAL WHERE run_id = 1 ORDER BY job")).toEqual([
+		{ job: "linux" },
+		{ job: "macos" },
 	]);
 	expect(
 		await select(
@@ -430,12 +794,14 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(await jwt({ sha: sha(8) }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ event_name: "workflow_dispatch" }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ repository: "evil/quest", repository_owner: "evil" }), 403)).toMatch(/evil/);
-	expect(await refused(await jwt({}), 401, INGEST.records.path, { records: [], breakages: [] })).toMatch(
-		/not an ingest token/,
-	);
+	expect(
+		await refused(await jwt({}), 401, INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }),
+	).toMatch(/not an ingest token/);
 	expect(await refused(await jwt({ exp: NOW / 1000 - 120 }), 401)).toMatch(/expired/);
 	expect(await refused(await jwt({ nbf: NOW / 1000 + 120 }), 401)).toMatch(/not valid yet/);
 	expect(await refused(await jwt({ aud: "elsewhere" }), 401)).toMatch(/audience/);
+	// The cache's audience: a token a CI collector receives never writes the cache, nor the reverse.
+	expect(await refused(await jwt({ aud: OIDC_AUDIENCE }), 401)).toMatch(/audience/);
 	expect(await refused(await jwt({ iss: "https://example.com" }), 401)).toMatch(/not issued/);
 	expect(await refused(await jwt({ run_id: 5 }), 401)).toMatch(/lacks/);
 	const other = (await crypto.subtle.generateKey(
@@ -461,24 +827,45 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 test("refuses missing or wrong tokens, other methods, malformed or oversized bodies, and values no column holds", async () => {
 	const status = async (path: string, body: unknown, token: string | null = TOKEN) =>
 		(await post(path, body, token)).status;
-	expect(await status(INGEST.records.path, { records: [], breakages: [] }, null)).toBe(401);
-	expect(await status(INGEST.records.path, { records: [], breakages: [] }, "wrong")).toBe(401);
-	expect(await status(INGEST.records.path, { records: [], breakages: [] }, QUERY_TOKEN)).toBe(401);
-	expect(await status(INGEST.records.path, { records: [], breakages: [] }, DOTTED_TOKEN)).toBe(200);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, null)).toBe(401);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, "wrong")).toBe(
+		401,
+	);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, QUERY_TOKEN)).toBe(
+		401,
+	);
+	expect(
+		await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, DOTTED_TOKEN),
+	).toBe(200);
 	expect(await status(INGEST.ci.path, ciPost(ciRun({ runId: 3 })), DOTTED_TOKEN)).toBe(200);
 	expect(
 		(await fetch(`${origin}${INGEST.records.path}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status,
 	).toBe(405);
 	expect(await status("/ingest/elsewhere", {})).toBe(404);
 	expect(await status(INGEST.records.path, "{")).toBe(400);
-	expect(await status(INGEST.records.path, { records: [record({ role: "napping" })], breakages: [] })).toBe(400);
-	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
-	// Each parser takes these, but no column could hold them.
-	expect(await status(INGEST.records.path, { records: [record({ pulls: [2 ** 32] })], breakages: [] })).toBe(400);
-	const fractional = record({ models: [{ ...record().models[0], input: 1.5 }] });
-	expect(await status(INGEST.records.path, { records: [fractional], breakages: [] })).toBe(400);
 	expect(
 		await status(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ role: "napping" })],
+			breakages: [],
+		}),
+	).toBe(400);
+	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
+	// Each parser takes these, but no column could hold them.
+	expect(
+		await status(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ pulls: [2 ** 32] })],
+			breakages: [],
+		}),
+	).toBe(400);
+	const fractional = record({ models: [{ ...record().models[0], input: 1.5 }] });
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [fractional], breakages: [] })).toBe(
+		400,
+	);
+	expect(
+		await status(INGEST.records.path, {
+			repositoryId: QUEST_ID,
 			records: [record({ start: "2400-01-01T00:00:00Z", end: "2400-01-01T00:00:01Z" })],
 			breakages: [],
 		}),
@@ -492,18 +879,21 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	).toBe(400);
 });
 
-test("ingest token lists name each holder by GitHub login and host", () => {
+test("ingest token lists name each holder by GitHub login, user ID, and host", () => {
 	const hex = digest("a");
-	expect(ingestTokens(` alice@laptop=${hex} ,bob@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
-		{ person: "alice", host: "laptop" },
-		{ person: "bob", host: "ci-1.lan" },
+	expect(ingestTokens(` alice:7@laptop=${hex} ,bob:8@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
+		{ person: "alice", githubId: 7, host: "laptop" },
+		{ person: "bob", githubId: 8, host: "ci-1.lan" },
 	]);
 	expect(() => ingestTokens("")).toThrow(/no ingest tokens/);
-	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/person@host/);
-	expect(() => ingestTokens(`alice@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
+	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/login:githubId@host/);
+	// The user ID is required, since it is what names the holder beside the Worker's posts.
+	expect(() => ingestTokens(`alice@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:0@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:7@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
 	// A holder may hold its old and new token while one replaces the other.
-	expect(ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toHaveLength(2);
-	expect(() => ingestTokens(`alice@laptop=${hex},bob@ci=${hex}`)).toThrow(/digest/);
+	expect(ingestTokens(`alice:7@laptop=${hex},alice:7@laptop=${digest("b")}`)).toHaveLength(2);
+	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
 });
@@ -541,4 +931,137 @@ test("the verifier keeps GitHub's cached keys through a failed read and reads ag
 	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
 	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
 	expect(reads).toBe(4);
+});
+
+test("the CLI heartbeat reaches ClickHouse using the configured ingest credential", async () => {
+	const state = mkdtempSync(join(tmpdir(), "quest-beat-"));
+	try {
+		const deps = {
+			env: { XDG_STATE_HOME: state, QUEST_INGEST_URL: origin, QUEST_INGEST_TOKEN: DOTTED_TOKEN },
+			now: () => NOW,
+			fetch,
+		};
+		expect(await heartbeat(deps)).toEqual([{ endpoint: origin + INGEST.heartbeats.path, ended: 0 }]);
+		expect(await select("SELECT host FROM heartbeats FINAL WHERE host = 'dotted'")).toEqual([{ host: "dotted" }]);
+	} finally {
+		rmSync(state, { recursive: true, force: true });
+	}
+});
+
+test("quest ci post lands a job's reports through the server, with its OIDC token or the queue runner's token", async () => {
+	const report = mkdtempSync(join(tmpdir(), "quest-ci-post-"));
+	try {
+		const write = (name: string, text: string) => {
+			mkdirSync(dirname(join(report, name)), { recursive: true });
+			writeFileSync(join(report, name), text);
+		};
+		write(
+			"test/moq/junit.xml",
+			'<testsuites><testsuite name="moq"><testcase classname="send" name="retries" time="1.2"><flakyFailure/></testcase>' +
+				'<testcase classname="send" name="breaks"><failure message="boom"/></testcase>' +
+				'<testcase classname="send" name="later"><skipped/></testcase></testsuite></testsuites>',
+		);
+		write(
+			"bench/metrics.json",
+			JSON.stringify({
+				units: { latency: "ns" },
+				samples: [
+					{ metrics: { decode: { latency: { value: 7, upper_value: 8 } } } },
+					{ commit: sha(1), metrics: { decode: { latency: { value: 70 } } } },
+				],
+			}),
+		);
+		const actions = {
+			GITHUB_REPOSITORY: "Kixel-AI/Quest",
+			GITHUB_RUN_ID: "555",
+			GITHUB_WORKFLOW: "Platform",
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_REF: "refs/heads/main",
+			GITHUB_SHA: sha(9),
+			QUEST_INGEST_URL: origin,
+		};
+		const options = {
+			report,
+			status: "failure" as const,
+			startedAt: iso(NOW - 600_000),
+			endedAt: null,
+			job: "windows-X64",
+		};
+		const githubToken = (async (url: string, init: RequestInit) =>
+			url.startsWith("https://token.actions.example/")
+				? Response.json({ value: await jwt({ run_id: "555", run_attempt: "1" }) })
+				: fetch(url, init)) as (url: string, init: RequestInit) => Promise<Response>;
+		expect(
+			await questCiPost(options, {
+				env: {
+					...actions,
+					GITHUB_RUN_ATTEMPT: "1",
+					ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/",
+					ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+				},
+				fetch: githubToken,
+				now: () => NOW,
+			}),
+		).toBe("posted kixel-ai/quest run 555 attempt 1 job windows-X64 (failure): 3 tests and 1 benchmark points");
+		// A second attempt, posted by the queue runner's static token.
+		await questCiPost(
+			{ ...options, status: "success" },
+			{
+				env: { ...actions, GITHUB_RUN_ATTEMPT: "2", QUEST_INGEST_TOKEN: QUEUE_TOKEN },
+				fetch: (url, init) => fetch(url, init),
+				now: () => NOW,
+			},
+		);
+		expect(
+			await select(
+				"SELECT attempt, workflow, job, status, host FROM ci_runs FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, workflow: "Platform", job: "windows-X64", status: "failure", host: ACTIONS_HOST },
+			{ attempt: 2, workflow: "Platform", job: "windows-X64", status: "success", host: "land" },
+		]);
+		expect(
+			await select(
+				"SELECT task, crate, suite, test, status, duration_ms, message FROM junit_results FINAL WHERE run_id = 555 AND attempt = 1 ORDER BY test",
+			),
+		).toEqual([
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "breaks",
+				status: "failed",
+				duration_ms: null,
+				message: "boom",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "later",
+				status: "skipped",
+				duration_ms: null,
+				message: "",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "retries",
+				status: "flaky",
+				duration_ms: 1200,
+				message: "",
+			},
+		]);
+		expect(
+			await select(
+				"SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, benchmark: "decode", value: 7, upper: 8 },
+			{ attempt: 2, benchmark: "decode", value: 7, upper: 8 },
+		]);
+	} finally {
+		rmSync(report, { recursive: true, force: true });
+	}
 });

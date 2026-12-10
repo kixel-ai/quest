@@ -10,23 +10,31 @@ import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } f
 import { pin } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
 import {
+	ACTIVE_MAX_DELAY,
+	ACTIVE_MIN_DELAY,
+	activePollDelay,
 	apiDependencies,
 	daemonLoop,
 	defaultState,
 	excerpt,
+	IDLE_DELAY,
 	installationToken,
 	keyPath,
 	lockCheckout,
 	lockRepository,
+	type PassState,
+	type RateLimit,
+	recordRateLimit,
 	startDaemon,
 } from "../packages/cli/src/land-daemon";
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { REPOSITORY, SQUASH, MERGE, git, Forge } from "./land-shared";
+import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-shared";
 
-// The fake `quest` on PATH is a shell script, as the merge driver tests' is.
-describe.skipIf(process.platform === "win32")("quest land", () => {
+questOnPath();
+
+describe("quest land", () => {
 	test("a preparation merge refusal returns merge_conflict", async () => {
 		const forge = new Forge();
 		const pull = forge.pull("Conflict", { "code.txt": "PR\n" });
@@ -510,7 +518,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			async () => {
 				attempts++;
 				if (attempts < 3) throw new Error(attempts === 1 ? "GitHub HTTP 503" : "landing push failed");
-				return false;
+				return "idle";
 			},
 			{
 				sleep: async (delay) => {
@@ -522,8 +530,66 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			},
 			() => attempts === 3,
 		);
-		expect(delays).toEqual([1000, 2000, 60000]);
+		expect(delays).toEqual([1000, 2000, IDLE_DELAY]);
 		expect(warnings).toHaveLength(2);
+	});
+
+	test("sleeps by structured pass state and adapts active polling to remaining rate-limit budget", async () => {
+		const states: PassState[] = ["immediate", "active", "active", "active", "active", "idle"];
+		const limits = new Map<string, RateLimit>();
+		let clock = 1_000_000;
+		let index = 0;
+		const delays: number[] = [];
+		await daemonLoop(
+			async () => {
+				const state = states[index++]!;
+				if (index === 2) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "core",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "4000",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 3) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "core",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "1000",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 4) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "graphql",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "200",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 5) {
+					// Once reset passes, stale low limits are ignored and polling returns to 5s.
+					clock += 3601_000;
+				}
+				return state;
+			},
+			{
+				sleep: async (delay) => {
+					delays.push(delay);
+					clock += delay;
+				},
+				warn: () => {},
+			},
+			() => index >= states.length,
+			() => activePollDelay(limits.values(), clock),
+		);
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, IDLE_DELAY, ACTIVE_MIN_DELAY, IDLE_DELAY]);
 	});
 
 	test("holds one OS lock per checkout and releases it", async () => {
@@ -605,7 +671,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		expect(commandEnvironment().PATH).toBe("/usr/bin:/bin");
 	});
 
-	test.each([false, true])("scopes App tokens to the repository, workflows=%s", async (workflows) => {
+	test("scopes App tokens to the repository", async () => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
@@ -613,54 +679,16 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		);
 		let body: unknown;
 		stubEnv("QUEST_LAND_KEY", key);
-		const token = await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			{ contents: "write", pull_requests: "write", ...(workflows ? { workflows: "write" as const } : {}) },
-			{
-				now: Date.now,
-				fetch: (async (input, init) => {
-					if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
-					body = JSON.parse(String(init?.body));
-					return Response.json({ token: "scoped" });
-				}) as typeof fetch,
-			},
-		);
+		const permissions = { contents: "write", pull_requests: "write", workflows: "write" } as const;
+		const token = await installationToken(REPOSITORY, { appId: "123" }, permissions, {
+			now: Date.now,
+			fetch: (async (input, init) => {
+				if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
+				body = JSON.parse(String(init?.body));
+				return Response.json({ token: "scoped" });
+			}) as typeof fetch,
+		});
 		expect(token).toBe("scoped");
-		expect(body).toEqual({
-			repositories: ["project"],
-			permissions: { contents: "write", pull_requests: "write", ...(workflows ? { workflows: "write" } : {}) },
-		});
-		await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			{
-				contents: "write",
-				pull_requests: "write",
-				issues: "write",
-				administration: "read",
-				checks: "read",
-				statuses: "read",
-			},
-			{
-				now: Date.now,
-				fetch: (async (input, init) => {
-					if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
-					body = JSON.parse(String(init?.body));
-					return Response.json({ token: "api" });
-				}) as typeof fetch,
-			},
-		);
-		expect(body).toEqual({
-			repositories: ["project"],
-			permissions: {
-				contents: "write",
-				issues: "write",
-				pull_requests: "write",
-				administration: "read",
-				checks: "read",
-				statuses: "read",
-			},
-		});
+		expect(body).toEqual({ repositories: ["project"], permissions });
 	});
 });

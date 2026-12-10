@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { AGY_LIMIT, EXHAUSTED, GROK_LIMIT, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
+import { AGY_LIMIT, EXHAUSTED, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [
@@ -53,6 +53,19 @@ test("Codex's reset is read in the local time zone, today's by time alone", () =
 	expect(codexReset("Try again at Foo 2nd, 2027 12:30 PM.", now)).toBeNull();
 });
 
+test("a CLIProxyAPI cooldown's reset_time is read as a delay from now, quoted or JSON-escaped", () => {
+	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
+	const later = now.getTime() + (65 * 3600 + 14 * 60 + 10) * 1000;
+	expect(codexReset('429 {"error":{"code":"model_cooldown","reset_time":"65h14m10s"}}', now)).toBe(later);
+	expect(codexReset('{\\"code\\":\\"model_cooldown\\",\\"reset_time\\":\\"65h14m10s\\"}', now)).toBe(later);
+	expect(codexReset('{"code":"model_cooldown","reset_seconds":81}', now)).toBe(now.getTime() + 81_000);
+	expect(codexReset('{"code":"model_cooldown","reset_time":"soon"}', now)).toBeNull();
+	// Codex's own reset outranks a proxy body's.
+	expect(codexReset('Try again at 3:15 PM. {"reset_time":"65h14m10s"}', now)).toBe(
+		codexReset("Try again at 3:15 PM.", now),
+	);
+});
+
 test("Antigravity's quota reads from its API error: the reset's timestamp, else its delay from now", () => {
 	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
 	const quota = (metadata: string) =>
@@ -70,20 +83,4 @@ test("Antigravity's quota reads from its API error: the reset's timestamp, else 
 	expect(agyReset("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:42s]]", now)).toBe(now.getTime() + 42_000);
 	expect(agyReset(quota("quotaResetTimeStamp:soon"), now)).toBeNull();
 	expect(agyReset(quota(""), now)).toBeNull();
-});
-
-test("Grok Build's spent plan matches LIMIT or GROK_LIMIT, as its 1.0.92 release words it", () => {
-	const spent = (message: string) => LIMIT.test(message) || GROK_LIMIT.test(message);
-	for (const message of [
-		"You hit your weekly limit.",
-		"You hit your free usage limit.",
-		"You've hit the credit limit for your plan.",
-		"You've hit the rate limit for your plan. Upgrade your account or try again later.",
-		"usage limit reached",
-		"usage balance exhausted",
-		"out of credits or over your spending limit. Add credits and retry.",
-	])
-		expect(spent(message), message).toBe(true);
-	expect(spent("The model hit its output limit.")).toBe(false);
-	expect(spent("Not signed in. Run `grok login` to authenticate.")).toBe(false);
 });

@@ -234,6 +234,7 @@ async function skews(old: string, now: string): Promise<boolean> {
 		`${WORKER_PATH}/src`,
 		`${WORKER_PATH}/wrangler.jsonc`,
 		"packages/core",
+		"packages/cache/src",
 		"bun.lock",
 	]).status;
 	if (same !== 0 && same !== 1) throw new Error(`git diff ${old} ${now} failed with ${same}`);

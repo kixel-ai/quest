@@ -1,19 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-	type AuditRecord,
 	type DecisionRecord,
 	type FindingOutcome,
+	type PostedDispute,
 	type PostedFinding,
-	LEVELS,
 	ROLES,
 	type ReviewRun,
 	type ReviewUpload,
-	auditKey,
 	decisionKey,
-	parseAudits,
 	parseDecisions,
 	parseReviews,
+	parseWorkerReviews,
 } from "../packages/core/src/core";
 
 const A = "a".repeat(40);
@@ -63,18 +61,40 @@ const dispute = {
 	end: 4,
 	title: "Leaks",
 	body: "It leaks.",
-	refutation: "It does not.",
-	reviewerReply: "It does.",
-};
+	writer: { refutation: "It does not.", reviewerReply: "It does." },
+	peer: { harness: "claude", model: "claude-opus-5-5", effort: "high", session: "c1", refutation: "It is freed." },
+	ruling: {
+		harness: "claude",
+		model: "claude-fable-5-2",
+		effort: "high",
+		session: "t1",
+		verdict: "uphold",
+		irreversible: true,
+		reason: "Nothing frees it on the error path.",
+	},
+} satisfies PostedDispute;
 
 const calibrated: Partial<ReviewRun> = {
 	level: "L",
 	disputes: [dispute],
 	rulesVersion: "abc123",
-	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
 };
 
-const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({ runs, outcomes });
+const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({
+	repositoryId: 7,
+	runs,
+	outcomes,
+});
+
+test("a review post carries one repository's ID for all its runs, which the legacy Worker's body omits", () => {
+	const { repositoryId: _, ...worker } = upload([run()]);
+	expect(() => parseReviews(worker)).toThrow(/repository ID/);
+	expect(parseWorkerReviews(worker)).toEqual(worker);
+	expect(() => parseWorkerReviews(upload([run()]))).toThrow(/unknown field repositoryId/);
+	expect(() => parseReviews(upload([run(), { ...run(), repository: "acme/other" }]))).toThrow(
+		/more than one repository/,
+	);
+});
 
 describe("parseReviews calibration fields", () => {
 	test("a run without them parses as it was posted, never gaining keys", () => {
@@ -100,23 +120,30 @@ describe("parseReviews calibration fields", () => {
 			},
 		]);
 		expect(parseReviews(post)).toEqual(post);
-		for (const escalation of [
-			{ cohort: "c", arm: "B", startingLevel: "XXS", escalatedLevel: null },
-			{ cohort: "c", arm: "A", startingLevel: "XL", escalatedLevel: "XXL" },
-		] as const) {
-			const post = upload([run({ escalation })]);
-			expect(parseReviews(post)).toEqual(post);
-		}
 	});
 
-	test("Arm A steps up exactly one level from any start below the ceiling, across all seven", () => {
-		for (const [i, startingLevel] of LEVELS.slice(0, -1).entries()) {
-			const escalation = { cohort: "c", arm: "A", startingLevel, escalatedLevel: LEVELS[i + 1]! } as const;
-			expect(parseReviews(upload([run({ escalation })])).runs[0]!.escalation).toEqual(escalation);
-			const skipped = { ...escalation, escalatedLevel: LEVELS[i + 2] ?? startingLevel };
-			expect(() => parseReviews(upload([run({ escalation: skipped })]))).toThrow("does not follow its arm");
+	test("a dispute holds a writer's or a peer's refutation, or both, and a ruling only on a peer's", () => {
+		const { writer, peer, ruling } = dispute;
+		for (const each of [
+			{ ...dispute, peer: null, ruling: null },
+			{ ...dispute, writer: null },
+			{ ...dispute, writer: null, ruling: null },
+			{ ...dispute, peer: { ...peer, session: null }, ruling: { ...ruling, verdict: "dismiss" as const } },
+		]) {
+			const post = upload([run({ disputes: [each] })]);
+			expect(parseReviews(post)).toEqual(post);
 		}
-		expect(LEVELS).toEqual(["XXS", "XS", "S", "M", "L", "XL", "XXL"]);
+		expect(() =>
+			parseReviews(upload([run({ disputes: [{ ...dispute, writer: null, peer: null, ruling: null }] })])),
+		).toThrow("names no refutation");
+		expect(() => parseReviews(upload([run({ disputes: [{ ...dispute, writer, peer: null }] })]))).toThrow(
+			"no peer refutation",
+		);
+	});
+
+	test("a run refuses an escalation field", () => {
+		const escalation = { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: null };
+		expect(() => parseReviews(upload([run({ escalation } as never)]))).toThrow("unknown field escalation");
 	});
 
 	const bad: [string, Partial<ReviewRun>][] = [
@@ -130,45 +157,35 @@ describe("parseReviews calibration fields", () => {
 		["dispute with an extra field", { disputes: [{ ...dispute, extra: 1 } as never] }],
 		["dispute with a malformed round id", { disputes: [{ ...dispute, roundId: "codex:s1" }] }],
 		["dispute with a round id lacking a round number", { disputes: [{ ...dispute, roundId: "codex:s1:0" }] }],
-		["dispute with an empty refutation", { disputes: [{ ...dispute, refutation: "" }] }],
+		[
+			"dispute with an empty writer refutation",
+			{ disputes: [{ ...dispute, writer: { ...dispute.writer, refutation: "" } }] },
+		],
 		["dispute whose lines are not a range", { disputes: [{ ...dispute, start: 5, end: 4 }] }],
-		["dispute with a missing reply", { disputes: [{ ...dispute, reviewerReply: undefined } as never] }],
+		["dispute with a missing reply", { disputes: [{ ...dispute, writer: { refutation: "No." } } as never] }],
+		["dispute missing its peer", { disputes: [{ ...dispute, peer: undefined } as never] }],
 		[
-			"escalation with an unknown arm",
-			{ escalation: { cohort: "c", arm: "C" as never, startingLevel: "XS", escalatedLevel: "S" } },
+			"dispute with an empty peer refutation",
+			{ disputes: [{ ...dispute, peer: { ...dispute.peer, refutation: "" } }] },
 		],
 		[
-			"escalation that steps down",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "M", escalatedLevel: "M" } },
+			"dispute whose peer harness holds a colon",
+			{ disputes: [{ ...dispute, peer: { ...dispute.peer, harness: "a:b" } }] },
+		],
+		["dispute with an extra peer field", { disputes: [{ ...dispute, peer: { ...dispute.peer, x: 1 } } as never] }],
+		[
+			"ruling with an unknown verdict",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, verdict: "agree" as never } }] },
 		],
 		[
-			"Arm A escalation that jumps levels",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "M" } },
+			"ruling whose irreversibility is not a flag",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, irreversible: "no" as never } }] },
 		],
 		[
-			"Arm A escalation that never stepped up",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: null } },
+			"ruling without its tiebreaker's session",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, session: null as never } }] },
 		],
-		[
-			"Arm B escalation that stepped up",
-			{ escalation: { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: "S" } },
-		],
-		[
-			"escalation from the ceiling",
-			{ escalation: { cohort: "c", arm: "B", startingLevel: "XXL", escalatedLevel: null } },
-		],
-		[
-			"escalation past the ladder",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XXL", escalatedLevel: "XXXL" as never } },
-		],
-		[
-			"escalation with an extra field",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "S", x: 1 } as never },
-		],
-		[
-			"escalation without a cohort",
-			{ escalation: { cohort: "", arm: "A", startingLevel: "XS", escalatedLevel: "S" } },
-		],
+		["ruling without a reason", { disputes: [{ ...dispute, ruling: { ...dispute.ruling, reason: "" } }] }],
 	];
 	test.each(bad)("rejects a %s", (_, extra) => {
 		expect(() => parseReviews(upload([run(extra)]))).toThrow(/malformed review post/);
@@ -364,133 +381,5 @@ describe("parseDecisions", () => {
 		expect(() => parseDecisions({ decisions: {} })).toThrow("no decision list");
 		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow("unknown field");
 		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
-	});
-});
-
-const audit = (extra: Partial<AuditRecord> = {}): AuditRecord => ({
-	repository: "acme/widget",
-	number: 7,
-	mergeSha: A,
-	at: "2026-11-28T12:00:00.000Z",
-	auditor: seat,
-	session: "a1",
-	fellBack: false,
-	evidenceComplete: true,
-	bundle: {
-		blinded: true,
-		labels: [
-			{ label: "Seat A", harness: "claude", model: "claude-opus-5-5", effort: "xhigh", arm: null, cohort: null },
-			{
-				label: "Writer",
-				harness: "claude",
-				model: "claude-sonnet-5-5",
-				effort: "high",
-				arm: "B",
-				cohort: "advisor-2026-11",
-			},
-		],
-	},
-	rulesVersion: "abc123",
-	auditPromptVersion: "v1",
-	plan: 8,
-	decisions: [
-		{
-			title: "Split the schema",
-			actor: { role: "implementing", ...seat, arm: null, cohort: null },
-			score: 9,
-			surfaced: false,
-			pressured: false,
-			shouldHaveAsked: true,
-		},
-	],
-	findings: [{ roundId: "codex:s1:1", finding: 1, seat, level: "S", score: 7, severity: "noise" }],
-	missedFindings: [
-		{ path: "src/a.ts", start: null, end: null, severity: "medium", title: "Leak", body: "It leaks." },
-	],
-	recommendations: [{ path: null, title: "Split it", body: "Smaller." }],
-	overall: 8,
-	flagForCalibration: false,
-	...extra,
-});
-
-describe("parseAudits", () => {
-	test("keeps valid audits, with and without a plan or evidence", () => {
-		const post = {
-			audits: [
-				audit(),
-				audit({
-					auditor: { ...seat, effort: "medium" },
-					plan: null,
-					evidenceComplete: false,
-					decisions: [],
-					findings: [],
-					missedFindings: [],
-					recommendations: [],
-					overall: 0,
-					flagForCalibration: true,
-				}),
-			],
-		};
-		expect(parseAudits(post)).toEqual(post);
-		expect(new Set(post.audits.map(auditKey)).size).toBe(2);
-	});
-
-	const bad: [string, unknown][] = [
-		["a plan score of 11", audit({ plan: 11 })],
-		["a fractional plan score", audit({ plan: 7.5 })],
-		["a negative overall score", audit({ overall: -1 })],
-		["a missing evidenceComplete", { ...audit(), evidenceComplete: undefined }],
-		["a non-boolean evidenceComplete", { ...audit(), evidenceComplete: "yes" }],
-		["an extra field", { ...audit(), extra: 1 }],
-		["a short merge SHA", audit({ mergeSha: "abc" })],
-		["an uppercase merge SHA", audit({ mergeSha: "A".repeat(40) })],
-		["an empty prompt version", audit({ auditPromptVersion: "" })],
-		["a decision score of 11", audit({ decisions: [{ ...audit().decisions[0]!, score: 11 }] })],
-		[
-			"a decision with an unknown role",
-			audit({
-				decisions: [
-					{ ...audit().decisions[0]!, actor: { ...audit().decisions[0]!.actor, role: "x" as never } },
-				],
-			}),
-		],
-		["a finding score of 11", audit({ findings: [{ ...audit().findings[0]!, score: 11 }] })],
-		[
-			"a finding severity of critical",
-			audit({ findings: [{ ...audit().findings[0]!, severity: "critical" as never }] }),
-		],
-		["a finding level of 7", audit({ findings: [{ ...audit().findings[0]!, level: 7 as never }] })],
-		["a finding with a malformed round", audit({ findings: [{ ...audit().findings[0]!, roundId: "x" }] })],
-		["a finding rated twice", audit({ findings: [audit().findings[0]!, audit().findings[0]!] })],
-		[
-			"a missed finding of severity noise",
-			audit({ missedFindings: [{ ...audit().missedFindings[0]!, severity: "noise" as never }] }),
-		],
-		["a missed finding without a body", audit({ missedFindings: [{ ...audit().missedFindings[0]!, body: "" }] })],
-		[
-			"a missed finding with one line bound",
-			audit({ missedFindings: [{ ...audit().missedFindings[0]!, start: 4 }] }),
-		],
-		[
-			"a recommendation with an extra field",
-			audit({ recommendations: [{ ...audit().recommendations[0]!, x: 1 } as never] }),
-		],
-		[
-			"a bundle labelling twice",
-			audit({ bundle: { blinded: true, labels: [audit().bundle.labels[0]!, audit().bundle.labels[0]!] } }),
-		],
-		["an unblinded flag that is not a boolean", audit({ bundle: { blinded: 1 as never, labels: [] } })],
-		["decisions that are not a list", audit({ decisions: {} as never })],
-	];
-	test.each(bad)("rejects %s", (_, record) => {
-		expect(() => parseAudits({ audits: [record] })).toThrow(/malformed audit post/);
-	});
-
-	test("rejects the same auditor twice on one merge, but not another auditor or effort", () => {
-		expect(() => parseAudits({ audits: [audit(), audit({ session: "a2" })] })).toThrow("twice");
-		expect(
-			parseAudits({ audits: [audit(), audit({ auditor: { ...seat, model: "gemini-4-neon" } })] }).audits,
-		).toHaveLength(2);
-		expect(() => parseAudits({ audits: {} })).toThrow("no audit list");
 	});
 });

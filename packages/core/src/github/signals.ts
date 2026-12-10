@@ -344,24 +344,29 @@ export async function tookOver(client: GitHubReader, repository: Repository, num
 }
 
 /**
- * The author of PR `number` as the REST API shows them now, whether they are a bot and can push to `repository`, and
- * the body they wrote. A deleted account shows as ghost, who can push nowhere.
+ * The author of PR `number` as the REST API shows them now, whether they are a bot and can push to `repository`, the
+ * body they wrote, and whether its head is in the base repository itself (never once its fork is deleted). A deleted
+ * account shows as ghost, who can push nowhere.
  */
 export async function pullAuthor(
 	client: GitHubReader,
 	repository: Repository,
 	number: number,
-): Promise<{ login: string; bot: boolean; writer: boolean; body: string }> {
+): Promise<{ login: string; bot: boolean; writer: boolean; body: string; inBase: boolean }> {
 	const data = object(
 		await (await client.request(`/repos/${repository.owner}/${repository.repo}/pulls/${number}`)).json(),
 	);
 	const user = data.user == null ? {} : object(data.user);
 	const name = typeof user.login === "string" ? user.login : "ghost";
 	const bot = user.type === "Bot";
+	const id = (side: unknown) =>
+		side == null ? undefined : object(side).repo == null ? undefined : object(object(side).repo).id;
+	const head = id(data.head);
 	return {
 		login: name,
 		bot,
 		writer: await canPush(client, repository, { login: name, bot, association: data.author_association }),
 		body: typeof data.body === "string" ? data.body : "",
+		inBase: typeof head === "number" && head === id(data.base),
 	};
 }

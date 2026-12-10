@@ -1,0 +1,87 @@
+import { mergedPull } from "@kixel-ai/quest-core/github/claims";
+import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client";
+import { type Connection, exec, insert } from "./clickhouse";
+import { fetchTree, github } from "./github";
+import { writeTree } from "./tree";
+import { type Identity, identity, observation } from "./repositories";
+import { pullRow } from "./webhook";
+
+/** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
+export async function snapshot(db: Connection, repository: Identity, sha: string, at: string, credential: string) {
+	const exists = await exec(
+		db,
+		"SELECT 1 FROM quest_trees WHERE repository_id={id:UInt64} AND commit={sha:String} AND pushed_at=parseDateTime64BestEffort({at:String},3) LIMIT 1",
+		{ param_id: String(repository.id), param_sha: sha, param_at: at },
+	);
+	if (exists.trim()) return;
+	const files = await fetchTree(repository.name, sha, credential);
+	const result = await exec(
+		db,
+		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",
+		{ param_id: String(repository.id) },
+	);
+	const claims = new Map<string, string | null>();
+	for (const line of result.trim().split("\n").filter(Boolean)) {
+		const row = JSON.parse(line) as { quest: string; claim_url: string | null };
+		claims.set(row.quest, row.claim_url);
+	}
+	await writeTree(db, repository, sha, at, files, claims);
+}
+
+/** Seed the default branch, open PRs and upstream quest refs before switching webhook traffic. */
+export async function syncTree(repository: string) {
+	repository = repository.toLowerCase();
+	if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/.test(repository)) throw new Error("expected owner/repo");
+	const db = {
+		url: process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123",
+		user: process.env.CLICKHOUSE_USER || "default",
+		password: process.env.CLICKHOUSE_PASSWORD ?? "",
+		database: "quest",
+	};
+	const gh = await github(Number(process.env.GITHUB_APP_ID), process.env.GITHUB_APP_PRIVATE_KEY ?? "");
+	const installation = await gh.app(`/repos/${repository}/installation`, "GET");
+	if (!installation.ok) throw new Error(`repository installation: HTTP ${installation.status}`);
+	const token = await gh.token(Number(object(await installation.json()).id));
+	const meta = await gh.get(`/repos/${repository}`, token);
+	const seen = new Date().toISOString();
+	const self = identity(meta);
+	// Every later read goes by the ID, so rows carrying it never take another repository's under a name it took since.
+	const path = `/repositories/${self.id}`;
+	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
+	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
+	const sha = string(object(tip.object).sha);
+	// The rows carry the ID, so the name evidence goes with them; sessions resolve their names through it.
+	await insert(db, "repository_names", [observation(self, seen, "sync-tree")]);
+	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
+		pullRow(self.name, self.id, p),
+	);
+	if (pulls.length) await insert(db, "pulls", pulls);
+	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
+	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
+	const reader = new GitHubReader({
+		fetch,
+		now: Date.now,
+		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+		readToken: token,
+		warn: console.warn,
+		quota: "fail",
+	});
+	const [owner, repo] = repository.split("/") as [string, string];
+	const branches = [];
+	for (const r of refs) {
+		const head_ref = string(r.ref).slice("refs/heads/".length);
+		const head_sha = string(object(r.object).sha);
+		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha)) !== null) continue;
+		branches.push({
+			repository: self.name,
+			repository_id: self.id,
+			head_ref,
+			head_sha,
+			deleted: false,
+			version: 0,
+			delivery: "seed",
+		});
+	}
+	if (branches.length) await insert(db, "claim_branches", branches);
+	await snapshot(db, self, sha, string(meta.pushed_at), token);
+}

@@ -5,13 +5,15 @@ import {
 	ALWAYS_HIGH,
 	BUILT_IN_LOW,
 	codeSpan,
+	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	lowCovering,
 	lowPaths,
 	matches,
 	parseRiskFile,
 	patternError,
 	recordedRisk,
-	riskier,
 } from "../packages/core/src/core";
 import { markdown } from "../packages/core/src/core/doc";
 
@@ -107,13 +109,11 @@ test("a risk file's ## High list is each backticked pattern and its reason; the 
 		],
 		low: [],
 		problems: [],
-		retired: [],
 	});
 	expect(parseRiskFile("# Risk\n\nNothing is always high here.\n")).toEqual({
 		high: [],
 		low: [],
 		problems: [],
-		retired: [],
 	});
 
 	const broken = parseRiskFile(
@@ -213,7 +213,6 @@ test("a risk file's ## Low list is each backticked pattern and why a low change 
 			{ pattern: "**/*.test.ts", reason: "tests, which run before anything ships" },
 		],
 		problems: [],
-		retired: [],
 	});
 	const broken = parseRiskFile(["## Low", "", "- `/docs` - rooted", "- docs/ - not backticked"].join("\n"));
 	expect(broken.low).toEqual([]);
@@ -221,16 +220,6 @@ test("a risk file's ## Low list is each backticked pattern and why a low change 
 		"RISK.md:3: `/docs` is no pattern: it starts with /, but a pattern is a path from the repository root",
 		"RISK.md:4: a `## Low` item is a backticked pattern, ` - `, and why a low change there needs no pick",
 	]);
-	// The retired classes grant nothing and are kept apart from the problems, so a base still listing them reads.
-	const retired = parseRiskFile(
-		["## Automatic", "", "- `test` (`test/**`) - only tests", "- not a class"].join("\n"),
-	);
-	expect(retired).toEqual({
-		high: [],
-		low: [],
-		problems: [],
-		retired: ["RISK.md's ## Automatic classes are retired: list the paths a low change may touch under ## Low"],
-	});
 });
 
 test("a change is low-covered only when a low path names every path it changes, none held high or never low", () => {
@@ -345,8 +334,47 @@ test("the review record's override and risk file read back", () => {
 	expect(recordedRisk(record(["- Classified: low by default", `- Risk file: ${"b".repeat(40)}`]))).toEqual(malformed);
 });
 
-test("tiers order from low to high", () => {
-	expect(riskier("high", "medium")).toBe(true);
-	expect(riskier("medium", "medium")).toBe(false);
-	expect(riskier("low", "medium")).toBe(false);
+test("agent instructions at any depth are held medium and never low, where ordinary docs are not", () => {
+	const instructions = [
+		"AGENTS.md",
+		"packages/cli/AGENTS.md",
+		"CLAUDE.md",
+		"REVIEW.md",
+		"AGENTS.override.md",
+		"packages/cli/AGENTS.override.md",
+		".claude/settings.json",
+		".claude/settings.local.json",
+		"packages/web/.claude/settings.json",
+		"assets/skills/quest-start/SKILL.md",
+		".claude/rules/prompting.md",
+		".claude/skills/x/notes.md",
+		".claude/agents/reviewer.md",
+		".claude/commands/go.md",
+		".agents/repo-rules/a.md",
+		"packages/web/.agents/rules/b.md",
+	];
+	// A `settings.json` outside `.claude/` is ordinary configuration, not agent instructions.
+	const docs = [
+		"README.md",
+		"CONTRIBUTING.md",
+		"docs/guide.md",
+		"settings.json",
+		"config/.claude-settings.json",
+		"src/agents/run.ts",
+	];
+	for (const pattern of INSTRUCTIONS) expect(patternError(pattern)).toBeNull();
+	expect(instructionPaths([...docs, ...instructions])).toEqual(instructions);
+	// A repository listing all Markdown as low still lands no instruction change on its tier alone.
+	const low = lowPaths(parseRiskFile("## Low\n\n- `**/*.md` - prose\n- `**` - anything\n"));
+	for (const path of instructions) expect(lowCovering(low, ALWAYS_HIGH, ["docs/a.md", path])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["docs/guide.md"])).not.toBeNull();
+	// Nor does a rename out of an instruction path.
+	expect(lowCovering(low, ALWAYS_HIGH, ["AGENTS.md", "docs/old-agents.md"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, [".claude/settings.json", "config/settings.json"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["config/settings.json", ".claude/settings.local.json"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["config/settings.json"])).not.toBeNull();
+	// A high pattern overlapping an instruction path still decides the tier, so the floor never lowers it.
+	const high = [{ pattern: "**/settings.json", reason: "settings" }];
+	expect(lowCovering(low, high, [".claude/settings.json"])).toBeNull();
+	expect(highReason("## High\n\n- `**/settings.json` - settings\n", [".claude/settings.json"])).not.toBeNull();
 });

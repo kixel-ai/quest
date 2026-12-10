@@ -40,10 +40,11 @@ What this project is working toward.
 
 Invoke `/quest-plan` in Claude Code or `$quest-plan` in Codex with an outcome you
 want to work toward. The skill helps settle the scope, then writes the quests,
-grouped into epics and milestones, with what each one requires. Init already
+grouped into epics and milestones, with what each one requires. Milestones run
+in path order (`m0` before `m1`, or `0.22.0` before `0.23.0`). Init already
 planted one quest per [recurring audit](../README.md#run-recurring-audits),
-such as `quest/m1/audit-deps.md`. In a fresh tree they are ready at once; to run
-them after your first milestone, add `Required` on `quest/m0/README.md` to each. See the
+such as `quest/m1/audit-deps.md`. In a fresh tree they are ready at once; to hold
+one until other work lands, add a `Required` link to that work. See the
 [CSV export example](../examples/export/quest/README.md) for a populated tree.
 
 From your repository root, validate the result and list the ready quests:
@@ -55,21 +56,25 @@ quest unblocked
 
 Review the plan before setting out. `/quest-start` claims one quest and opens a
 pull request; `/quest-run` runs several agents when your session supports them,
-starting each once your host has room, and takes their PRs to merge as you pick them.
+starting each once your host has room, auto-merging clean write-access PRs, and
+asking before merging PRs that need your pick.
 Use `$quest-start` and `$quest-run` in Codex.
 Both claim through `quest start`, which pushes the quest's branch and opens a
 draft PR right away, and refuses a quest whose branch or PR, including one from
 a fork, already exists. `quest unblocked --unclaimed` lists the ready quests
 nobody holds.
 
-You review each change: `/quest-review` has a model no weaker than its latest writer review a
-draft locally and marks it ready, and `/quest-merge` (`$quest-merge` in Codex)
-queues it once a review covers its head, and the merge queue lands it once its checks pass.
-`/quest-run` queues a writer's PR that changes no user-facing behavior,
-such as one editing only quests or tests, without asking, unless your
-`CONTRIBUTING.md` opts out, and the same way a trivial PR, such as a
-dependency bump, once a local reviewer's round you ran covers its head,
-unless it is high-risk for more than a dependency or pin bump.
+Standalone `/quest-review` has a model no weaker than its writers review a
+draft locally, marks it ready, and asks for your pick; `/quest-merge`
+(`$quest-merge` in Codex) queues it once a review covers its head, and the merge
+queue lands it once its checks pass. `/quest-run` queues a write-access author's
+ready, cleanly reviewed PR without asking (unless your `CONTRIBUTING.md` opts
+out), and still asks before merging external-contributor, release,
+agent-instruction or merge-gate (`RISK.md`, `CODEOWNERS`, `.github/`),
+untracked feature/API, standalone `quest-plan/*`, unpicked/`Agent:`-decision
+`quest-import/*`, disputed-decision, or verification-gap PRs. Trivial
+post-review edits on a `low` or `medium` writer PR skip re-review; `high` PRs
+still require a review covering the head.
 The quest is complete, its plan leaves the tree, and the quests that required it
 can become ready.
 

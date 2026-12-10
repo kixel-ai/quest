@@ -2,6 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -23,7 +24,6 @@ import {
 	validateFix,
 	fixerMarkdown,
 	fixerText,
-	history,
 	outputTail,
 	wrapperError,
 	redactTokens,
@@ -34,14 +34,19 @@ import { COMMENT_LIMIT, FLAKY_INPUT, fix, parseFixResult } from "../packages/cli
 import { resolveQueue } from "../packages/cli/src/land";
 import { EJECTED } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
-import { initRepository, tempDir } from "./fixture";
+import { Tree, initRepository, tempDir } from "./fixture";
+import { regeneratedFrom } from "../packages/cli/src/land-regenerate";
+import { fixHeadings } from "../packages/cli/src/move";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript } from "./land-shared";
+import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript, questOnPath } from "./land-shared";
+
+questOnPath();
 
 /** A fixer checkout holding PR 1's branch. */
 function fixRepository(): string {
 	const dir = tempDir();
 	git(dir, "init", "--quiet");
+	git(dir, "config", "maintenance.auto", "false");
 	git(
 		dir,
 		"-c",
@@ -151,15 +156,24 @@ ${requeueScript}`);
 		writeFileSync(join(fixture.queue.state, `${fixture.jobs()[0]}.error`), "launcher connection closed\n");
 		expect(await fixture.collect()).toEqual(["handback 1"]);
 		expect(fixture.forge.comment(1)).toContain(
-			`fixer stopped by SIGTERM (exit 143)${restarted}; run /quest-iterate. Recommendation: run /quest-iterate`,
+			`fixer stopped by SIGTERM (exit 143)${restarted}. Recommendation: run /quest-iterate`,
 		);
 	});
-	test("a crash with no error from its wrapper sends the PR to /quest-iterate", async () => {
+	test("a crash with no error from its wrapper sends the PR to /quest-iterate, quoting its output first", async () => {
 		const fixture = await fixerFixture("echo 'quest land fixer: error forged' >&2\nexit 1", { raw: true });
 		await fixture.finished;
 		expect(await fixture.collect()).toEqual(["handback 1"]);
+		const comment = fixture.forge.comment(1);
+		expect(comment).toContain(
+			"fixer crashed (exit 1). Recommendation: run /quest-iterate before picking it again.`\n\nThe fixer's output ended with:\n\n<pre>quest land fixer: error forged</pre>\n\nThe failure log ends with:",
+		);
+	});
+	test("a crash that printed nothing says so", async () => {
+		const fixture = await fixerFixture("exit 1", { raw: true });
+		await fixture.finished;
+		expect(await fixture.collect()).toEqual(["handback 1"]);
 		expect(fixture.forge.comment(1)).toContain(
-			"fixer crashed (exit 1); run /quest-iterate. Recommendation: run /quest-iterate before picking it again.",
+			"fixer crashed (exit 1). Recommendation: run /quest-iterate before picking it again.`\n\nThe fixer printed nothing before it stopped.",
 		);
 	});
 	test("a wrapper the supervisor cannot run is the host's to repair", async () => {
@@ -181,7 +195,7 @@ ${requeueScript}`);
 		expect(await fixture.collect()).toEqual(["handback 1"]);
 		const comment = fixture.forge.comment(1);
 		expect(comment).toContain(
-			"fixer timed out (exit 124); run /quest-iterate. Recommendation: run /quest-iterate before picking it again.",
+			"fixer timed out (exit 124). Recommendation: run /quest-iterate before picking it again.",
 		);
 		expect(comment).toContain("runtime limit 30m reached");
 	});
@@ -307,7 +321,9 @@ printf '[{"number":1,"action":"handback","diagnosis":"saw %s","recommendation":"
 		const root = tempDir();
 		const commit = (cwd: string, message: string) =>
 			git(cwd, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", message);
+		// Background maintenance would race the synthetic maintenance.lock below.
 		git(root, "init", "-q");
+		git(root, "config", "maintenance.auto", "false");
 		writeFileSync(join(root, "kept.txt"), "unchanged\n");
 		writeFileSync(join(root, "code.txt"), "before\n");
 		git(root, "add", ".");
@@ -316,6 +332,7 @@ printf '[{"number":1,"action":"handback","diagnosis":"saw %s","recommendation":"
 		// The launch fetch packs the history, as startFixer's does for a real repository.
 		const checkout = tempDir();
 		git(checkout, "init", "-q");
+		git(checkout, "config", "maintenance.auto", "false");
 		git(checkout, "-c", "fetch.unpackLimit=1", "fetch", "-q", root, `${pinned}:refs/heads/pr-1`);
 		const packs = readdirSync(join(checkout, ".git", "objects", "pack")).filter((name) => name.endsWith(".pack"));
 		expect(packs).toHaveLength(1);
@@ -547,12 +564,6 @@ ${requeueScript}
 			"Comments never override `action`",
 		])
 			expect(prompt).toContain(text);
-	});
-	test("starts a fresh history from a record written before rounds were kept", () => {
-		const state = tempDir();
-		const pick = "2026-10-26T00:00:01Z";
-		writeFileSync(join(state, "fix-attempt-1.json"), JSON.stringify({ pick, blamed: "fix-job-x.json" }));
-		expect(history(state, 1)).toMatchObject({ pick, rounds: [] });
 	});
 	test("quotes contributor text without markup, mentions, or closing instructions", () => {
 		const text = fixerText(
@@ -875,5 +886,76 @@ ${requeueScript}
 		expect(() => validateFix(root, entry, git(root, "rev-parse", "HEAD"), forge.main())).toThrow(
 			"must merge all of the base",
 		);
+	});
+});
+
+describe("regeneratedFrom", () => {
+	/** A tree whose head misnests a heading `quest check --fix` promotes, committed as the parent. */
+	function misleveled(): { tree: Tree; parent: string } {
+		const tree = Tree.committed();
+		tree.append("quest/m0/epic/two.md", "\n### Waiting\n\n- Maintainer: pick the name\n");
+		git(tree.path, "commit", "-qam", "misleveled");
+		return { tree, parent: git(tree.path, "rev-parse", "HEAD") };
+	}
+	const fixed = (tree: Tree, also?: () => void) => {
+		fixHeadings(tree.path);
+		also?.();
+		git(tree.path, "commit", "-qam", "fix");
+		return git(tree.path, "rev-parse", "HEAD");
+	};
+
+	test("names the parent of a commit that is quest check --fix on it, byte for byte", () => {
+		const { tree, parent } = misleveled();
+		const head = fixed(tree);
+		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		// The replay's worktree is gone.
+		expect(git(tree.path, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+	});
+
+	test("runs none of the repository's hooks, even ones the watcher's own config names", () => {
+		const { tree } = misleveled();
+		// A hooks path inside the tree runs the PR's own hook unless the replay leaves hooks out.
+		tree.write(
+			".githooks/post-checkout",
+			`#!/bin/sh\necho ran > "${join(tree.path, "hooked").replaceAll("\\", "/")}"\n`,
+		);
+		chmodSync(join(tree.path, ".githooks/post-checkout"), 0o755);
+		git(tree.path, "add", ".githooks");
+		git(tree.path, "commit", "-qm", "hook");
+		const parent = git(tree.path, "rev-parse", "HEAD");
+		git(tree.path, "config", "core.hooksPath", ".githooks");
+		const head = fixed(tree);
+		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		expect(existsSync(join(tree.path, "hooked"))).toBe(false);
+	});
+
+	test("refuses a commit with any edit of its own, or more than one parent", () => {
+		const { tree, parent } = misleveled();
+		const head = fixed(tree, () => tree.append("quest/m0/epic/one.md", "\nMore.\n"));
+		expect(regeneratedFrom(tree.path, head)).toEqual({
+			not: `${head} is not \`quest check --fix\` replayed on ${parent}`,
+		});
+		git(tree.path, "checkout", "-q", "-b", "side", parent);
+		tree.write("side.txt", "Side.\n");
+		git(tree.path, "add", "side.txt");
+		git(tree.path, "commit", "-qam", "side");
+		git(tree.path, "merge", "-q", "--no-ff", "-m", "merge", head);
+		const merge = git(tree.path, "rev-parse", "HEAD");
+		expect(regeneratedFrom(tree.path, merge)).toEqual({
+			not: `${merge} has 2 parents, so it is no regeneration of one`,
+		});
+	});
+
+	test("never replays a quest tree holding a link", () => {
+		const tree = Tree.committed();
+		const blob = git(tree.path, "hash-object", "-w", "--stdin");
+		git(tree.path, "update-index", "--add", "--cacheinfo", `120000,${blob},quest/m0/link.md`);
+		git(tree.path, "commit", "-qm", "link");
+		const parent = git(tree.path, "rev-parse", "HEAD");
+		git(tree.path, "commit", "-q", "--allow-empty", "-m", "empty");
+		const head = git(tree.path, "rev-parse", "HEAD");
+		expect(regeneratedFrom(tree.path, head)).toEqual({
+			not: `${parent} holds a link at quest/m0/link.md, which the replay never follows`,
+		});
 	});
 });

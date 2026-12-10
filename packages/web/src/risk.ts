@@ -10,7 +10,7 @@ import {
 import { fromBase64 } from "./crypto";
 import type { Api } from "./github";
 import { GATE } from "./queue";
-import { linked, markdown } from "./review";
+import { markdown } from "./review";
 import type { HeadReview } from "./rounds";
 
 // The paths a low change may touch and still land on its own: the risk file's `## Low` list and the built-in low paths,
@@ -25,8 +25,7 @@ export const returning = (pattern: string) => `return \`${pattern}\` to a tap`;
 
 /**
  * What a base's risk file says of landing on its own: its held-high and low paths, and each mistake that keeps it from
- * being read. A retired `## Automatic` section grants nothing and is no mistake here, so the change converting a
- * repository's file can still land; `quest check` reports it.
+ * being read.
  */
 export interface Rules {
 	high: HighPath[];
@@ -42,8 +41,7 @@ export interface Rules {
 export function covering(rules: Rules | null, paths: readonly string[]): LowPath[] | null {
 	// A file that cannot be read lets nothing land on its own, so nothing counts as covered by it either.
 	if (rules !== null && rules.problems.length > 0) return null;
-	const file = rules && { ...rules, retired: [] };
-	return lowCovering(lowPaths(file), heldHigh(file), paths);
+	return lowCovering(lowPaths(rules), heldHigh(rules), paths);
 }
 
 /** The risk file's entry in `commit`'s tree: its blob, or its link when its mode is a symlink's; null without one. */
@@ -111,12 +109,12 @@ export async function readRules(
 }
 
 /**
- * Why a pull request with `body` and `review` cannot merge on its own, whatever its files, or null when it can: a
- * review that counts, a writer's posted run or a body record a maintainer's `quest review` status attests, stands for
- * its head, a local reviewer passed it, and it records it low, it links no follow-ups and is no person's pick, no signal or hold label holds it, and no
+ * Why a pull request with `review` cannot merge on its own, whatever its files, or null when it can: a review that
+ * counts, a writer's posted run or a body record a maintainer's `quest review` status attests, stands for its head, a
+ * local reviewer passed it, and it records it low, it is no person's pick, no signal or hold label holds it, and no
  * check on its head fails, required or not, nor is still running unless required, which the candidate runs.
  */
-export function unmergeable(body: string, review: HeadReview): string | null {
+export function unmergeable(review: HeadReview): string | null {
 	const { status } = review;
 	if (status.draft) return "it is a draft";
 	if (status.author?.access !== "write") return "its author cannot push to the base repository";
@@ -125,7 +123,6 @@ export function unmergeable(body: string, review: HeadReview): string | null {
 	if (!status.reviewRecord?.localReview) return "no local reviewer passed its head";
 	if (status.risk === null || !("tier" in status.risk) || status.risk.tier !== "low")
 		return "its review record does not record it low";
-	if (linked(body).length > 0) return "it links follow-ups, which a tap answers";
 	if (status.autoMerge !== null) return "a person picked it";
 	if (status.signals.length > 0 || status.holds.length > 0) return "a signal or a hold holds it";
 	// A low change lands on its own only through a gated queue, which runs the required checks on the candidate, so a required one its head

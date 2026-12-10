@@ -6,14 +6,18 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { track } from "./fixers";
-import { readRemote } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { tempDir } from "./fixture";
-import { git, eventFile, queued, report, shown, queueSetup, behind } from "./land-shared";
+import { readRemote, tempDir } from "./fixture";
+import { git, eventFile, queued, report, shown, queueSetup, behind, questOnPath } from "./land-shared";
 
-describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+questOnPath();
+
+// Spawns a fixer wrapper, a POSIX shell script, directly, as only the Linux host does.
+const posix = test.skipIf(process.platform === "win32");
+
+describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("a lost merge response is confirmed from the PR and never merged again", async () => {
 		const { forge, pass, intercept } = setup();
@@ -32,7 +36,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual([]);
 	});
 
-	test("the land fixer's requeue arms auto-merge pinned to the head, at the back of the queue", async () => {
+	posix("the land fixer's requeue arms auto-merge pinned to the head, at the back of the queue", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
@@ -68,7 +72,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass(0, fix)).toEqual(["building 1"]);
 	});
 
-	test("the land fixer's requeue hands back a head a finding drew while it ran", async () => {
+	posix("the land fixer's requeue hands back a head a finding drew while it ran", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const tools = tempDir();
@@ -184,6 +188,83 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pauses).toEqual([1000]);
 		expect(pull.closed).toBe(true);
 	});
+
+	test.each(["edited", "held"])("a fork's interrupted fallback respects a PR %s before restart", async (mode) => {
+		const { forge, queue, pass, hooks } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog)";
+		const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false, pull: { body } });
+		forge.advance({ "base.txt": "new" });
+		const base = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, 1, "SUCCESS");
+		hooks.token = () => {
+			throw new Error("stopped before fallback push");
+		};
+		await expect(pass()).rejects.toThrow("stopped before fallback push");
+		const fallback = join(queue.state, "fallback.json");
+		expect(existsSync(fallback)).toBe(true);
+		expect(forge.main()).toBe(base);
+
+		hooks.token = undefined;
+		const pick = pull.autoMerge;
+		if (mode === "held") pull.labels = ["quest:active"];
+		pull.body = body.replace(" Pullfrog", "");
+		expect(await pass()).toEqual(mode === "held" ? ["left 1"] : ["ejected 1"]);
+		expect(forge.main()).toBe(base);
+		expect(pull.closed).not.toBe(true);
+		expect(existsSync(fallback)).toBe(false);
+		if (mode === "held") {
+			expect(pull.autoMerge).toEqual(pick);
+			expect(forge.comment(1)).toBeUndefined();
+		} else {
+			expect(pull.landing).toBe(false);
+			expect(forge.comment(1)).toContain("<!-- quest land: caused_by -->");
+		}
+	});
+
+	test.each(["withdrawn", "closed", "re-armed"])(
+		"a fork's interrupted fallback drops a pick %s after the queue snapshot",
+		async (mode) => {
+			const { forge, queue, pass, hooks, intercept } = setup();
+			const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false });
+			forge.advance({ "base.txt": "new" });
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, 1, "SUCCESS");
+			hooks.token = () => {
+				throw new Error("stopped before fallback push");
+			};
+			await expect(pass()).rejects.toThrow("stopped before fallback push");
+			const fallback = join(queue.state, "fallback.json");
+			expect(existsSync(fallback)).toBe(true);
+			hooks.token = undefined;
+
+			let changed = false;
+			intercept.push((url, real) => {
+				if (changed || !url.endsWith("/graphql")) return;
+				return real().then(async (response) => {
+					// The first snapshot still lists the saved pick. The next read sees the change.
+					const snapshot = (await response.clone().json()) as { data?: { repository?: { queue?: unknown } } };
+					if (snapshot.data?.repository?.queue) {
+						changed = true;
+						if (mode === "withdrawn") {
+							pull.landing = false;
+							delete pull.autoMerge;
+						} else if (mode === "closed") pull.closed = true;
+						else pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:00:59Z" };
+					}
+					return response;
+				});
+			});
+			const result = await pass();
+			expect(changed).toBe(true);
+			expect(forge.main()).toBe(base);
+			expect(result).toEqual(mode === "re-armed" ? ["left 1", "building 1"] : ["left 1"]);
+			expect(pull.closed === true).toBe(mode === "closed");
+			expect(forge.comment(1)).toBeUndefined();
+			expect(existsSync(fallback)).toBe(false);
+		},
+	);
 
 	test.each([1, 5])(
 		"a prepared-head push GitHub answers Repository not found %i times retries with bounded backoff",

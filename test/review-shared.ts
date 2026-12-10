@@ -4,7 +4,8 @@
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
+import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
+import { gitRoutes } from "./git-history";
 import { KIXEL, type Call, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
@@ -47,13 +48,21 @@ export function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
+	/** How many of the newest statuses GitHub's listing leaves out, as a read just after a write can. */
+	lagging: number;
+	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
+	pushAccess: Record<string, boolean>;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
 	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
-	posts: ReviewUpload[];
+	posts: WorkerReviewUpload[];
+	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
+	permissions: Record<string, string>;
+	/** Who GitHub's GraphQL names as having set every status. */
+	setter: string;
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -63,18 +72,23 @@ export function onGitHub(
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
-		posts: [] as ReviewUpload[],
+		posts: [] as WorkerReviewUpload[],
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
+		lagging: 0,
+		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
+		permissions: {} as Record<string, string>,
+		setter: "acme",
 	});
 	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
 	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
+		id: login === "acme" ? 3001 : login === "upstream" ? 3002 : 3003,
 		owner: { login },
 		name: "widget",
 		fork: parent !== null,
@@ -82,9 +96,13 @@ export function onGitHub(
 		default_branch: "main",
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
+		...(`${login}/widget` in writes.pushAccess
+			? { permissions: { push: writes.pushAccess[`${login}/widget`] } }
+			: {}),
 	});
 	stubEnv("GH_TOKEN", "token");
 	stubEnv("QUEST_FORGE", "github");
+	const objects = gitRoutes(repo, "acme/widget");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
@@ -92,7 +110,7 @@ export function onGitHub(
 			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
 			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
 			if (url.pathname === "/reviews" && init?.method === "POST") {
-				const upload = parseReviews(JSON.parse(String(init.body)));
+				const upload = parseWorkerReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}
@@ -152,13 +170,19 @@ export function onGitHub(
 			created[writes.statuses.length - 1] = new Date().toISOString();
 			writes.attestedIn.push(`${attested[1]}/widget`);
 			// Its id is its place among every status set, so each is told apart.
-			return json({ id: writes.statuses.length }, 201);
+			return json({ id: writes.statuses.length, node_id: `SC_${writes.statuses.length}` }, 201);
 		}
 		const statusList = /^\/repos\/(acme|upstream)\/widget\/commits\/([0-9a-f]{40})\/statuses$/.exec(url.pathname);
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
-					.map((status, i) => ({ ...status, id: i + 1, created_at: created[i] ?? new Date().toISOString() }))
+					.slice(0, writes.statuses.length - writes.lagging)
+					.map((status, i) => ({
+						...status,
+						id: i + 1,
+						node_id: `SC_${i + 1}`,
+						created_at: created[i] ?? new Date().toISOString(),
+					}))
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
 			);
@@ -175,6 +199,55 @@ export function onGitHub(
 				author_association: pull.author?.association ?? "OWNER",
 			});
 		}
+		// GitHub refuses a permission lookup it will not answer, unless `permissions` names one; a throw here would read
+		// as a network error and retry.
+		const permission = /^\/repos\/(acme|upstream)\/widget\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+		if (permission) {
+			const found = writes.permissions[decodeURIComponent(permission[2]!)];
+			return found === undefined
+				? json({ message: "Resource not accessible by integration" }, 403)
+				: json({ permission: found });
+		}
+		// The land gate's reads: the base's risk file, and each commit's newest `quest review` status, set by `setter`.
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			if (query.includes("query BaseRisk(")) {
+				const oid = git(repo, "ls-tree", "origin/main", "--", "RISK.md").split(/\s/)[2];
+				const object =
+					oid === undefined
+						? null
+						: { oid, isBinary: false, isTruncated: false, text: git(repo, "cat-file", "blob", oid) };
+				return json({ data: { repository: { object } } });
+			}
+			if (query.includes("query ReviewTiers(")) {
+				const newest = new Map<string, Record<string, unknown>>();
+				writes.statuses.forEach((status, i) =>
+					newest.set(status.sha, {
+						commit: {
+							oid: status.sha,
+							status: {
+								context: {
+									id: `SC_${i + 1}`,
+									state: status.state.toUpperCase(),
+									description: status.description,
+									targetUrl: status.target_url,
+									createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)).toISOString(),
+									creator: { __typename: "User", login: writes.setter },
+								},
+							},
+						},
+					}),
+				);
+				const nodes = [...newest.values()];
+				const page = { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes };
+				return json({ data: { repository: { pullRequest: { commits: page } } } });
+			}
+		}
+		const mergeBase = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		if (mergeBase && !fork)
+			return json({ merge_base_commit: { sha: git(repo, "merge-base", "origin/main", mergeBase[1]!) } });
+		// The gate's walk of the head's merges of the base reads its commits from the checkout.
+		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname)) return objects(url, init)!;
 		// No closed PR here carries the queue's landing comment.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&

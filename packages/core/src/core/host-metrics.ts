@@ -1,11 +1,13 @@
 import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
 import { parser } from "./parse";
-import { TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
+import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
+import { isPackageUnitName } from "./unit-name";
 
 // An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
-// and agent admission waits it logged, and what caching saved it. Names and counters only: no command arguments,
-// paths, or other text that could carry a secret.
+// and agent admission waits it logged, and what caching saved it. Names, counters, and task input digests only: no
+// command arguments, paths, or other text that could carry a secret. A digest is a SHA-256 over a unit's inputs, which
+// include its keyed variables by value, so it identifies those inputs without revealing them.
 
 const HOUR = 3_600_000;
 
@@ -22,6 +24,7 @@ export const HOST_METRICS_LIMITS = {
 	admitWaits: 5_000,
 	cacheSavings: 2_000,
 	units: 2_000,
+	cargoBaselines: 2_000,
 	substituters: 32,
 	cacheScrapes: 7 * 24 * 2,
 	counters: 32,
@@ -225,6 +228,12 @@ export type HostGateRun = {
 } & CommandMetrics &
 	Caller;
 
+/**
+ * A gate run as this host's `host-runs/` log keeps it: the uploaded fields plus the most working set (memory less
+ * inactive file cache) a sample of its Linux scope saw, null where none was taken. Never uploaded.
+ */
+export type LoggedGateRun = HostGateRun & { peakWorkingSetBytes: number | null };
+
 /** A wait before launching an agent. */
 export type HostAdmitWait = { kind: "agent-admit"; start: string; end: string; waitReason: WaitReason } & Caller;
 
@@ -253,6 +262,14 @@ export interface UnitSaving {
 	remoteLatencyMs: number | null;
 	/** The bytes of the reports it wrote or replayed, or null when it wrote none it kept. */
 	reportBytes: number | null;
+	/** The task cache key a hit was read by or a run's pass is or would be cached under, or null for none. */
+	digest?: string | null;
+	/** Whether a unit that ran passed; null exactly when it did not run. */
+	passed?: boolean | null;
+	/** When `quest test` looked the digest up in the cache, hit or miss, or null when it looked nothing up. */
+	lookedUpAt?: string | null;
+	/** When the batch of a unit that ran ended, the earliest its pass could serve another host; null when it did not run. */
+	finishedAt?: string | null;
 }
 
 /** What one run's Nix invocations substituted, by substituter host (`peer` for an unlisted one), and built. */
@@ -261,7 +278,14 @@ export interface NixSubstitutions {
 	builds: number;
 }
 
-/** One `quest run`, as `cache-savings/` logs it. */
+/** The sum of all crates' measurements in one successful Cargo task run. */
+export interface CargoBaseline {
+	task: string;
+	seconds: number | null;
+	cpuMs: number | null;
+}
+
+/** One `quest test`, as `cache-savings/` logs it. */
 export interface CacheSavingsSummary {
 	kind: "run";
 	at: string;
@@ -274,6 +298,8 @@ export interface CacheSavingsSummary {
 	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
 	nix: NixSubstitutions | null;
 	units: UnitSaving[];
+	/** Whole-task measurements have their own limit so crate outcomes cannot crowd them out. */
+	cargoBaselines?: CargoBaseline[];
 }
 
 /** The configured local caches whose `/metrics` the sender scrapes. */
@@ -304,6 +330,8 @@ export interface HostMetricsUpload {
 const HOST_LIMIT = 100;
 const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+/** The longest crate or npm package name a unit names, as the task cache keys one by. */
+const UNIT_NAME_LIMIT = 200;
 const RECIPE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const PLATFORM = /^[a-z0-9]{1,16}$/;
@@ -370,6 +398,11 @@ function checks(now: number) {
 	};
 	const matching = (v: unknown, pattern: RegExp, field: string): string =>
 		typeof v === "string" && pattern.test(v) ? v : fail(`${field} is malformed`);
+	// A legacy dotted identifier, or a Cargo crate or scoped npm package name.
+	const unitName = (v: unknown, field: string): string =>
+		typeof v === "string" && (NAME.test(v) || (v.length <= UNIT_NAME_LIMIT && isPackageUnitName(v)))
+			? v
+			: fail(`${field} is malformed`);
 	const list = (v: unknown, limit: number, field: string): unknown[] =>
 		Array.isArray(v) && v.length <= limit ? v : fail(`${field} is not an array of at most ${limit}`);
 	const caller = (v: Record<string, unknown>, field: string): Caller => {
@@ -572,7 +605,7 @@ function checks(now: number) {
 			command: command!,
 			recipe: maybe(g.recipe, (r, f) => matching(r, RECIPE, f), "a gate run's recipe"),
 			task: maybe(g.task, (r, f) => matching(r, NAME, f), "a gate run's task"),
-			crate: maybe(g.crate, (r, f) => matching(r, NAME, f), "a gate run's crate"),
+			crate: maybe(g.crate, unitName, "a gate run's crate"),
 			start,
 			admitted,
 			end,
@@ -600,10 +633,12 @@ function checks(now: number) {
 		};
 	};
 
-	const unit = (v: unknown): UnitSaving => {
+	const unit = (v: unknown, at: string): UnitSaving => {
+		const optional = ["digest", "passed", "lookedUpAt", "finishedAt"] as const;
 		const u = object(
 			v,
 			[
+				...optional.filter((key) => isObject(v) && key in v),
 				"unit",
 				"task",
 				"crate",
@@ -621,13 +656,34 @@ function checks(now: number) {
 			"a unit",
 		);
 		const task = matching(u.task, NAME, "a unit's task");
-		const crate = maybe(u.crate, (r, f) => matching(r, NAME, f), "a unit's crate");
+		const crate = maybe(u.crate, unitName, "a unit's crate");
 		if (u.unit !== (crate === null ? task : `${task}:${crate}`)) fail("a unit's name is not its task and crate");
+		const outcome = oneOf(u.outcome, SAVING_OUTCOMES, "a unit's outcome");
+		const ran = outcome === "ran";
+		const known: Pick<UnitSaving, (typeof optional)[number]> = {};
+		if ("digest" in u) known.digest = maybe(u.digest, (x, f) => matching(x, DIGEST, f), "a unit's digest");
+		if ("passed" in u) {
+			if (ran !== (u.passed !== null)) fail("a unit's passed is not a boolean exactly when it ran");
+			known.passed = maybe(u.passed, flag, "a unit's passed");
+		}
+		if ("lookedUpAt" in u) {
+			known.lookedUpAt = maybe(u.lookedUpAt, instant, "a unit's lookedUpAt");
+			if (known.lookedUpAt !== null && Date.parse(known.lookedUpAt) < Date.parse(at))
+				fail("a unit's lookedUpAt is before its run's at");
+		}
+		if ("finishedAt" in u) {
+			known.finishedAt = maybe(u.finishedAt, instant, "a unit's finishedAt");
+			if (known.finishedAt !== null) {
+				if (!ran) fail("a unit's finishedAt is set though it did not run");
+				if (Date.parse(known.finishedAt) < Date.parse(known.lookedUpAt ?? at))
+					fail("a unit's finishedAt is before its lookedUpAt or its run's at");
+			}
+		}
 		return {
 			unit: u.unit as string,
 			task,
 			crate,
-			outcome: oneOf(u.outcome, SAVING_OUTCOMES, "a unit's outcome"),
+			outcome,
 			baselineProvenance: maybe(
 				u.baselineProvenance,
 				(r, f) => oneOf(r, TASK_PROVENANCES, f),
@@ -641,6 +697,7 @@ function checks(now: number) {
 			savedPeakMemBytes: maybe(u.savedPeakMemBytes, real, "a unit's savedPeakMemBytes"),
 			remoteLatencyMs: maybe(u.remoteLatencyMs, real, "a unit's remoteLatencyMs"),
 			reportBytes: maybe(u.reportBytes, whole, "a unit's reportBytes"),
+			...known,
 		};
 	};
 
@@ -662,21 +719,38 @@ function checks(now: number) {
 	};
 
 	const cacheRun = (v: unknown): CacheSavingsSummary => {
-		const r = object(
-			v,
-			["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"],
-			"a cache-savings run",
-		);
+		const keys = ["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"];
+		if (isObject(v) && "cargoBaselines" in v) keys.push("cargoBaselines");
+		const r = object(v, keys, "a cache-savings run");
 		if (r.kind !== "run") fail("a cache-savings run's kind is not run");
+		const cargoBaselines =
+			"cargoBaselines" in r
+				? list(
+						r.cargoBaselines,
+						HOST_METRICS_LIMITS.cargoBaselines,
+						"a cache-savings run's cargoBaselines",
+					).map((v) => {
+						const b = object(v, ["task", "seconds", "cpuMs"], "a Cargo baseline");
+						return {
+							task: matching(b.task, NAME, "a Cargo baseline's task"),
+							seconds: maybe(b.seconds, real, "a Cargo baseline's seconds"),
+							cpuMs: maybe(b.cpuMs, real, "a Cargo baseline's cpuMs"),
+						};
+					})
+				: undefined;
+		if (cargoBaselines !== undefined && new Set(cargoBaselines.map((b) => b.task)).size !== cargoBaselines.length)
+			fail("a Cargo baseline's task repeats");
+		const at = instant(r.at, "a cache-savings run's at");
 		return {
 			kind: "run",
-			at: instant(r.at, "a cache-savings run's at"),
+			at,
 			repository: maybe(r.repository, (x, f) => matching(x, REPOSITORY, f), "a cache-savings run's repository"),
 			tier: oneOf(r.tier, TASK_TIERS, "a cache-savings run's tier"),
 			devShellEvalMs: maybe(r.devShellEvalMs, real, "a cache-savings run's devShellEvalMs"),
 			devShellCaptureMs: maybe(r.devShellCaptureMs, real, "a cache-savings run's devShellCaptureMs"),
 			nix: maybe(r.nix, nix, "a cache-savings run's nix"),
-			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map(unit),
+			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map((u) => unit(u, at)),
+			...(cargoBaselines === undefined ? {} : { cargoBaselines }),
 		};
 	};
 
@@ -710,6 +784,7 @@ function checks(now: number) {
 		line,
 		matching,
 		whole,
+		real,
 		maybe,
 		flag,
 		instant,
@@ -730,8 +805,13 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 	const c = checks(now);
 	if (!c.isObject(value)) return c.fail("an entry is not an object");
 	switch (value.kind) {
-		case "gate":
-			return c.gateRun(value);
+		case "gate": {
+			// Older lines lack the local-only working-set peak; the upload never carries it.
+			const { peakWorkingSetBytes, ...run } = value;
+			if (peakWorkingSetBytes !== undefined)
+				c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
+			return c.gateRun(run);
+		}
 		case "agent-admit":
 			return c.admitWait(value);
 		case "run":

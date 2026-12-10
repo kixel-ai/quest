@@ -9,4 +9,4 @@ Look for:
 - **Held-back majors**: blocked upgrades, what blocks them, and their cost.
 - **Dead weight**: unused deps or ones replaceable by stdlib/existing deps.
 
-Non-trivial upgrades, feature adoptions, workaround removals, fork ports, and replacements are follow-up issues. Record the cutoff date as the next stub's baseline.
+Non-trivial upgrades, feature adoptions, workaround removals, fork ports, and replacements are follow-ups. Record the cutoff date as the next stub's baseline.

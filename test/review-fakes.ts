@@ -16,7 +16,7 @@ import { delimiter, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
-import { grokUnconfinable, sessionFile } from "../packages/cli/src/review";
+import { sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
@@ -33,9 +33,6 @@ export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 /** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
 export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
 
-/** A fake-CLI test that runs grok, which quest refuses where it cannot be confined. */
-export const grokFakes = test.skipIf(grokUnconfinable() !== undefined || caseInsensitive);
-
 export const FINDING = {
 	file: "src/lib.ts",
 	line: 2,
@@ -51,7 +48,8 @@ export const CLAUDE_LOGGED_OUT =
 
 /**
  * The findings turn's reply, `reply`: FAKE_REPLY, or one finding. A JSON reply without `earlier` settles
- * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default.
+ * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default, and a finding without
+ * `carries` carries the next one kept open.
  */
 const REPLY = `
 const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(stdin)?.[1] ?? "";
@@ -64,15 +62,35 @@ let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lan
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
+	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
+	const final = JSON.parse(reply);
+	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
+	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
+	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
 	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
 } catch {}
 `;
 
 /**
- * A one-turn question's reply: FAKE_ASK, as an advisor's, else the classifier's, FAKE_RISK, or low (one-seat level S
- * on DEFAULT_SIZE M).
+ * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
+ * advisor's, else the classifier's, FAKE_RISK, or low.
  */
-const RISK_REPLY = `(process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
+/** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
+const IDS = (tag: string) =>
+	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
+
+/**
+ * A cross-check's reply: `agree` with each peer finding, or the verdict FAKE_CROSS, a JSON object, names for its id.
+ */
+const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
+
+/**
+ * A tiebreaker's reply: each disputed finding dismissed as reversible, no recommendation, and no redesign, or as
+ * FAKE_TIEBREAK, a JSON object of `verdict`, `irreversible`, `recommendation`, and `redesign`, says for every one.
+ */
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+
+const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -95,19 +113,21 @@ const logged = (call) => {
  * stored login, so only a credential variable the real CLI reads, or Claude
  * Code's switch to a cloud provider, authenticates; like the real ones,
  * `claude auth status` counts such a variable, and `codex login status` counts
- * CODEX_ACCESS_TOKEN but not CODEX_API_KEY. FAKE_REJECTED has the API
+ * CODEX_ACCESS_TOKEN but not CODEX_API_KEY, and a Codex turn sent to a custom
+ * `model_provider` needs no login. FAKE_REJECTED has the API
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
- * CLI's error, naming its reset unless set to `unknown`. FAKE_CLASSIFY fails
+ * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
+ * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
+ * connections, failing the turn once its retries are bounded. FAKE_CLASSIFY fails
  * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
  * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_HANG_CLAUDE, a FIFO's path, hangs Claude Code's review turn until it is stopped, as a seat still
- * running when another's failure cancels it, after signalling on the FIFO, which Codex's limit waits to read before
- * failing, so the limit never lands before that turn starts. FAKE_HANG_CODEX, a FIFO's path, does the same to Codex's, after it opened its thread and
- * signalled on the FIFO, which Claude Code's limit waits to read before failing, so the limit never lands first.
+ * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
 	claude: `
@@ -148,24 +168,35 @@ if (rejected) {
 	}
 	process.exit(1);
 }
+const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
+const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
+const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
-if (process.env.FAKE_QUOTED && argv.includes("--resume")) {
-	result({ session_id: at("--resume"), result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+if (process.env.FAKE_QUOTED && findingsTurn) {
+	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
 	process.exit(1);
 }
 // The limit hits the findings turn, after the review turn passed.
-if (fake("FAKE_LIMITED") && argv.includes("--resume")) {
-	// A read of the FIFO blocks until Codex's thread is open, with nothing to poll.
-	if (process.env.FAKE_HANG_CODEX) fs.readFileSync(process.env.FAKE_HANG_CODEX);
+if (fake("FAKE_LIMITED") && findingsTurn) {
+	const ready = process.env.FAKE_HANG_CODEX;
+	if (ready) {
+		if (process.env.FAKE_HANG) fs.writeFileSync(ready + ".waiting", "");
+		fs.readFileSync(ready);
+	}
 	if (fake("FAKE_LIMITED") !== "unknown") {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
-	result({ session_id: at("--resume"), is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+	process.exit(1);
+}
+// A cross-check turn that crashes without a login or limit error, as on a dropped connection.
+if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
+	console.error("socket hang up");
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
 const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
-if (argv.includes("--session-id") && argv.includes("--json-schema")) {
+if (argv.includes("--session-id") && argv.includes("--json-schema") && !findingsTurn) {
 	if (failing.includes("claude-rejected")) {
 		result({ session_id: at("--session-id"), is_error: true, api_error_status: 401, result: "Failed to authenticate. API Error: 401 Invalid bearer token" });
 		process.exit(1);
@@ -182,7 +213,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema")) {
 		structured_output: JSON.parse(reply),
 		usage: { ...usage, input_tokens: 40, output_tokens: 3 },
 	});
-} else if (argv.includes("--session-id")) {
+} else if (argv.includes("--session-id") && !argv.includes("--json-schema")) {
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
@@ -195,7 +226,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema")) {
 } else {
 	${REPLY}
 	result({
-		session_id: at("--resume"),
+		session_id: sessionId,
 		result: reply,
 		structured_output: process.env.FAKE_REPLY ? undefined : JSON.parse(reply),
 		usage: { ...usage, input_tokens: 5, cache_read_input_tokens: 80, cache_creation_input_tokens: 15, output_tokens: 7 },
@@ -214,24 +245,42 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
-// FAKE_HANG hangs the first turn until it is stopped, writing its pid there, and lets later turns run.
-if (process.env.FAKE_HANG && !fs.existsSync(process.env.FAKE_HANG)) {
-	// It takes a while to exit when asked to, as a CLI saving its session does.
-	process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
-	fs.writeFileSync(process.env.FAKE_HANG, String(process.pid));
-	setInterval(() => {}, 1000);
-	return;
+// Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
+// runs it unconfined; otherwise it starts and denies every write.
+if (argv[0] === "sandbox") {
+	const command = argv.slice(argv.indexOf("--") + 1);
+	if (process.env.FAKE_SANDBOX === "broken") process.exit(3);
+	if (process.env.FAKE_SANDBOX === "open")
+		process.exit(require("node:child_process").spawnSync(command[0], command.slice(1), { stdio: "inherit" }).status);
+	process.exit(command.at(-1) === "exit 0" ? 0 : 1);
 }
 const event = (value) => console.log(JSON.stringify(value));
-if (process.env.FAKE_HANG_CODEX) {
-	event({ type: "thread.started", thread_id: "thread-1" });
-	fs.writeFileSync(process.env.FAKE_HANG_CODEX, "");
+const pid = process.env.FAKE_HANG;
+const ready = process.env.FAKE_HANG_CODEX;
+if (pid ? !fs.existsSync(pid) : ready) {
+	// It takes a while to exit when asked to, as a CLI saving its session does: from before it publishes its PID, or
+	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
+	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+	if (pid) {
+		if (ready) fs.readFileSync(ready + ".waiting");
+		else slowExit();
+		fs.writeFileSync(pid, String(process.pid));
+	}
+	if (ready) {
+		event({ type: "thread.started", thread_id: "thread-1" });
+		fs.writeFileSync(ready, "");
+		if (pid) slowExit();
+	}
 	setInterval(() => {}, 1000);
 	return;
 }
-const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN;
+// A custom provider authenticates itself, as with its own auth command, whatever the stored login.
+const custom = argv.some((arg) => arg.startsWith("model_provider="));
+const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN || custom;
 const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "turn");
-if (rejected === "turn") {
+// An earlier attempt's cooldown left on stderr, which the turn's own credential refusal outranks.
+if (rejected === "after-cooldown") console.error('{"error":{"code":"model_cooldown","message":"All credentials for model ' + model + ' are cooling down","reset_time":"1h"}}');
+if (rejected === "turn" || rejected === "after-cooldown") {
 	const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
 	event({ type: "thread.started", thread_id: "thread-1" });
 	event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
@@ -242,26 +291,53 @@ if (rejected) {
 	console.error("Error: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.");
 	process.exit(1);
 }
+if (fake("FAKE_UNREACHABLE")) {
+	event({ type: "thread.started", thread_id: "thread-1" });
+	event({ type: "error", message: "Reconnecting... 1/5 (Connection failed: error sending request)" });
+	// Codex reconnects forever unless its retries are bounded.
+	if (!argv.includes("features.unbounded_connection_retries=false")) setInterval(() => {}, 1000);
+	else {
+		event({ type: "turn.failed", error: { message: "Connection failed: error sending request" } });
+		process.exit(1);
+	}
+	return;
+}
 if (fake("FAKE_LIMITED")) {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
 	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
+	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
+	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
 	const message = fake("FAKE_LIMITED") === "retried"
 		? "exceeded retry limit, last status: 429 Too Many Requests"
+		: fake("FAKE_LIMITED") === "cooldown"
+		? 'unexpected status 429 Too Many Requests: {"error":{"code":"model_cooldown","last_upstream_error":"usage_limit_reached: The usage limit has been reached","message":"All credentials for model ' + model + ' are cooling down","reset_time":"65h14m10s"}}'
 		: fake("FAKE_LIMITED") === "unknown"
 		? "You've hit your usage limit."
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
 	event({ type: "thread.started", thread_id: "thread-1" });
+	if (fake("FAKE_LIMITED") === "retried") {
+		event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
+		// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
+		if (argv.some((arg) => /^(openai_base_url|model_provider)=/.test(arg))) setInterval(() => {}, 1000);
+		else {
+			event({ type: "turn.failed", error: { message } });
+			process.exit(1);
+		}
+		return;
+	}
 	event({ type: "error", message });
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
 }
 const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
 const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
+const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
-	event({ type: "thread.started", thread_id: "thread-1" });
+	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
-} else if (argv[1] !== "resume") {
+} else if (!findingsTurn) {
 	event({ type: "thread.started", thread_id: "thread-classify" });
 	const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
 	if (failing.includes("codex-rejected")) {
@@ -276,16 +352,16 @@ if (argv[1] === "review") {
 	message(failing.includes("codex-unusable") ? "not JSON" : ${RISK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
-	event({ type: "thread.started", thread_id: argv[argv.length - 2] });
+	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
+	event({ type: "thread.started", thread_id: threadId });
 	message("Checking the findings.");
 	${REPLY}
 	message(reply);
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
-	// Antigravity's print mode, which quest runs for one-turn questions and third-seat reviews: the prompt is one
-	// stream-json line on stdin, and the turn's directory is logged as it stood, since quest removes it after the turn.
-	// A turn without --json-schema is a review's first, and one that resumes a conversation with it reports the review.
+	// Antigravity's print mode, which quest runs for one-turn questions: the prompt is one stream-json line on stdin,
+	// and the turn's directory is logged as it stood, since quest removes it after the turn.
 	agy: `
 const fs = require("node:fs");
 const path = require("node:path");${LOG}
@@ -317,8 +393,7 @@ if (argv[0] === "models") {
 	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
 	process.exit(0);
 }
-const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const conversation = at("--conversation") ?? (at("--json-schema") ? "conversation-ask" : "conversation-review");
+const conversation = "conversation-ask";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	for (const [index, step] of steps.entries())
@@ -332,74 +407,14 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
-// FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through; "always"
-// denies the resumed one too.
-if (fake("FAKE_DENY") && (fake("FAKE_DENY") === "always" || !at("--conversation"))) {
-	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] }, { input_tokens: 100, output_tokens: 5, cache_read_tokens: 0 });
-	process.exit(0);
-}
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-if (!at("--json-schema")) {
-	result({ response: "Found an off-by-one." }, { input_tokens: 500, output_tokens: 60, cache_read_tokens: 0 });
-} else if (at("--conversation")) {
-	${REPLY}
-	let structured;
-	try { structured = JSON.parse(reply); } catch {}
-	result({ response: reply + "\\n", structured_output: structured }, { input_tokens: 700, output_tokens: 30, cache_read_tokens: 500 });
-} else {
-	const reply = ${RISK_REPLY};
-	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-}
-`,
-	// Grok Build's headless JSON: one object once the turn ends, or an error object on a failed one. Its status check
-	// exits 0 logged out too, saying so. Each turn runs in its session's own directory, which is logged as it stood.
-	grok: `
-const fs = require("node:fs");
-const path = require("node:path");${LOG}
-const argv = process.argv.slice(2);
-const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const stdin = at("--prompt-file") ? fs.readFileSync(at("--prompt-file"), "utf8") : "";
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|GROK|XAI|FAKE_HOST|PATH$)/.test(k)));
-const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-	entry.isDirectory() ? walk(path.join(dir, entry.name)).map((name) => entry.name + "/" + name) : [entry.name]);
-const workspace = argv[0] === "models" ? null : Object.fromEntries(walk(".").map((name) => [name, fs.readFileSync(name, "utf8")]));
-logged({ argv, stdin, env, cwd: process.cwd(), workspace });
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
-const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("grok") || only.includes(model) ? process.env[name] : undefined);
-if (argv[0] === "models") {
-	console.log(fake("FAKE_LOGGED_OUT") ? "You are not authenticated." : "You are logged in with grok.com.");
-	console.log("\\nDefault model: grok-4.7");
-	process.exit(0);
-}
-const session = at("--resume") ?? at("--session-id");
-const out = (value) => console.log(JSON.stringify(value, null, 2));
-const usage = (input, cached, output) => ({ input_tokens: input, cache_read_input_tokens: cached, cache_creation_input_tokens: 0, output_tokens: output, reasoning_tokens: 0, total_tokens: input + cached + output });
-const fail = (message) => {
-	out({ type: "error", message, cwd: process.cwd() });
-	console.error("Error: " + message);
-	process.exit(1);
-};
-if (fake("FAKE_REJECTED")) fail("Your session has expired. Run \`grok login\` to sign in again.");
-if (fake("FAKE_LIMITED")) fail("You've hit the credit limit for your plan.");
-if (fake("FAKE_UNCONFINED")) console.error("warning: sandbox could not be applied: Landlock is not supported by this kernel");
-const result = (text, tokens, structured) => out({ text, stopReason: "end_turn", sessionId: session, cwd: process.cwd(), usage: tokens, num_turns: 1, ...(structured && { structuredOutput: structured }) });
-if (!at("--json-schema")) {
-	result("Found an off-by-one.", usage(400, 100, 60));
-} else if (at("--resume")) {
-	${REPLY}
-	let structured;
-	try { structured = JSON.parse(reply); } catch {}
-	result(reply, usage(200, 500, 30), structured);
-} else {
-	const reply = ${RISK_REPLY};
-	result(reply, usage(200, 400, 90), JSON.parse(reply));
-}
+const reply = ${RISK_REPLY};
+result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 `,
 };
 
@@ -450,7 +465,6 @@ const HOST_CREDENTIALS = [
 	"CODEX_API_KEY",
 	"CODEX_ACCESS_TOKEN",
 	"CODEX_CA_CERTIFICATE",
-	"XAI_API_KEY",
 ];
 
 /**
@@ -465,7 +479,7 @@ const TOOLS = (
 
 /**
  * A clone whose origin's main holds instructions and review rules, checked out
- * on a branch that edits its own AGENTS.md and a file in `src/`.
+ * on a branch that edits a file in `src/`.
  */
 export function setup(
 	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
@@ -494,7 +508,6 @@ export function setup(
 	git(repo, "remote", "add", "origin", origin);
 	git(repo, "push", "-q", "origin", "main");
 	git(repo, "checkout", "-qb", "feature");
-	write(repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	write(repo, "src/lib.ts", "export const x = 2;\n");
 	git(repo, "commit", "-qam", "change");
 
@@ -502,6 +515,8 @@ export function setup(
 	mkdirSync(log);
 	stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 	stubEnv("FAKE_LOG", log);
+	// A home of its own, so the host's CLI configs, such as Codex's default provider, never reach a review.
+	stubEnv("HOME", dir);
 	// The session's own profile would change the logged-out errors.
 	const unset = [
 		...HOST_CREDENTIALS,
@@ -509,7 +524,6 @@ export function setup(
 		"CODEX_THREAD_ID",
 		"CLAUDE_CONFIG_DIR",
 		"CODEX_HOME",
-		"GROK_HOME",
 		"OPENAI_BASE_URL",
 	];
 	for (const name of [
@@ -520,14 +534,17 @@ export function setup(
 		"FAKE_FAILS",
 		"FAKE_QUOTED",
 		"FAKE_HANG",
+		"FAKE_HANG_CLAUDE",
+		"FAKE_HANG_CODEX",
 		"FAKE_DISPOSITION",
 		"FAKE_RISK",
 		"FAKE_CLASSIFY",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
-		"FAKE_DENY",
-		"FAKE_UNCONFINED",
+		"FAKE_CROSS",
+		"FAKE_TIEBREAK",
+		"FAKE_CROSS_CRASH",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);
@@ -585,8 +602,9 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The turns at `effort`, so two seats on the same CLI read apart. */
-export const at = (calls: Call[], effort: string) => calls.filter((call) => effortOf(call) === effort);
+/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out cross-checks. */
+export const at = (calls: Call[], effort: string) =>
+	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 
@@ -608,4 +626,16 @@ export async function questFrom(
 	};
 	const code = await main(args, out);
 	return { code, stdout, stderr };
+}
+
+/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env.QUEST_USER_ASKED;
+	process.env.QUEST_USER_ASKED = "1";
+	try {
+		return await quest(...args);
+	} finally {
+		if (before === undefined) delete process.env.QUEST_USER_ASKED;
+		else process.env.QUEST_USER_ASKED = before;
+	}
 }

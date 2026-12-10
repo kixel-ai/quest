@@ -1,7 +1,7 @@
 import type { Role } from "@kixel-ai/quest-core/core";
+import { breakagesOf, type Fix } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
-import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
-import { breakagesOf, type Fix } from "./caused";
+import { failing, type ReviewCheck, settle, Unknown } from "./auth";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";
@@ -89,13 +89,16 @@ export interface Bearer {
 	tokenId: number;
 	/** What the token is named: the machine `quest login` ran on, which names the host of what it sends. */
 	label: string;
+	/** Whether the holder belongs to an allowed account. */
+	member: boolean;
 }
 
 /**
  * The person and token behind a bearer `authorization`, marking the token used, with the person's membership read again
- * first when it is stale; null for a token never issued or since revoked, and for a holder GitHub confirmed in no allowed
- * account, so a token from before this site was internal serves its holder only while they belong to one. Throws
- * {@link Unknown} when that could not be confirmed, which is a 503 to retry, never a 401.
+ * first when it is stale (skipping periodic reads for confirmed nonmembers so they never spend the App's quota); null
+ * only for a token never issued or since revoked. A confirmed nonmember gets `member: false`, so endpoints can allow
+ * external sign-in while still gating organization repositories and stats. Throws {@link Unknown} when membership could
+ * not be confirmed, which is a 503 to retry, never a 401.
  */
 export async function bearer(
 	env: Env,
@@ -107,21 +110,42 @@ export async function bearer(
 	if (token === undefined) return null;
 	const row = await env.DB.prepare(
 		`UPDATE record_tokens SET used_at = ?1 WHERE hash = ?2
-		RETURNING id, github_id, label, (SELECT members_at FROM people p WHERE p.github_id = record_tokens.github_id) AS members_at`,
+		RETURNING id, github_id, label,
+			(SELECT members_at FROM people p WHERE p.github_id = record_tokens.github_id) AS members_at,
+			EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = record_tokens.github_id) AS eligible,
+			${failing("record_tokens.github_id")} AS failing`,
 	)
 		.bind(now, await sha256(token))
-		.first<{ id: number; github_id: number; label: string; members_at: number | null }>();
+		.first<{
+			id: number;
+			github_id: number;
+			label: string;
+			members_at: number | null;
+			eligible: number;
+			failing: number;
+		}>();
 	if (!row) return null;
-	await current(env, row.github_id, row.members_at, now, review);
-	const state = await env.DB.prepare(
-		`SELECT ${ELIGIBLE} AS eligible, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
-	)
-		.bind(row.github_id)
-		.first<{ eligible: number; members_at: number | null }>();
-	if (state?.eligible === 1) return { githubId: row.github_id, tokenId: row.id, label: row.label };
-	// No row, and the last read in full is not recent: nothing says they belong to none.
-	if (state?.members_at == null || state.members_at <= now - ACCESS_AGE) throw new Unknown();
-	return null;
+	const refreshed = await settle(
+		env,
+		row.github_id,
+		row.eligible === 1,
+		row.members_at,
+		row.failing === 1,
+		now,
+		review,
+	);
+	const state = refreshed
+		? await env.DB.prepare(
+				`SELECT ${ELIGIBLE} AS eligible, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at,
+					${failing("?1")} AS failing`,
+			)
+				.bind(row.github_id)
+				.first<{ eligible: number; members_at: number | null; failing: number }>()
+		: { eligible: row.eligible, members_at: row.members_at, failing: row.failing };
+	const member = state?.eligible === 1;
+	// No row, and membership was never settled or an account failed since: nothing says they belong to none.
+	if (!member && (state?.members_at == null || state.failing === 1)) throw new Unknown();
+	return { githubId: row.github_id, tokenId: row.id, label: row.label, member };
 }
 
 /**
@@ -1835,7 +1859,7 @@ export interface Breakage {
 	incident: string | null;
 	/** Who or what found it; a red run is found by a check. */
 	found: string | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`. */
+	/** The reviewer a `reviewer` finder names. */
 	reviewer: string | null;
 	/** How far it reached, as the fix's line says. */
 	severity: string | null;

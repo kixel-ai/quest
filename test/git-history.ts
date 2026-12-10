@@ -136,13 +136,33 @@ function objects(dir: string): Objects {
 /** `dir`'s history, with `base` as the PR's base branch; its reads end with the test. */
 export function gitHistory(dir: string, base = "main"): History {
 	const reader = objects(dir);
+	/** A commit, by a name `git cat-file` resolves, with its full id. */
+	const commit = async (name: string) => {
+		const { oid, body } = await reader.read(name, "commit");
+		const text = body.toString("utf8");
+		const headers = text.slice(0, text.indexOf("\n\n")).split("\n");
+		const field = (key: string) =>
+			headers.filter((line) => line.startsWith(`${key} `)).map((line) => line.slice(key.length + 1));
+		return { oid, tree: field("tree")[0]!, parents: field("parent") };
+	};
+	// Each commit's ancestors, itself included, read through the one `cat-file` process rather than a `git
+	// merge-base` each, since property tests ask hundreds of times.
+	const lineages = new Map<string, Promise<Set<string>>>();
+	const ancestors = async (name: string): Promise<Set<string>> => {
+		const { oid, parents } = await commit(name);
+		let found = lineages.get(oid);
+		if (found === undefined) {
+			found = Promise.all(parents.map(ancestors)).then(
+				(sets) => new Set([oid, ...sets.flatMap((set) => [...set])]),
+			);
+			lineages.set(oid, found);
+		}
+		return found;
+	};
 	return {
 		async commit(sha) {
-			const body = (await reader.read(sha, "commit")).body.toString("utf8");
-			const headers = body.slice(0, body.indexOf("\n\n")).split("\n");
-			const field = (name: string) =>
-				headers.filter((line) => line.startsWith(`${name} `)).map((line) => line.slice(name.length + 1));
-			return { tree: field("tree")[0]!, parents: field("parent") };
+			const { tree, parents } = await commit(sha);
+			return { tree, parents };
 		},
 		async tree(oid) {
 			// Each entry is `<mode> <name>\0` and a binary id as wide as the tree's own (SHA-1 or SHA-256); git
@@ -168,21 +188,32 @@ export function gitHistory(dir: string, base = "main"): History {
 			return new Uint8Array((await reader.read(oid, "blob")).body);
 		},
 		async mergeBase(a, b) {
-			const bases = git(dir, "merge-base", "--all", a, b).split("\n").filter(Boolean);
-			return bases.length === 1 ? bases[0]! : null;
+			// As `git merge-base --all`: the common ancestors no other common ancestor descends from.
+			const [ofA, ofB] = await Promise.all([ancestors(a), ancestors(b)]);
+			const common = [...ofA].filter((oid) => ofB.has(oid));
+			const older = new Set<string>();
+			for (const oid of common)
+				for (const parent of (await commit(oid)).parents)
+					for (const ancestor of await ancestors(parent)) older.add(ancestor);
+			const lowest = common.filter((oid) => !older.has(oid));
+			return lowest.length === 1 ? lowest[0]! : null;
 		},
 		async onBase(sha) {
-			return reaches(dir, base, sha);
+			const [{ oid }, reached] = await Promise.all([commit(sha), ancestors(base)]);
+			return reached.has(oid);
 		},
 	};
 }
 
 /**
- * The GitHub REST routes the base-merge check and the review readers call for `example/project`, answered from
- * `dir`: commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
+ * The GitHub REST routes the base-merge check and the review readers call for `repository`, answered from `dir`:
+ * commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
  */
-export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Response | undefined {
-	const prefix = "/repos/example/project";
+export function gitRoutes(
+	dir: string,
+	repository = "example/project",
+): (url: URL, init?: RequestInit) => Response | undefined {
+	const prefix = `/repos/${repository}`;
 	const resolve = (ref: string) => git(dir, "rev-parse", decodeURIComponent(ref));
 	return (url, init) => {
 		if (!url.pathname.startsWith(`${prefix}/`)) return undefined;

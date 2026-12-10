@@ -1,5 +1,6 @@
 // Quest keeps separate files for each session's routing and where it started. The delegated session itself,
 // `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -15,21 +16,31 @@ import {
 import { join } from "node:path";
 
 import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core/core";
-import { logDirectory } from "./waits";
+import { envSessions, logDirectory } from "./waits";
 import { writeObject } from "./user-config";
 
 /** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
+/** A branch a session had checked out as `HEAD`, with when it first and last saw it, epoch ms. */
+export interface ReachedBranch {
+	name: string;
+	first: number;
+	last: number;
+}
+
 /**
  * Where a session started: the GitHub repository its checkout's origin fetches from, or null when it fetches from off
- * GitHub, as from a mirror; every one it fetches from or pushes to, as lowercase `owner/repo`; and its branch, or null
- * when detached.
+ * GitHub, as from a mirror; every one it fetches from or pushes to, as lowercase `owner/repo`; its branch, or null
+ * when detached; and the branches it reached since, which a Codex rollout never records, as Quest's Codex stop hooks
+ * and `quest start` saw them.
  */
 export interface Started {
 	origin: string | null;
 	repositories: string[];
 	branch: string | null;
+	/** Absent when it reached none. */
+	branches?: ReachedBranch[];
 }
 
 /** A start as kept, with the transcript whose existence keeps it. */
@@ -42,11 +53,11 @@ const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "started";
 
+const stateFile = (harness: string, session: string) =>
+	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
+
 const path = (env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string) =>
-	join(
-		logDirectory(kind, env),
-		`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`,
-	);
+	join(logDirectory(kind, env), stateFile(harness, session));
 
 /** The session's state of `kind` as parsed JSON, or undefined when none is kept. */
 function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string): unknown {
@@ -130,9 +141,45 @@ export function saveStarted(
 			}
 		}
 	}
+	writeStart(env, harness, session, value);
+}
+
+function writeStart(env: NodeJS.ProcessEnv, harness: string, session: string, start: KeptStart): void {
 	const file = path(env, "started", harness, session);
-	writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
+	// Absent when it reached none, so a start that never moved keeps its first form.
+	const { branches = [], ...rest } = start;
+	writeFileSync(`${file}.new`, JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest), { mode: 0o600 });
 	renameSync(`${file}.new`, file);
+}
+
+/**
+ * Note that the session has `branch` checked out at `now`, so a session that moves off the branch it started on, as a
+ * Codex one does when it claims a quest, still names the PR it worked on. Returns false, keeping nothing, for a
+ * session with no kept start, which has no repository to name the branch in.
+ */
+export function reachBranch(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	branch: string,
+	now = Date.now(),
+): boolean {
+	if (branch === "") throw new Error("a reached branch needs a name");
+	let kept: KeptStart | null;
+	try {
+		kept = parseStarted(read(env, "started", harness, session));
+	} catch (error) {
+		if (error instanceof SyntaxError) return false;
+		throw error;
+	}
+	if (kept === null) return false;
+	const reached = kept.branches ?? [];
+	const seen = reached.find((each) => each.name === branch);
+	const branches = seen
+		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now) } : each))
+		: [...reached, { name: branch, first: now, last: now }];
+	writeStart(env, harness, session, { ...kept, branches });
+	return true;
 }
 
 /**
@@ -140,15 +187,109 @@ export function saveStarted(
  * start it cannot parse is null too, since a start only stands in for what token-max cannot resolve.
  */
 export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: string): Started | null {
-	let value: unknown;
 	try {
-		value = read(env, "started", harness, session);
+		return startedFields(read(env, "started", harness, session));
 	} catch (error) {
 		if (error instanceof SyntaxError) return null;
 		throw error;
 	}
+}
+
+/** What a host kept of the sessions a usage report asked for: where each started and what it was routed for. */
+export interface RemoteState {
+	started: (harness: string, session: string) => Started | null;
+	routing: (harness: string, session: string) => Routing | null;
+}
+
+/** Read only the starts and routing requested by a usage report, in one SSH call to their host. */
+export function readRemoteState(host: string, sessions: { harness: string; id: string }[]): RemoteState {
+	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
+	const header = "quest-starts";
+	// A single command line lets non-POSIX login shells pass the script to sh. Base64 keeps file bytes out of the framing.
+	// Each name gets two frames, its start then its routing.
+	const command = `sh -c 'state=\${XDG_STATE_HOME:-$HOME/.local/state}/quest;
+printf "${header}\\000" || exit 1;
+while IFS= read -r name; do
+  for kind in started routing; do
+    file="$state/$kind/$name";
+    if [ -e "$file" ]; then
+      [ -f "$file" ] && base64 < "$file" || exit 1;
+    fi;
+    printf "\\000" || exit 1;
+  done;
+done'`.replaceAll("\n", " ");
+	const result = spawnSync(
+		"ssh",
+		[
+			"-T",
+			"-x",
+			"-a",
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"ClearAllForwardings=yes",
+			"-o",
+			"PermitLocalCommand=no",
+			"-o",
+			"RemoteCommand=none",
+			"-o",
+			"StdinNull=no",
+			"-o",
+			"ForkAfterAuthentication=no",
+			"-o",
+			"ControlPersist=no",
+			"--",
+			host,
+			command,
+		],
+		{ input: files.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 },
+	);
+	const failure = `Cannot read session starts and routing on SSH host ${JSON.stringify(host)}`;
+	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
+	if (result.status !== 0) {
+		const stderr = result.stderr.trim().slice(0, 1000);
+		throw new Error(
+			`${failure}: ssh exited ${result.signal ?? result.status}${stderr ? `: ${JSON.stringify(stderr)}` : ""}`,
+		);
+	}
+	// A login shell may print to stdout before it starts the command.
+	const marker = `${header}\0`;
+	const at = result.stdout.indexOf(marker);
+	if (at === -1) throw new Error(`${failure}: missing response header`);
+	const frames = result.stdout.slice(at + marker.length).split("\0", 2 * files.length + 2);
+	if (frames.pop() !== "" || frames.length !== 2 * files.length) throw new Error(`${failure}: incomplete response`);
+	const starts = new Map<string, Started>();
+	const routings = new Map<string, Routing>();
+	for (const [index, bytes] of frames.entries()) {
+		if (bytes === "") continue;
+		const file = files[index >> 1]!;
+		const text = Buffer.from(bytes, "base64").toString("utf8");
+		if (index % 2 === 1) {
+			// A host on another quest version may keep routing this one cannot parse; skip it, as a bad start is. Both
+			// calls are pure parses, so anything they throw is the file's fault.
+			try {
+				routings.set(file, parseRouting(JSON.parse(text)));
+			} catch {}
+			continue;
+		}
+		try {
+			const start = startedFields(JSON.parse(text));
+			if (start !== null) starts.set(file, start);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+	}
+	return {
+		started: (harness, session) => starts.get(stateFile(harness, session)) ?? null,
+		routing: (harness, session) => routings.get(stateFile(harness, session)) ?? null,
+	};
+}
+
+function startedFields(value: unknown): Started | null {
 	const kept = parseStarted(value);
-	return kept === null ? null : { origin: kept.origin, repositories: kept.repositories, branch: kept.branch };
+	if (kept === null) return null;
+	const { origin, repositories, branch, branches = [] } = kept;
+	return { origin, repositories, branch, ...(branches.length > 0 && { branches }) };
 }
 
 /** Whether `transcript` is still there, or, for a Codex rollout, archived to `archived_sessions`, which token-max reads too. */
@@ -160,7 +301,7 @@ function transcriptStays(transcript: string): boolean {
 }
 
 function parseStarted(value: unknown): KeptStart | null {
-	const { origin, repositories, branch, transcript } = (value ?? {}) as Partial<KeptStart>;
+	const { origin, repositories, branch, transcript, branches = [] } = (value ?? {}) as Partial<KeptStart>;
 	if (
 		(origin !== null && typeof origin !== "string") ||
 		!Array.isArray(repositories) ||
@@ -169,8 +310,31 @@ function parseStarted(value: unknown): KeptStart | null {
 		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
 		(branch !== null && (typeof branch !== "string" || branch === "")) ||
 		typeof transcript !== "string" ||
-		transcript === ""
+		transcript === "" ||
+		!Array.isArray(branches) ||
+		!branches.every(
+			(b) =>
+				typeof b?.name === "string" &&
+				b.name !== "" &&
+				Number.isSafeInteger(b.first) &&
+				Number.isSafeInteger(b.last) &&
+				b.first <= b.last,
+		) ||
+		new Set(branches.map((b) => b.name)).size !== branches.length
 	)
 		return null;
-	return { origin, repositories, branch, transcript };
+	return { origin, repositories, branch, transcript, branches };
+}
+
+/**
+ * Note a claimed branch for the Codex session running `quest start`, which a Codex rollout never records once it
+ * starts working in the claim's worktree. A Claude Code transcript names each branch itself, and where the
+ * environment names sessions of both harnesses, as when one started the other, which one claimed is unknown, so
+ * only a lone Codex session is noted. Returns whether one was.
+ */
+export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now()): boolean {
+	const named = envSessions(env);
+	const [only] = named;
+	if (named.length !== 1 || only!.harness !== "codex") return false;
+	return reachBranch(env, "codex", only!.session, branch, now);
 }

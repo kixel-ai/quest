@@ -4,8 +4,10 @@ import {
 	type CommandMetrics,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	HOST_HARNESSES,
 	argvName,
+	isPackageUnitName,
 	recipeWord,
 } from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
@@ -20,7 +22,6 @@ export const isoTime = (ms: number) => new Date(ms).toISOString();
 
 const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-const CRATE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
 
 /** A caller's session identity only when its harness supplied a session ID. */
@@ -89,7 +90,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {
 	const candidate = recipeWord(command);
 	if (candidate === null) return null;
-	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env);
+	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env, cwd);
 	if (directory === null) return null;
 	const file = findJustfile(directory);
 	if (file === null) return null;
@@ -138,7 +139,11 @@ export function gateSource(
 		command: argvName(command, runs(env, cwd)),
 		recipe: justRecipe(command, cwd, env),
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
-		crate: env.QUEST_CRATE && CRATE.test(env.QUEST_CRATE) ? env.QUEST_CRATE : null,
+		// A batch of one crate or package is that unit's run; a batch of several stays at the task's scope.
+		crate:
+			env.QUEST_UNITS && env.QUEST_UNITS.length <= 200 && isPackageUnitName(env.QUEST_UNITS)
+				? env.QUEST_UNITS
+				: null,
 	};
 }
 
@@ -171,6 +176,6 @@ export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics
 }
 
 /** Append to the private daily log while the caller holds host-metric consent. */
-export function logHostRun(run: HostGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
+export function logHostRun(run: LoggedGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(logDirectory("host-runs", env), run, now, "host run");
 }

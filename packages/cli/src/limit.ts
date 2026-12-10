@@ -8,6 +8,13 @@
 export const EXHAUSTED = /credit balance is too low|insufficient_quota|exceeded your current quota|quota exceeded/i;
 
 /**
+ * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
+ * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
+ * already retried every credential it pools, so there it is the pool's usage limit.
+ */
+export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
+
+/**
  * Messages for a spent usage limit or key balance, such as Claude Code's
  * "You've hit your weekly limit" or "5-hour limit reached", and Codex's "You've hit
  * your usage limit". A CLIProxyAPI pool whose
@@ -31,27 +38,19 @@ export const LIMIT = new RegExp(
 	"i",
 );
 
-/**
- * Grok Build's failure for a spent plan, beyond what {@link LIMIT} matches, as its 1.0.92 release words them: "You've
- * hit the credit limit for your plan.", "You've hit the rate limit for your plan. Upgrade your account or try again
- * later.", "usage balance exhausted", and "out of credits or over your spending limit".
- */
-export const GROK_LIMIT =
-	/hit the (?:credit|rate) limit for your plan|usage balance exhausted|over your spending limit/i;
-
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /**
  * When Codex's usage limit resets, in epoch milliseconds, from its "Try again
  * at 3:15 PM." (a reset later today) or "Try again at Nov 5th, 2026 3:15 PM.",
  * or null when the message names none. Codex prints the local time, read here
- * in the same time zone, since both run with the user's environment.
+ * in the same time zone, since both run with the user's environment; else a CLIProxyAPI cooldown's reset.
  */
 export function codexReset(message: string, now: Date): number | null {
 	const match = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
 		message,
 	);
-	if (match === null) return null;
+	if (match === null) return proxyReset(message, now);
 	const [, month, day, year, hour, minute, half] = match;
 	const index = month === undefined ? now.getMonth() : MONTHS.indexOf(month.toLowerCase());
 	if (index < 0) return null;
@@ -63,6 +62,18 @@ export function codexReset(message: string, now: Date): number | null {
 		Number(minute),
 	);
 	return date.getTime();
+}
+
+/**
+ * When a CLIProxyAPI cooldown ends, in epoch milliseconds: `now` plus the delay its 429 body names, as
+ * `"reset_time":"65h14m10s"` or `"reset_seconds":81`, JSON-escaped or not as the CLI quotes the body, or null when it
+ * names none.
+ */
+function proxyReset(message: string, now: Date): number | null {
+	const delay = /\\?"reset_time\\?"\s*:\s*\\?"([^"\\]+)/.exec(message)?.[1];
+	const seconds = /\\?"reset_seconds\\?"\s*:\s*(\d+(?:\.\d+)?)\b/.exec(message)?.[1];
+	const ms = delay !== undefined ? goDuration(delay) : seconds !== undefined ? Number(seconds) * 1000 : null;
+	return ms === null ? null : now.getTime() + ms;
 }
 
 /**
@@ -83,9 +94,15 @@ export function agyReset(message: string, now: Date): number | null {
 	const stamp = Date.parse(/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "");
 	if (!Number.isNaN(stamp)) return stamp;
 	const delay = /\b(?:quotaResetDelay|retryDelay):([^\s\]]+)/.exec(message)?.[1];
-	if (delay === undefined || !GO_DURATION.test(delay)) return null;
+	const ms = delay === undefined ? null : goDuration(delay);
+	return ms === null ? null : now.getTime() + ms;
+}
+
+/** A Go duration in milliseconds, or null when `delay` is not one. */
+function goDuration(delay: string): number | null {
+	if (!GO_DURATION.test(delay)) return null;
 	let ms = 0;
 	for (const [, amount, unit] of delay.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|h|m|s)/g))
 		ms += Number(amount) * GO_UNITS[unit!]!;
-	return now.getTime() + ms;
+	return ms;
 }

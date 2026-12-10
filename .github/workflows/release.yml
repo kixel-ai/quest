@@ -11,16 +11,33 @@ name: Release
 # Pull requests don't run this, so the daily run is where binaries are first
 # built and checked; manual runs on other branches only build and check.
 # scripts/release-plan.sh holds the decision.
+#
+# Every release is a patch bump unless a manual run asks for more with
+# `gh workflow run release.yml --ref main -f bump=minor` (or `major`); commit
+# subjects never pick it. Such a run on `main` fails when nothing unreleased
+# ships. Dispatch one while no other Release run is in progress: a run that
+# fails before publishing, or a pending one a newer run replaces, must be
+# re-dispatched with the same `-f bump=` before the next scheduled run, which
+# would cut a patch instead.
 on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: read
 
 # Runs on `main` queue rather than cancel each other; a pending run that a newer
-# one replaces loses nothing, since the newer one sees its range too.
+# one replaces loses only its `bump`, since the newer one sees its range too.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -48,18 +65,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          BUMP: ${{ inputs.bump }}
         run: |
           # The latest published release; drafts and prereleases don't count.
           if ! released=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest"); then
             grep -q 'HTTP 404' "$RUNNER_TEMP/latest" || { cat "$RUNNER_TEMP/latest" >&2; exit 1; }
             released=
           fi
-          plan=$(bash scripts/release-plan.sh next "$released" "$GITHUB_SHA")
+          plan=$(bash scripts/release-plan.sh next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
           echo "$plan"
           version=$(sed -n 's/^version=//p' <<<"$plan")
           ships=$(sed -n 's/^release=//p' <<<"$plan")
           release=false
           if [[ $GITHUB_REF == refs/heads/main ]]; then
+            if [[ ${BUMP:-patch} != patch && $ships != true ]]; then
+              echo "::error::bump=$BUMP asks for a release, but nothing since ${released:-the start} ships" >&2
+              exit 1
+            fi
             release=$ships
             build=$ships
             if [[ $EVENT == workflow_dispatch ]]; then build=true; fi
@@ -74,8 +96,7 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           echo "build=$build release=$release version=$version released=${released:-none}"
 
-  # Bun cross-compiles every target from one Linux runner, since the pinned
-  # nixpkgs no longer evaluates on Intel macOS.
+  # Bun cross-compiles every target from one Linux runner.
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -85,7 +106,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Install dependencies
         run: nix develop --command just install
       # The dev shell's Bun is patched for Nix, so compile with the official
@@ -100,7 +121,6 @@ jobs:
         run: |
           declare -A bun_targets=(
             [aarch64-apple-darwin]=bun-darwin-arm64
-            [x86_64-apple-darwin]=bun-darwin-x64-baseline
             [aarch64-unknown-linux-gnu]=bun-linux-arm64
             [x86_64-unknown-linux-gnu]=bun-linux-x64-baseline
           )
@@ -114,8 +134,22 @@ jobs:
             bun run compile --target="${pair#*:}" --define "QUEST_VERSION=\"$VERSION\""
             zip -j "release/quest-$target.zip" dist/quest.exe
           done
+      - name: Package the installer and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          # Releases keep their old assets. Resolve the last Intel build at release time.
+          last_intel_tag=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false
+              and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              and any(.assets[]; .name == "quest-x86_64-apple-darwin.tar.gz" and .state == "uploaded"))
+              | .tag_name' | sort -V | tail -n 1)
+          bash scripts/installer-release.sh "$GH_REPO" "$TAG" "$last_intel_tag" > release/quest-installer.sh
           cd release
-          sha256sum quest-*.tar.gz quest-*.zip > SHA256SUMS
+          sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -135,15 +169,13 @@ jobs:
             runner: ubuntu-22.04
           - target: aarch64-apple-darwin
             runner: macos-15
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Nix doesn't run on Intel macOS; package.json's packageManager pins the flake's Bun.
+      # package.json's packageManager pins the flake's Bun.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
@@ -151,27 +183,25 @@ jobs:
         with:
           name: release
           path: release
-      - name: Unpack
-        env:
-          TARGET: ${{ matrix.target }}
-        run: tar -xzf "release/quest-$TARGET.tar.gz" -C "$RUNNER_TEMP"
+      - name: Install the staged release
+        run: QUEST_DOWNLOAD_URL="file://$PWD/release" QUEST_INSTALL_DIR="$RUNNER_TEMP/install" sh release/quest-installer.sh
       - name: Check the architecture
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: bash scripts/arch-check.sh "$RUNNER_TEMP/quest" "$TARGET"
+        run: bash scripts/arch-check.sh "$RUNNER_TEMP/install/quest" "$TARGET"
       - name: Check the binary's version and lifecycle
         shell: bash
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-        run: bash scripts/lifecycle-check.sh "$RUNNER_TEMP/quest" "$VERSION"
+        run: bash scripts/lifecycle-check.sh "$RUNNER_TEMP/install/quest" "$VERSION"
       # The binary gates real commands. Work outside the job holds a fresh macOS
       # runner's load above its CPUs, which must not keep a lone command waiting.
       # Ubuntu 22.04's systemd 249 is too old for Quest's scopes, so it checks the
       # process-group fallback.
       - name: Check that the gate admits and owns its command's descendants
         shell: bash
-        run: bash scripts/gate-check.sh "$RUNNER_TEMP/quest"
+        run: bash scripts/gate-check.sh "$RUNNER_TEMP/install/quest"
 
   # Check's suite runs on Linux and Windows only, so the gate's macOS owner is
   # tested natively before a release publishes.
@@ -239,9 +269,7 @@ jobs:
             while read -r id tag; do
               if [[ $tag == v[0-9]* ]]; then gh api -X DELETE "repos/$GH_REPO/releases/$id"; fi
             done
-          bash scripts/installer-release.sh "$GH_REPO" "$TAG" > release/quest-installer.sh
           cd release
-          sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
           notes=(--generate-notes)
           if [[ -n $RELEASED ]]; then notes+=(--notes-start-tag "$RELEASED"); fi
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}" \

@@ -2,16 +2,20 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
-import { LEVELS } from "./parse";
+import { SIZES, storedSize } from "./doc";
 import {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
-	type PostedEscalation,
+	type PostedRuling,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
+	RULINGS,
 	RUN_OUTCOMES,
 	type ReviewRun,
+	type ReviewedRun,
 	SEATS,
 	SETTLED,
 	SEVERITIES,
@@ -118,6 +122,14 @@ export interface StarterHold {
 	url: string;
 }
 
+/** The outcomes a `quest review` status may say are unrecorded: all but `findings open`, whose status is final. */
+export const UNRECORDED_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted"] as const;
+export type UnrecordedOutcome = (typeof UNRECORDED_OUTCOMES)[number];
+
+/** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
+export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
+export type SecurityPass = (typeof SECURITY_PASSES)[number];
+
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
@@ -164,6 +176,23 @@ export interface Status {
 		  }
 		| { state: "malformed"; error: string }
 		| null;
+	/**
+	 * The `quest review` status counting for the head that says its run passed but its post is not yet stored: the
+	 * commit it is on, its outcome, and its GitHub node ID. `stored` is whether Kixel Quest holds a post naming that
+	 * status, so only its success write is missing, or null where the forge cannot tell, as GitHub cannot.
+	 */
+	unrecorded: { oid: string; outcome: UnrecordedOutcome; status: string; stored: boolean | null } | null;
+	/**
+	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
+	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names
+	 * one. Null for a PR whose author can push.
+	 */
+	securityPass: SecurityPass | null;
+	/**
+	 * Whether a contributor PR needs no security pass, as a bot's head in the base repository itself; a field of its own
+	 * so a pinned client that predates it drops it and still reads `securityPass`.
+	 */
+	securityPassExempt: boolean;
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -171,6 +200,8 @@ export interface Status {
 	signals: Signal[];
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
+	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
+	duplicates: [];
 }
 
 /** A comment on a PR, or in one of its review threads. */
@@ -241,8 +272,48 @@ export interface OpenPull {
 	body: string;
 }
 
-/** An open PR and the paths it changes, as `quest pr list` prints them. */
-export interface PullFiles {
+/**
+ * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
+ * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
+ */
+export interface PullTriage {
+	draft: boolean;
+	/** The branch it merges into. */
+	base: string;
+	/** The head branch's name. */
+	headRef: string;
+	headSha: string;
+	/** Null once the author's account is deleted. */
+	author: string | null;
+	/** ISO time of the last push, comment, edit, or label. */
+	updatedAt: string;
+	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
+	mergeable: string;
+	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
+	handedBack: boolean;
+	/** The hold label on it, such as `quest:active`, if any. */
+	hold: string | null;
+	/**
+	 * ISO time the hold label was last added; null without a hold, or when the event is past the timeline window read,
+	 * so a later comment or edit never makes a stale hold look fresh.
+	 */
+	holdTakenAt: string | null;
+	/** Auto-merge is enabled, as `quest merge` does when the base has no merge queue. */
+	autoMerge: boolean;
+	/** It is in its base's native merge queue. */
+	inMergeQueue: boolean;
+	/**
+	 * The `quest review` commit status on the head, raw: its state (`success`, `failure`, `pending`, `error`) and
+	 * description. Advisory only, since anyone with commit-status access can set it; null when the head has none.
+	 */
+	reviewStatus: { state: string; description: string | null } | null;
+}
+
+/**
+ * An open PR, its triage state, and the paths it changes, as `quest pr list` prints them. Triage fields are absent
+ * from a Kixel Quest predating them.
+ */
+export interface PullFiles extends Partial<PullTriage> {
 	number: number;
 	url: string;
 	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
@@ -366,6 +437,8 @@ export interface Forge {
 	viewer(): Promise<string>;
 	/** A PR's state, as `quest status` prints it. */
 	status(pull: PullRequest): Promise<Answer<Status>>;
+	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
+	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
 	/** Every open PR in `repository`, from any head repository. */
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
 	/** Every open PR in `repository` with the paths it changes, by number. */
@@ -408,6 +481,13 @@ export interface Pick {
 	direct: boolean;
 }
 
+/** The disposition the forge observed for the requested landing head. */
+export interface LandingReceipt {
+	head: string;
+	/** `armed` means auto-merge is enabled. `queued` means a merge queue has the head. */
+	outcome: "armed" | "queued" | "merged";
+}
+
 /**
  * The writes quest makes to a forge. A refusal the caller should report rather than retry, such as another session
  * holding the PR, is a `Refusal`.
@@ -436,8 +516,8 @@ export interface ForgeWrites {
 	ready(pull: PullRequest, token: string | null): Promise<Hold | null>;
 	/** Give up the hold `token` names; one already gone counts as given up. Works on a merged or closed PR too. */
 	release(pull: PullRequest, token: string): Promise<Hold>;
-	/** Queue the PR's head to land, refusing once it moved or while a session holds the PR. */
-	pick(pull: PullRequest, pick: Pick): Promise<void>;
+	/** Land the PR's head or request its landing, returning the observed disposition. */
+	pick(pull: PullRequest, pick: Pick): Promise<LandingReceipt>;
 }
 
 /** Each call Kixel Quest serves at `POST /forge/<call>`: the request it takes and the value it answers. */
@@ -584,6 +664,9 @@ function maybe<T>(parse: Parse<T>, ...fallback: [] | [unknown]): Parse<T | undef
 	optional.set(parsed, fallback);
 	return parsed;
 }
+/** `Status.duplicates`: any list, read as empty, and empty where a server or cached row leaves it out. */
+const noDuplicates: Parse<[]> = (value, at) => (Array.isArray(value) ? [] : fail(at, "a list"));
+optional.set(noDuplicates, [[]]);
 /** A JSON object of names to values, as a map. */
 const mapOf =
 	(key: Parse<string>, entry: Parse<string>): Parse<Map<string, string>> =>
@@ -662,6 +745,22 @@ const statusFields = shape<Status>({
 					state: oneOf(reviewStates),
 				})(value, at, strict),
 	),
+	// A server older than this field sends none.
+	unrecorded: maybe(
+		nullable(
+			shape<NonNullable<Status["unrecorded"]>>({
+				oid: string,
+				outcome: oneOf(UNRECORDED_OUTCOMES),
+				status: string,
+				stored: nullable(boolean),
+			}),
+		),
+		null,
+	),
+	// A server older than this field sends none.
+	securityPass: maybe(nullable(oneOf(SECURITY_PASSES)), null),
+	// A server older than this field sends none, and the client then reads `securityPass` alone.
+	securityPassExempt: maybe(boolean, false),
 	reactions: list(shape<Reaction>({ content: string, actor: string, createdAt: time, url: string })),
 	threads: list(
 		shape<Thread>({
@@ -684,6 +783,7 @@ const statusFields = shape<Status>({
 		}),
 	),
 	starterHold: nullable(shape<StarterHold>({ lastActive: time, age: string, url: string })),
+	duplicates: noDuplicates,
 });
 
 /**
@@ -736,7 +836,8 @@ const postedFinding = shape<PostedFinding>({
 	body: maybe(string),
 });
 
-const reviewRun = shape<ReviewRun>({
+/** A run as the wire lists its fields, which {@link reviewRun} splits into a reviewed or a carried run. */
+const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
@@ -765,7 +866,7 @@ const reviewRun = shape<ReviewRun>({
 			notes: maybe(list(postedFinding)),
 		}),
 	),
-	level: maybe(oneOf(LEVELS)),
+	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({
@@ -776,21 +877,46 @@ const reviewRun = shape<ReviewRun>({
 				end: nullable(count),
 				title: string,
 				body: string,
-				refutation: string,
-				reviewerReply: string,
+				writer: nullable(
+					shape<NonNullable<PostedDispute["writer"]>>({ refutation: string, reviewerReply: string }),
+				),
+				peer: nullable(
+					shape<NonNullable<PostedDispute["peer"]>>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: nullable(name),
+						refutation: string,
+					}),
+				),
+				ruling: nullable(
+					shape<PostedRuling>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: name,
+						verdict: oneOf(RULINGS),
+						irreversible: boolean,
+						reason: string,
+					}),
+				),
 			}),
 		),
 	),
 	rulesVersion: maybe(name),
-	escalation: maybe(
-		shape<PostedEscalation>({
-			cohort: name,
-			arm: oneOf(["A", "B"] as const),
-			startingLevel: oneOf(LEVELS),
-			escalatedLevel: nullable(oneOf(LEVELS)),
-		}),
-	),
+	order: maybe(count),
+	status: maybe(name),
+	carried: maybe(shape<PostedCarry>({ from: sha, reason: string })),
 });
+const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
+	const { carried, ...run } = listedRun(value, at, strict);
+	if (carried === undefined) return run;
+	const { rounds, level, disputes, outcome, ...fields } = run;
+	// A carried run repeats an earlier head's pass, so it holds nothing of a review of its own.
+	if (rounds.length > 0 || level !== undefined || disputes !== undefined || outcome === "findings open")
+		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
+};
 
 const reviewsPage = shape<ReviewsPage>({
 	pulls: list(
@@ -823,7 +949,27 @@ const numbers: Parse<number[]> = (value, at, strict) => {
 	return listed;
 };
 
-const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
+// Triage fields are optional: a Kixel Quest predating them sends none, and a client then reads their state as unknown.
+const pullFiles = shape<PullFiles>({
+	number: count,
+	url: string,
+	draft: maybe(boolean),
+	base: maybe(name),
+	headRef: maybe(name),
+	headSha: maybe(sha),
+	author: maybe(nullable(name)),
+	updatedAt: maybe(time),
+	mergeable: maybe(name),
+	handedBack: maybe(boolean),
+	hold: maybe(nullable(name)),
+	holdTakenAt: maybe(nullable(time)),
+	autoMerge: maybe(boolean),
+	inMergeQueue: maybe(boolean),
+	reviewStatus: maybe(
+		nullable(shape<NonNullable<PullFiles["reviewStatus"]>>({ state: name, description: nullable(string) })),
+	),
+	files: list(name),
+});
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
 

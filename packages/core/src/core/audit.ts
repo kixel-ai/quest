@@ -13,15 +13,14 @@ export interface Audit {
 
 /** Every audit quest ships, in the order `quest audit` lists and `quest init` plants them. */
 export const AUDITS: readonly Audit[] = [
-	{ name: "tree", title: "[M] Audit the quest tree" },
 	{ name: "deps", title: "[M] Audit dependencies" },
 	{ name: "code", title: "[L] Audit the code" },
 	{ name: "cost", title: "[L] Audit build and CI cost" },
 	{ name: "ci", title: "[M] Audit scheduled CI and cold builds" },
 	{ name: "docs", title: "[M] Audit the docs" },
-	{ name: "tests", title: "[M] Audit test coverage" },
 	{ name: "instructions", title: "[XL] Audit agent instructions" },
 	{ name: "invariants", title: "[L] Audit invariants" },
+	{ name: "brainstorm", title: "[L] Brainstorm simplifications and bold bets" },
 ];
 
 /** The section naming the audit a quest runs. */

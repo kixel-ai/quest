@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { advise } from "../packages/cli/src/advise";
 import { alive, signalProcess } from "../packages/cli/src/program";
-import { tempDir } from "./fixture";
+import { onTestEnd } from "./fixture";
 import { FAKES, quest, setup, write } from "./review-fakes";
-import { stubEnv, unstubAllEnvs, waitFor } from "./stubs";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const windows = test.if(process.platform === "win32");
 const instructions = "Use 100% of the evidence.\n" + "Keep reviewer arguments intact.\n".repeat(1200);
@@ -84,42 +85,102 @@ for (const [install, shim] of [
 	});
 }
 
-windows("review rejects arbitrary batch code and refuses Codex before running its CLI", async () => {
+windows("review rejects arbitrary batch code before running it", async () => {
 	const s = setup();
 	const marker = join(s.bin, "ran-batch");
+	// Both, so neither the classifier nor a seat reaches the host's own CLI.
 	for (const name of ["claude", "codex"]) write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
-	const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
-	expect(unsupported.code).toBe(3);
-	expect(unsupported.stderr).toMatch(/claude\.cmd is not a supported npm or pnpm reviewer shim/i);
-
-	write(s.bin, "claude.cmd", npm9);
-	write(s.bin, "review fixture.cjs", FAKES.claude!);
-	stubEnv("OPENAI_BASE_URL", "https://codex.example");
-	stubEnv("CODEX_API_KEY", "fixture");
-	const codex = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
-	expect(codex.code).toBe(3);
-	expect(codex.stderr).toContain("quest cannot verify the Codex read-only, offline sandbox");
+	for (const name of ["claude", "codex"]) {
+		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);
+		expect(unsupported.code).toBe(3);
+		expect(unsupported.stderr).toMatch(
+			new RegExp(name + "\\.cmd is not a supported npm or pnpm reviewer shim", "i"),
+		);
+	}
 	expect(existsSync(marker)).toBe(false);
 });
 
+/** A review fixture whose Claude and Codex are the fakes, through npm shims. */
+function shimmed() {
+	const s = setup();
+	write(s.bin, "claude.cmd", npm9);
+	write(s.bin, "review fixture.cjs", FAKES.claude!);
+	write(s.bin, "codex.cmd", npm9.replace("review fixture.cjs", "codex fixture.cjs"));
+	write(s.bin, "codex fixture.cjs", FAKES.codex!);
+	stubEnv("FAKE_REPLY", JSON.stringify(clean));
+	return s;
+}
+
+windows("review runs Codex in its MXC sandbox once the sandbox starts and denies a write", async () => {
+	const s = shimmed();
+	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	const probes = calls.filter((call) => call.argv[0] === "sandbox");
+	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
+	for (const probe of probes) {
+		expect(probe.argv).toContain('windows.sandbox="mxc"');
+		expect(probe.cwd).not.toBe(s.repo);
+		// An empty home, so no user config of Codex's reaches the check.
+		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
+	}
+	const turns = calls.filter((call) => call.argv[0] === "exec");
+	expect(turns.length).toBeGreaterThan(0);
+	for (const turn of turns) {
+		expect(turn.argv).toContain('windows.sandbox="mxc"');
+		expect(turn.argv).toContain("windows.allow_mxc=true");
+		expect(turn.argv).toContain('sandbox_mode="read-only"');
+	}
+});
+
+for (const [sandbox, reason] of [
+	["broken", "Codex's MXC sandbox could not start a command (exit 3)"],
+	["open", "Codex's MXC sandbox let a read-only command write"],
+] as const) {
+	windows(`review passes over Codex when its MXC sandbox is ${sandbox}`, async () => {
+		const s = shimmed();
+		stubEnv("FAKE_SANDBOX", sandbox);
+		const refused = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain(reason);
+		expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
+	});
+}
+
 windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
 	const s = setup();
-	const started = join(tempDir(), "started.json");
+	// The fake reports both PIDs over loopback once its grandchild runs, since a wall-clock poll on process startup
+	// fails on a loaded host (see `sleeping` in agent.test.ts).
+	const server = createServer();
+	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
+	const started = new Promise<number[]>((resolve, reject) => {
+		server.once("connection", (socket) => {
+			let body = "";
+			socket.setEncoding("utf8");
+			socket.on("data", (chunk) => (body += chunk));
+			socket.once("error", reject);
+			socket.once("end", () => {
+				try {
+					resolve(JSON.parse(body) as number[]);
+				} catch (error) {
+					reject(error);
+				}
+			});
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
 	write(s.bin, "claude.cmd", npm9);
 	write(
 		s.bin,
 		"review fixture.cjs",
 		"if (process.argv[2] === 'auth') process.exit(0);\n" +
 			"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
-			"const fs = require('node:fs');\n" +
-			"fs.writeFileSync(" +
-			JSON.stringify(started + ".tmp") +
-			", JSON.stringify([process.pid, child.pid]));\n" +
-			"fs.renameSync(" +
-			JSON.stringify(started + ".tmp") +
-			", " +
-			JSON.stringify(started) +
-			");\n" +
+			"const socket = require('node:net').connect(" +
+			(server.address() as AddressInfo).port +
+			", '127.0.0.1', () => socket.end(JSON.stringify([process.pid, child.pid])));\n" +
 			"setInterval(() => {}, 1000);\n",
 	);
 	const controller = new AbortController();
@@ -131,7 +192,13 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 	running.catch(() => {});
 	let pids: number[] = [];
 	try {
-		pids = await waitFor(() => JSON.parse(readFileSync(started, "utf8")) as number[], { timeout: 15_000 });
+		// An advise that ends before the reviewer reports in fails here with its own error.
+		pids = await Promise.race([
+			started,
+			running.then(() => {
+				throw new Error("advise finished before the reviewer started");
+			}),
+		]);
 		expect(pids.every(alive)).toBe(true);
 		controller.abort(reason);
 		await expect(running).rejects.toBe(reason);

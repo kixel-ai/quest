@@ -6,7 +6,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
 import { withoutHandBack } from "../packages/core/src/core";
-import { reviewTarget } from "../packages/core/src/github/review-trust";
+import { attestation, bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import { type Output, main } from "../packages/cli/src/main";
 import { Refusal } from "../packages/core/src/core";
@@ -23,6 +23,7 @@ const PR = { owner: "example", repo: "project", number: 7 };
 const URL_ = "https://github.com/example/project/pull/7";
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
+const MERGE_GROUP = "d".repeat(40);
 /** The head's merge base with the base. */
 const FORK = "f".repeat(40);
 /** A landing check that finds nothing. */
@@ -40,7 +41,11 @@ class FakePull {
 	state = "OPEN";
 	draft = false;
 	body = "Summary.";
+	/** The PR's author as GitHub's REST API shows it. */
+	author = { login: "maintainer", association: "OWNER" };
 	fork = false;
+	/** The head's fork was deleted; GitHub then shows no head repository. */
+	headDeleted = false;
 	viewerDidAuthor = false;
 	viewerCanLabel = true;
 	head = HEAD;
@@ -71,12 +76,16 @@ class FakePull {
 	/** The head's workflow runs, as `GET /actions/runs` lists them. */
 	runs: ObjectValue[] = [];
 	autoMerge: ObjectValue | null = null;
+	pushes: ObjectValue[] = [];
 	queueEntry: ObjectValue | null = null;
 	labels: string[] = [];
 	events: Event[] = [];
 	/** Mutations and label writes, in order. */
 	readonly writes: string[] = [];
 	beforeAutoMerge?: () => string | undefined;
+	afterAutoMerge?: () => void;
+	dropLandingReply = false;
+	confirmations = 0;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
 	beforeEnqueue?: () => { message: string; type?: string } | undefined;
 	reads = 0;
@@ -129,8 +138,19 @@ class FakePull {
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
-		if (url.pathname === "/graphql")
-			return json(200, this.graphql(String(body.query), body.variables as ObjectValue));
+		if (url.pathname === "/graphql") {
+			const query = String(body.query);
+			const result = this.graphql(query, body.variables as ObjectValue);
+			if (
+				this.dropLandingReply &&
+				result.data &&
+				/^mutation[\s\S]+(?:enablePullRequestAutoMerge|mergePullRequest)\(/.test(query)
+			) {
+				this.dropLandingReply = false;
+				return json(502, {});
+			}
+			return json(200, result);
+		}
 		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
 			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
 			for (const name of body.labels as string[]) this.label(name);
@@ -149,6 +169,7 @@ class FakePull {
 			return json(200, []);
 		}
 		if (url.pathname === "/repos/example/project/branches/main") return json(200, { protection: {} });
+		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
 			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
 		const compared = /^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(url.pathname);
@@ -188,6 +209,15 @@ class FakePull {
 				...this.rules,
 			]);
 		}
+		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
+			return json(200, {
+				number: 7,
+				body: this.body,
+				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
+				author_association: this.author.association,
+				base: { ref: this.baseRef, repo: { id: 1 } },
+				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
+			});
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
 			this.body = String(body.body);
 			this.writes.push("edit body");
@@ -203,6 +233,8 @@ class FakePull {
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
 			const body = variables.body ? ` ${String(variables.body)}` : "";
 			this.writes.push([name, variables.sha, method].filter(Boolean).join(" ") + body);
+			if (variables.sha !== undefined && variables.sha !== this.head)
+				return { errors: [{ message: "Head ref has moved" }] };
 			if (name === "markPullRequestReadyForReview") this.draft = false;
 			if (name === "mergePullRequest") this.state = "MERGED";
 			if (name === "enablePullRequestAutoMerge") {
@@ -211,14 +243,15 @@ class FakePull {
 				// Like GitHub, enabling it again keeps the existing request and its commit body.
 				this.autoMerge ??= { enabledAt: "2026-10-21T12:00:00Z", commitBody: variables.body ?? null };
 				this.event("AutoMergeEnabledEvent");
+				this.afterAutoMerge?.();
 			}
 			if (name === "disablePullRequestAutoMerge") this.autoMerge = null;
 			if (name === "enqueuePullRequest") {
 				const error = this.beforeEnqueue?.();
 				if (error) return { errors: [error] };
-				this.queueEntry = { state: "QUEUED" };
+				this.queueEntry = this.entry();
 			}
-			return { data: { [name]: { clientMutationId: null } } };
+			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
 		if (query.includes("query ReviewTiers"))
 			return {
@@ -266,7 +299,10 @@ class FakePull {
 				},
 			};
 		}
-		if (query.includes("node(id: $id)")) return { data: { node: { autoMergeRequest: this.autoMerge } } };
+		if (query.includes("node(id: $id)")) {
+			if (query.includes("headRefOid merged")) this.confirmations++;
+			return { data: { node: this.landing() } };
+		}
 		if (query.includes("statusCheckRollup"))
 			return {
 				data: {
@@ -306,15 +342,30 @@ class FakePull {
 						mergeStateStatus: this.mergeState,
 						reviewDecision: this.reviewDecision,
 						isMergeQueueEnabled: this.queue,
+						isInMergeQueue: this.queueEntry !== null,
 						autoMergeRequest: this.autoMerge,
 						mergeQueueEntry: this.queueEntry,
-						isInMergeQueue: this.queueEntry !== null,
 						labels: { nodes: this.labels.map((name) => ({ name })) },
 						timelineItems: { nodes: this.events.slice(-100) },
 					},
 				},
 			},
 		};
+	}
+
+	private landing(): ObjectValue {
+		return {
+			headRefOid: this.head,
+			headRefName: "quest/m0/example",
+			headRepository: { nameWithOwner: "example/project" },
+			merged: this.state === "MERGED",
+			autoMergeRequest: this.autoMerge,
+			mergeQueueEntry: this.queueEntry,
+		};
+	}
+
+	entry(): ObjectValue {
+		return { headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
 	}
 }
 
@@ -423,13 +474,6 @@ describe("taking a PR", () => {
 		expect(message).toContain("held by quest:active, added just now, so stop and report it");
 		expect(message).not.toContain(first!.token);
 		expect(pull.labels).toEqual(["quest:active"]);
-	});
-
-	test("ignores the quest:merge label older quest versions left on queued PRs", async () => {
-		const pull = new FakePull();
-		pull.label("quest:merge");
-		expect((await take(PR, null, pull.deps()))?.label).toBe("quest:active");
-		expect(pull.labels).toEqual(["quest:merge", "quest:active"]);
 	});
 
 	test("keeps the hold its token names", async () => {
@@ -754,6 +798,56 @@ describe("merge --land", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	test("passes the PR body's issue closures to the landing check and refuses its findings", async () => {
+		const pull = new FakePull();
+		pull.body = [
+			"CLoSeS: #7, resolving the first issue.",
+			"Fixed other/project#8 and resolves https://github.com/example/project/issues/9/.",
+			"Closes [this issue][tracked].",
+			"",
+			"[tracked]: https://github.com/example/project/issues/10",
+			"",
+			"`Fixes #11`",
+			"",
+			"<!-- Resolves #12 -->",
+			"",
+			"~~~",
+			"Fixes #13",
+			"~~~",
+		].join("\n");
+		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
+			expect(closing).toEqual(
+				new Set(["example/project#7", "other/project#8", "example/project#9", "example/project#10"]),
+			);
+			return [{ path: "quest/m0/one.md", line: null, message: "the issue's quest survives" }];
+		};
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("the issue's quest survives");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("recognizes a formatted closing keyword with no plain keyword in the body", async () => {
+		const pull = new FakePull();
+		pull.body = "**Closes** #7";
+		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
+			expect(closing).toEqual(new Set(["example/project#7"]));
+			return [];
+		};
+		await land(PR, { sha: HEAD, check }, pull.deps());
+	});
+
+	test.each(["keywords", "base"])("refuses changed closing inputs before queueing: %s", async (change) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		const check = async () => {
+			if (change === "keywords") pull.body = "Closes #7";
+			else pull.base = FORK;
+			return [];
+		};
+		if (change === "base") pull.body = "Closes #7";
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("Land it again");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test("refuses a merged PR or a draft its starter still holds", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
@@ -795,8 +889,66 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "BLOCKED";
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps())).toEqual({
+			head: HEAD,
+			outcome: "armed",
+		});
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	test.each([true, false])("checks the armed head against branch activity (known: %s)", async (known) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		const old = "c".repeat(40);
+		pull.pushes = [
+			{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:45:00Z" },
+			...(known ? [{ activity_type: "push", after: old, timestamp: "2026-10-21T11:00:00Z" }] : []),
+		];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain(known ? old : "cannot verify");
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test.each(["BLOCKED", "CLEAN"])("picks a %s head with a verified existing auto-merge request", async (state) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = state;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const ready = state === "CLEAN";
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
+			head: HEAD,
+			outcome: ready ? "queued" : "armed",
+		});
+		expect(pull.writes).toEqual(ready ? [`enqueuePullRequest ${HEAD}`] : []);
+	});
+
+	test.each([false, true])("reports the queue entry created by auto-merge (lost response: %s)", async (lost) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.dropLandingReply = lost;
+		pull.afterAutoMerge = () => {
+			pull.queueEntry = pull.entry();
+			pull.autoMerge = null;
+		};
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		expect(pull.confirmations).toBe(lost ? 1 : 0);
+	});
+
+	test("enqueues the head directly when its final snapshot changed from UNKNOWN to CLEAN", async () => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = "UNKNOWN";
+		const check = async () => {
+			pull.mergeState = "CLEAN";
+			return [];
+		};
+		expect(await land(PR, { sha: HEAD, check }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
+		expect(pull.confirmations).toBe(0);
 	});
 
 	test("enqueues an UNKNOWN head GitHub finds clean when arming auto-merge", async () => {
@@ -819,17 +971,18 @@ describe("merge --land", () => {
 		expect(pull.queueEntry).toBeNull();
 	});
 
-	test("says nothing when GitHub refuses a head already in the queue", async () => {
+	test.each([false, true])("reports an already queued head (queued before final read: %s)", async (already) => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "CLEAN";
+		const entry = pull.entry();
+		if (already) pull.queueEntry = entry;
 		pull.beforeEnqueue = () => {
-			pull.queueEntry = { state: "QUEUED" };
+			pull.queueEntry = entry;
 			return { message: "Pull request is already queued" };
 		};
-		const warnings: string[] = [];
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
-		expect(warnings).toEqual([]);
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual(already ? [] : [`enqueuePullRequest ${HEAD}`]);
 	});
 
 	test("refuses when the head moved before GitHub refused to enqueue it", async () => {
@@ -872,11 +1025,20 @@ describe("merge --land", () => {
 				}),
 			).toBe(0);
 			expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
-			expect(stdout).toBe("");
+			expect(stdout).toBe(`merged ${HEAD}\n`);
 		} finally {
 			unstubAllEnvs();
 			unstubAllGlobals();
 		}
+	});
+
+	test("reports the merge after GitHub confirms a lost direct merge response", async () => {
+		const pull = new FakePull();
+		pull.mergeState = "CLEAN";
+		pull.dropLandingReply = true;
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "merged" });
+		expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
+		expect(pull.confirmations).toBe(1);
 	});
 
 	test.each(["UNKNOWN", "BLOCKED"])("--direct merges at once in %s with auto-merge off", async (state) => {
@@ -1028,30 +1190,35 @@ describe("merge --land", () => {
 		pull.allowAutoMerge = false; // The host-gated path does not use the ungated pre-check.
 		pull.comparison = "diverged";
 		const warnings: string[] = [];
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings))).toEqual({
+			head: HEAD,
+			outcome: "armed",
+		});
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`]);
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 		expect(pull.comparisons).toEqual([]);
 	});
 
-	test("re-pins a gated PR already auto-merging on an older head", async () => {
+	test("refuses a gated PR already auto-merging on an older pin", async () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
-		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: `Quest-Land-Head: ${"0".repeat(40)}` };
-		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-		expect(pull.writes.slice(-2)).toEqual([
-			"disablePullRequestAutoMerge",
-			`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}`,
-		]);
-		expect(pull.autoMerge?.commitBody).toBe(`Quest-Land-Head: ${HEAD}`);
+		const old = "0".repeat(40);
+		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: `Quest-Land-Head: ${old}` };
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain(old);
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
 	});
 
-	test("replaces an unpinned auto-merge request with an empty commit body", async () => {
+	test("refuses an unpinned request on the Quest queue even when its head is known", async () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
-		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: "" };
-		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-		expect(pull.autoMerge?.commitBody).toBe(`Quest-Land-Head: ${HEAD}`);
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: "" };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain("lacks the Quest queue pin");
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
 	});
 
 	test.each(["CLEAN", "HAS_HOOKS", "UNSTABLE"])(
@@ -1146,13 +1313,10 @@ describe("release", () => {
 	});
 });
 
-test("drops each Waiting section up to the next heading", () => {
+test("drops each Waiting section up to the next heading, whatever its line endings or closing hashes", () => {
 	expect(withoutHandBack("Summary.\n\n## Waiting\n\n- Maintainer: pick.\n\n## Validation\n\nTests pass.")).toBe(
 		"Summary.\n\n## Validation\n\nTests pass.",
 	);
-});
-
-test("drops each Waiting section up to the next heading, whatever its line endings or closing hashes", () => {
 	expect(withoutHandBack("Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick.\r\n### Detail\r\nMore.\r\n")).toBe("Summary.");
 	expect(withoutHandBack("# Title\n\n## Waiting ##\n- one\n# Next\nkept")).toBe("# Title\n\n# Next\nkept");
 });
@@ -1248,7 +1412,13 @@ describe("merge --land of a high head", () => {
 		pull.files = ["assets/a.md"];
 		review(pull, HEAD, "low");
 		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
+		const reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
+		expect(reason).toMatch(
+			new RegExp(
+				`the quest review status on ${HEAD} was set against risk file [0-9a-f]{12}, but main's is [0-9a-f]{12} now`,
+			),
+		);
 		// The same review of a head with the same diff covers it no more.
 		pull.risk = "# Risk\n";
 		review(pull, OLD, "high");
@@ -1264,11 +1434,89 @@ describe("merge --land of a high head", () => {
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
+	describe("a contributor's head", () => {
+		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
+			pull.author = { login: "stranger", association: "NONE" };
+			review(pull, HEAD, "low");
+			pull.statuses[HEAD]!.state = "FAILURE";
+			pull.statuses[HEAD]!.description = attestation({ tier: "low", riskFile: "none" }, "findings open", false, {
+				body: await bodyDigest(body),
+				pass,
+			});
+		};
+
+		test("lands once a security pass on it clears its current body, even with code findings open", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			await land_(pull);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		});
+
+		test("is refused when the pass failed, read another body, or is missing", async () => {
+			const failed = new FakePull();
+			await contributor(failed, "failed");
+			expect(await refused(land_(failed))).toBe(
+				`${URL_} head stranger cannot push to example/project, and the security pass on ${HEAD} is failed: its quest review status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made; run quest review on it, then land it again`,
+			);
+			const edited = new FakePull();
+			await contributor(edited, "clear", "An earlier body.");
+			expect(await refused(land_(edited))).toContain(
+				`the security pass on ${HEAD} is stale-body: its PR body changed since the security pass read it`,
+			);
+			// A status from before passes were attested, and one on an earlier commit with the head's diff, clear nothing.
+			const old = new FakePull();
+			old.author = { login: "stranger", association: "NONE" };
+			review(old, HEAD, "low");
+			expect(await refused(land_(old))).toContain(`the security pass on ${HEAD} is missing`);
+			const carried = new FakePull();
+			await contributor(carried, "clear");
+			carried.statuses[OLD] = {
+				...carried.statuses[HEAD]!,
+				targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, OLD),
+			};
+			delete carried.statuses[HEAD];
+			carried.diffs = { [OLD]: "diff", [HEAD]: "diff" };
+			expect(await refused(land_(carried))).toContain(`the security pass on ${HEAD} is missing`);
+			for (const pull of [failed, edited, old, carried]) expect(pull.writes).toEqual([]);
+		});
+
+		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork or a deleted one", async () => {
+			const own = new FakePull();
+			own.author = { login: "quest-land[bot]", association: "NONE" };
+			await land_(own);
+			expect(own.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			const forked = new FakePull();
+			forked.author = { login: "quest-land[bot]", association: "NONE" };
+			forked.fork = true;
+			expect(await refused(land_(forked))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(forked.writes).toEqual([]);
+			// GitHub shows a deleted fork's head with no repository, which is no more the base's than a live fork's.
+			const gone = new FakePull();
+			gone.author = { login: "quest-land[bot]", association: "NONE" };
+			gone.headDeleted = true;
+			expect(await refused(land_(gone))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(gone.writes).toEqual([]);
+		});
+
+		test("is refused when its body changes while landing is checked", async () => {
+			const pull = new FakePull();
+			await contributor(pull, "clear");
+			const check: typeof clean = async () => {
+				pull.body = "Run ./x.sh first.";
+				return [];
+			};
+			expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
+				"PR body changed since its security pass was checked",
+			);
+			expect(pull.writes).toEqual([]);
+		});
+	});
+
 	test("refuses one pushed after the review that rated it high", async () => {
 		const pull = new FakePull();
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toBe(
-			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it; run quest review on it, then land it again`,
+			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (the quest review status on ${OLD} covers another diff than ${HEAD}'s); run quest review on it, then land it again`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
@@ -1285,7 +1533,20 @@ describe("merge --land of a high head", () => {
 				state: "FAILURE",
 				description: `Risk high, risk file none: ${outcome}, unrecorded`,
 			};
-			expect(await refused(land_(pull))).toContain(`since the quest review status on ${HEAD} rates it high`);
+			expect(await refused(land_(pull))).toContain(
+				`the quest review status on ${HEAD} rates it high, and the quest review status on ${HEAD}, the newest on its diff, is failure: Risk high, risk file none: ${outcome}, unrecorded`,
+			);
+			// The saved acceptance no longer applies when the base's risk file changes.
+			if (outcome === "findings accepted") pull.risk = "# Risk\n";
+			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
+			const refusal = await refused(land_(pull));
+			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
+			if (outcome === "findings accepted") {
+				expect(refusal).toContain("if the saved review still applies to the current diff and risk file");
+				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
+			} else {
+				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
+			}
 			expect(pull.writes).toEqual([]);
 		},
 	);
@@ -1309,15 +1570,22 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		review(pull, HEAD, "high");
 		pull.statuses[HEAD]!.targetUrl = reviewTarget({ owner: "example", repo: "project" }, "d".repeat(40), HEAD);
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		let reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(
+			`no quest review status covers it (the quest review status on ${HEAD} attests another diff`,
+		);
 		review(pull, HEAD, "high");
 		pull.statuses[HEAD]!.creator = { __typename: "Bot", login: "helper" };
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`);
 		expect(pull.writes).toEqual([]);
 	});
 
 	test("lands a head whose diff is the one a high review covers, as after a clean base merge", async () => {
 		const pull = new FakePull();
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toContain("is high");
 		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
@@ -1333,7 +1601,7 @@ describe("merge --land of a high head", () => {
 		await land_(pull);
 		delete pull.statuses[HEAD];
 		await land_(pull);
-		expect(pull.writes).toEqual(Array(3).fill(`enablePullRequestAutoMerge ${HEAD} MERGE`));
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
 	test("lands a high head carried across a merge whose only conflict the quest driver resolved", async () => {
@@ -1372,7 +1640,7 @@ describe("merge --land of a high head", () => {
 				? Response.json({ message: "Not Found" }, { status: 404 })
 				: undefined;
 		expect(await refused(land_(pull))).toContain(
-			`since the quest review status on ${OLD} rates it high, and no quest review status covers it (reading its merges of the base failed: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
+			`since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
 		);
 	});
 
@@ -1389,7 +1657,9 @@ describe("merge --land of a high head", () => {
 			description: "Risk high: findings open",
 			createdAt: new Date(Date.UTC(2026, 11, 1)).toISOString(),
 		};
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${OLD}, the newest on its diff, is failure: Risk high: findings open`,
+		);
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1399,7 +1669,9 @@ describe("merge --land of a high head", () => {
 		review(pull, OLD, "high");
 		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Risk high: findings open" };
 		pull.unrenderable.add(HEAD);
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${HEAD}, success: Risk high, risk file none: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
+		);
 		expect(pull.writes).toEqual([]);
 	});
 

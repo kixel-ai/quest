@@ -1,8 +1,9 @@
 import { parser } from "./parse";
+import { isPackageUnitName } from "./unit-name";
 
 // The wire shapes of Kixel Quest's task result cache: `POST /tasks/lookup` asks which units a run's digests have a
 // recorded pass for, answering each hit with a URL to download it from, and `POST /tasks/upload` records one pass. A
-// pass is keyed by repository, OS, CPU, task, crate, and the digest `quest run` computes over everything the task reads.
+// pass is keyed by repository, OS, CPU, task, crate, and the digest `quest test` computes over everything the task reads.
 
 /** The operating systems the cache keys a pass by, as Nix's systems name them. */
 export const TASK_OSES = ["linux", "darwin"] as const;
@@ -12,11 +13,17 @@ export type TaskOs = (typeof TASK_OSES)[number];
 export const TASK_ARCHES = ["x86_64", "aarch64"] as const;
 export type TaskArch = (typeof TASK_ARCHES)[number];
 
-/** The reports a pass may carry, by the name `quest run --report` gives each copy. */
+/** The reports a pass may carry, by the name `quest test --report` gives each copy. */
 export const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
+
+/** The visibility server's receiver for completed remote cache lookups. */
+export const TASK_CACHE_EVENTS_PATH = "/ingest/task-cache";
+
+/** Enough for an event with TASK_LOOKUP_LIMIT units and maximum-length names. */
+export const TASK_CACHE_EVENTS_LIMIT = 64 * 1024;
 
 /** The largest upload body, in bytes: a pass and its reports in base64. A producer skips uploading a larger pass. */
 export const TASK_UPLOAD_LIMIT = 16 * 1024 * 1024;
@@ -33,10 +40,8 @@ const NAME_LIMIT = 200;
 
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-/** A Cargo package name, ASCII only. */
-const CRATE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
-/** `quest run`'s digest: a hex SHA-256. */
-const DIGEST = /^[0-9a-f]{64}$/;
+/** `quest test`'s digest: a hex SHA-256. */
+export const DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** Where the run that measured a pass's resources ran, as the host holding the pass sees it. */
@@ -55,10 +60,10 @@ export interface TaskResources {
 	ioWriteBytes: number | null;
 }
 
-/** A recorded pass: what `quest run` replays on a hit. */
+/** A recorded pass: what `quest test` replays on a hit. */
 export interface TaskResult {
 	task: string;
-	/** The crate of a Cargo task's run, else null. */
+	/** The Cargo crate or npm package of a task's run, else null. */
 	crate: string | null;
 	/** How long the run that recorded it took. */
 	seconds: number;
@@ -84,6 +89,8 @@ export interface TaskScope {
 
 /** `POST /tasks/lookup`'s body. */
 export interface TaskLookup extends TaskScope {
+	/** Required by the queue runner and for a static token's private read. OIDC supplies its signed visibility. */
+	visibility?: TaskVisibility;
 	units: TaskUnit[];
 }
 
@@ -101,12 +108,17 @@ export interface TaskLookupAnswer {
 	results: (TaskHit | null)[];
 }
 
+/** One completed lookup, with each unit's producer wall seconds on a hit and null on a miss. */
+export interface TaskCacheEvent {
+	repository: string;
+	authenticated: boolean;
+	units: { task: string; seconds: number | null }[];
+}
+
 /**
- * `POST /tasks/upload`'s body: one pass of a unit, with the repository's GitHub id and visibility as the recording run
- * saw them, so a pass never lands in another repository's or visibility's bucket after a rename or a publish.
+ * `POST /tasks/upload`'s body: one pass of a unit, with the repository's visibility as the recording run saw it.
  */
 export interface TaskUpload extends TaskScope {
-	repositoryId: number;
 	visibility: TaskVisibility;
 	digest: string;
 	result: TaskResult;
@@ -114,38 +126,83 @@ export interface TaskUpload extends TaskScope {
 
 const wire = parser("task cache request");
 
+function repositoryOf(value: unknown): string {
+	const { fail, repository } = wire;
+	const name = repository(value, "repository");
+	const [owner = "", repo = ""] = name.split("/");
+	if (
+		owner.length > 39 ||
+		!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(owner) ||
+		repo === "." ||
+		repo === ".." ||
+		repo.length > 100
+	) {
+		fail("repository is not a GitHub owner/repo");
+	}
+	return name;
+}
+
 function scope(value: Record<string, unknown>): TaskScope {
-	const { oneOf, repository } = wire;
 	return {
-		repository: repository(value.repository, "repository"),
-		os: oneOf(value.os, TASK_OSES, "os"),
-		arch: oneOf(value.arch, TASK_ARCHES, "arch"),
+		repository: repositoryOf(value.repository),
+		os: wire.oneOf(value.os, TASK_OSES, "os"),
+		arch: wire.oneOf(value.arch, TASK_ARCHES, "arch"),
 	};
 }
 
-/** A name that is part of a storage key: short, and matching `pattern`, so no key escapes its prefix. */
-const fits = (value: unknown, pattern: RegExp): value is string =>
-	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value);
+const fitsTask = (value: unknown): value is string =>
+	typeof value === "string" && value.length <= NAME_LIMIT && TASK.test(value);
 
-/** Whether the unit's names fit the remote cache's storage key. */
+const fitsCrate = (value: unknown): value is string | null =>
+	value === null || (typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value));
+
+/** Whether a unit's task and crate names fit the remote cache's storage key. */
 export function taskNamesFit({ task, crate }: Pick<TaskUnit, "task" | "crate">): boolean {
-	return fits(task, TASK) && (crate === null || fits(crate, CRATE));
+	return fitsTask(task) && fitsCrate(crate);
 }
 
+/** A name that is short and matches the pattern for its part of a storage key. */
 const named = (value: unknown, pattern: RegExp, field: string): string =>
-	fits(value, pattern) ? value : wire.fail(field);
+	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
-const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
+function crateOf(value: unknown, field: string): string | null {
+	return fitsCrate(value) ? value : wire.fail(field);
+}
+
+function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) => T): T[] {
+	if (!Array.isArray(value) || value.length === 0 || value.length > TASK_LOOKUP_LIMIT)
+		return wire.fail(`units is not a list of 1 to ${TASK_LOOKUP_LIMIT} units`);
+	return (value as unknown[]).map((unit) => {
+		if (!wire.isObject(unit)) return wire.fail("a unit is not an object");
+		return parse(unit);
+	});
+}
+
+/** A cache Worker's lookup event, or an error naming its malformed field. */
+export function parseTaskCacheEvent(value: unknown): TaskCacheEvent {
+	const { fail, isObject, exact, count } = wire;
+	if (!isObject(value)) return fail("not an object");
+	exact(value, ["repository", "authenticated", "units"], "the lookup event");
+	if (typeof value.authenticated !== "boolean") return fail("authenticated is not a boolean");
+	return {
+		repository: repositoryOf(value.repository),
+		authenticated: value.authenticated,
+		units: lookupUnits(value.units, (unit) => {
+			exact(unit, ["task", "seconds"], "a unit");
+			return {
+				task: named(unit.task, TASK, "a unit's task"),
+				seconds: unit.seconds === null ? null : count(unit.seconds, "a unit's seconds is not a duration"),
+			};
+		}),
+	};
+}
 
 /** A lookup body, or an error naming the field it malforms. */
 export function parseTaskLookup(value: unknown): TaskLookup {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "os", "arch", "units"], "the lookup");
-	if (!Array.isArray(value.units) || value.units.length === 0 || value.units.length > TASK_LOOKUP_LIMIT)
-		fail(`units is not a list of 1 to ${TASK_LOOKUP_LIMIT} units`);
-	const units = (value.units as unknown[]).map((unit): TaskUnit => {
-		if (!isObject(unit)) return fail("a unit is not an object");
+	exact(value, ["repository", "os", "arch", "units", "visibility"], "the lookup");
+	const units = lookupUnits(value.units, (unit): TaskUnit => {
 		exact(unit, ["task", "crate", "digest"], "a unit");
 		return {
 			task: named(unit.task, TASK, "a unit's task"),
@@ -153,7 +210,13 @@ export function parseTaskLookup(value: unknown): TaskLookup {
 			digest: named(unit.digest, DIGEST, "a unit's digest"),
 		};
 	});
-	return { ...scope(value), units };
+	return {
+		...scope(value),
+		units,
+		...(value.visibility === undefined
+			? {}
+			: { visibility: wire.oneOf(value.visibility, TASK_VISIBILITIES, "visibility") }),
+	};
 }
 
 /** A recorded pass, or an error naming the field it malforms. Its names are checked as keys only on the wire. */
@@ -200,13 +263,12 @@ function parseResources(value: unknown): TaskResources {
 export function parseTaskUpload(value: unknown): TaskUpload {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "repositoryId", "os", "arch", "visibility", "digest", "result"], "the upload");
+	exact(value, ["repository", "os", "arch", "visibility", "digest", "result"], "the upload");
 	const result = parseTaskResult(value.result);
 	named(result.task, TASK, "the result's task");
 	crateOf(result.crate, "the result's crate");
 	return {
 		...scope(value),
-		repositoryId: wire.pull(value.repositoryId, "repositoryId"),
 		visibility: wire.oneOf(value.visibility, TASK_VISIBILITIES, "visibility"),
 		digest: named(value.digest, DIGEST, "digest"),
 		result,

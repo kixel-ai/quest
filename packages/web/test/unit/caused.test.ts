@@ -1,5 +1,5 @@
+import { breakagesOf, causedBy, refused } from "@kixel-ai/quest-core/core";
 import { expect, test } from "vitest";
-import { breakagesOf, causedBy, refused } from "../../src/caused";
 
 const body = (...lines: string[]) => `Fix.\n\n## Caused by\n\n${lines.join("\n")}\n\n## Validation\n\nRan.\n`;
 
@@ -66,9 +66,28 @@ test("the finder is the group that ends the line, whole, and an indented second 
 	expect(refused(body("- [a/b#1](u) - x\n\nNot part of it (found by canary)"))).not.toBeNull();
 });
 
-test("a bare reviewer names no reviewer yet passes until the guide asks for one", () => {
-	const [line] = causedBy(body("- [a/b#1](u) - x (found by reviewer)"));
-	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+test("an unnamed reviewer still parses, but queue validation asks for the reviewer's name", () => {
+	for (const field of ["found by reviewer", "found by reviewer."]) {
+		const description = body(`- [a/b#1](u) - x (${field})`);
+		const [line] = causedBy(description);
+		expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+		const said = refused(description);
+		expect(said).toContain("line 5");
+		expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
+	}
+});
+
+test("a refusal names the lines missing a finder and the lines missing a reviewer", () => {
+	const said = refused(
+		body(
+			"- [a/b#1](u) - x (found by a Reviewer; incident 1)",
+			"- [a/b#2](u) - y (found by robot)",
+			"- [a/b#3](u) - z (found by reviewer)",
+		),
+	);
+	expect(said).toContain("line 6 of its description names a culprit with no finder");
+	expect(said).toContain("lines 5, 7");
+	expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
 });
 
 test("a line's severity, replaced fix, and incident are read in any order, a link's parentheses included", () => {

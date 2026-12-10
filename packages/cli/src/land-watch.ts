@@ -15,15 +15,21 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, git, type LandMethod, type Plan } from "./land";
+import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
 import { COLLECTION_ATTEMPTS, carriedOf, fixerText, post } from "./land-fixer";
 import {
+	activePollDelay,
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
+	IDLE_DELAY,
+	memoryResponseCache,
+	type PassState,
+	type RateLimit,
+	repositoryId,
 	EXCERPT,
 	excerpt,
 	installationToken,
@@ -33,30 +39,32 @@ import {
 	startDaemon,
 } from "./land-daemon";
 import {
+	activeFixes,
 	advanceFixes,
 	endPick,
 	type FixContext,
 	HELD,
-	isHeld,
-	readPull,
+	readyFixes,
 	readRemoval,
 	requeuedHeads,
+	type RunnerFailure,
+	runnerFailure,
 } from "./land-watch-fix";
-import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
+import { queueReporter, type QueueReporter } from "./land-events";
+import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	BUMP_PERMISSIONS,
 	type BumpConnection,
 	type BumpContext,
 	bumpPass,
+	freeSpace,
 	checkTools,
 	hostTools,
 	latestRelease,
 } from "./land-bump";
 import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/status";
+import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
-
-export { readRemoval } from "./land-watch-fix";
 
 export interface WatchOptions {
 	base?: string;
@@ -133,8 +141,13 @@ export interface Removal {
 	failure?: QueueFailure;
 	/** What the fixer step made of a `fix` verdict; unset while it waits for one. */
 	taken?: string;
-	/** For a conflict: the base the quest merge driver could not merge, retried only once the base moves. */
+	/**
+	 * The base whose merge left a conflict, or a failed build's dangling link, for the fixer: the quest merge driver
+	 * could not merge it, or merged it dropping no link. Retried only once the base moves.
+	 */
 	unmerged?: string;
+	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
+	runner?: RunnerFailure;
 }
 
 /** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */
@@ -156,7 +169,10 @@ interface Progress {
 	/** Per open PR, the armed pick GitHub refused to enqueue on the last pass, so each refusal is reported once. */
 	refused?: Record<number, string>;
 	/** Per PR the watcher took out of the queue for a signal, the comment saying why that GitHub has not taken yet. */
-	unsaid?: Record<number, { id: string; pick: string; head: string; text: string; failures: number }>;
+	unsaid?: Record<
+		number,
+		{ id: string; pick: string; head: string; text: string; failures: number; failedAt?: number }
+	>;
 }
 
 /** How far back of the last pass each pass reads again, for an event GitHub shows late. */
@@ -186,7 +202,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
-				mergeQueueEntry { id }
+				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
@@ -211,6 +227,14 @@ const ENQUEUES = `query($id: ID!) {
 /** GraphQL names a bot `name` as an actor and `name[bot]` as a user, as REST does. */
 export const account = (login: string) => login.replace(/\[bot\]$/, "");
 export const login = (value: unknown) => (value == null ? "" : string(object(value).login));
+
+/** When `pull` was picked: its auto-merge's arming, else its merge queue entry's, or null when it is in neither. */
+const pickedAt = (pull: ObjectValue) =>
+	pull.autoMergeRequest != null
+		? string(object(pull.autoMergeRequest).enabledAt)
+		: pull.mergeQueueEntry != null
+			? string(object(pull.mergeQueueEntry).enqueuedAt)
+			: null;
 
 /** Every removal on `pull` since `since`, oldest first: its first page, then the rest by node. */
 async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Promise<ObjectValue[]> {
@@ -290,9 +314,10 @@ async function enqueueArmed(
 	pulls: ObjectValue[],
 	progress: Progress,
 	note: (text: string) => void,
-): Promise<string[]> {
+): Promise<{ lines: string[]; queued: boolean }> {
 	const output: string[] = [];
 	const refused: Record<number, string> = {};
+	let queued = false;
 	for (const pull of pulls) {
 		if (pull.autoMergeRequest == null || pull.mergeQueueEntry != null) continue;
 		// An armed pick waiting on a required approval is auto-merge's to enqueue once it arrives.
@@ -307,6 +332,7 @@ async function enqueueArmed(
 		if (enqueues.some((node) => typeof node.createdAt === "string" && node.createdAt >= armed)) continue;
 		if ((await enabledHead(github, pull, note)) !== head) continue;
 		const now = await readPull(github, string(pull.id));
+		if (now.mergeQueueEntry != null) queued = true;
 		const request = now.autoMergeRequest == null ? null : object(now.autoMergeRequest);
 		if (
 			now.state !== "OPEN" ||
@@ -327,19 +353,24 @@ async function enqueueArmed(
 				}`,
 				{ id: pull.id, sha: head },
 			);
+			queued = true;
 			output.push(`enqueued ${number} ${head}`);
 		} catch (error) {
 			if (!(error instanceof GitHubGraphQLError)) throw error;
 			// GitHub moved it first, or the head moved since this pass read it: nothing to report.
 			const fresh = await readPull(github, string(pull.id));
-			if (fresh.mergeQueueEntry != null || string(fresh.headRefOid) !== head) continue;
+			if (fresh.mergeQueueEntry != null) {
+				queued = true;
+				continue;
+			}
+			if (string(fresh.headRefOid) !== head) continue;
 			const pick = `${armed} ${head}`;
 			refused[number] = pick;
 			if (progress.refused?.[number] !== pick) output.push(`refused ${number} ${head}: ${error.message}`);
 		}
 	}
 	progress.refused = refused;
-	return output;
+	return { lines: output, queued };
 }
 
 /**
@@ -357,9 +388,11 @@ async function dequeueSignaled(
 	progress: Progress,
 	saveProgress: () => void,
 	state: string,
-): Promise<string[]> {
+	now: () => number,
+): Promise<{ lines: string[]; numbers: Set<number> }> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
+	const numbers = new Set<number>();
 	const read = await readSignals(
 		github,
 		repository,
@@ -373,12 +406,7 @@ async function dequeueSignaled(
 		if (!found || found.head !== head || found.signals.length === 0) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
+		const pick = pickedAt(now);
 		if (pick === null) continue;
 		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
 		// asked, so a crash after it cannot keep the pick.
@@ -431,43 +459,44 @@ async function dequeueSignaled(
 			if (!taken) {
 				delete progress.unsaid[number];
 				saveProgress();
+				numbers.add(number);
 				continue;
 			}
 		}
+		numbers.add(number);
 		output.push(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
 		);
 	}
-	output.push(...(await sayUnsaid(github, repository, progress, saveProgress)));
-	return output;
+	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
+	return { lines: output, numbers };
 }
 
 /**
  * Post each kept signal comment whose pick has ended with its PR open on the same head. One still in the queue on
  * that pick waits for its dequeue; a closed, merged, pushed, or picked-again PR, or one GitHub refused the comment
- * {@link COLLECTION_ATTEMPTS} times, drops it.
+ * {@link COLLECTION_ATTEMPTS} times (spaced at least {@link IDLE_DELAY} apart), drops it.
  */
 async function sayUnsaid(
 	github: GitHub,
 	repository: Repository,
 	progress: Progress,
 	saveProgress: () => void,
+	now: () => number,
 ): Promise<string[]> {
 	const output: string[] = [];
 	for (const [key, entry] of Object.entries(progress.unsaid ?? {})) {
+		const current = now();
+		if (entry.failedAt !== undefined && current - entry.failedAt >= 0 && current - entry.failedAt < IDLE_DELAY)
+			continue;
 		const number = Number(key);
 		const drop = () => {
 			delete progress.unsaid![number];
 			saveProgress();
 		};
-		const now = await readPull(github, entry.id);
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
-		if (now.state !== "OPEN" || string(now.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
+		const pull = await readPull(github, entry.id);
+		const pick = pickedAt(pull);
+		if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
 			drop();
 			continue;
 		}
@@ -490,6 +519,7 @@ async function sayUnsaid(
 				);
 				drop();
 			} else {
+				entry.failedAt = now();
 				output.push(`unsaid ${number} ${entry.head}: ${reason}`);
 				saveProgress();
 			}
@@ -650,11 +680,13 @@ export function jobsSection(blocks: string[], room: number): string {
 }
 
 /** What the watcher does about it, if anything it needs to say; `fixing` when a land fixer is configured. */
-export const AFTER: Record<Verdict, (current: string, fixing: boolean) => string> = {
-	fix: (_, fixing) =>
-		fixing
-			? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
-			: "",
+export const AFTER: Record<Verdict, (current: string, fixing: boolean, runner?: RunnerFailure) => string> = {
+	fix: (_, fixing, runner) =>
+		fixing && runner
+			? `\n\nIts runner failed before any of its code ran (${fixerText(runner.failure)}), so the watcher re-enqueues it unchanged without the land fixer, once per pick, and hands it back if the runner fails it again.`
+			: fixing
+				? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
+				: "",
 	pushed: (current) =>
 		`\n\nIts head has moved to ${current} since, and a push by anyone but the land fixer ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
 	removed: () =>
@@ -743,6 +775,7 @@ async function handle(
 		build.jobs,
 	);
 	const blocks = jobBlocks(build.jobs);
+	const runner = verdict === "fix" ? runnerFailure(build.jobs) : undefined;
 	const missing =
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
@@ -772,6 +805,7 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
+		...(runner ? { runner } : {}),
 		...(verdict === "fix"
 			? {
 					failure: {
@@ -792,7 +826,7 @@ async function handle(
 		github,
 		{ repository },
 		{ number, enabledAt: pick.at },
-		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing)}${missing}`,
+		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing, runner)}${missing}`,
 		`removed ${string(event.id)}`,
 		"quest land watch",
 		undefined,
@@ -807,6 +841,14 @@ async function handle(
 	return `removed ${number} ${reason} ${verdict}`;
 }
 
+/** One pass of the GitHub merge-queue watcher: its log lines, daemon cadence state, and whether any PR is queued. */
+export interface WatchPassResult {
+	lines: string[];
+	state: PassState;
+	/** True when at least one PR is currently in GitHub's merge queue. */
+	inQueue: boolean;
+}
+
 /**
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
@@ -818,7 +860,8 @@ export async function watchPass(
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
 	fix?: FixContext,
-): Promise<string[]> {
+	observe?: (pulls: ObjectValue[], github: GitHub) => void,
+): Promise<WatchPassResult> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const path = join(options.state, "watch.json");
@@ -853,6 +896,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>();
 	for (const pull of pulls) {
@@ -882,10 +926,19 @@ export async function watchPass(
 			save(path, progress);
 		}
 	}
-	output.push(
-		...(await dequeueSignaled(github, repository, ref, pulls, progress, () => save(path, progress), options.state)),
+	const dequeued = await dequeueSignaled(
+		github,
+		repository,
+		ref,
+		pulls,
+		progress,
+		() => save(path, progress),
+		options.state,
+		() => deps.now(),
 	);
-	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
+	output.push(...dequeued.lines);
+	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));
+	output.push(...enqueued.lines);
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
 	for (const [number, handled] of Object.entries(progress.handled)) {
@@ -894,12 +947,72 @@ export async function watchPass(
 	}
 	progress.since = started;
 	save(path, progress);
-	if (fix)
-		output.push(...(await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" })));
-	return output;
+	let fixed: string[] = [];
+	if (fix) {
+		fixed = await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" });
+		output.push(...fixed);
+	}
+	const inQueue =
+		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
+		enqueued.queued ||
+		fixed.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "));
+	const passState: PassState =
+		inQueue || (fix !== undefined && activeFixes(options.state, deps.now())) ? "active" : "idle";
+	return { lines: output, state: passState, inQueue };
 }
 
-/** The repository's default branch. */
+/**
+ * Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. A removal in the timeline
+ * drops its candidate first, so one requeued between two polls still reports its drop and reason.
+ */
+export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+	const active = new Map<number, { id: string; head: string; enqueued: number }>();
+	const removed = new Map<number, Set<string>>();
+	return (pulls: ObjectValue[], github: GitHub) => {
+		const current = new Set<number>();
+		const open = new Set<number>();
+		for (const pull of pulls) {
+			const number = Number(pull.number);
+			open.add(number);
+			const seen = removed.get(number) ?? new Set<string>();
+			removed.set(number, seen);
+			const removals = pull.removals ? object(pull.removals).nodes : undefined;
+			for (const event of Array.isArray(removals) ? removals : []) {
+				const { id, reason, createdAt } = object(event);
+				if (typeof id !== "string" || seen.has(id)) continue;
+				seen.add(id);
+				const previous = active.get(number);
+				// GitHub can show a removal late, so only one since the observed entry was enqueued drops its head; a
+				// merge leaves the queue as a landing, which the entry's disappearance resolves.
+				if (!previous || typeof reason !== "string" || reason.toLowerCase() === "merged") continue;
+				if (typeof createdAt !== "string" || Date.parse(createdAt) < previous.enqueued) continue;
+				active.delete(number);
+				report(number, previous.head, "dropped", reason);
+			}
+			if (!pull.mergeQueueEntry) continue;
+			const head = string(pull.headRefOid);
+			current.add(number);
+			const previous = active.get(number);
+			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
+			const entry = object(pull.mergeQueueEntry);
+			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
+			const state = entry.state;
+			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+		}
+		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
+		for (const [number, { id, head }] of active) {
+			if (current.has(number)) continue;
+			active.delete(number);
+			void readPull(github, id)
+				.then((pull) => {
+					if (active.has(number)) return;
+					report(number, head, pull.state === "MERGED" && pull.headRefOid === head ? "landed" : "dropped");
+				})
+				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
+		}
+	};
+}
+
 /**
  * Whether `base` lands through the watcher's own queue, since its rules have no `merge_queue` rule.
  * Rules GitHub does not answer with fail the pass, which then does nothing.
@@ -965,9 +1078,106 @@ export function watchPermissions(
 	};
 }
 
+/** Inputs for {@link createWatchIteration}, which drives one daemon tick across own-queue and GitHub merge-queue modes. */
+export interface WatchIterationContext {
+	repository: Repository;
+	base: string;
+	state: string;
+	probe: GitHubDependencies;
+	deps: GitHubDependencies;
+	ownDeps: GitHubDependencies;
+	queue: OwnQueue;
+	fix?: FixContext;
+	observe?: (pulls: ObjectValue[], github: GitHub) => void;
+	bump?: BumpContext;
+	warn: (text: string) => void;
+}
+
 /**
- * Watch the queue of `repository`'s base, one pass a minute, until the process stops: GitHub's merge
- * queue where the base's rules have one, otherwise the watcher's own, each pass deciding from the rules.
+ * Build the stateful daemon tick function: while an own-queue build is in flight, poll its check status via
+ * conditional REST GETs between full passes, waking immediately on check change, fixer readiness, or the 60s
+ * safety-net cadence; while only local fixer jobs are in flight, check their exit state locally until one finishes
+ * or 60s elapses.
+ */
+export function createWatchIteration(ctx: WatchIterationContext): () => Promise<PassState> {
+	let lastFullPassAt = -Infinity;
+	let lastBumpAt = -Infinity;
+	let lastState: PassState = "idle";
+	let mode: "own" | "github" | undefined;
+	let pendingBuild: ActiveBuild | undefined;
+	let githubInQueue = false;
+	return async () => {
+		const now = ctx.deps.now();
+		const sinceFull = now - lastFullPassAt;
+		if (lastState === "active" && sinceFull >= 0 && sinceFull < IDLE_DELAY) {
+			const fixerReady = ctx.fix !== undefined && readyFixes(ctx.state, now);
+			if (mode === "own") {
+				if (pendingBuild && !fixerReady) {
+					if (!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps)))
+						return "active";
+				} else if (!pendingBuild && ctx.fix !== undefined && activeFixes(ctx.state, now) && !fixerReady) {
+					return "active";
+				}
+			} else if (
+				mode === "github" &&
+				!githubInQueue &&
+				ctx.fix !== undefined &&
+				activeFixes(ctx.state, now) &&
+				!fixerReady
+			) {
+				return "active";
+			}
+		}
+		lastState = "idle";
+		pendingBuild = undefined;
+		pruneLogs(ctx.state, now, ctx.deps.warn);
+		const api = new GitHub(ctx.probe);
+		const isOwn = await ownQueue(api, ctx.repository, ctx.base);
+		mode = isOwn ? "own" : "github";
+		let passState: PassState;
+		if (isOwn) {
+			githubInQueue = false;
+			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, ctx.fix);
+			for (const line of pass.lines) ctx.warn(line);
+			pendingBuild = pass.activeBuild;
+			passState = pass.state;
+		} else {
+			for (const line of await leaveOwnQueue(
+				ctx.repository,
+				ctx.base,
+				ctx.queue,
+				ctx.ownDeps,
+				ctx.fix !== undefined,
+			))
+				ctx.warn(line);
+			const pass = await watchPass(
+				ctx.repository,
+				{ base: ctx.base, state: ctx.state },
+				ctx.deps,
+				ctx.fix,
+				ctx.observe,
+			);
+			for (const line of pass.lines) ctx.warn(line);
+			githubInQueue = pass.inQueue;
+			passState = pass.state;
+		}
+		lastState = passState;
+		lastFullPassAt = ctx.deps.now();
+		const sinceBump = lastFullPassAt - lastBumpAt;
+		if (ctx.bump && (sinceBump < 0 || sinceBump >= IDLE_DELAY)) {
+			// Before the first release there is nothing to bump to.
+			const release = await latestRelease(api, ctx.repository);
+			if (release) for (const line of await bumpPass(ctx.bump, release)) ctx.warn(line);
+			lastBumpAt = ctx.deps.now();
+		}
+		return passState;
+	};
+}
+
+/**
+ * Watch the queue of `repository`'s base until the process stops: GitHub's merge queue where the base's rules have
+ * one, otherwise the watcher's own, each full pass deciding from the rules. Sleeps 0 ms on immediate follow-up work,
+ * adapts between 5-10s (backing off on low quota) while a build or fixer is active, and sleeps 60s when idle.
  * With a fixer, the PRs a queue drops are fixed from the daemon's private repository in the state directory.
  */
 export async function watch(
@@ -999,17 +1209,30 @@ export async function watch(
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
 	const quota = "wait" as const;
+	const limits = new Map<string, RateLimit>();
 	// Each mode's token is minted only once a pass needs it, and the mode is read with neither, so an
 	// installation granted only one mode's permissions still runs it.
-	const probe = apiDependencies(() => mint({ contents: "read" }), { ...now, sleep, warn, quota });
+	const probe = apiDependencies(
+		() => mint({ contents: "read" }),
+		{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+		limits,
+	);
 	const unlock = await startDaemon(root, repository, options, () => defaultBranch(new GitHub(probe), repository));
 	const base = options.base!;
 	try {
 		const fixing = options.fixer !== undefined;
 		const github = watchPermissions(fixing);
 		const own = watchPermissions(fixing, true);
-		const deps = apiDependencies(() => mint(github.api), { ...now, sleep, warn, quota });
-		const ownDeps = apiDependencies(() => mint(own.api), { ...now, sleep, warn, quota });
+		const deps = apiDependencies(
+			() => mint(github.api),
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			limits,
+		);
+		const ownDeps = apiDependencies(
+			() => mint(own.api),
+			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
+			limits,
+		);
 		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows! : own.push!);
 		const read = authenticatedRead(() => mint(own.read!));
 		const trusted = privateRepository(options.state);
@@ -1026,7 +1249,16 @@ export async function watch(
 					read,
 				}
 			: undefined;
+		const report = queueReporter(
+			`${repository.owner}/${repository.repo}`,
+			() => repositoryId(new GitHub(probe), repository),
+			base,
+			process.env,
+			{ ...now, warn },
+		);
+		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
+			report,
 			root: trusted,
 			state: options.state,
 			method: options.method,
@@ -1054,6 +1286,7 @@ export async function watch(
 					tools: hostTools(repository, options.state),
 					now: now.now,
 					gate: options.gate,
+					free: freeSpace,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;
 						let connection = connections.get(key);
@@ -1071,25 +1304,24 @@ export async function watch(
 						return connection;
 					},
 				};
-		await daemonLoop(async () => {
-			pruneLogs(options.state, deps.now(), deps.warn);
-			const api = new GitHub(probe);
-			let again = false;
-			if (await ownQueue(api, repository, base)) {
-				const pass = await ownPass(repository, base, queue, ownDeps, fix);
-				for (const line of pass.lines) warn(line);
-				again = pass.again;
-			} else {
-				for (const line of await leaveOwnQueue(repository, base, queue, ownDeps, fixing)) warn(line);
-				for (const line of await watchPass(repository, { ...options, base }, deps, fix)) warn(line);
-			}
-			if (bump) {
-				// Before the first release there is nothing to bump to.
-				const release = await latestRelease(api, repository);
-				if (release) for (const line of await bumpPass(bump, release)) warn(line);
-			}
-			return again;
-		}, deps);
+		await daemonLoop(
+			createWatchIteration({
+				repository,
+				base,
+				state: options.state,
+				probe,
+				deps,
+				ownDeps,
+				queue,
+				fix,
+				observe,
+				bump,
+				warn,
+			}),
+			deps,
+			undefined,
+			() => activePollDelay(limits.values(), deps.now()),
+		);
 	} finally {
 		unlock();
 	}

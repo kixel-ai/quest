@@ -36,8 +36,10 @@ export interface App extends github.Client {
 export interface Person {
 	githubId: number;
 	login: string;
-	/** Runs this deployment: its People and Repositories pages. */
+	/** Runs this deployment: its People and Repositories pages. Only holds while they belong to an allowed account. */
 	admin: boolean;
+	/** Whether they belong to an allowed account, which unlocks dashboards, stats, and repository access. */
+	member: boolean;
 	/** The repositories of the accounts they own, whose inbox, queue, and merge cards are theirs. */
 	maintains: ReadonlySet<number>;
 }
@@ -124,20 +126,22 @@ const PERSON = `p.github_id, p.login, p.admin, EXISTS (SELECT 1 FROM org_members
 
 type PersonRow = { github_id: number; login: string; admin: number; eligible: number; maintains: string };
 
-/** The person a {@link PERSON} row reads, or null for one in no allowed account. */
+/** The person a {@link PERSON} row reads, or null when no row exists. */
 function personOf(row: PersonRow | null): Person | null {
-	if (row?.eligible !== 1) return null;
+	if (!row) return null;
+	const member = row.eligible === 1;
 	return {
 		githubId: row.github_id,
 		login: row.login,
-		admin: row.admin === 1,
+		admin: member && row.admin === 1,
+		member,
 		maintains: new Set(JSON.parse(row.maintains) as number[]),
 	};
 }
 
 /**
- * The person with this GitHub id, with the repositories they maintain as last read; null for one never signed in or in
- * no allowed account.
+ * The person with this GitHub id, with whether they belong to an allowed account and the repositories they maintain as
+ * last read; null for one never signed in.
  */
 export async function person(env: Env, githubId: number): Promise<Person | null> {
 	return personOf(await env.DB.prepare(`SELECT ${PERSON} FROM people p WHERE p.github_id = ?1`).bind(githubId).first());
@@ -197,28 +201,39 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale. A confirmed nonmember returns null, and a membership still in doubt throws Unknown.
+ * read again first when it is stale. A confirmed nonmember returns a {@link Person} with `member: false` without
+ * periodic GitHub membership reads. When membership is still in doubt, throws {@link Unknown} unless `allowUnknown` is
+ * set (for identity-only routes such as `/login`, `/tokens`, and sign-out), which returns `member: false, admin: false`.
  */
-export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
+export async function sessionPerson(
+	env: Env,
+	cookie: string,
+	now: number,
+	options: { allowUnknown?: boolean } = {},
+): Promise<Person | null> {
 	const hash = await sha256(cookie);
-	// The session and its person in one read, which an up-to-date membership needs no other.
+	// The session and its person in one read, which an up-to-date membership or confirmed nonmember needs no other.
 	const find = async () =>
 		env.DB.prepare(
-			`SELECT ${PERSON}, p.members_at FROM sessions s
+			`SELECT ${PERSON}, p.members_at, ${failing("p.github_id")} AS failing FROM sessions s
 			JOIN people p ON p.github_id = s.github_id
 			JOIN tokens t ON t.github_id = s.github_id
 			WHERE s.id_hash = ?1 AND s.created_at > ?2 - ?3 AND (t.refresh_expires_at IS NULL OR t.refresh_expires_at > ?2)`,
 		)
 			.bind(hash, now, SESSION_AGE)
-			.first<PersonRow & { members_at: number | null }>();
+			.first<PersonRow & { members_at: number | null; failing: number }>();
 	const row = await find();
 	if (!row) return null;
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile, and changed
 	// what they hold.
-	const checked = (await current(env, row.github_id, row.members_at, now)) ? await find() : row;
+	const checked = (await settle(env, row.github_id, row.eligible === 1, row.members_at, row.failing === 1, now))
+		? await find()
+		: row;
 	if (!checked) return null;
 	const found = personOf(checked);
-	if (!found && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
+	if (!found) return null;
+	const unknown = !found.member && (checked.members_at === null || checked.failing === 1);
+	if (unknown && !options.allowUnknown) throw new Unknown();
 	return found;
 }
 
@@ -256,6 +271,42 @@ export async function current(
 ): Promise<boolean> {
 	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
 	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], review);
+	return true;
+}
+
+/**
+ * Refreshes a person's membership when needed: for members whose read is stale, for anyone never checked in full, or
+ * when an installed allowed account has a failed read waiting to retry. Confirmed nonmembers trigger no periodic GitHub
+ * membership reads and pick up newly granted org membership on their next sign-in. Returns true when a refresh ran.
+ */
+export async function settle(
+	env: Env,
+	githubId: number,
+	eligible: boolean,
+	membersAt: number | null,
+	isFailing: boolean,
+	now: number,
+	review?: ReviewCheck,
+): Promise<boolean> {
+	if (!eligible && membersAt !== null && !isFailing) return false;
+	if (await current(env, githubId, membersAt, now, review)) return true;
+	if (!isFailing || review) return false;
+	const { results } = await env.DB.prepare(
+		`SELECT r.account_id FROM membership_reads r
+		WHERE r.github_id = ?1 AND r.retry_at IS NOT NULL AND r.retry_at <= ?2
+			AND r.account_id IN (SELECT github_id FROM accounts)
+			AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = r.account_id)`,
+	)
+		.bind(githubId, now)
+		.all<{ account_id: number }>();
+	if (results.length === 0) return false;
+	await refresh(
+		env,
+		githubId,
+		now - 1,
+		now,
+		results.map((r) => r.account_id),
+	);
 	return true;
 }
 
@@ -363,6 +414,14 @@ export async function reread(
 	const waits = refreshed?.refused.filter(({ accountId }) => unconfirmed.some((row) => row.account_id === accountId));
 	if (waits?.length) throw new Unknown(Math.max(...waits.map(({ retryAfter }) => retryAfter)));
 	return unconfirmed.length === 0;
+}
+
+/** Whether any allowed installed account has a failed membership read waiting to retry for `person`. */
+export function failing(person = "?1"): string {
+	return `EXISTS (SELECT 1 FROM membership_reads r
+		WHERE r.github_id = ${person} AND r.retry_at IS NOT NULL
+			AND r.account_id IN (SELECT github_id FROM accounts)
+			AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = r.account_id))`;
 }
 
 /**

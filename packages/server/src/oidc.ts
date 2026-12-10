@@ -1,7 +1,7 @@
 // GitHub Actions OIDC tokens: a job with `id-token: write` asks GitHub for a JWT naming its repository and run, signed
 // by GitHub, which it sends in place of a stored credential.
 
-import { OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 /** The issuer of every Actions token. */
 export const ISSUER = "https://token.actions.githubusercontent.com";
@@ -40,7 +40,7 @@ export interface Claims {
 export class Refused extends Error {}
 
 /** What a verifier reads: GitHub's keys over `fetch`, and the time. */
-export interface VerifierOptions {
+interface VerifierOptions {
 	fetch?: typeof fetch;
 	now?: () => number;
 }
@@ -135,7 +135,7 @@ export function verifier(options: VerifierOptions = {}): (token: string) => Prom
 		if (!signed) throw new Refused("GitHub's signature does not match");
 		if (claims.iss !== ISSUER) throw new Refused("not issued by GitHub Actions");
 		const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-		if (!aud.includes(OIDC_AUDIENCE)) throw new Refused(`not minted for the \`${OIDC_AUDIENCE}\` audience`);
+		if (!aud.includes(CI_AUDIENCE)) throw new Refused(`not minted for the \`${CI_AUDIENCE}\` audience`);
 		const at = now();
 		if (typeof claims.exp !== "number" || claims.exp * 1000 + SKEW <= at) throw new Refused("the token expired");
 		if (typeof claims.nbf === "number" && claims.nbf * 1000 - SKEW > at)

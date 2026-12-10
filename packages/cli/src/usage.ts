@@ -1,6 +1,6 @@
 // `quest usage`: which harness, model, and effort worked on each PR, in which role and at what token cost, and how
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
-// named; quest ties each to a PR by the branches and repositories token-max exports for it.
+// named; quest ties each to a PR using token-max's export and where the session's host recorded it started.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
@@ -24,17 +24,22 @@ import {
 	type Role,
 	ROLES,
 	type Seat,
+	type SeatRole,
 	type Routing,
 	type SessionRecord,
+	type Severity,
+	sessionTiming,
 	type Size,
 	SIZES,
 	type Tier,
 	riskier,
 	TIERS,
 	WAIT_KINDS,
+	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { savedAdvice } from "./advise";
-import { type Started, readRouting, readStarted } from "./routing";
+import { keptSessions, savedAdvice, untrackedSession } from "./advise";
+import { savedAgySessions } from "./agent";
+import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -59,6 +64,7 @@ import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/githu
 import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Counts,
+	HARNESSES,
 	type ReviewSummary,
 	classifierSessions,
 	findingsText,
@@ -66,11 +72,13 @@ import {
 	reviewSessions,
 	severityText,
 } from "./review-record";
-import { SEVERITIES } from "./review";
+import { SEVERITIES, savedTiebreaks } from "./review";
 import { stateDirectory } from "./send";
-import { buildRecords } from "./records";
+import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
+import { type PostedReview, type PostedReviews, type ReviewCell, readPostedReviews } from "./posted-reviews";
+import type { QueryDependencies } from "./query";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 export interface Tokens {
@@ -117,9 +125,9 @@ export interface Session {
 }
 
 /** One session's record, on a PR it worked on, and the host it was read on, or null for this one. */
-export type SessionRow = SessionRecord & { host: string | null };
+type SessionRow = SessionRecord & { host: string | null };
 /** One PR's record and the sessions that worked on it. */
-export interface PullRow {
+interface PullRow {
 	number: number;
 	url: string;
 	title: string;
@@ -136,8 +144,13 @@ export interface PullRow {
 	implementers: (Omit<Implementer, "size"> & { size: Size | null })[];
 	/** The `Implementer:` items it cannot read, which count toward no implementer. */
 	unread: string[];
-	/** Each reviewer the PR's `## Review` record names, with its latest round and its tally. */
+	/** Each reviewer its posted runs, else its body's `## Review` record, name, with its latest round and its tally. */
 	review: ReviewSummary[];
+	/**
+	 * Whether `review` and `risk` come from the runs `quest review` posted to Kixel Quest, which hold only this PR's
+	 * rounds, rather than its body's record, whose tallies span every PR from its branch.
+	 */
+	posted: boolean;
 	/** The risk tier the record names for its head, null when it names none. */
 	risk: RecordedRisk | null;
 	/** Why part of its `## Review` record could not be read: its reviewers, its tier, or both, which it then lacks. */
@@ -155,9 +168,10 @@ export interface PullRow {
 	/** Each online reviewer's passes and findings, as GitHub shows them. */
 	online: OnlineReview[];
 	sessions: SessionRow[];
+	benchmark: ReturnType<typeof benchmark> | null;
 }
 
-export interface SpendRow extends Tokens {
+interface SpendRow extends Tokens {
 	size: Size | null;
 	role: Role;
 	harness: string;
@@ -179,7 +193,7 @@ export interface FirstRounds {
 	findings: Counts["findings"];
 }
 
-export interface AccuracyRow {
+interface AccuracyRow {
 	/** The implementer's own size, as its line ends with it, else the PR's. */
 	size: Size | null;
 	harness: string;
@@ -206,25 +220,33 @@ export interface AccuracyRow {
 	fixes: number;
 }
 
-/** One local reviewer seat over the PRs reported, by the PR's size, since review efforts follow it. */
-export interface ReviewerRow {
-	size: Size | null;
+/**
+ * One local reviewer seat over the PRs reported, by the level it reviewed at and the model and effort that ran it,
+ * whatever seated it: the ladder, a fallthrough, an override, or an older release.
+ */
+interface ReviewerRow {
+	/** Null for rounds a run named no level for, as an older release's or a PR body's record. */
+	level: Size | null;
 	harness: string;
 	model: string;
 	effort: string;
-	shadow: boolean;
-	/** The second reviewer a two-seat level gets, whose findings show what the second review catches. */
-	second: boolean;
+	/** Its seat; a second or third reviewer's findings show what the extra review catches. */
+	seat: SeatRole;
 	/** PRs whose record tallies this reviewer, each branch counted once, and its findings across every round. */
 	reviewed: number;
 	tally: Omit<Counts, "first">;
 	firstRounds: FirstRounds;
+	/** PRs on which another seat reviewed one of its heads, and its fixed findings there that no other seat raised. */
+	unique: { pulls: number; findings: number };
+	/** Of its reviewed PRs, the merged ones old enough to judge their 7-day escape, and how many escaped. */
+	judged: number;
+	escaped: number;
 	/** Its reviewing sessions' spend, so `spent.cost / spent.pulls` is its cost per PR reviewed. */
 	spent: Spend;
 }
 
-/** One writer A/B arm at one size in one cohort, over the PRs every Implementer line of which names both. */
-export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
+/** One writer A/B arm at one size in one cohort, over the PRs whose first Implementer line names both. */
+interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** The A/B the PRs were drawn in, null for lines written before cohorts were named, so no readout mixes two. */
 	cohort: string | null;
 	size: Size;
@@ -235,6 +257,8 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
 	judged: number;
 	escaped: number;
+	/** Its PRs a later writer continued off the arm, as when the arm's model hit its usage limit. */
+	offArm: number;
 	/**
 	 * Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend; incomplete
 	 * when a fix whose merge-time attribution is unavailable merged after one of them.
@@ -246,7 +270,7 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
  * The PRs of one risk tier, or of none (`tier` null): how many merged, how many a reviewer raised, how many the
  * maintainer overrode, how many were later fixed, and how long they waited on a person.
  */
-export interface TierRow {
+interface TierRow {
 	tier: Tier | null;
 	pulls: number;
 	merged: number;
@@ -254,6 +278,11 @@ export interface TierRow {
 	raised: number;
 	/** PRs whose tier the maintainer overrode, a reading of how often the tier is wrong. */
 	overridden: number;
+	/**
+	 * PRs whose posted runs name a tier other than the classifier's, which a reviewer or the maintainer set: a posted
+	 * run names only the tier after any override, so neither `raised` nor `overridden` counts them.
+	 */
+	changed: number;
 	/** PRs a later PR names under `## Caused by`. */
 	culprits: number;
 	/** Milliseconds their sessions waited on a person's answer, a shared session's in its share. */
@@ -265,7 +294,7 @@ export interface TierRow {
  * pattern naming one of their paths: how many merged, how many were low and so needed no pick, how many were later
  * fixed, and how long they waited on a person, the numbers that argue for or against listing the pattern.
  */
-export interface LowRow {
+interface LowRow {
 	pattern: string;
 	merged: number;
 	/** Those whose tier is low, so they landed without a pick. */
@@ -275,7 +304,7 @@ export interface LowRow {
 }
 
 /** One online reviewer over the merged PRs reported. */
-export interface OnlineRow {
+interface OnlineRow {
 	reviewer: string;
 	/** Merged PRs reported, whether or not it reviewed them. */
 	merged: number;
@@ -305,8 +334,6 @@ export interface Usage {
 	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
 	unreadPaths: number[];
 	online: OnlineRow[];
-	/** Legacy time-split rollup. New reports always leave it empty. */
-	splits: [];
 	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
 	decisions: DecisionRow[];
 	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
@@ -316,6 +343,8 @@ export interface Usage {
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
 	 */
 	breakages: Breakage[];
+	/** Culprit PRs GitHub could not return for the report. */
+	unreadCauses: number[];
 	/** Merged PRs whose merge-time attribution is unavailable. Their claims are excluded from the report. */
 	unreadFixes: number[];
 	/** The sessions on no PR reported here, from every repository and agent token-max reads; null when narrowed. */
@@ -342,42 +371,64 @@ export interface UsageDependencies extends ClaimDependencies {
 	waits(since: number): LoggedWait[];
 	/** The shell calls sampled on this host around an instant, epoch ms (see `readCalls`). */
 	calls(since: number): CallLine[];
-	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
-	routing?(harness: string, session: string): Routing | null;
-	/** Where a session on this host started, as the sender reads it; by default, nowhere known. */
-	started?: StartedOf;
+	/**
+	 * What `quest` routed a session for, as the host that ran it kept it (`host` null for this one), read once
+	 * {@link started} has loaded the requested hosts; by default, none.
+	 */
+	routing?(harness: string, session: string, host?: string | null): Routing | null;
+	/** Load the requested hosts' start and routing records for the exported sessions. */
+	started?(sessions: Session[], ssh: string[]): StartedOf;
+	/** Where Kixel Quest's posted reviews are read from, which every report needs. */
+	query: QueryDependencies;
 }
 
-/** Where a session on this host started, as the session-start hook kept it, or null. */
-export type StartedOf = (harness: string, session: string) => Started | null;
+type SessionStart = Started & { copied?: true };
 
-/** Where `session` started, read only for this host's sessions, whose start this host kept. */
-const startOf = (session: Session, started: StartedOf | undefined): Started | null =>
-	session.host === null && session.id !== null ? (started?.(session.harness, session.id) ?? null) : null;
+/** Where a session started, looked up for the given host, defaulting to this host. */
+export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+
+/** Where `session` started, when one of its exporting hosts kept it. */
+export const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
- * The start `read` gives each of this host's `sessions`, read once, with each repository named as `current` says it
- * is now, as {@link currentNames} names token-max's.
+ * Each session's start on its own host, or the start its copies agree on when that host kept none.
+ * The starts are read once, with each repository named as {@link currentNames} names token-max's.
  */
 export async function currentStarts(
 	current: (name: string) => Promise<string>,
 	sessions: Session[],
 	read: StartedOf,
 ): Promise<StartedOf> {
-	const id = (harness: string, session: string) => `${harness}\0${session}`;
-	const starts = new Map<string, Started>();
+	const id = (harness: string, session: string) => JSON.stringify([harness, session]);
+	const starts = new Map<string, Map<string | null, Started | null>>();
 	for (const session of sessions) {
-		if (session.host !== null || session.id === null || starts.has(id(session.harness, session.id))) continue;
-		const start = read(session.harness, session.id);
-		if (start === null) continue;
+		if (session.id === null) continue;
+		const key = id(session.harness, session.id);
+		const copies = starts.get(key) ?? new Map<string | null, Started | null>();
+		if (copies.has(session.host)) continue;
+		starts.set(key, copies);
+		const start = read(session.harness, session.id, session.host);
+		if (start === null) {
+			copies.set(session.host, null);
+			continue;
+		}
 		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
-		starts.set(id(session.harness, session.id), {
-			...start,
-			origin: start.origin === null ? null : await current(start.origin),
-			repositories,
-		});
+		const origin = start.origin === null ? null : await current(start.origin);
+		copies.set(session.host, { ...start, origin, repositories });
 	}
-	return (harness, session) => starts.get(id(harness, session)) ?? null;
+	const where = ({ origin, repositories, branch, branches }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch, branches ?? []]);
+	return (harness, session, host = null) => {
+		const copies = starts.get(id(harness, session));
+		if (copies === undefined) return null;
+		const own = copies.get(host);
+		if (own !== null || copies.size === 1) return own ?? null;
+		const [other, ...rest] = [...copies.values()].filter((start) => start !== null);
+		if (other === undefined) return null;
+		const recorded = where(other);
+		return rest.every((start) => where(start) === recorded) ? { ...other, copied: true } : null;
+	};
 }
 
 /**
@@ -413,7 +464,8 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	const resolved = session.repositories?.length ? session.repositories : null;
 	if (session.recorded && resolved) return resolved;
 	const start = startOf(session, started);
-	if (start === null) return resolved;
+	// A copied transcript can name a folder on another host that has nothing to do with this one.
+	if (start === null || start.copied) return resolved;
 	return start.origin === null ? null : [start.origin];
 };
 
@@ -442,7 +494,7 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	return parseSessions(result.stdout);
 }
 
-/** The sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
+/** The Claude Code and Codex sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
 export function parseSessions(text: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
@@ -460,9 +512,11 @@ export function parseSessions(text: string): Session[] {
 	return text
 		.split("\n")
 		.filter((line) => line !== "")
-		.map((line) => {
+		.flatMap((line) => {
 			const row = JSON.parse(line) as Record<string, unknown> | null;
 			if (row === null || typeof row !== "object") return fail("a JSON object");
+			// Quest reads only Claude Code and Codex transcripts, and saved advice brings the agy sessions in itself.
+			if (!["claude", "codex"].includes(word(row.harness, "a harness"))) return [];
 			const repositories = row.repositories;
 			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
 			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
@@ -470,53 +524,55 @@ export function parseSessions(text: string): Session[] {
 			// A session's unreadable or unfinished lines may hide any model's requests, so each model's cost is then
 			// a lower bound too, though token-max marks only the session.
 			const complete = flag(row.complete, "its completeness");
-			return {
-				host: optional(row.host, "a host"),
-				harness: word(row.harness, "a harness"),
-				id: optional(row.session, "a session ID"),
-				parent: optional(row.parent, "a parent"),
-				review: flag(row.review, "a review mark"),
-				cwd: optional(row.cwd, "a directory"),
-				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
-				recorded:
-					row.repositoriesSource === undefined ||
-					row.repositoriesSource === null ||
-					row.repositoriesSource === "checkout"
-						? false
-						: row.repositoriesSource === "recorded"
-							? true
-							: fail("a known repository source"),
-				repositories:
-					repositories === null
-						? null
-						: (repositories as unknown[]).flatMap((url) => {
-								const named = githubRepository(word(url, "a repository URL"));
-								return named ? [key(named)] : [];
-							}),
-				branches: branches.map((b: Record<string, unknown>) => ({
-					name: word(b?.name, "a branch name"),
-					first: time(b.first, "a branch's first time"),
-					last: time(b.last, "a branch's last time"),
-				})),
-				start: time(row.start, "a start"),
-				end: time(row.end, "an end"),
-				models: models.map((m: Record<string, unknown>) => ({
-					model: optional(m?.model, "a model"),
-					effort: optional(m.effort, "an effort"),
-					input: count(m.inputTokens, "an input token count"),
-					cacheWrite: count(m.cacheWriteTokens, "a cache write token count"),
-					cacheRead: count(m.cacheReadTokens, "a cache read token count"),
-					output: count(m.outputTokens, "an output token count"),
-					cost: count(m.costUsd, "a model's cost"),
-					complete: flag(m.complete, "a model's completeness") && complete,
-				})),
-				cost: count(row.costUsd, "a cost"),
-				complete,
-				skippedLines: count(row.skippedLines, "a skipped line count"),
-				files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
-					word(f, "a file"),
-				),
-			};
+			return [
+				{
+					host: optional(row.host, "a host"),
+					harness: word(row.harness, "a harness"),
+					id: optional(row.session, "a session ID"),
+					parent: optional(row.parent, "a parent"),
+					review: flag(row.review, "a review mark"),
+					cwd: optional(row.cwd, "a directory"),
+					// A repository that is not on GitHub can head no PR here, so only GitHub's count.
+					recorded:
+						row.repositoriesSource === undefined ||
+						row.repositoriesSource === null ||
+						row.repositoriesSource === "checkout"
+							? false
+							: row.repositoriesSource === "recorded"
+								? true
+								: fail("a known repository source"),
+					repositories:
+						repositories === null
+							? null
+							: (repositories as unknown[]).flatMap((url) => {
+									const named = githubRepository(word(url, "a repository URL"));
+									return named ? [key(named)] : [];
+								}),
+					branches: branches.map((b: Record<string, unknown>) => ({
+						name: word(b?.name, "a branch name"),
+						first: time(b.first, "a branch's first time"),
+						last: time(b.last, "a branch's last time"),
+					})),
+					start: time(row.start, "a start"),
+					end: time(row.end, "an end"),
+					models: models.map((m: Record<string, unknown>) => ({
+						model: optional(m?.model, "a model"),
+						effort: optional(m.effort, "an effort"),
+						input: count(m.inputTokens, "an input token count"),
+						cacheWrite: count(m.cacheWriteTokens, "a cache write token count"),
+						cacheRead: count(m.cacheReadTokens, "a cache read token count"),
+						output: count(m.outputTokens, "an output token count"),
+						cost: count(m.costUsd, "a model's cost"),
+						complete: flag(m.complete, "a model's completeness") && complete,
+					})),
+					cost: count(row.costUsd, "a cost"),
+					complete,
+					skippedLines: count(row.skippedLines, "a skipped line count"),
+					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
+						word(f, "a file"),
+					),
+				},
+			];
 		});
 }
 
@@ -642,49 +698,49 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-/** PR `number` of `repository`, or null when GitHub has none, as for a mistyped `## Caused by` link. */
-export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
-	const response = await client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow: [404] });
-	return response.status === 404 ? null : pull(object(await response.json()));
+function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
 }
+
+/** PR `number` of `repository`, or null when GitHub returns 404. */
+export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+	const response = await pullResponse(client, repository, number, [404]);
+	return response.ok ? pull(object(await response.json())) : null;
+}
+
+type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
 
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map(pulls.map((pull) => [pull.number, Promise.resolve<Pull | null>(pull)]));
-	return (number: number): Promise<Pull | null> => {
+	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
+	const unreadCauses = new Set<number>();
+	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
-		if (found === undefined) known.set(number, (found = readPull(client, repository, number)));
+		if (found === undefined) {
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
+				if (response.ok) return pull(object(await response.json()));
+				unreadCauses.add(number);
+				return response.status === 404 ? "missing" : "inaccessible";
+			});
+			known.set(number, found);
+		}
 		return found;
 	};
-}
-
-/** What {@link fixBreakages} reads. */
-interface FixSources {
-	client: GitHub;
-	repository: Repository;
-	pulls: Pull[];
-	/** Merge-time bodies of fixes, leaving the culprit's current record in `pulls`. */
-	attribution: Pull[];
-	/** The PRs a narrowed report shows; unset, every breakage. */
-	only?: Set<number>;
-	readCulprit?: ReturnType<typeof culpritReader>;
+	return { readCulprit, unreadCauses };
 }
 
 /**
- * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no incident counts twice.
- * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
+ * Breakages named in merged fixes' merge-time descriptions, found when the fix opened. An incident several fixes
+ * close keeps the fix updated last. Given `only`, keep the breakages whose fix or culprit it names.
  */
-async function fixBreakages({
-	client,
-	repository,
-	pulls,
-	attribution,
-	only,
-	readCulprit = culpritReader(client, repository, pulls),
-}: FixSources): Promise<BreakageRecord[]> {
-	const breakages: BreakageRecord[] = [];
+async function fixBreakages(
+	attribution: Pull[],
+	repository: Repository,
+	readCulprit: ReadCulprit,
+	only: ReadonlySet<number> | null,
+	posted: PostedReviews,
+): Promise<Breakage[]> {
+	const breakages: Breakage[] = [];
 	const seen = new Set<string>();
 	// GitHub lists the newest update first.
 	for (const fix of attribution.filter((each) => each.state === "merged"))
@@ -693,13 +749,15 @@ async function fixBreakages({
 			// A narrowed report reads no culprit of a breakage it leaves out.
 			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
 			const culprit = await readCulprit(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
+			if (typeof culprit === "string") continue;
+			const breakage: Breakage = {
 				repository: key(repository),
-				culprit: culpritOf(culprit),
+				culprit: culpritOf(culprit, posted.get(culprit.number)),
 				fix: fix.number,
 				incident: cause.incident,
 				found: cause.found,
+				reviewer: cause.reviewer,
+				severity: cause.severity,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -731,7 +789,7 @@ function settledOnMerge(reviews: ReviewSummary[], merged: boolean): ReviewSummar
 }
 
 /** The fixed windows, in days after a culprit's merge, within which a fix's opening counts as its escape. */
-export const ESCAPE_WINDOWS = [7, 28] as const;
+const ESCAPE_WINDOWS = [7, 28] as const;
 export type EscapeWindow = (typeof ESCAPE_WINDOWS)[number];
 const DAY = 86_400_000;
 
@@ -951,23 +1009,68 @@ export async function escapes(
 	return result;
 }
 
-/** `each`'s record, given the merged PRs that name each culprit as `fixedBy`, and its escapes. */
-function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["escaped"]): PullRow {
-	const own = recorded(each.body);
-	// The `## Review` record is its writer's text, at times edited by hand, so one this version cannot read is
-	// reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart, so a
-	// garbled line in one keeps the other.
-	const unread: string[] = [];
-	let review: PullRow["review"] = [];
-	try {
-		review = settledOnMerge(parseReview(each.body), each.state === "merged");
-	} catch (error) {
-		unread.push(error instanceof Error ? error.message : String(error));
+/**
+ * Add each writing session to `row`'s implementers, oldest first, so a PR keeps its writer A/B arm and every writer
+ * once its sessions stop writing `Implementer:` lines. Each names the model and effort the session spent most on, as
+ * such a line did, with `unknown` for an effort it never recorded, and its routing's size, arm, and cohort. A session
+ * an `Implementer:` line already names, as across the cutover, takes that line's place one for one, matched without
+ * size, which a line tags only on an iterate. On a PR with no such line, a top session never routed, as one a
+ * person ran a skill in directly, counts too, with the PR's size and no arm, so it continues off the arm; an unrouted
+ * sub-agent is its parent's helper. A PR with lines named every writer in them, which no unrouted session's spend
+ * matches reliably, so its unrouted sessions add none.
+ */
+function sessionWriters(row: PullRow): void {
+	const id = (each: { harness: string; model: string; effort: string; arm: string | null; cohort: string | null }) =>
+		JSON.stringify([each.harness, canonicalModel(each.model), each.effort, each.arm, each.cohort]);
+	const lines = row.implementers.map(id);
+	const unrouted = lines.length === 0;
+	const writing = row.sessions
+		.filter(
+			(session) =>
+				(session.role === "implementing" || session.role === "iterating") &&
+				(session.routing || (unrouted && session.parent === null)),
+		)
+		.sort((a, b) => a.start.localeCompare(b.start));
+	for (const { harness, routing, models } of writing) {
+		const top = models.reduce<(typeof models)[number] | undefined>(
+			(a, b) => (b.model !== null && (a === undefined || b.cost > a.cost) ? b : a),
+			undefined,
+		);
+		const picked = top ? { model: top.model!, effort: top.effort ?? "unknown" } : routing?.picked;
+		// An unrouted session that priced no model names no writer.
+		if (picked === undefined) continue;
+		const each = {
+			harness: HARNESSES[harness as keyof typeof HARNESSES] ?? harness,
+			model: canonicalModel(picked.model),
+			effort: picked.effort,
+			size: routing ? sized(routing.size) : null,
+			arm: routing?.arm ?? null,
+			cohort: routing?.cohort ?? null,
+			advisor: null,
+		};
+		const line = lines.indexOf(id(each));
+		if (line !== -1) {
+			lines[line] = "";
+			continue;
+		}
+		row.implementers.push(each);
 	}
-	const named = recordedRisk(each.body);
-	if (named !== null && "malformed" in named) unread.push(named.malformed);
-	const risk = named === null || "malformed" in named ? null : named;
-	const unreadReview = unread.length ? unread.join("; ") : null;
+}
+
+/**
+ * `each`'s record, given the merged PRs that name each culprit as `fixedBy`, its escapes, and its `posted` reviews,
+ * which stand over its body's `## Review` record.
+ */
+function pullRow(
+	each: Pull,
+	fixedBy: Map<number, number[]>,
+	escaped: PullRow["escaped"],
+	posted: PostedReview | undefined,
+): PullRow {
+	const own = recorded(each.body);
+	const { review, risk, unreadReview } = posted
+		? { review: posted.review, risk: posted.risk, unreadReview: null }
+		: bodyReview(each);
 	return {
 		number: each.number,
 		url: each.url,
@@ -984,6 +1087,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		),
 		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
 		review,
+		posted: posted !== undefined,
 		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
@@ -991,7 +1095,27 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		escaped,
 		online: [],
 		sessions: [],
+		benchmark: null,
 	};
+}
+
+/**
+ * What `each`'s body's `## Review` record says. It is its writer's text, at times edited by hand, so one this version
+ * cannot read is reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart,
+ * so a garbled line in one keeps the other.
+ */
+function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview"> {
+	const unread: string[] = [];
+	let review: PullRow["review"] = [];
+	try {
+		review = settledOnMerge(parseReview(each.body), each.state === "merged");
+	} catch (error) {
+		unread.push(error instanceof Error ? error.message : String(error));
+	}
+	const named = recordedRisk(each.body);
+	if (named !== null && "malformed" in named) unread.push(named.malformed);
+	const risk = named === null || "malformed" in named ? null : named;
+	return { review, risk, unreadReview: unread.length ? unread.join("; ") : null };
 }
 
 const add = (to: Tokens, from: Tokens) => {
@@ -1066,15 +1190,25 @@ export function heading(pulls: Pull[]): (reached: Reached) => boolean {
 }
 
 /**
- * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered PR in another
- * repository never claims it, or null when it recorded on none; its branch; and its role.
+ * A fork as lowercase `owner/repo` and its GitHub ID, resolved when its PR was found, so its sessions stay its own if
+ * another repository takes the name before they are sent.
+ */
+export interface Fork {
+	repository: string;
+	id: number;
+}
+
+/**
+ * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
+ * command, its role.
  */
 export interface Reviewed {
 	pull: string | null;
-	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
-	base?: string;
+	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: Fork;
 	branch: string;
-	role: "classifying" | "reviewing" | "advising";
+	role?: "classifying" | "reviewing" | "advising";
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -1082,6 +1216,61 @@ export type Pins = Map<string, Reviewed & { origin: string }>;
 
 const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
+
+/**
+ * Branch `name`, reached at `first`, epoch ms, in each of `known` to try in order: those the session fetched from, then
+ * the fork origin it pushes to, which counts only where none headed from the repository a Codex log recorded does, as
+ * a branch of the same name may be the upstream's.
+ */
+function inRepositories(
+	session: Session,
+	known: string[],
+	start: Started | null,
+	name: string,
+	first: number,
+): Reached[] {
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
+	return [
+		{ name, first, repositories: fetched },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+}
+
+/**
+ * The PR branch `name`, reached at `first`, headed for `session` at `at`, epoch ms, by the repositories and preference
+ * {@link attribute} uses among the PRs opened by `at` and still open at `first`, so an answer after the PR merges
+ * still names it; or null when none did or the session's repositories `known` are unknown, since a branch name alone
+ * may be another fork's. A closed PR is skipped once another from its repository and branch opened after it closed
+ * and by `at`, since a session reusing the branch for the rest of the work answers for the replacement.
+ */
+export function headedAt(
+	pulls: Pull[],
+	session: Session,
+	known: string[] | null,
+	start: Started | null,
+	name: string,
+	first: number,
+	at: number,
+): Pull | null {
+	if (known === null) return null;
+	const opened = pulls.filter((each) => each.created <= at);
+	const replaced = (pull: Pull) =>
+		pull.closed !== null &&
+		opened.some(
+			(each) =>
+				each.branch === pull.branch &&
+				each.repository !== null &&
+				each.repository === pull.repository &&
+				each.created > (pull.closed ?? 0),
+		);
+	const branches = byBranch(opened.filter((each) => !replaced(each)));
+	for (const reached of inRepositories(session, known, start, name, first)) {
+		const found = headed(branches, reached);
+		if (found) return found;
+	}
+	return null;
+}
 
 /**
  * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
@@ -1096,16 +1285,9 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
-	// recorded does, as a branch of the same name may be the upstream's.
-	const pushed = pushedTo(session, start);
-	const fetched = known.filter((r) => !pushed.includes(r));
-	const at = (name: string, first: number): Reached[] => [
-		{ name, first, repositories: fetched },
-		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
-	];
+	const at = (name: string, first: number) => inRepositories(session, known, start, name, first);
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
-	const seen = [...session.branches].sort((a, b) => b.last - a.last);
+	const seen = reachedBranches(session, start);
 	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 
@@ -1199,19 +1381,36 @@ export interface RecordSources {
 	since: number;
 	/** The sessions `quest review` started, whose branch and role stand over what is inferred. */
 	pins?: Pins;
-	/** What `quest` routed a session on this host for, or null. */
-	routing?: (harness: string, session: string) => Routing | null;
-	/** Where a session on this host started, or null. */
+	/** What `quest` routed a session for, as the host that ran it kept it, or null. */
+	routing?: (session: Session) => Routing | null;
+	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
+	rulesVersion?: (session: Session) => string;
+	/** Where a session started on the host that exported it, or null. */
 	started?: StartedOf;
+	/** The PRs' posted reviews, whose sessions stand over those their bodies name; by default, none. */
+	posted?: PostedReviews;
 }
 
-/** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
+/**
+ * Each session's record, attributed to the PRs in the window, whose posted reviews, else review records, name their
+ * reviewers and classifier.
+ */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, started } = sources;
-	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
-	// cannot parse.
-	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
-	const classifiers = new Set(pulls.flatMap((pull) => classifierSessions(pull.body)));
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, rulesVersion, started } =
+		sources;
+	const posted = sources.posted ?? new Map<number, PostedReview>();
+	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
+	// version cannot parse.
+	const reviewers = new Set(
+		pulls.flatMap(
+			(pull) => posted.get(pull.number)?.reviewers.map((each) => each.session) ?? reviewSessions(pull.body),
+		),
+	);
+	const classifiers = new Set(
+		pulls.flatMap(
+			(pull) => posted.get(pull.number)?.classifiers.map((each) => each.session) ?? classifierSessions(pull.body),
+		),
+	);
 	return buildRecords({
 		repository,
 		sessions,
@@ -1224,8 +1423,35 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		emit,
 		since,
 		routing,
+		rulesVersion,
 		started: (s) => startOf(s, started),
 	});
+}
+
+/**
+ * Pins for the sessions the window's posted runs name as reviewing or classifying one PR, so a review run from a
+ * detached checkout, whose branch token-max never saw, still counts on its PR. A session posted on several PRs, as
+ * when one branch had several, stays to the branch it reached.
+ */
+function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins {
+	const named = new Map<string, { pull: Pull; role: "reviewing" | "classifying" }[]>();
+	for (const pull of pulls) {
+		const review = posted.get(pull.number);
+		if (review === undefined) continue;
+		for (const [sessions, role] of [
+			[review.reviewers, "reviewing"],
+			[review.classifiers, "classifying"],
+		] as const)
+			for (const { harness, session } of sessions) {
+				const id = `${harness}\0${session}`;
+				named.set(id, [...(named.get(id) ?? []), { pull, role }]);
+			}
+	}
+	const pins: Pins = new Map();
+	for (const [id, on] of named)
+		if (on.length === 1)
+			pins.set(id, { pull: on[0]!.pull.url, branch: on[0]!.pull.branch, role: on[0]!.role, origin });
+	return pins;
 }
 
 /** A row of a session with no ID, by its host and transcript files, which no two sessions share. */
@@ -1234,6 +1460,13 @@ const anonymous = new WeakMap<SessionRow, string>();
 /** One session across the PR rows it appears on. */
 const identity = (session: SessionRow) => JSON.stringify([session.harness, session.session ?? anonymous.get(session)]);
 
+/** `rows`' entry under `id`, made by `make` on first use. */
+function upsert<V>(rows: Map<string, V>, id: string, make: () => V): V {
+	let row = rows.get(id);
+	if (row === undefined) rows.set(id, (row = make()));
+	return row;
+}
+
 function spendRows(pulls: PullRow[]): SpendRow[] {
 	const rows = new Map<string, SpendRow & { seen: Set<string> }>();
 	for (const each of pulls)
@@ -1241,20 +1474,16 @@ function spendRows(pulls: PullRow[]): SpendRow[] {
 			for (const spent of session.models) {
 				const model = spent.model === null ? null : canonicalModel(spent.model);
 				const id = JSON.stringify([each.size, session.role, session.harness, model, spent.effort]);
-				let row = rows.get(id);
-				if (!row) {
-					row = {
-						size: each.size,
-						role: session.role,
-						harness: session.harness,
-						model,
-						effort: spent.effort,
-						sessions: 0,
-						...zero(),
-						seen: new Set(),
-					};
-					rows.set(id, row);
-				}
+				const row = upsert(rows, id, () => ({
+					size: each.size,
+					role: session.role,
+					harness: session.harness,
+					model,
+					effort: spent.effort,
+					sessions: 0,
+					...zero(),
+					seen: new Set(),
+				}));
 				if (!row.seen.has(identity(session))) row.sessions++;
 				row.seen.add(identity(session));
 				add(row, portion(session, spent));
@@ -1389,7 +1618,9 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
 	row.fixes += each.fixedBy.length;
 	row.landFixes += each.landFixes.filter((by) => by !== MERGER).length;
 	// The shadow's findings measure an effort step, not the writer, so they stay out of the writer's row.
-	const counted = latest.has(each) ? each.review.filter((review) => review.tally !== null && !review.shadow) : [];
+	const counted = latest.has(each)
+		? each.review.filter((review) => review.tally !== null && review.seat !== "shadow")
+		: [];
 	if (counted.length === 0) return;
 	row.reviewed++;
 	for (const { score } of counted)
@@ -1406,15 +1637,20 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
 /**
  * A branch's saved tallies span every PR from it, so only one of its PRs that `counts` counts them: the one whose
  * record holds the latest tally, as the most rounds show, since each round rewrites only its own PR's record; the
- * newest breaks a tie. A deleted fork has no repository, so its PR stands alone.
+ * newest breaks a tie. A deleted fork has no repository, so its PR stands alone, as does a PR whose reviews were
+ * posted, which hold only its own rounds.
  */
 function tallied(pulls: PullRow[], counts: (pull: PullRow) => boolean): Set<PullRow> {
 	const branch = (each: PullRow) => JSON.stringify([each.repository ?? each.number, each.branch]);
 	const rounds = (each: PullRow) =>
-		each.review.reduce((sum, review) => sum + (review.shadow ? 0 : (review.tally?.rounds ?? 0)), 0);
+		each.review.reduce((sum, review) => sum + (review.seat === "shadow" ? 0 : (review.tally?.rounds ?? 0)), 0);
 	const latest = new Map<string, PullRow>();
 	for (const each of pulls) {
 		if (!counts(each) || each.review.every((review) => review.tally === null)) continue;
+		if (each.posted) {
+			latest.set(JSON.stringify(["posted", each.number]), each);
+			continue;
+		}
 		const other = latest.get(branch(each));
 		if (
 			other === undefined ||
@@ -1448,19 +1684,15 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 			const size = implementer.size;
 			const { model, advisor } = implementer;
 			const id = JSON.stringify([size, implementer.harness, model, implementer.effort, advisor]);
-			let row = rows.get(id);
-			if (!row) {
-				row = {
-					size,
-					harness: implementer.harness,
-					model,
-					effort: implementer.effort,
-					advisor,
-					...noOutcomes(),
-					spent: noSpend(),
-				};
-				rows.set(id, row);
-			}
+			const row = upsert(rows, id, () => ({
+				size,
+				harness: implementer.harness,
+				model,
+				effort: implementer.effort,
+				advisor,
+				...noOutcomes(),
+				spent: noSpend(),
+			}));
 			outcome(row, each, latest);
 			const spent = shares.get(i);
 			if (spent) {
@@ -1475,122 +1707,131 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 	);
 }
 
-function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
+/** Each PR's posted cells, else its body record's seats at no level, with no unique count. */
+const cellsOf = (each: PullRow, posted: PostedReviews): ReviewCell[] =>
+	posted.get(each.number)?.cells ??
+	each.review.map(({ harness, model, effort, seat, sessions, tally }) => ({
+		level: null,
+		harness,
+		model,
+		effort,
+		seat,
+		sessions,
+		tally,
+		unique: null,
+	}));
+
+function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 	const rows = new Map<string, ReviewerRow>();
 	const latest = tallied(pulls, () => true);
-	const row = (each: PullRow, review: ReviewSummary) => {
-		const model = canonicalModel(review.model);
-		const id = JSON.stringify([each.size, review.harness, model, review.effort, review.shadow, review.second]);
-		let found = rows.get(id);
-		if (!found) {
-			found = {
-				size: each.size,
-				harness: review.harness,
-				model,
-				effort: review.effort,
-				shadow: review.shadow,
-				second: review.second,
-				reviewed: 0,
-				tally: noCounts(),
-				firstRounds: noFirst(),
-				spent: noSpend(),
-			};
-			rows.set(id, found);
-		}
-		return found;
+	const row = (cell: ReviewCell) => {
+		const model = canonicalModel(cell.model);
+		const id = JSON.stringify([cell.level, cell.harness, model, cell.effort, cell.seat]);
+		return upsert(rows, id, () => ({
+			level: cell.level,
+			harness: cell.harness,
+			model,
+			effort: cell.effort,
+			seat: cell.seat,
+			reviewed: 0,
+			tally: noCounts(),
+			firstRounds: noFirst(),
+			unique: { pulls: 0, findings: 0 },
+			judged: 0,
+			escaped: 0,
+			spent: noSpend(),
+		}));
 	};
 	for (const each of pulls) {
-		// A session its record names, or that one's sub-agent, is that reviewer's, so a routed and a shadow reviewer
-		// at one effort are told apart.
+		const cells = cellsOf(each, posted);
+		// A session its record names, or that one's sub-agent, is that cell's, so two seats of one model and effort,
+		// or one seat's rounds at two levels, are told apart.
 		const named = (session: SessionRow) => {
-			const at = each.review.findIndex(
-				(review) =>
-					review.session !== null &&
-					(review.session === session.session || review.session === session.parent),
+			const at = cells.findIndex(
+				(cell) =>
+					(session.session !== null && cell.sessions.includes(session.session)) ||
+					(session.parent !== null && cell.sessions.includes(session.parent)),
 			);
 			return at < 0 ? undefined : at;
 		};
 		const reviewing = each.sessions
 			.filter((session) => session.role === "reviewing")
 			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, seat: named(session) })));
-		for (const [i, spent] of share(reviewing, each.review)) {
-			const to = row(each, each.review[i]!).spent;
+		for (const [i, spent] of share(reviewing, cells)) {
+			const to = row(cells[i]!).spent;
 			to.pulls++;
 			to.split += spent.split;
 			add(to, spent);
 		}
 		if (!latest.has(each)) continue;
-		for (const review of each.review.filter((review) => review.tally !== null)) {
-			const to = row(each, review);
+		for (const cell of cells.filter((cell) => cell.tally !== null)) {
+			const to = row(cell);
 			to.reviewed++;
-			count(to, [review.tally!]);
+			count(to, [cell.tally!]);
+			if (cell.unique !== null) {
+				to.unique.pulls++;
+				to.unique.findings += cell.unique;
+			}
+			const escaped = each.escaped[7];
+			if (escaped !== null) to.judged++;
+			if (escaped) to.escaped++;
 		}
 	}
 	return [...rows.values()].sort((a, b) =>
-		order(
-			[a.size, a.harness, a.model, a.effort, String(a.shadow), String(a.second)],
-			[b.size, b.harness, b.model, b.effort, String(b.shadow), String(b.second)],
-		),
+		order([a.level, a.harness, a.model, a.effort, a.seat], [b.level, b.harness, b.model, b.effort, b.seat]),
 	);
 }
 
 /**
- * The writer A/B's rollup: each sized PR whose every Implementer line names the same arm, cohort, writer, and advisor
- * counts in it, under the cohort, size, and writer its first line names, with every session's spend on it, the
- * advisor's included, an effort of `unknown` matching any but making the row's effort `unknown`; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
- * advisor, leaves its PR in neither.
+ * The writer A/B's rollup: each sized PR whose first Implementer line names an arm counts in it, under the cohort,
+ * size, arm, writer, effort, and advisor that line names, with every session's spend on it, the advisor's included.
+ * Iterates hand an armed PR to the next writer at the arm's usage limit, so a later line off the arm (another arm,
+ * cohort, writer, advisor, or known effort) keeps the PR in its arm, lest the arm that hits more limits lose its
+ * harder PRs, and counts it in `offArm`.
  */
 async function armRows(
 	pulls: PullRow[],
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
-	readCulprit: ReturnType<typeof culpritReader>,
+	readCulprit: ReadCulprit,
 	mergedAt: Map<number, number>,
 	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
-	const fixShares = new Map<number, number>();
+	const fixShares = new Map<number, number | null>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
 	for (const each of pulls) {
 		const first = each.implementers[0];
 		if (!first?.arm || each.size === null || each.unread.length > 0) continue;
-		const { harness, model, advisor, arm, cohort } = first;
-		// A line that did not report its effort leaves the PR's treatment unverified.
-		const effort = each.implementers.some((other) => other.effort === "unknown") ? "unknown" : first.effort;
-		const efforts = new Set(each.implementers.map((other) => other.effort).filter((e) => e !== "unknown"));
-		if (
-			efforts.size > 1 ||
-			each.implementers.some(
-				(other) =>
-					other.arm !== arm ||
-					other.cohort !== cohort ||
-					other.harness !== harness ||
-					other.model !== model ||
-					other.advisor !== advisor,
-			)
-		)
-			continue;
+		const { harness, model, advisor, arm, cohort, effort } = first;
+		const offArm = each.implementers.some(
+			(other) =>
+				other.arm !== arm ||
+				other.cohort !== cohort ||
+				other.harness !== harness ||
+				other.model !== model ||
+				other.advisor !== advisor ||
+				(other.effort !== "unknown" && effort !== "unknown" && other.effort !== effort),
+		);
 		const id = JSON.stringify([cohort, each.size, arm, harness, model, effort, advisor]);
-		let row = rows.get(id);
-		if (!row) {
-			row = {
-				cohort,
-				size: each.size,
-				arm,
-				harness,
-				model,
-				effort,
-				advisor,
-				...noOutcomes(),
-				sessions: 0,
-				spend: zero(),
-				judged: 0,
-				escaped: 0,
-				mergedSpend: { pulls: 0, cost: 0, complete: true },
-			};
-			rows.set(id, row);
-		}
+		const row = upsert(rows, id, () => ({
+			cohort,
+			size: each.size,
+			arm,
+			harness,
+			model,
+			effort,
+			advisor,
+			...noOutcomes(),
+			sessions: 0,
+			spend: zero(),
+			judged: 0,
+			escaped: 0,
+			offArm: 0,
+			mergedSpend: { pulls: 0, cost: 0, complete: true },
+		}));
+		if (offArm) row.offArm++;
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
 		const escaped = each.escaped[7];
@@ -1606,10 +1847,15 @@ async function armRows(
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
 					shares = 0;
-					for (const cause of fixCauses.get(fix)!) if (await readCulprit(cause)) shares++;
+					for (const cause of fixCauses.get(fix)!) {
+						const culprit = await readCulprit(cause);
+						if (culprit === "inaccessible") shares = null;
+						else if (shares !== null && culprit !== "missing") shares++;
+					}
 					fixShares.set(fix, shares);
 				}
-				addPullCost(row.mergedSpend, all.get(fix)!, shares);
+				if (shares === null) row.mergedSpend.complete = false;
+				else addPullCost(row.mergedSpend, all.get(fix)!, shares);
 			}
 		}
 	}
@@ -1621,9 +1867,25 @@ async function armRows(
 	);
 }
 
+const HARNESS_BY_NAME = new Map<string, string>(
+	Object.entries(HARNESSES).flatMap(([id, name]) => [
+		[id, id],
+		[name.toLowerCase(), id],
+	]),
+);
+
 /** Add a PR's cost, divided among the culprits when it is a shared fix. Missing sessions leave a lower bound. */
 function addPullCost(to: ArmRow["mergedSpend"], pull: PullRow, shares: number) {
-	to.complete &&= pull.sessions.length > 0 && pull.sessions.every((session) => session.complete);
+	const writing = new Set(
+		pull.sessions
+			.filter((session) => session.role === "implementing" || session.role === "iterating")
+			.map((session) => session.harness),
+	);
+	const covered = pull.implementers.every((impl) => {
+		const harness = HARNESS_BY_NAME.get(impl.harness.toLowerCase());
+		return harness === undefined || writing.has(harness);
+	});
+	to.complete &&= pull.sessions.length > 0 && covered && pull.sessions.every((session) => session.complete);
 	for (const session of pull.sessions) for (const spent of shareOf(session)) to.cost += spent.cost / shares;
 }
 
@@ -1655,9 +1917,14 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 				merged: rows.filter((each) => each.state === "merged").length,
 				raised: rows.filter(
 					(each) =>
-						each.risk !== null && riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
+						!each.posted &&
+						each.risk !== null &&
+						riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
 				).length,
 				overridden: rows.filter((each) => each.risk?.overridden != null).length,
+				changed: rows.filter(
+					(each) => each.posted && each.risk !== null && each.risk.tier !== each.risk.classified,
+				).length,
 				culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 				person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
 			},
@@ -1674,7 +1941,6 @@ async function defaultRisk(client: GitHub, repository: Repository): Promise<Risk
 	if (response.status === 404) return null;
 	const content = object(await response.json()).content;
 	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
-	// The retired `## Automatic` section grants nothing, as the land gate reads the base.
 	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
 	if (file.problems.length > 0)
 		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
@@ -1737,8 +2003,13 @@ export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<numb
 	});
 }
 
-/** How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both. */
-function riskNote(risk: RecordedRisk): string {
+/**
+ * How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both; or,
+ * from `posted` runs, which name only the tier after any override, a change by either.
+ */
+function riskNote(risk: RecordedRisk, posted: boolean): string {
+	if (posted)
+		return risk.tier === risk.classified ? "" : `; changed from ${risk.classified} by a reviewer or the maintainer`;
 	const reviewed = risk.overridden ?? risk.tier;
 	return [
 		...(reviewed === risk.classified ? [] : [`raised from ${risk.classified} by a reviewer`]),
@@ -1750,16 +2021,38 @@ function riskNote(risk: RecordedRisk): string {
 
 /** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
 function personWait(sessions: SessionRow[]): number {
-	return waitsByKind(sessions).get("person") ?? 0;
+	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
 }
 
-/** How long `sessions` waited, in milliseconds by kind, a shared session's waits counted in its share. */
-function waitsByKind(sessions: SessionRow[]): Map<string, number> {
-	const totals = new Map<string, number>();
-	for (const s of sessions)
-		for (const w of s.waits ?? [])
-			totals.set(w.kind, (totals.get(w.kind) ?? 0) + (Date.parse(w.end) - Date.parse(w.start)) / s.pulls.length);
-	return totals;
+/** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
+function benchmark(sessions: SessionRow[]) {
+	const spend = zero();
+	const byKind: Partial<Record<WaitKind, number>> = {};
+	let active: number | null = null;
+	let wait: number | null = null;
+	let cpu: number | null = null;
+	let unknown = 0;
+	let sessionsWithoutTurns = 0;
+	let sessionsWithoutWaits = 0;
+	for (const s of sessions) {
+		const share = s.pulls.length;
+		for (const m of s.models) add(spend, portion(s, m));
+		const timing = sessionTiming(s);
+		if (timing.active === null) sessionsWithoutTurns++;
+		else active = (active ?? 0) + timing.active / share;
+		if (timing.waiting === null) sessionsWithoutWaits++;
+		else wait = (wait ?? 0) + timing.waiting / share;
+		if (timing.cpu !== null) cpu = (cpu ?? 0) + timing.cpu / share;
+		unknown += timing.unknown / share;
+		for (const kind of WAIT_KINDS) {
+			const ms = timing.byKind[kind];
+			if (ms !== undefined) byKind[kind] = (byKind[kind] ?? 0) + ms / share;
+		}
+	}
+	// Session pricing can include requests that the model breakdown cannot identify.
+	spend.cost = sessions.reduce((sum, s) => sum + s.cost / s.pulls.length, 0);
+	spend.complete &&= sessions.every((s) => s.complete);
+	return { ...spend, active, wait, unknown, cpu, byKind, sessionsWithoutTurns, sessionsWithoutWaits };
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
@@ -1767,21 +2060,17 @@ function onlineRows(pulls: PullRow[]): OnlineRow[] {
 	const rows = new Map<string, OnlineRow>();
 	for (const each of merged)
 		for (const review of each.online) {
-			let row = rows.get(review.reviewer);
-			if (!row) {
-				row = {
-					reviewer: review.reviewer,
-					merged: merged.length,
-					reviewed: 0,
-					finalHead: 0,
-					findings: 0,
-					accepted: 0,
-					declined: 0,
-					unclassified: 0,
-					unanswered: 0,
-				};
-				rows.set(review.reviewer, row);
-			}
+			const row = upsert(rows, review.reviewer, () => ({
+				reviewer: review.reviewer,
+				merged: merged.length,
+				reviewed: 0,
+				finalHead: 0,
+				findings: 0,
+				accepted: 0,
+				declined: 0,
+				unclassified: 0,
+				unanswered: 0,
+			}));
 			row.reviewed++;
 			if (review.finalHead) row.finalHead++;
 			row.findings += review.findings;
@@ -1819,6 +2108,10 @@ interface DecisionReport {
 	only: Set<number> | null;
 	/** Where the sessions whose decisions cannot be read are listed. */
 	unread: Usage["unreadDecisions"];
+	/** Where each session started. */
+	started?: StartedOf;
+	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
+	known: (session: Session) => string[] | null;
 }
 
 /**
@@ -1827,7 +2120,7 @@ interface DecisionReport {
  * ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread } = report;
+	const { client, repository, pulls, since, records, only, unread, started, known } = report;
 	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
@@ -1852,7 +2145,14 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
 		asked.map((each) =>
-			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
+			askedDecisions({
+				repository: key(repository),
+				...each,
+				pulls,
+				history,
+				start: startOf(each.session, started),
+				known: known(each.session),
+			}),
 		);
 	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
 	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
@@ -1890,11 +2190,21 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		only ?? undefined,
 		new Set(unreadFixes),
 	);
-	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
+	// The window's PRs and the culprits its merged fixes name, which the breakage report reads beyond it.
+	const posted = await readPostedReviews(
+		repository,
+		[
+			...all.map((pull) => pull.number),
+			...attribution.filter((fix) => fix.state === "merged").flatMap((fix) => causes(fix.body, repository)),
+		],
+		deps.query,
+	);
+	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!, posted.get(pull.number)));
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
-	const readCulprit = culpritReader(client, repository, all);
-	const read = deps.sessions(new Date(since), options.ssh ?? []);
+	const { readCulprit, unreadCauses } = culpritReader(client, repository, all);
+	const ssh = options.ssh ?? [];
+	const read = deps.sessions(new Date(since), ssh);
 	const current = currentNamer(client);
 	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
@@ -1904,21 +2214,41 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
-		const started = deps.started ? await currentStarts(current, exported, deps.started) : undefined;
-		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
-		const advised = savedAdvice(top, key(up.github.head), since);
-		const sessions = [...kept, ...advised.sessions];
+		const readStart = deps.started?.(exported, ssh);
+		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
+		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
+		// pin their branch, and each brings the untracked sessions token-max cannot read.
+		const origin = key(up.github.head);
+		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
+		const agentAgy = savedAgySessions(top, since);
+		const pins: Pins = new Map([...postedPins(all, posted, origin), ...advised.pins]);
+		const agyAgentSessions: Session[] = [];
+		for (const each of agentAgy) {
+			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
+			agyAgentSessions.push(
+				untrackedSession({
+					harness: "agy",
+					session: each.session,
+					cwd: each.cwd,
+					start: each.start,
+					untracked: each.untracked,
+				}),
+			);
+		}
+		const sessions = [...kept, ...advised.sessions, ...agyAgentSessions];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),
 			sessions,
-			pins: advised.pins,
+			pins,
 			evidence: exported,
 			pulls: all,
 			waits: deps.waits(since),
 			calls: deps.calls(since),
 			since,
-			routing: deps.routing,
+			posted,
+			routing: (s) => (s.id === null ? null : (deps.routing?.(s.harness, s.id, s.host) ?? null)),
 			started,
 		});
 		const attributed: Session[] = [];
@@ -1934,6 +2264,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
+		for (const row of allRows) sessionWriters(row);
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.
@@ -1947,7 +2278,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				: sessionRecords({
 						repository: key(repository),
 						sessions,
-						pins: advised.pins,
+						pins,
 						evidence: exported,
 						pulls: all,
 						waits: [],
@@ -1955,6 +2286,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						emit: new Set(planned),
 						since,
 						started,
+						posted,
 					});
 		decisions = decisionRows(
 			await reportedDecisions({
@@ -1967,6 +2299,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				records: new Map([...records, ...unplaced]),
 				only,
 				unread: unreadDecisions,
+				started,
+				known,
 			}),
 			new Map(
 				all.flatMap((each) =>
@@ -1993,6 +2327,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	for (const row of rows) {
 		const read = online.get(row.number);
 		row.online = read?.online ?? [];
+		if (row.sessions.length) row.benchmark = benchmark(row.sessions);
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
@@ -2002,18 +2337,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		repository,
 		rows.filter((row) => row.state === "merged").map((row) => row.number),
 	);
-	const breakages = named(
-		await fixBreakages({
-			client,
-			repository,
-			pulls: all,
-			attribution,
-			only: only ?? undefined,
-			readCulprit,
-		}),
-		attribution,
-		repository,
-	);
+	const breakages = await fixBreakages(attribution, repository, readCulprit, only, posted);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -2021,7 +2345,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		pulls: rows,
 		spend: spendRows(rows),
 		accuracy: accuracyRows(rows),
-		reviewers: reviewerRows(rows),
+		reviewers: reviewerRows(rows, posted),
 		arms: await armRows(
 			rows,
 			byNumber,
@@ -2038,10 +2362,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		low: lowRows(rows, risk, files),
 		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
-		splits: [],
 		decisions,
 		unreadDecisions,
 		breakages,
+		unreadCauses: [...unreadCauses],
 		unreadFixes,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -2079,27 +2403,18 @@ const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 	`${r.findings} finding${r.findings === 1 ? "" : "s"}: ${r.accepted} accepted, ${r.declined} declined, ${r.unclassified} unclassified, ${r.unanswered} unanswered`;
 
 const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
+/** A reviewer's seat as its line names it, the pick unnamed. */
+const seatText = (role: SeatRole) => (role === "pick" ? "" : `, ${role}`);
 
-/** A fix's breakage: its culprit's tier, size, writers, and reviewers, then who found it, and when after the merge. */
-/** A breakage as `quest usage` reports it, with the reviewer its fix's line names, which no upload carries. */
-export type Breakage = BreakageRecord & { reviewer: string | null };
-
-/** Each of `breakages` with the reviewer its fix's `## Caused by` line names, read from that fix among `pulls`. */
-function named(breakages: BreakageRecord[], pulls: Pull[], repository: Repository): Breakage[] {
-	const fixes = new Map(pulls.map((each) => [each.number, each]));
-	return breakages.map((b) => {
-		const fix = b.fix === null ? undefined : fixes.get(b.fix);
-		const cause = culprits(fix?.body ?? "", repository).find(
-			(c) => c.number === b.culprit?.number && c.incident === b.incident,
-		);
-		return { ...b, reviewer: cause?.reviewer ?? null };
-	});
-}
+/** A breakage as `quest usage` reports it, with the named reviewer and severity or null. */
+export type Breakage = BreakageRecord & { reviewer: string | null; severity: Severity | null };
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
+	// The severity sits beside the tier, so a reader compares the blast radius predicted at review with the one that resulted.
 	const made = [
-		c.tier ?? "no tier",
+		`tier ${c.tier ?? "unrecorded"}`,
+		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
 		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
 		c.reviewers.length ? `reviewed by ${c.reviewers.map(seat).join(", ")}` : "no local review",
@@ -2122,18 +2437,6 @@ const duration = (ms: number) =>
 			? `${(ms / 3_600_000).toFixed(1)}h`
 			: `${Math.round(ms / 60_000)}m`;
 
-/**
- * The time a PR's sessions spent in each kind of wait, a shared session's in its share, and how many sessions'
- * waits are unknown, as for those read on another host; empty when there is nothing to say.
- */
-function waitTotals(sessions: SessionRow[]): string {
-	const totals = waitsByKind(sessions);
-	const unknown = sessions.filter((s) => s.waits === null).length;
-	const parts = WAIT_KINDS.filter((kind) => totals.has(kind)).map((kind) => `${kind} ${duration(totals.get(kind)!)}`);
-	if (unknown) parts.push(`unknown for ${unknown} session${unknown === 1 ? "" : "s"} on other hosts`);
-	return parts.join(", ");
-}
-
 /** Rows of cells, each column padded to its widest cell. */
 function table(rows: string[][]): string[] {
 	const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), []);
@@ -2154,13 +2457,17 @@ export function usageLines(report: Usage): string[] {
 	const lines = [
 		`${report.repository}, PRs updated and sessions active since ${report.since}; costs (~$) estimate API list prices`,
 	];
+	/** A titled section after a blank line, left out when `body` is empty. */
+	const section = (title: string, body: string[], after: string[] = []) => {
+		if (body.length) lines.push("", title, ...body, ...after);
+	};
 	for (const row of report.pulls) {
 		const state = `${row.state}${row.draft ? (row.handedBack ? " draft, handed back" : " draft") : ""}`;
 		lines.push(
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}`);
+		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2176,7 +2483,7 @@ export function usageLines(report: Usage): string[] {
 		if (row.unreadReview) lines.push(`  unread review: ${row.unreadReview}`);
 		for (const r of row.review)
 			lines.push(
-				`  review: ${r.harness}, ${r.model}, ${r.effort} effort${r.shadow ? ", shadow" : r.second ? ", second" : ""}; ${r.round === null ? "not in the latest run" : `round ${r.round}, score ${r.score ?? "-"}/10`}; ${r.tally === null ? "no tally" : `rounds ${r.tally.rounds}, ${findingsText(r.tally)}`}`,
+				`  review: ${r.harness}, ${r.model}, ${r.effort} effort${seatText(r.seat)}; ${r.round === null ? "not in the latest run" : `round ${r.round}, score ${r.score ?? "-"}/10`}; ${r.tally === null ? "no tally" : `rounds ${r.tally.rounds}, ${findingsText(r.tally)}`}`,
 			);
 		for (const o of row.online)
 			lines.push(`  online review: ${o.reviewer}, ${o.finalHead ? "" : "not "}at the final head; ${answers(o)}`);
@@ -2199,158 +2506,155 @@ export function usageLines(report: Usage): string[] {
 			]),
 		);
 		if (sessions.length) lines.push("  sessions:", ...table(sessions));
-		const waited = waitTotals(row.sessions);
-		if (waited) lines.push(`  waits: ${waited}`);
+		if (row.benchmark) {
+			const b = row.benchmark;
+			const measured = (ms: number | null) => (ms === null ? "unknown" : duration(ms));
+			lines.push(
+				`  total: ${tokens(b)}, observed CPU ${measured(b.cpu)}`,
+				`  time: active ${measured(b.active)}, timed waits ${measured(b.wait)}, unknown remainder ${duration(b.unknown)}`,
+			);
+			if (b.sessionsWithoutTurns || b.sessionsWithoutWaits)
+				lines.push(
+					`  timing coverage: ${b.sessionsWithoutTurns} sessions without measured turns, ${b.sessionsWithoutWaits} without wait data`,
+				);
+			const kinds = WAIT_KINDS.flatMap((kind) =>
+				b.byKind[kind] === undefined ? [] : [`${kind} ${duration(b.byKind[kind]!)}`],
+			);
+			if (kinds.length) lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
+		}
 	}
-	if (report.spend.length)
-		lines.push(
-			"",
-			"Spend by size, role, and model:",
-			...table(
-				report.spend.map((s) => [
-					" ",
-					s.size ?? "-",
-					s.role,
-					s.harness,
-					s.model ?? "-",
-					s.effort ?? "-",
-					`${s.sessions}x`,
-					tokens(s),
-				]),
-			),
-		);
-	if (report.accuracy.length)
-		lines.push(
-			"",
-			"Accuracy by size and implementer:",
-			...table(
-				report.accuracy.map((a) => [
-					" ",
-					a.size ?? "-",
-					a.harness,
-					a.model,
-					advised(a),
-					`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: score ${mean(a.score, a.scored)}, rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.landFixes} land fixes, ${a.fixes} later fixes; ${per(a.spent, "merged PR")}`,
-				]),
-			),
-		);
-	if (report.reviewers.length)
-		lines.push(
-			"",
-			"Local reviewers by PR size:",
-			...table(
-				report.reviewers.map((r) => [
-					" ",
-					r.size ?? "-",
-					r.harness,
-					r.model,
-					`${r.effort}${r.shadow ? ", shadow" : r.second ? ", second" : ""}`,
-					`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; ${per(r.spent, "PR reviewed")}`,
-				]),
-			),
-		);
-	if (report.arms.length)
-		lines.push(
-			"",
-			"Writer A/B by size, cohort, and arm:",
-			...table(
-				report.arms.map((a) => [
-					" ",
-					a.size,
-					a.cohort ?? "-",
-					a.arm,
-					a.harness,
-					a.model,
-					advised(a),
-					`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}`,
-				]),
-			).flatMap((line, index) => {
-				const a = report.arms[index]!;
-				return [
-					line,
-					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}`,
-				];
-			}),
-		);
-	if (report.tiers.length)
-		lines.push(
-			"",
-			"By risk tier:",
-			...table(
-				report.tiers.map((t) => [
-					" ",
-					t.tier ?? "-",
-					`${t.pulls} PRs, ${t.merged} merged, ${t.raised} raised by a reviewer, ${t.overridden} overridden, ${t.culprits} later fixed; waited on a person ${duration(t.person)}`,
-				]),
-			),
-		);
-	if (report.low.length)
-		lines.push(
-			"",
-			"By low path, over merged PRs it covers:",
-			...table(
-				report.low.map((l) => [
-					" ",
-					l.pattern,
-					`${l.merged} merged, ${l.low} low, ${l.culprits} later fixed; waited on a person ${duration(l.person)}`,
-				]),
-			),
-			...(report.unreadPaths.length
-				? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
-				: []),
-		);
-	if (report.online.length)
-		lines.push(
-			"",
-			"Online reviewers over merged PRs:",
-			...table(
-				report.online.map((o) => [
-					" ",
-					o.reviewer,
-					`reviewed ${o.reviewed}/${o.merged} (${percent(o.reviewed, o.merged)}), final head ${o.finalHead} (${percent(o.finalHead, o.merged)}), ${mean(o.findings, o.reviewed)} findings per PR reviewed, ${percent(o.accepted, o.findings)} accepted; ${answers(o)}`,
-				]),
-			),
-		);
-	if (report.decisions.length)
-		lines.push(
-			"",
-			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
-			...table(
-				report.decisions.map((d) => [
-					" ",
-					d.rulesVersion,
-					d.category,
-					d.role,
-					d.harness,
-					d.model,
-					d.effort,
-					d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
-					`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
-						d.agreement === null
-							? ""
-							: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
-					}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
-						d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
-					}; escaped ${d.escaped}/${d.judged}${
-						d.escape === null
-							? ""
-							: ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
-					}`,
-				]),
-			),
-		);
-	if (report.unreadDecisions.length)
-		lines.push(
-			"",
-			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
-			...report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
-		);
-	if (report.breakages.length)
-		lines.push(
-			"",
-			"Breakages, by the merged fix naming its culprit under ## Caused by:",
-			...table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
-		);
+	section(
+		"Spend by size, role, and model:",
+		table(
+			report.spend.map((s) => [
+				" ",
+				s.size ?? "-",
+				s.role,
+				s.harness,
+				s.model ?? "-",
+				s.effort ?? "-",
+				`${s.sessions}x`,
+				tokens(s),
+			]),
+		),
+	);
+	section(
+		"Accuracy by size and implementer:",
+		table(
+			report.accuracy.map((a) => [
+				" ",
+				a.size ?? "-",
+				a.harness,
+				a.model,
+				advised(a),
+				`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: score ${mean(a.score, a.scored)}, rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.landFixes} land fixes, ${a.fixes} later fixes; ${per(a.spent, "merged PR")}`,
+			]),
+		),
+	);
+	section(
+		"Local reviewers by review level, model, and effort:",
+		table(
+			report.reviewers.map((r) => [
+				" ",
+				r.level ?? "-",
+				r.harness,
+				r.model,
+				`${r.effort}${seatText(r.seat)}`,
+				`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; fixed ${mean(r.tally.fixed, r.reviewed)} per PR; ${r.unique.pulls ? `unique ${r.unique.findings} over ${r.unique.pulls} shared PRs; ` : ""}${per(r.spent, "PR reviewed")}`,
+			]),
+		).flatMap((line, index) => {
+			const r = report.reviewers[index]!;
+			return [line, `     7-day escapes ${r.escaped}/${r.judged} (${percent(r.escaped, r.judged)})`];
+		}),
+	);
+	section(
+		"Writer A/B by size, cohort, and arm:",
+		table(
+			report.arms.map((a) => [
+				" ",
+				a.size,
+				a.cohort ?? "-",
+				a.arm,
+				a.harness,
+				a.model,
+				advised(a),
+				`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}`,
+			]),
+		).flatMap((line, index) => {
+			const a = report.arms[index]!;
+			return [
+				line,
+				`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}; ${a.offArm} continued off the arm`,
+			];
+		}),
+	);
+	section(
+		"By risk tier:",
+		table(
+			report.tiers.map((t) => [
+				" ",
+				t.tier ?? "-",
+				`${t.pulls} PRs, ${t.merged} merged, ${t.raised} raised by a reviewer, ${t.overridden} overridden, ${t.changed ? `${t.changed} changed by a reviewer or the maintainer, ` : ""}${t.culprits} later fixed; waited on a person ${duration(t.person)}`,
+			]),
+		),
+	);
+	section(
+		"By low path, over merged PRs it covers:",
+		table(
+			report.low.map((l) => [
+				" ",
+				l.pattern,
+				`${l.merged} merged, ${l.low} low, ${l.culprits} later fixed; waited on a person ${duration(l.person)}`,
+			]),
+		),
+		report.unreadPaths.length
+			? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
+			: [],
+	);
+	section(
+		"Online reviewers over merged PRs:",
+		table(
+			report.online.map((o) => [
+				" ",
+				o.reviewer,
+				`reviewed ${o.reviewed}/${o.merged} (${percent(o.reviewed, o.merged)}), final head ${o.finalHead} (${percent(o.finalHead, o.merged)}), ${mean(o.findings, o.reviewed)} findings per PR reviewed, ${percent(o.accepted, o.findings)} accepted; ${answers(o)}`,
+			]),
+		),
+	);
+	section(
+		"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
+		table(
+			report.decisions.map((d) => [
+				" ",
+				d.rulesVersion,
+				d.category,
+				d.role,
+				d.harness,
+				d.model,
+				d.effort,
+				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+				`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
+					d.agreement === null
+						? ""
+						: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
+				}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
+					d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
+				}; escaped ${d.escaped}/${d.judged}${
+					d.escape === null ? "" : ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
+				}`,
+			]),
+		),
+	);
+	section(
+		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
+		report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
+	);
+	section(
+		"Breakages, by the merged fix naming its culprit under ## Caused by:",
+		table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
+	);
+	if (report.unreadCauses.length)
+		lines.push("", `Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`);
 	if (report.unreadFixes.length)
 		lines.push(
 			"",
@@ -2365,31 +2669,55 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`Folded ${folded.copies} ${folded.copies === 1 ? "copy" : "copies"} of sessions found on several hosts, keeping each one's costliest; left out from ${folded.hosts.map(host).join(", ")}`,
 		);
-	if (incomplete.length)
-		lines.push(
-			"",
-			"Lower bounds: these sessions had a request token-max could not price, or a line it could not read or that was unfinished:",
-			...table(
-				incomplete.map((s) => [
-					" ",
-					host(s.host),
-					s.harness,
-					s.session ?? "-",
-					`${s.skippedLines} unreadable lines`,
-				]),
-			),
-		);
+	section(
+		"Lower bounds: these sessions had a request token-max could not price, or a line it could not read or that was unfinished:",
+		table(
+			incomplete.map((s) => [
+				" ",
+				host(s.host),
+				s.harness,
+				s.session ?? "-",
+				`${s.skippedLines} unreadable lines`,
+			]),
+		),
+	);
 	return lines;
 }
 
 /** The dependencies `quest usage` runs with. */
 export function usageDependencies(github: ClaimDependencies): UsageDependencies {
+	// Each requested host's starts and routing, read in one SSH call when the report loads its starts.
+	let remote = new Map<string, RemoteState>();
 	return {
 		...github,
+		query: { env: process.env, fetch },
 		sessions: runTokenMax,
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
-		routing: (harness, session) => readRouting(process.env, harness, session),
-		started: (harness, session) => readStarted(process.env, harness, session),
+		routing: (harness, session, host = null) =>
+			host === null
+				? readRouting(process.env, harness, session)
+				: (remote.get(host)?.routing(harness, session) ?? null),
+		started: (sessions, ssh) => {
+			remote = remoteStates(sessions, ssh);
+			return (harness, session, host = null) =>
+				host === null
+					? readStarted(process.env, harness, session)
+					: (remote.get(host)?.started(harness, session) ?? null);
+		},
 	};
+}
+
+function remoteStates(sessions: Session[], ssh: string[]): Map<string, RemoteState> {
+	const requested = new Set(ssh);
+	const byHost = new Map<string, { harness: string; id: string }[]>();
+	for (const { host, harness, id } of sessions) {
+		if (host === null) continue;
+		if (!requested.has(host)) throw new Error(`token-max returned an unrequested SSH host ${JSON.stringify(host)}`);
+		if (id === null) continue;
+		const group = byHost.get(host);
+		if (group === undefined) byHost.set(host, [{ harness, id }]);
+		else group.push({ harness, id });
+	}
+	return new Map([...byHost].map(([host, group]) => [host, readRemoteState(host, group)]));
 }

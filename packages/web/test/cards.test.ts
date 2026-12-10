@@ -1,14 +1,12 @@
 import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
-import { ACTIVE_LABEL, parseReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
+import { ACTIVE_LABEL, parseWorkerReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import { brief } from "../src/cards";
-import { settle as settleAnswers } from "../src/decisions";
 import * as fanout from "../src/fanout";
 import * as raw from "../src/raw";
 import * as records from "../src/records";
 import { Repository } from "../src/repository";
-import { linked } from "../src/review";
 import { returnBranch } from "../src/risk";
 import { postedRuns } from "../src/rounds";
 import * as store from "../src/store";
@@ -299,7 +297,7 @@ test("every reviewed, green, ready pull request gets a card, whatever queue its 
 	expect(plain).toContain("Merge requires GitHub to be ready to merge this head now.");
 });
 
-test("a card shows its size, risk, reviews, follow-ups, and context in sections, with its Markdown made safe", async () => {
+test("a card shows its size, risk, reviews, and context in sections, with its Markdown made safe", async () => {
 	await github.push(REPO, {
 		"quest/m0/widget-1.md":
 			"# [L] Widget\n\n## Goal\n\nShip the **widget**.\n\n## Plan\n\nBuild it <script>alert(1)</script> [here](javascript:alert(1)).\n",
@@ -337,9 +335,7 @@ test("a card shows its size, risk, reviews, follow-ups, and context in sections,
 	expect(card).not.toBe("");
 	// The quest's size wins over the size the body records; the header leads with it, then the risk and reviews.
 	const header = card.slice(0, card.indexOf("<h4"));
-	expect(header).toMatch(
-		/>L<\/span>[\s\S]*>Medium risk<\/span>[\s\S]*>Reviews: worth a look<\/span>[\s\S]*>1 follow-up</,
-	);
+	expect(header).toMatch(/>L<\/span>[\s\S]*>Medium risk<\/span>[\s\S]*>Reviews: worth a look<\/span>/);
 	expect(card).toContain(`<a href="/example/1">#1 PR 1</a>`);
 	expect(card).toContain(head.slice(0, 7));
 	// Its risk reason, its reviewers' tallies, and GitHub's reviews, each in its section.
@@ -359,10 +355,9 @@ test("a card shows its size, risk, reviews, follow-ups, and context in sections,
 		/<li><span class="font-medium">Claude Code, claude-opus-5-5, high effort<\/span>: 1 round, no findings<\/li>/,
 	);
 	expect(card).toContain("pullfrog approved");
-	// The follow-up, with its Goal on demand and Keep chosen.
-	expect(card).toContain("new quest</span>");
-	expect(card).toMatch(/<summary[^>]*>Goal<\/summary>[\s\S]*Do the <strong>later<\/strong> part\./);
-	expect(card).toMatch(/<input type="radio" class="sr-only" name="keep\.0" value="keep" checked/);
+	// The quest its `## Follow-ups` links asks nothing of the card.
+	expect(card).not.toMatch(/follow-up|later\.md|Do the <strong>later/i);
+	expect(card).not.toContain('type="radio"');
 	// What explains it, behind one tap: its quest's Goal and Plan, and its review record.
 	const explain = card.slice(card.indexOf("Explain it first"));
 	expect(explain).toContain("Ship the <strong>widget</strong>.");
@@ -627,20 +622,18 @@ test("Merge into a base named with a slash lands there, only once its head holds
 	expect(repo().commit).toBe(main);
 });
 
-test("a base in GitHub's own queue by classic protection alone keeps its cards, and GitHub's live flag refuses a tap before any answers are pushed", async () => {
+test("a base in GitHub's own queue by classic protection alone keeps its cards, and GitHub's live flag refuses a tap", async () => {
 	repo().required = ["ci"];
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
+	const head = await open(1);
 	const shown = await shownOf(1);
 	// No ruleset says so, so only the pull request itself reports it, which the card does not read.
 	repo().classicQueue = true;
 	await sweepQueues();
 	await settle();
 	expect(await cards()).toEqual({ 1: head });
-	const refused = await merge(1, { "text.0.0": "Yes", head, shown });
+	const refused = await merge(1, { head, shown });
 	expect(refused.status).toBe(409);
 	expect(await refused.text()).toContain("main uses GitHub's own merge queue");
-	expect(pull(1).sha).toBe(head);
 	expect(github.merges).toEqual([]);
 });
 
@@ -777,68 +770,17 @@ test.each([
 	["CLEAN", null, "main moved past its head"],
 	["DIRTY", null, "it conflicts with main"],
 	["BLOCKED", "REVIEW_REQUIRED", "it lacks an approval its base requires"],
-] as const)(
-	"%s on an ungated base refuses a tap before it pushes follow-up answers",
-	async (mergeState, reviewDecision, why) => {
-		repo().required = ["ci"];
-		const head = await open(
-			1,
-			{ "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` },
-			{
-				followUps: ["- [Owner](/quest/m0/owner.md) - asks"],
-				pull: { mergeState, reviewDecision },
-			},
-		);
-		// GitHub reports CLEAN when its rules permit a head that lacks the new base tip.
-		if (mergeState === "CLEAN") {
-			repo().commit = await github.commit(REPO, repo().commit, { "base.txt": "advanced\n" });
-		}
-		const refused = await merge(1, { "text.0.0": "Yes", head });
-		expect(refused.status).toBe(409);
-		expect(await refused.text()).toContain(why);
-		expect(pull(1).sha).toBe(head);
-		expect(await index().prepare("SELECT head FROM card_answers").first()).toBeNull();
-		expect(github.merges).toEqual([]);
-	},
-);
-
-test("answers recorded outside a queue return for a second tap once their commit passes", async () => {
+] as const)("%s on an ungated base refuses a tap", async (mergeState, reviewDecision, why) => {
 	repo().required = ["ci"];
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	const shown = await shownOf(1);
-	// The read after the push fails. The marked reread can still recover the answered head.
-	github.beforeUpdateRefs = {
-		branch: "quest/m0/widget-1",
-		run: () => {
-			github.down = "/pulls/1";
-		},
-	};
-	expect((await merge(1, { "text.0.0": "Yes", head, shown })).status).toBe(302);
-	const pushed = pull(1).sha;
-	expect(github.commits.get(pushed)?.parents).toEqual([head]);
+	const head = await open(1, undefined, { pull: { mergeState, reviewDecision } });
+	// GitHub reports CLEAN when its rules permit a head that lacks the new base tip.
+	if (mergeState === "CLEAN") {
+		repo().commit = await github.commit(REPO, repo().commit, { "base.txt": "advanced\n" });
+	}
+	const refused = await merge(1, { head });
+	expect(refused.status).toBe(409);
+	expect(await refused.text()).toContain(why);
 	expect(github.merges).toEqual([]);
-	expect(github.picks).toEqual([]);
-	const tap = { number: 1, action: "merge", github_id: 1 };
-	expect(await taps()).toEqual([tap]);
-	expect(await index().prepare("SELECT head FROM card_merges").first()).toBeNull();
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "failure" }]);
-	github.down = null;
-	await settle();
-	expect(await cards()).toEqual({});
-
-	vi.setSystemTime(Date.now() + 60_000);
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-	await settle();
-	await sweepQueues();
-	expect(github.merges).toEqual([]);
-	expect(await cards()).toEqual({ 1: pushed });
-	expect(await pageOf(1)).toContain("answers are recorded at this head");
-	expect((await merge(1, { head, shown })).status).toBe(409);
-	expect((await merge(1, { head: pushed })).status).toBe(302);
-	expect(github.merges).toEqual([`alice #1 ${pushed} SQUASH`]);
-	expect(await taps()).toEqual([tap, tap]);
 });
 
 test("a Merge tap whose pick was dropped and made again outside the inbox did not land its PR", async () => {
@@ -865,118 +807,31 @@ async function taps() {
 	return (await index().prepare("SELECT number, action, github_id FROM taps ORDER BY at, number").all()).results;
 }
 
-test("Merge records the follow-ups' answers on the branch and picks that head, with no second card", async () => {
+test("a pull request's follow-ups ask nothing of its card, and Merge picks its head as it is, from a fork too", async () => {
 	const files = {
-		"quest/m0/alpha.md":
-			"# [S] Alpha\n\n## Goal\n\nDo alpha.\n\n## Waiting\n\n- Maintainer: name it alpha or beta?\n  - alpha (Recommended) - shorter\n  - beta\n- Maintainer (action): rotate the key\n\n## Related\n\n- [Beta](/quest/m0/beta.md) - its sibling\n",
-		"quest/m0/beta.md": "# [S] Beta\n\n## Goal\n\nDo beta.\n",
-		"quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n`,
+		"quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n  - yes (Recommended) - simpler\n  - no\n`,
 		"widget.txt": "widget\n",
 	};
 	const followUps = [
-		"- [Alpha](/quest/m0/alpha.md) - does alpha",
-		"- [Beta](/quest/m0/beta.md) - does beta",
 		"- [Owner](/quest/m0/owner.md) - asks a new question",
-		"- [Elsewhere](https://github.com/moq-dev/quest/blob/main/quest/m0/x.md) - for /quest-plan there",
+		"- [Missing](/quest/m0/missing.md) - never added",
 	];
-	const head = await open(1, files, { followUps });
-	expect(await cards()).toEqual({ 1: head });
-	const html = section(await pageOf(1), 1);
-	expect(html).toContain("name it alpha or beta?");
-	expect(html).toMatch(/name="choice\.0\.0" value="alpha" checked/);
-	expect(html).toContain('name="choice.0.0" value="beta"');
-	expect(html).not.toContain("Take the recommendation");
-	// An action is the maintainer's to take once it lands, so the card does not ask it.
-	expect(html).not.toContain("rotate the key");
-	expect(html).toContain("a new question");
-	// The base already asked it, as a prompt of its own, so the card does not ask it again.
-	expect(await alice.page("/inbox?tab=decisions&view=list")).toContain("an old question");
-	expect(html).not.toContain("an old question");
-	expect(html).not.toContain("Elsewhere");
-	const shown = html.match(/name="shown" value="([^"]*)"/)?.[1]?.replaceAll("&quot;", '"') ?? "";
-
-	expect((await merge(1, { head, shown: `${shown} `, "keep.1": "drop" })).status).toBe(400);
-	const answers = {
-		head,
-		shown,
-		"keep.0": "keep",
-		"keep.1": "drop",
-		"choice.0.0": "alpha",
-		"text.2.0": "Do it my way",
-	};
-	// A decision takes only one of its own choices, and prose only words.
-	expect((await merge(1, { ...answers, "choice.0.0": "gamma" })).status).toBe(400);
-	expect((await merge(1, { ...answers, "text.2.0": " " })).status).toBe(400);
-	const res = await merge(1, answers);
-	expect(res.status).toBe(302);
-
-	const pushed = pull(1).sha;
-	expect(pushed).not.toBe(head);
-	const commit = github.commits.get(pushed);
-	expect(commit).toMatchObject({ parents: [head], author: "alice" });
-	const alpha = commit?.files.get("quest/m0/alpha.md") ?? "";
-	expect(alpha).toContain(
-		'Decided 2030-03-04 (alice, kixel.quest inbox) on "name it alpha or beta?": ✅ alpha (rejected: beta).',
-	);
-	expect(alpha).toContain("## Waiting\n\n- Maintainer (action): rotate the key\n");
-	expect(alpha).not.toContain("beta.md");
-	expect(commit?.files.has("quest/m0/beta.md")).toBe(false);
-	const owner = commit?.files.get("quest/m0/owner.md") ?? "";
-	expect(owner).toContain('on "a new question": ✅ "Do it my way".');
-	expect(owner).toContain("- Maintainer: an old question");
-	expect(commit?.files.get("widget.txt")).toBe("widget\n");
-
-	expect(github.picks).toEqual([`alice #1 ${pushed}`]);
-	expect(pull(1).pinned).toBe(pushed);
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
-	await settle();
-	expect(await cards()).toEqual({});
-	// The review of the head the person saw carries: the queue holds the new head without asking for another.
-	expect(await entry(1)).toMatchObject({ head: pushed, picked_by: "alice" });
-	expect(["waiting", "queued", "testing", "landed"]).toContain((await entry(1))?.state);
-});
-
-test("a row whose follow-ups were read before decisions kept their choices takes no answer until read again", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	const legacy = {
-		items: [{ path: "quest/m0/owner.md", title: null, change: "edit", goal: null, decisions: ["a new question"] }],
-		error: null,
-		mergeBase: head,
-	};
-	await index().prepare("UPDATE pulls SET follow_ups = ? WHERE number = 1").bind(JSON.stringify(legacy)).run();
-	expect(section(await pageOf(1), 1)).toContain("read before decisions kept their choices");
-	expect((await merge(1, { "text.0.0": "Yes", head })).status).toBe(409);
-	expect(github.picks).toEqual([]);
-});
-
-test("a tap's answers wait on a fresh read, so a base that took in a follow-up's question since asks nothing", async () => {
-	const asks = await github.commit(REPO, repo().commit, {
-		"quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n`,
-	});
-	const head = await github.commit(REPO, asks, { "widget-1.txt": "widget\n" });
-	github.setChecks(REPO, head, [{ name: "ci", conclusion: "success" }]);
-	github.setPull(REPO, {
-		number: 1,
-		head: "quest/m0/widget-1",
-		sha: head,
-		body: body(head, ["- [Owner](/quest/m0/owner.md) - asks"]),
-	});
-	await attest(github, REPO, 1);
-	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
-	await settle();
-	const shown = await shownOf(1);
-	// Its base takes in the commit that asks, with no webhook the index has read, so its head stays where it was.
-	repo().commit = asks;
-	repo().files = new Map(github.commits.get(asks)?.files ?? []);
-	// Its review still counts against the new base, so only the fresh read tells the card changed.
-	await attest(github, REPO, 1);
-	const res = await merge(1, { "text.0.0": "Yes", head, shown });
-	expect(res.status).toBe(409);
-	expect(await res.text()).toContain("its card changed since it was shown");
-	expect(pull(1).sha).toBe(head);
-	expect(github.merges).toEqual([]);
+	github.users.set("mallory", 2);
+	const own = await open(1, files, { followUps });
+	const fork = await open(2, files, { followUps, pull: { user: "mallory", repository: "mallory/example" } });
+	expect(await cards()).toEqual({ 1: own, 2: fork });
+	for (const n of [1, 2]) {
+		const html = section(await pageOf(n), n);
+		expect(html).not.toContain("a new question");
+		expect(html).not.toContain("No Merge");
+		expect(html).toContain(">Merge</button>");
+	}
+	expect((await merge(1, { head: own })).status).toBe(302);
+	expect((await merge(2, { head: fork })).status).toBe(302);
+	// Nothing is pushed: each pick pins the head the card showed, its follow-up's decision still open there.
+	expect(github.picks).toEqual([`alice #1 ${own}`, `alice #2 ${fork}`]);
+	expect(pull(1)).toMatchObject({ sha: own, pinned: own });
+	expect(github.commits.get(own)?.files.get("quest/m0/owner.md")).toContain("- Maintainer: a new question");
 });
 
 test("a row an earlier Worker wrote from a body's record gets no card until it is read again", async () => {
@@ -999,72 +854,6 @@ test("a cached review from before push verification stays out of the inbox until
 	expect(await cards()).toEqual({ 1: head });
 });
 
-test("follow-ups the head cannot settle show why, and Merge picks nothing", async () => {
-	const head = await open(1, undefined, { followUps: ["- [Missing](/quest/m0/missing.md) - never added"] });
-	expect(await cards()).toEqual({ 1: head });
-	const html = await alice.page("/inbox");
-	expect(html).toContain("its Follow-ups link quest/m0/missing.md, which its head lacks");
-	expect(html).not.toContain(">Merge</button>");
-	const res = await merge(1, { head });
-	expect(res.status).toBe(409);
-	expect(github.picks).toEqual([]);
-});
-
-test("a pick that fails after the answers were pushed leaves the card at their commit, which a tap picks", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	repo().autoMergeAllowed = false;
-	const res = await merge(1, { "text.0.0": "Yes", head });
-	expect(res.status).toBe(409);
-	expect(await res.text()).toContain("auto-merge disabled");
-	const pushed = pull(1).sha;
-	expect(github.commits.get(pushed)?.parents).toEqual([head]);
-
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-	await settle();
-	expect(await cards()).toEqual({ 1: pushed });
-	expect(await alice.page("/inbox")).toContain("answers are recorded at this head");
-
-	// A link added after the answers is one no tap at this head asked about, so Merge waits for it.
-	const later = ["- [Owner](/quest/m0/owner.md) - asks", "- [Example](/quest/README.md) - linked later"];
-	github.setPull(REPO, { number: 1, body: body(head, later) });
-	await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
-	await settle();
-	expect(await cards()).toEqual({ 1: pushed });
-	expect(await alice.page("/inbox")).toContain("its Follow-ups link quest/README.md, added after the answers");
-	repo().autoMergeAllowed = true;
-	expect((await merge(1, { head: pushed })).status).toBe(409);
-	expect(pull(1).pinned).toBeNull();
-	github.setPull(REPO, { number: 1, body: body(head, ["- [Owner](/quest/m0/owner.md) - asks"]) });
-	await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
-	await settle();
-
-	expect((await merge(1, { head: pushed })).status).toBe(302);
-	expect(pull(1)).toMatchObject({ sha: pushed, pinned: pushed });
-	expect(github.commits.get(pull(1).sha)?.parents).toEqual([head]);
-});
-
-test("a card standing on a review whose diff its head kept still stands at the answers' commit", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const reviewed = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	const head = await push(1, { "merged.txt": "from the base\n" }, false);
-	github.setPull(REPO, { number: 1, body: body(reviewed, ["- [Owner](/quest/m0/owner.md) - asks"]) });
-	github.diffs.set(reviewed, "same diff\n");
-	github.diffs.set(head, "same diff\n");
-	await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
-	await settle();
-	expect(await cards()).toEqual({ 1: head });
-
-	repo().autoMergeAllowed = false;
-	expect((await merge(1, { "text.0.0": "Yes", head })).status).toBe(409);
-	const pushed = pull(1).sha;
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-	await settle();
-	expect(await cards()).toEqual({ 1: pushed });
-});
-
 test("a contributor's or a bot's pull request gets a card and a tap picks it, as a writer's does", async () => {
 	repo().writers = new Set(["alice"]);
 	github.users.set("mallory", 2);
@@ -1082,36 +871,6 @@ test("a contributor's or a bot's pull request gets a card and a tap picks it, as
 	expect((await merge(3, { head: bot })).status).toBe(302);
 	expect((await merge(1, { head: fork })).status).toBe(302);
 	expect(github.picks).toEqual([`alice #3 ${bot}`, `alice #1 ${fork}`]);
-});
-
-test("a fork's card with a decision to answer has no Merge, since its answers cannot be pushed", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	github.users.set("mallory", 2);
-	const head = await open(1, files, {
-		followUps: ["- [Owner](/quest/m0/owner.md) - asks"],
-		pull: { user: "mallory", repository: "mallory/example" },
-	});
-	expect(await cards()).toEqual({ 1: head });
-	const html = await alice.page("/inbox");
-	const card = html.slice(html.indexOf('<section id="pull-600-1"')).split("</section>")[0] ?? "";
-	expect(card).toContain("No Merge, since it is from a fork");
-	expect(card).toContain("a new question");
-	expect(card).not.toContain("<textarea");
-	expect((await merge(1, { head })).status).toBe(409);
-	expect(github.picks).toEqual([]);
-});
-
-test("a fork's card offers no Drop, which its branch could not take, while a branch's own card does", async () => {
-	const files = { "quest/m0/beta.md": "# [S] Beta\n\n## Goal\n\nDo beta.\n" };
-	const followUps = ["- [Beta](/quest/m0/beta.md) - does beta"];
-	github.users.set("mallory", 2);
-	const fork = await open(1, files, { followUps, pull: { user: "mallory", repository: "mallory/example" } });
-	const own = await open(2, files, { followUps });
-	expect(await cards()).toEqual({ 1: fork, 2: own });
-	const card = async (n: number) => section(await pageOf(n), n);
-	expect(await card(1)).toContain("quest/m0/beta.md");
-	expect(await card(1)).not.toContain("Drop, deleting it");
-	expect(await card(2)).toContain("Drop, deleting it");
 });
 
 test("only a writer's posted run gets a card or lands on its own, never a body's record", async () => {
@@ -1211,28 +970,13 @@ test("a tap is refused when a same-tier round rewrote the risk reason or review 
 	expect((await merge(1, { head })).status).toBe(302);
 });
 
-test("Merge pushes no answers onto a branch reset since the card was shown", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	const reset = repo().commit;
-	expect(github.commits.get(head)?.parents).toEqual([reset]);
-	github.beforeUpdateRefs = { branch: "quest/m0/widget-1", run: () => repo().branches.set("quest/m0/widget-1", reset) };
-	const res = await merge(1, { "text.0.0": "Yes", head });
-	expect(res.status).toBe(409);
-	expect(await res.text()).toContain(`its branch quest/m0/widget-1 moved to ${reset}`);
-	expect(repo().branches.get("quest/m0/widget-1")).toBe(reset);
-	expect(github.picks).toEqual([]);
-});
-
-test("a tap whose follow-ups differ from the card's when its turn comes is refused", async () => {
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
+test("a tap that saw another card than the one standing when its turn comes is refused", async () => {
+	const head = await open(1);
 	const now = Date.now();
 	const token = await auth.userToken(env, 1, now);
-	const shown = JSON.stringify([["quest/m0/owner.md", "edit", ["an earlier question"]]]);
-	const answered = [{ path: "quest/m0/owner.md", keep: false, answers: [] }];
+	const shown = JSON.stringify({ reviewed: null, tier: "high" });
 	const result = await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).merge(
-		{ number: 1, person: 1, head, base: "main", shown, answered },
+		{ number: 1, person: 1, head, base: "main", shown },
 		token,
 		now,
 	);
@@ -1269,7 +1013,7 @@ test("Skip hides a card across new heads until someone lifts it", async () => {
 	expect(await repository.skip(1, 999, head, Date.now())).toBe(false);
 	expect(await cards()).toEqual({ 1: head, 2: other });
 	// Nor do a merge, a close, or a returned low path, each of which checks inside the repository's object.
-	const tap = { number: 1, person: 999, head, base: "main", shown: "", answered: [] };
+	const tap = { number: 1, person: 999, head, base: "main", shown: "" };
 	expect(await repository.merge(tap, "token", Date.now())).toBe("gone");
 	expect(await repository.close(1, 999, head, "token", Date.now())).toBe("gone");
 	const returned = { name: "docs/", sha: "a".repeat(40), why: "", person: 999, token: "token", now: Date.now() };
@@ -1739,17 +1483,6 @@ test("a plan edit lands on its own only where GitHub shows it cutting lines and 
 	expect(await entry(2)).toBeNull();
 });
 
-test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {
-	await riskFile("# Risk\n\n## Automatic\n\n- `docs` (`docs/**`) - prose\n");
-	const head = await open(1, { "docs/a.md": "a\n" });
-	expect(await cards()).toEqual({ 1: head });
-	expect(await entry(1)).toBeNull();
-	expect(await alice.page("/inbox")).not.toContain("It cannot merge on its own");
-	// Its built-in low path still lands, so the file reads.
-	await open(2, { "quest/m0/owner.md": null });
-	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "quest/" });
-});
-
 test("a low change lands on its own only into the default branch", async () => {
 	await riskFile(RISK);
 	// A release branch holding the same risk file: the record names no base, so a PR reviewed against the default branch
@@ -1956,55 +1689,19 @@ test("a risk file that lists its low paths wrongly lands nothing on its own, and
 });
 
 describe("pure parts", () => {
-	test("a body's summary is its lead, else its Summary section, and its follow-ups are its own quests", () => {
+	test("a body's summary is its lead, else its Summary section", () => {
 		expect(brief("Lead.\n\n## Review\n\nReviewed it.\n")).toEqual({ summary: "Lead.", review: "Reviewed it." });
 		expect(brief("## Summary\n\nWhat.\n\n## Validation\n\nRan.\n")).toEqual({ summary: "What.", review: null });
 		// An example inside a fence is no section.
 		expect(brief("Lead.\n\n```\n## Review\n\nnot this\n```\n").review).toBeNull();
 		expect(brief("").summary).toBeNull();
 		expect([...(brief("x".repeat(5000)).summary ?? "")].length).toBe(2000);
-		expect(
-			linked(
-				"## Follow-ups\n\n- [A](/quest/m1/a.md) - a\n- [A again](/quest/m1/a.md)\n- [B](https://x.test/b.md)\n- c\n",
-			),
-		).toEqual(["quest/m1/a.md"]);
-	});
-
-	test("dropping an edited follow-up restores its base text, and a check the drop breaks refuses it", () => {
-		const texts = new Map([
-			["quest/README.md", "# R\n\n## Goal\n\nG.\n"],
-			["quest/m0/README.md", "# m0\n\n## Goal\n\nG.\n"],
-			["quest/m0/a.md", "# [S] A\n\n## Goal\n\nEdited.\n"],
-			["quest/m0/b.md", "# [S] B\n\n## Goal\n\nB.\n\n## Required\n\n- [C](/quest/m0/c.md) - needs it\n"],
-			["quest/m0/c.md", "# [S] C\n\n## Goal\n\nC.\n"],
-		]);
-		const restored = settleAnswers(texts, new Map([["quest/m0/a.md", "# [S] A\n\n## Goal\n\nOld.\n"]]), [
-			{ path: "quest/m0/a.md", keep: false, decisions: [] },
-		]);
-		expect(restored).toEqual(new Map([["quest/m0/a.md", "# [S] A\n\n## Goal\n\nOld.\n"]]));
-		const broken = "# [S] A\n\n## Goal\n\nOld.\n\n## Required\n\n- [Gone](/quest/m0/gone.md) - finished since\n";
-		expect(
-			settleAnswers(texts, new Map([["quest/m0/a.md", broken]]), [
-				{ path: "quest/m0/a.md", keep: false, decisions: [] },
-			]),
-		).toMatch(/^quest check rejects the result:\nquest\/m0\/a\.md/);
-		// Dropping a new quest removes the Required link to it, which leaves b unblocked, as `quest rm` does.
-		const dropped = settleAnswers(texts, new Map([["quest/m0/c.md", null]]), [
-			{ path: "quest/m0/c.md", keep: false, decisions: [] },
-		]);
-		expect(dropped).toEqual(
-			new Map([
-				["quest/m0/c.md", null],
-				["quest/m0/b.md", "# [S] B\n\n## Goal\n\nB.\n"],
-			]),
-		);
 	});
 });
 
-/** A body with a summary and `followUps` but no review record, as one `quest review` posts for instead. */
-function plain(followUps: string[] = []): string {
-	const listed = followUps.length === 0 ? "" : `\n\n## Follow-ups\n\n${followUps.join("\n")}\n`;
-	return `Adds the widget.${listed}\n`;
+/** A body with a summary but no review record, as one `quest review` posts for instead. */
+function plain(): string {
+	return "Adds the widget.\n";
 }
 
 /** One `quest review` run on `head`, from the base's `base`, as `quest review` posts it. */
@@ -2630,11 +2327,9 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({});
 	});
 
-	test("a diff-identical head and a card-answer commit carry the posted review", async () => {
+	test("a diff-identical head carries the posted review", async () => {
 		const base = repo().commit;
-		const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-		const followUps = ["- [Owner](/quest/m0/owner.md) - asks"];
-		const reviewed = await open(1, files, { body: () => plain(followUps), attested: false });
+		const reviewed = await open(1, undefined, { body: () => plain(), attested: false });
 		await review([posted(reviewed, base)]);
 		const head = await push(1, { "merged.txt": "from the base\n" }, false);
 		github.diffs.set(reviewed, "same diff\n");
@@ -2654,108 +2349,13 @@ describe("posted review rounds", () => {
 		const kept = await index().prepare("SELECT risk FROM pulls WHERE number = 1").first<{ risk: string }>();
 		expect(JSON.parse(kept?.risk ?? "null")).toMatchObject({ tier: "medium", state: "diff-identical" });
 
-		repo().autoMergeAllowed = false;
-		expect((await merge(1, { "text.0.0": "Yes", head })).status).toBe(409);
-		const pushed = pull(1).sha;
-		github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-		await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-		await settle();
-		expect(await cards()).toEqual({ 1: pushed });
-
-		// Findings on the diff-identical head the tap saw take back what its answers carried.
+		// Findings on the diff-identical head take back what it carried.
 		vi.setSystemTime(Date.now() + 60_000);
 		const broken = { path: "a", start: 1, end: 1, severity: "high", title: "Broken" };
 		await review([
 			posted(head, base, { outcome: "findings open", rounds: [seat({ session: "s3", findings: [broken] })] }),
 		]);
 		expect(await cards()).toEqual({});
-	});
-
-	test("a run posted on a body record's head after its attestation is the review a card's answers carry", async () => {
-		const base = repo().commit;
-		const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-		const reviewed = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-		repo().autoMergeAllowed = false;
-		expect((await merge(1, { "text.0.0": "Yes", head: reviewed })).status).toBe(409);
-		const pushed = pull(1).sha;
-		github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-		await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-		await settle();
-		expect(await cards()).toEqual({ 1: pushed });
-
-		// Findings on an older checkout of another diff say nothing of the head the tap saw.
-		vi.setSystemTime(Date.now() + 60_000);
-		const broken = { path: "a", start: 1, end: 1, severity: "high", title: "Broken" };
-		const other = await github.commit(REPO, base, { "other.txt": "other\n" }, "an older checkout");
-		await review([posted(other, base, { outcome: "findings open", rounds: [seat({ findings: [broken] })] })]);
-		expect(await cards()).toEqual({ 1: pushed });
-
-		vi.setSystemTime(Date.now() + 60_000);
-		await review([
-			posted(reviewed, base, { outcome: "findings open", rounds: [seat({ session: "s2", findings: [broken] })] }),
-		]);
-		expect(await cards()).toEqual({});
-	});
-
-	test("a stale run on another head posted after the body's attestation is the review a card's answers carry", async () => {
-		const base = repo().commit;
-		const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-		await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-		const second = await push(1, { "more.txt": "more\n" }, false);
-		vi.setSystemTime(Date.now() + 1);
-		await review([posted(second, base)]);
-		expect(await cards()).toEqual({ 1: second });
-		repo().autoMergeAllowed = false;
-		expect((await merge(1, { "text.0.0": "Yes", head: second })).status).toBe(409);
-		const pushed = pull(1).sha;
-		github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-		await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-		await settle();
-		expect(await cards()).toEqual({ 1: pushed });
-
-		vi.setSystemTime(Date.now() + 60_000);
-		const broken = { path: "a", start: 1, end: 1, severity: "high", title: "Broken" };
-		await review([
-			posted(second, base, { outcome: "findings open", rounds: [seat({ round: 2, findings: [broken] })] }),
-		]);
-		expect(await cards()).toEqual({});
-	});
-
-	test("a body review of an answer commit, attested after a post dropped its pick, brings its card back", async () => {
-		const base = repo().commit;
-		const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-		const followUps = ["- [Owner](/quest/m0/owner.md) - asks"];
-		await open(1, files, { followUps });
-		const second = await push(1, { "more.txt": "more\n" }, false);
-		vi.setSystemTime(Date.now() + 1);
-		await review([posted(second, base)]);
-		repo().autoMergeAllowed = false;
-		expect((await merge(1, { "text.0.0": "Yes", head: second })).status).toBe(409);
-		const pushed = pull(1).sha;
-		github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-		await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-		await settle();
-		repo().autoMergeAllowed = true;
-		expect((await merge(1, { head: pushed })).status).toBe(302);
-		await settle();
-		expect(await entry(1)).toMatchObject({ head: pushed, source: "pick" });
-
-		// A failure posted on the head the tap saw takes back what the answer commit carried, and drops the pick.
-		vi.setSystemTime(Date.now() + 60_000);
-		const broken = { path: "a", start: 1, end: 1, severity: "high", title: "Broken" };
-		await review([
-			posted(second, base, { outcome: "findings open", rounds: [seat({ round: 2, findings: [broken] })] }),
-		]);
-		await ci();
-		expect(await entry(1)).toMatchObject({ state: "dropped" });
-		expect(await cards()).toEqual({});
-
-		// A legacy review of the answer commit itself, attested after the drop, is a newer review that counts.
-		vi.setSystemTime(Date.now() + 60_000);
-		github.setPull(REPO, { number: 1, body: body(pushed, followUps) });
-		await attest(github, REPO, 1);
-		await edited(1);
-		expect(await cards()).toEqual({ 1: pushed });
 	});
 
 	test("the newest run that applies to the live diff counts, past one for another base or a diff GitHub won't serve", async () => {
@@ -2796,7 +2396,7 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: third });
 		expect(await record(1)).toMatchObject({ state: "diff-identical", head: first });
 
-		// A stale run with findings open leaves no review a card's answers could carry.
+		// A stale run with findings open leaves no review standing.
 		const other = await open(2, undefined, { body: () => plain(), attested: false });
 		await review([
 			posted(other, base, { number: 2, outcome: "findings open", rounds: [seat({ findings: [broken] })] }),
@@ -2940,7 +2540,7 @@ describe("posted review rounds", () => {
 		const run = posted(head, base, { reason: "x".repeat(1_020_000) });
 		await review([run]);
 		expect(await postedRuns(fanout.index(env, REPO), REPO, [1])).toEqual(
-			parseReviews({ runs: [run], outcomes: [] }).runs,
+			parseWorkerReviews({ runs: [run], outcomes: [] }).runs,
 		);
 	});
 
@@ -2978,11 +2578,25 @@ describe("posted review rounds", () => {
 					finding: 1,
 					...finding,
 					body: "The loop stops one short of the last widget.",
-					refutation: "The bound is inclusive.",
-					reviewerReply: "It is exclusive.",
+					writer: { refutation: "The bound is inclusive.", reviewerReply: "It is exclusive." },
+					peer: {
+						harness: "claude",
+						model: "claude-opus-5-5",
+						effort: "high",
+						session: "c1",
+						refutation: "The loop's bound is inclusive.",
+					},
+					ruling: {
+						harness: "claude",
+						model: "claude-fable-5-2",
+						effort: "high",
+						session: "t1",
+						verdict: "dismiss",
+						irreversible: false,
+						reason: "The bound is inclusive.",
+					},
 				},
 			].map(({ severity: _, ...dispute }) => dispute),
-			escalation: { cohort: "advisor-2026-11", arm: "A", startingLevel: "S", escalatedLevel: "M" },
 		};
 		// Arbitration refuted the pick's one finding, so the run passed with it; nothing of the run was stored before.
 		const refuted = {
@@ -3002,7 +2616,7 @@ describe("posted review rounds", () => {
 		await review([accepted]);
 		const read = () => postedRuns(fanout.index(env, REPO), REPO, [1]);
 		const parsed = (runs: Record<string, unknown>[]) =>
-			runs.flatMap((run) => parseReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
+			runs.flatMap((run) => parseWorkerReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
 		expect(await read()).toEqual(parsed([older, calibrated, accepted]));
 		const settled = () =>
 			viewsOf(REPO).prepare("SELECT outcome, reason FROM review_findings WHERE id = 'post:codex:s1:1:1'").first();
@@ -3121,21 +2735,11 @@ describe("a review carried across a clean merge of the base", () => {
 		expect(pull(1).merged).toBe(true);
 	});
 
-	test("keeps a card standing at the commit of its answers", async () => {
-		const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-		await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
+	test("keeps a card standing on a head that only merged the base, and says so", async () => {
+		await open(1);
 		const { head } = await mergeBase(1);
 		expect(await cards()).toEqual({ 1: head });
 		expect(await pageOf(1)).toContain("which this head only merged the base into since");
-
-		repo().autoMergeAllowed = false;
-		expect((await merge(1, { "text.0.0": "Yes", head })).status).toBe(409);
-		const pushed = pull(1).sha;
-		expect(pushed).not.toBe(head);
-		github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-		await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-		await settle();
-		expect(await cards()).toEqual({ 1: pushed });
 	});
 
 	test("a pick waits while its quest review status cannot be read, but not on a walk of its merges that fails", async () => {

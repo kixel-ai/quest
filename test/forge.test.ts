@@ -1,8 +1,7 @@
 // The forge reads answer the same through GitHub and through Kixel Quest. The fake Kixel Quest serves each read by
 // running the GitHub backend on a fake GitHub, as its index's fallthrough does, so an answer that differs is the
 // wire's doing: a field lost, reordered, or retyped between the two.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -25,6 +24,7 @@ import { type GitHubReadDependencies } from "../packages/core/src/github/client"
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { tokensPath } from "../packages/cli/src/tokens";
 import { writeTokens } from "./kixel-fakes";
+import { scratchDir } from "./state";
 import * as status from "./status-fakes";
 import * as wait from "./wait-fakes";
 
@@ -87,11 +87,11 @@ async function serve(forge: Forge, call: ForgeCall, request: any): Promise<unkno
 	}
 }
 
+/** The config directory the latest `dependencies()` made. */
 let config: string | undefined;
 /** What the forge dependencies told the person. */
 let warned: string[] = [];
 afterEach(() => {
-	if (config) rmSync(config, { recursive: true, force: true });
 	config = undefined;
 	warned = [];
 });
@@ -103,7 +103,7 @@ function dependencies(
 	env: NodeJS.ProcessEnv = {},
 	token = true,
 ): ForgeDependencies {
-	config = mkdtempSync(join(tmpdir(), "quest-forge-"));
+	config = scratchDir("quest-forge-");
 	if (token) {
 		writeTokens({ XDG_CONFIG_HOME: config }, { [URL_]: TOKEN });
 	}
@@ -739,10 +739,44 @@ describe("wire", () => {
 		const read = parseForgeAnswer("status", { ...older, value: attested }).value;
 		expect(read).toMatchObject({ reviewRecord: attested.reviewRecord, risk: unclassed });
 		expect(read.risk).not.toHaveProperty("class");
+		// A server before the unrecorded status sends none; one that does keeps whether its post is stored.
+		expect(read.unrecorded).toBeNull();
+		const waiting = { oid: "a".repeat(40), outcome: "passed", status: "SC_one", stored: false };
+		expect(
+			parseForgeAnswer("status", { ...older, value: { ...attested, unrecorded: waiting } }).value.unrecorded,
+		).toEqual(waiting);
+		expect(() =>
+			parseForgeAnswer("status", {
+				...older,
+				value: { ...attested, unrecorded: { ...waiting, outcome: "findings open" } },
+			}),
+		).toThrow("answer.value.unrecorded.outcome");
+		// A server before the exemption sends none, so the client reads `securityPass` alone.
+		expect(read.securityPassExempt).toBe(false);
+		expect(
+			parseForgeAnswer("status", { ...older, value: { ...attested, securityPassExempt: true } }).value
+				.securityPassExempt,
+		).toBe(true);
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(
 			"answer.value.reviewRecord.head: expected a value",
+		);
+	});
+
+	test("a status always carries the empty duplicates list quest v0.32.1 and older require", () => {
+		// A row the Worker cached before it dropped the field, and one it cached with duplicates, both read as empty.
+		const older = statusBefore868();
+		expect(parseForgeAnswer("status", older).value.duplicates).toEqual([]);
+		const other = {
+			path: "quest/m0/a.md",
+			url: "https://github.com/example/project/pull/8",
+			other: "quest/m0/a.md",
+		};
+		const listed = { ...older, value: { ...older.value, duplicates: [other] } };
+		expect(parseForgeAnswer("status", listed).value.duplicates).toEqual([]);
+		expect(() => parseForgeAnswer("status", { ...older, value: { ...older.value, duplicates: null } })).toThrow(
+			"answer.value.duplicates: expected a list",
 		);
 	});
 

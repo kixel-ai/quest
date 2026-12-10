@@ -1,4 +1,7 @@
+// Kixel Quest's remote task-result cache: batch lookups after local disk misses, presigned pass downloads with
+// provenance stamping, and protected GitHub Actions OIDC publication.
 import {
+	OIDC_AUDIENCE,
 	TASK_LOOKUP_LIMIT,
 	TASK_UPLOAD_LIMIT,
 	type TaskHit,
@@ -6,12 +9,13 @@ import {
 	type TaskResult,
 	type TaskScope,
 	type TaskUnit,
-	type TaskUpload,
 	type TaskVisibility,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	parseTaskUpload,
 	taskNamesFit,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
 import { originRepository } from "./github";
@@ -28,12 +32,12 @@ const READ_TOKEN = "QUEST_TASK_CACHE_TOKEN";
 const OIDC_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const OIDC_SECRET = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 
-/** Keep the cache token in the caller and reserve Actions OIDC for tasks outside the cache key. */
-export function taskCacheEnvironment(env: NodeJS.ProcessEnv, keyed: boolean): NodeJS.ProcessEnv {
+/** Remove the task-cache token from child environments, and Actions OIDC when `stripOidc` is set. */
+export function taskCacheEnvironment(env: NodeJS.ProcessEnv, stripOidc: boolean): NodeJS.ProcessEnv {
 	const child = { ...env };
 	for (const name of Object.keys(child)) {
 		const key = process.platform === "win32" ? name.toUpperCase() : name;
-		if (key === READ_TOKEN || (keyed && (key === OIDC_URL || key === OIDC_SECRET))) delete child[name];
+		if (key === READ_TOKEN || (stripOidc && (key === OIDC_URL || key === OIDC_SECRET))) delete child[name];
 	}
 	return child;
 }
@@ -49,24 +53,20 @@ interface ActionsToken {
 	value: string;
 	expires: number;
 	repository: string;
-	repositoryId: number;
 	visibility: TaskVisibility;
 	sha: string;
 	protected: boolean;
 }
 
-const trustedRefs = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/release"]);
+/** Branches whose protected pushes and schedules may publish passes with OIDC (matches `packages/cache/src/tasks.ts`). */
+const TRUSTED_REFS = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
 
 function actionsToken(value: string): ActionsToken {
 	const [, payload] = value.split(".");
 	const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString()) as Record<string, unknown>;
-	const { repository, repository_id, repository_visibility, sha, exp, ref, ref_protected, event_name } = claims;
-	const repositoryId = Number(repository_id);
+	const { repository, repository_visibility, sha, exp, ref, ref_protected, event_name } = claims;
 	if (
 		typeof repository !== "string" ||
-		typeof repository_id !== "string" ||
-		!Number.isSafeInteger(repositoryId) ||
-		repositoryId <= 0 ||
 		!["public", "private", "internal"].includes(String(repository_visibility)) ||
 		typeof sha !== "string" ||
 		typeof exp !== "number"
@@ -75,12 +75,11 @@ function actionsToken(value: string): ActionsToken {
 	return {
 		value,
 		repository: repository.toLowerCase(),
-		repositoryId,
 		visibility: repository_visibility === "public" ? "public" : "private",
 		sha,
 		expires: exp * 1000,
 		protected:
-			trustedRefs.has(String(ref)) &&
+			TRUSTED_REFS.has(String(ref)) &&
 			ref_protected === "true" &&
 			(event_name === "push" || event_name === "schedule"),
 	};
@@ -118,7 +117,7 @@ async function receive(operation: Operation, response: Response, limit: number):
 	}
 }
 
-/** A run's token source, refreshed once for concurrent uploads that outlive the original token. */
+/** A run's OIDC token source, refreshed once for concurrent uploads that outlive the original token. */
 async function actions(io: RemoteIO, send: Send): Promise<(() => Promise<ActionsToken>) | null> {
 	const url = io.env[OIDC_URL];
 	const request = io.env[OIDC_SECRET];
@@ -126,14 +125,14 @@ async function actions(io: RemoteIO, send: Send): Promise<(() => Promise<Actions
 	if (!url || !request) throw new Error(`the task cache needs both ${OIDC_URL} and ${OIDC_SECRET}`);
 	const endpoint = new URL(url);
 	if (endpoint.protocol !== "https:") throw new Error("the Actions OIDC request URL must use HTTPS");
-	endpoint.searchParams.set("audience", "kixel.quest");
+	endpoint.searchParams.set("audience", OIDC_AUDIENCE);
 	const ask = async () => {
 		const response = await send("OIDC request", endpoint, { headers: { Authorization: `Bearer ${request}` } });
 		const text = await receive("OIDC request", response, CONTROL_LIMIT);
 		if (!response.ok) throw new Error(`GitHub answered HTTP ${response.status} to the task cache OIDC request`);
 		const { value } = JSON.parse(text ?? "{}") as { value?: unknown };
 		if (typeof value !== "string") throw new Error("GitHub's OIDC answer holds no token");
-		// Kixel Quest checks the signature. The CLI uses the claims to select the repository and its bucket.
+		// Kixel Quest verifies the signature; the CLI reads the claims to check repository, visibility, and head SHA.
 		return actionsToken(value);
 	};
 	let token = await ask();
@@ -149,40 +148,48 @@ async function actions(io: RemoteIO, send: Send): Promise<(() => Promise<Actions
 type Credential = {
 	bearer(): Promise<string>;
 	visibility: TaskVisibility;
-} & ({ kind: "org" } | { kind: "oidc"; repositoryId: number; write: boolean });
+} & ({ kind: "org" } | { kind: "oidc"; write: boolean });
 
 async function credential(
 	top: string,
 	repository: string,
+	visibility: TaskVisibility,
 	io: RemoteIO,
 	send: Send,
 	readOnly: boolean,
 ): Promise<Credential | "anonymous" | null> {
 	const get = await actions(io, send);
-	let knownPrivate = false;
 	if (get !== null) {
 		const first = await get();
 		if (first.repository === repository) {
-			knownPrivate = first.visibility === "private";
-			if (first.protected || !knownPrivate) {
-				const { repositoryId, visibility } = first;
+			if (first.visibility !== visibility) {
+				io.stderr(
+					`quest: skipping remote task cache, since Actions OIDC reports ${first.visibility} visibility while quest.toml sets task_cache = ${JSON.stringify(visibility)}\n`,
+				);
+				return null;
+			}
+			if (first.protected || visibility === "public") {
 				const write = !readOnly && first.protected && first.sha === git(top, ["rev-parse", "HEAD"]);
-				return { bearer: async () => (await get()).value, visibility, kind: "oidc", repositoryId, write };
+				return { bearer: async () => (await get()).value, visibility, kind: "oidc", write };
 			}
 		}
 	}
 	const token = io.env[READ_TOKEN];
-	if (!token) return knownPrivate ? null : "anonymous";
-	if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error(`${READ_TOKEN} must be a base64url bearer token`);
-	// Setting an org token opts the run into its private cache. Public runs can read anonymously.
-	return { bearer: async () => token, visibility: "private", kind: "org" };
+	if (token) {
+		if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error(`${READ_TOKEN} must be a base64url bearer token`);
+		return { bearer: async () => token, visibility, kind: "org" };
+	}
+	return visibility === "public" ? "anonymous" : null;
 }
 
-type Replay = { result: TaskResult; latencyMs: number };
+export interface RemoteHit {
+	result: TaskResult;
+	latencyMs: number;
+}
 
 /** Kixel Quest's remote pass lookup and, for a protected job, publication. */
 export interface RemoteTaskCache {
-	lookup(units: TaskUnit[]): Promise<(Replay | null)[]>;
+	lookup(units: TaskUnit[]): Promise<(RemoteHit | null)[]>;
 	upload: ((unit: TaskUnit, result: TaskResult) => Promise<void>) | undefined;
 }
 
@@ -198,23 +205,13 @@ async function download(
 	send: Send,
 	hit: TaskHit,
 	key: TaskScope & TaskUnit,
-	bucketScope: { visibility: TaskVisibility; legacy: string | RegExp | null },
-) {
+	visibility: TaskVisibility,
+): Promise<TaskResult | null> {
 	const url = new URL(hit.url);
-	const bucket = `/tasks-${bucketScope.visibility}/`;
-	const suffix = `/${key.os}/${key.arch}/${key.task}/${key.crate ?? "-"}/${key.digest}.json`;
-	const prefix = url.pathname.slice(bucket.length, -suffix.length);
-	const { legacy } = bucketScope;
-	const knownRepository =
-		prefix === key.repository || (legacy instanceof RegExp ? legacy.test(prefix) : prefix === legacy);
-	if (
-		url.origin !== STORAGE ||
-		url.username ||
-		url.password ||
-		!url.pathname.startsWith(bucket) ||
-		!url.pathname.endsWith(suffix) ||
-		!knownRepository
-	)
+	// Matches `objectUrl` in `packages/cache/src/tasks.ts`: single-segment package names keep their percent escapes literal.
+	const segment = encodeURIComponent(unitNameSegment(key.crate ?? "-"));
+	const expected = `/tasks-${visibility}/${key.repository}/${key.os}/${key.arch}/${key.task}/${segment}/${key.digest}.json`;
+	if (url.origin !== STORAGE || url.username !== "" || url.password !== "" || url.pathname !== expected)
 		throw new Error("Kixel Quest task cache returned a download URL outside its task storage");
 	const response = await send("download", url, {});
 	if (!response.ok) {
@@ -234,13 +231,17 @@ async function download(
 	}
 }
 
-/** Set up the cache only for a GitHub checkout with a remote-eligible local miss. */
-export async function remoteTaskCache(top: string, io: RemoteIO, readOnly: boolean): Promise<RemoteTaskCache | null> {
+/** Set up the remote cache for a GitHub checkout opted in via `quest.toml`'s `[repo] task_cache`. */
+export async function remoteTaskCache(
+	top: string,
+	visibility: TaskVisibility,
+	io: RemoteIO,
+	readOnly: boolean,
+): Promise<RemoteTaskCache | null> {
 	const origin = originRepository(top);
 	if (origin === null) return null;
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
-	const os = process.platform === "darwin" ? "darwin" : "linux";
-	const arch = nixSystem().startsWith("x86_64-") ? "x86_64" : "aarch64";
+	const [arch, os] = nixSystem().split("-") as [TaskScope["arch"], TaskScope["os"]];
 	const scope: TaskScope = { repository, os, arch };
 	const send: Send = async (operation, url, init) => {
 		try {
@@ -254,7 +255,7 @@ export async function remoteTaskCache(top: string, io: RemoteIO, readOnly: boole
 			throw unreachable(operation);
 		}
 	};
-	const chosen = await credential(top, repository, io, send, readOnly);
+	const chosen = await credential(top, repository, visibility, io, send, readOnly);
 	if (chosen === null) return null;
 	const auth = chosen === "anonymous" ? null : chosen;
 	const post = async (operation: "lookup" | "upload", body: string) =>
@@ -267,46 +268,29 @@ export async function remoteTaskCache(top: string, io: RemoteIO, readOnly: boole
 			body,
 		});
 
-	let legacy = false;
-	const lookup = async (units: TaskUnit[]): Promise<(Replay | null)[]> => {
-		const all: (Replay | null)[] = [];
+	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
+		const all: (RemoteHit | null)[] = [];
 		for (let i = 0; i < units.length; i += TASK_LOOKUP_LIMIT) {
 			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
-			const body: TaskLookup = parseTaskLookup({ ...scope, units: batch });
+			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
 			const start = io.now();
-			let response = await post(
-				"lookup",
-				JSON.stringify(
-					auth?.visibility !== undefined && !legacy ? { ...body, visibility: auth.visibility } : body,
-				),
-			);
-			// During the Worker cutover only, admit its old protocol after a strict parser rejects the visibility
-			// field. Both protocols authorize the same signed repository and visibility before returning a hit.
-			if (response.status === 400 && auth?.kind === "oidc" && !legacy) {
-				await discard(response);
-				response = await post("lookup", JSON.stringify(body));
-				legacy = response.ok;
-			}
+			const response = await post("lookup", JSON.stringify(body));
 			const text = await receive("lookup", response, CONTROL_LIMIT);
 			if (!response.ok) {
 				const json = response.headers.get("content-type")?.startsWith("application/json");
-				if (auth === null && response.status === 404 && json)
+				// For public lookups, HTTP 404 JSON means the checkout's owner is not allowlisted on Kixel Quest (e.g. a fork).
+				if (visibility === "public" && response.status === 404 && json)
 					return [...all, ...units.slice(i).map(() => null)];
 				throw refused("lookup", response.status);
 			}
 			const { results } = parseTaskLookupAnswer(JSON.parse(text ?? "null"), batch);
-			const bucket = {
-				visibility: auth?.visibility ?? "public",
-				legacy:
-					legacy && auth?.kind === "oidc" ? String(auth.repositoryId) : auth === null ? /^[1-9]\d*$/ : null,
-			} as const;
 			for (let j = 0; j < results.length; j += DOWNLOADS) {
 				const group = results.slice(j, j + DOWNLOADS);
 				all.push(
 					...(await Promise.all(
 						group.map(async (hit, index) => {
 							if (hit === null) return null;
-							const result = await download(send, hit, { ...scope, ...batch[j + index]! }, bucket);
+							const result = await download(send, hit, { ...scope, ...batch[j + index]! }, visibility);
 							return result === null ? null : { result, latencyMs: Math.max(0, io.now() - start) };
 						}),
 					)),
@@ -322,21 +306,13 @@ export async function remoteTaskCache(top: string, io: RemoteIO, readOnly: boole
 			? undefined
 			: async (unit: TaskUnit, result: TaskResult) => {
 					if (!taskNamesFit(unit)) return;
-					const modern: Omit<TaskUpload, "repositoryId"> = {
+					const payload = parseTaskUpload({
 						...scope,
 						visibility: writer.visibility,
 						digest: unit.digest,
 						result,
-					};
-					const body = JSON.stringify(
-						legacy
-							? {
-									...modern,
-									repositoryId: writer.repositoryId,
-									result: { ...result, resources: undefined },
-								}
-							: modern,
-					);
+					});
+					const body = JSON.stringify(payload);
 					if (Buffer.byteLength(body) > TASK_UPLOAD_LIMIT) {
 						const name = unit.crate === null ? unit.task : `${unit.task}/${unit.crate}`;
 						io.stderr(

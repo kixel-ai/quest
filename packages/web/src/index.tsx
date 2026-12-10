@@ -1,4 +1,4 @@
-import { ALERT_BODY_LIMIT, QUOTA_RESOURCES, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-core/core";
+import { ALERT_BODY_LIMIT, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -26,10 +26,8 @@ import * as incidents from "./incidents";
 import { appClient, type Credentials, credentials } from "./installation";
 import * as live from "./live";
 import * as login from "./login";
-import * as mbx from "./mbx";
 import * as members from "./members";
 import * as metrics from "./metrics";
-import * as nix from "./nix";
 import * as overview from "./overview";
 import * as queues from "./queue";
 import * as quota from "./quota";
@@ -41,7 +39,6 @@ import { browsing, Metrics, Series } from "./series";
 import * as shortLinks from "./short-links";
 import { numberOf } from "./slugs";
 import * as spend from "./spend";
-import * as tasks from "./tasks";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
 import * as trends from "./trends";
@@ -68,36 +65,6 @@ const FLOW_AGE = 10 * 60;
 
 // GitHub signs its deliveries instead, and caps a payload at 25 MB.
 app.post("/github/webhook", bodyLimit({ maxSize: 25 * 1024 * 1024 }), (c) => receive(c.env, c.req.raw, Date.now()));
-
-// A GitHub Actions job's key for the shared mbx Rust cache, traded for its OIDC token (src/mbx.ts). The answer holds a
-// secret, so nothing may keep it.
-app.post("/mbx/credentials", async (c) => {
-	c.header("Cache-Control", "no-store");
-	const outcome = await mbx.credentials(c.env, c.req.header("Authorization"), Date.now());
-	if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
-	return c.json(outcome.body);
-});
-
-// `quest run`'s task result cache (src/tasks.ts): a lookup names a run's digests, and an upload holds one pass with its
-// reports, whose JUnit XML can run to megabytes.
-for (const [path, limit, handle] of [
-	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
-	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
-] as const) {
-	app.post(
-		path,
-		bodyLimit({ maxSize: limit, onError: (c) => c.json({ error: `Over ${limit} bytes.` }, 413) }),
-		async (c) => {
-			let body: string;
-			try {
-				body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await c.req.arrayBuffer());
-			} catch {
-				return c.json({ error: "Not UTF-8." }, 400);
-			}
-			return handle(c.env, c.req.header("Authorization"), body, Date.now());
-		},
-	);
-}
 
 // `quest`'s record sender, with a token from `quest login` rather than a cookie. One upload holds the sessions a host queued
 // for one repository, which comes to kilobytes each; the limit keeps a Worker from parsing more than it can hold.
@@ -260,6 +227,7 @@ app.post(
 app.post("/rebuild", async (c) => {
 	const holder = await records.bearer(c.env, c.req.header("Authorization"), Date.now());
 	if (!holder) return c.json({ error: "Not a token." }, 401);
+	if (!holder.member) return c.json({ error: "Only an admin's token rebuilds." }, 403);
 	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
 		.bind(holder.githubId)
 		.first();
@@ -377,10 +345,10 @@ app.use(async (c, next) => {
 	c.res.headers.set("Referrer-Policy", "same-origin");
 });
 
-async function signedIn(c: Ctx): Promise<auth.Person | null> {
+async function signedIn(c: Ctx, options?: { allowUnknown?: boolean }): Promise<auth.Person | null> {
 	const cookie = getCookie(c, SESSION, "host");
 	if (!cookie) return null;
-	const person = await timing.part("session", () => auth.sessionPerson(c.env, cookie, Date.now()));
+	const person = await timing.part("session", () => auth.sessionPerson(c.env, cookie, Date.now(), options));
 	if (person) c.set("person", person);
 	return person;
 }
@@ -404,12 +372,54 @@ function Welcome(props: { children: Child }) {
 	);
 }
 
+/** The signed-in home page for a GitHub account outside every allowed organization. */
+function Contributor(props: { login: string }) {
+	return (
+		<div class="mx-auto mt-[8vh] max-w-lg">
+			<Card>
+				<h2 class="mt-0 mb-2">Contributor access</h2>
+				<p class="text-muted">
+					Signed in as <strong class="text-fg">{props.login}</strong>. Internal dashboards, stats, and private
+					repositories are limited to organization members.
+				</p>
+				<p class="text-muted">
+					Use <a href="/login">/login</a> to approve a <code>quest login</code> code from your terminal and{" "}
+					<a href="/tokens">/tokens</a> to manage or revoke your host tokens. Contribute to public repositories by
+					claiming quests and opening pull requests from a fork; <code>quest</code> reads GitHub on your own quota. If
+					you recently joined an allowed organization, sign out and sign in again to refresh access.
+				</p>
+				<div class="mt-5 flex flex-wrap gap-3">
+					<a
+						href="/login"
+						class={`${BUTTON.primary} inline-flex min-h-10 items-center rounded-md border px-4 text-sm font-medium no-underline hover:no-underline`}
+					>
+						Approve a host
+					</a>
+					<a
+						href="/tokens"
+						class="inline-flex min-h-10 items-center rounded-md border border-line px-4 text-sm font-medium text-fg no-underline hover:bg-sunken hover:no-underline"
+					>
+						Tokens
+					</a>
+				</div>
+			</Card>
+		</div>
+	);
+}
+
 app.get("/", timing.timed, async (c) => {
 	c.header(VERSION_HEADER, c.env.VERSION.id);
 	const person = await signedIn(c);
 	if (person) {
 		// What a person reads, which a later reader of the same browser must not.
 		c.header("Cache-Control", "no-store");
+		if (!person.member) {
+			return c.html(
+				<Page c={c} title="Contributor access" waiting={false}>
+					<Contributor login={person.login} />
+				</Page>,
+			);
+		}
 		const viewer = person.githubId;
 		const now = Date.now();
 		const [summary, tally, pulse, anomalies] = await Promise.all([
@@ -539,22 +549,21 @@ app.get("/sign-in/callback", async (c) => {
 	const seedCookie = getCookie(c, SEED, "host");
 	if (seedCookie && (await auth.seed(c.env, seedCookie, user, now)))
 		deleteCookie(c, SEED, { prefix: "host", secure: true });
-	// Only members of the allowed accounts sign in, checked before anything is stored for anyone else.
+	// Record whatever org memberships GitHub could confirm. Even during an installation outage, identity-only sign-in
+	// still succeeds so `/login`, `/tokens`, and sign-out remain usable while member-gated routes fail closed with 503.
 	const read = await members.lookup(c.env, user, now);
-	if (read.found.length === 0) {
-		// Told apart from a refusal, which is final: a read GitHub could not answer is asked again.
-		if (read.failed.length > 0) {
-			console.error(
-				"sign-in could not read memberships:",
-				read.failed.map((f) => f.error),
-			);
-			return c.text(new auth.Unknown().message, 503, { "Retry-After": String(auth.ACCESS_RETRY / 1000) });
-		}
-		await github.revokeGrant(found, grant.accessToken);
-		return outsider(c);
+	if (read.failed.length > 0) {
+		console.error(
+			"sign-in could not read memberships:",
+			read.failed.map((f) => f.error),
+		);
 	}
 	await auth.join(c.env, user, now);
-	await c.env.DB.batch(members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY));
+	await c.env.DB.batch([
+		...members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY),
+		// Expire memberships past MEMBERSHIP_GRACE when a lookup failed, matching periodic refreshes.
+		...(read.failed.length > 0 ? [auth.expire(c.env, user.id, now)] : []),
+	]);
 
 	// The session first, then its token, only while the session still exists: a sign-out everywhere as this runs ends
 	// with only this sign-in's own token revoked, and leaves alone what a newer sign-in holds.
@@ -568,21 +577,6 @@ app.get("/sign-in/callback", async (c) => {
 	deleteCookie(c, BACK, { prefix: "host", secure: true });
 	return c.redirect(back === undefined ? "/" : onSite(c, back));
 });
-
-/** The page for a GitHub account in none of the allowed accounts, offering no sign-in back to where they came from. */
-function outsider(c: Ctx) {
-	return c.html(
-		<Page c={c} title="Not a member" bare>
-			<Callout tone="danger" title="Not a member">
-				<p>
-					This site is for members of our organizations. The GitHub account that signed in belongs to none of them, or
-					GitHub could not confirm it.
-				</p>
-			</Callout>
-		</Page>,
-		403,
-	);
-}
 
 app.post("/sign-out", async (c) => {
 	const cookie = getCookie(c, SESSION, "host");
@@ -603,15 +597,30 @@ app.post("/theme", async (c) => {
 	return c.redirect(onSite(c, String(form.get("back") ?? "/")), 303);
 });
 
-// Signed-in routes; anyone else is sent to sign in, and back to the page they asked for.
+// Identity-only signed-in routes (`/login`, `/tokens`, `/sign-out/everywhere`): stay usable even during a GitHub
+// membership outage (treating unknown membership as non-member) so contributors can approve `quest login` and anyone
+// can revoke tokens or withdraw transcripts.
 const person = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
-	if (!(await signedIn(c))) {
+	if (!(await signedIn(c, { allowUnknown: true }))) {
 		// A form's post cannot be replayed after signing in, so it goes home instead.
 		if (c.req.method !== "GET") return c.redirect("/");
 		const url = new URL(c.req.url);
 		return c.redirect(`/sign-in?back=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 	// What only a signed-in person sees, which a later user of the same browser must not find in its history.
+	c.header("Cache-Control", "no-store");
+	await next();
+});
+
+// Organization-member routes: signed-out visitors sign in, and external contributors see 404.
+const member = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
+	const who = await signedIn(c);
+	if (!who) {
+		if (c.req.method !== "GET") return c.redirect("/");
+		const url = new URL(c.req.url);
+		return c.redirect(`/sign-in?back=${encodeURIComponent(url.pathname + url.search)}`);
+	}
+	if (!who.member) return c.notFound();
 	c.header("Cache-Control", "no-store");
 	await next();
 });
@@ -634,7 +643,7 @@ const admin = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, nex
 });
 
 // The list behind a number on the home page.
-app.get("/list", person, async (c) => {
+app.get("/list", member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = viewing(c);
 	// What waited on the maintainer is the inbox now, item by item, so an old link to its list opens that.
@@ -688,7 +697,7 @@ async function factoryScope(c: Ctx, days: string | undefined, name: string | und
 // How the factory is doing: what finished in the last span against the span before, each number opening its PRs.
 // It reads D1 and each readable repository's object, one failing the page, and is not live: a change would make every
 // open page run every query again.
-app.get("/factory", timing.timed, person, async (c) => {
+app.get("/factory", timing.timed, member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = viewing(c);
 	const maintains = visitor(c).maintains ?? new Set<number>();
@@ -732,7 +741,7 @@ app.get("/factory", timing.timed, person, async (c) => {
 });
 
 // One GitHub limit's quota series for admins, a page at a time, each with its numbers.
-app.get("/factory/quota", person, async (c) => {
+app.get("/factory/quota", member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const days = factory.parseSpan(c.req.query("days"));
 	const page = pageOf(c.req.query("page"));
@@ -749,7 +758,7 @@ app.get("/factory/quota", person, async (c) => {
 });
 
 // Every repository's metrics series, by folder or by search, a page at a time.
-app.get("/factory/metrics", person, async (c) => {
+app.get("/factory/metrics", member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = viewing(c);
 	const name = c.req.query("repo");
@@ -783,7 +792,7 @@ app.get("/factory/metrics", person, async (c) => {
 });
 
 // One metrics series' history, a page at a time.
-app.get("/factory/series/:id", person, async (c) => {
+app.get("/factory/series/:id", member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = viewing(c);
 	const id = Number(c.req.param("id"));
@@ -803,7 +812,7 @@ app.get("/factory/series/:id", person, async (c) => {
 });
 
 // The PRs behind one of the factory page's numbers, a page at a time.
-app.get("/factory/pulls", person, async (c) => {
+app.get("/factory/pulls", member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = viewing(c);
 	const scope = await factoryScope(c, c.req.query("days"), c.req.query("repo"));
@@ -847,7 +856,7 @@ app.get("/factory/pulls", person, async (c) => {
 
 // Returns a low path to a tap: a pull request removing it from its risk file's `## Low` list, in the person's name,
 // which lands as their decision. Only a maintainer of its repository, who taps its merge cards, may.
-app.post("/factory/low", person, async (c) => {
+app.post("/factory/low", member, async (c) => {
 	const me = c.get("person");
 	if (me.maintains.size === 0) return c.notFound();
 	const form = await readForm(c);
@@ -900,11 +909,11 @@ const settleRun = (action: "retry" | "clear") => async (c: Ctx) => {
 	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
 	return c.redirect(`${back}#unread`);
 };
-app.post("/factory/runs/retry", person, settleRun("retry"));
-app.post("/factory/runs/clear", person, settleRun("clear"));
+app.post("/factory/runs/retry", member, settleRun("retry"));
+app.post("/factory/runs/clear", member, settleRun("clear"));
 
 // An open page's socket, told when anything the person can see changes.
-app.get("/live", person, async (c) => {
+app.get("/live", member, async (c) => {
 	if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.text("Expected a WebSocket.", 426);
 	// Cookies ride along on a cross-site WebSocket too, and CSRF protection covers only forms.
 	if (c.req.header("Origin") !== new URL(c.req.url).origin) return c.text("Cross-origin socket.", 403);
@@ -1156,10 +1165,10 @@ async function AlertKeys(props: { c: Ctx; minted?: { secret: string; key: incide
 	);
 }
 
-app.get("/alerts/keys", person, async (c) => c.html(<AlertKeys c={c} />));
+app.get("/alerts/keys", member, async (c) => c.html(<AlertKeys c={c} />));
 
 // Answered with the page, not a redirect, so the secret is shown once and kept nowhere.
-app.post("/alerts/keys", person, async (c) => {
+app.post("/alerts/keys", member, async (c) => {
 	const form = await readForm(c);
 	const repository = Number(form.get("repository"));
 	if (!Number.isSafeInteger(repository) || repository <= 0)
@@ -1176,7 +1185,7 @@ app.post("/alerts/keys", person, async (c) => {
 	return c.html(<AlertKeys c={c} minted={{ secret: minted.secret, key }} />);
 });
 
-app.post("/alerts/keys/:id{[0-9]+}/revoke", person, async (c) => {
+app.post("/alerts/keys/:id{[0-9]+}/revoke", member, async (c) => {
 	await incidents.revoke(c.env, viewing(c), Number(c.req.param("id")), Date.now());
 	return c.redirect("/alerts/keys", 303);
 });
@@ -1217,9 +1226,7 @@ function LoginForm(props: { code: string; error?: string }) {
 
 // Never prefilled from a link: a code the person types is one their own terminal showed them, where one in a link may be
 // an attacker's, approved with a single tap.
-app.get("/login", async (c) => {
-	if (!(await signedIn(c))) return c.redirect(`/sign-in?back=${encodeURIComponent("/login")}`);
-	c.header("Cache-Control", "no-store");
+app.get("/login", person, async (c) => {
 	return c.html(
 		<Page c={c} title="Approve a host" waiting={false}>
 			<LoginForm code="" />
@@ -1263,7 +1270,8 @@ app.get("/people", admin, async (c) => {
 		<Page c={c} waiting={false}>
 			<h2>People</h2>
 			<p>
-				Only members of the allowed accounts below sign in, and each sees the repositories of the accounts they belong
+				Anyone with a GitHub account can sign in to approve <code>quest login</code> and manage their tokens; only
+				members of the allowed accounts below see dashboards, stats, and the repositories of the accounts they belong
 				to. The inbox, queue, and merge cards of a repository are its account's owners'; this deployment's admins also
 				manage the pages below.
 			</p>
@@ -1274,8 +1282,8 @@ app.get("/people", admin, async (c) => {
 			<p class="meta">Admins: {people.admins.join(", ")}</p>
 			<h2 class="mt-10">Accounts</h2>
 			<p>
-				Only members of these users and organizations sign in, and only the App's installations on them are indexed.
-				Removing one drops everything its installations indexed and signs out its members.
+				Only members of these users and organizations see dashboards and stats, and only the App's installations on them
+				are indexed. Removing one drops everything its installations indexed and revokes its members' dashboard access.
 			</p>
 			<ul class="items">
 				{accounts.map((a) => (
@@ -1426,6 +1434,7 @@ app.get("/repos/:id/webhook-spend", async (c) => {
 	const now = Date.now();
 	const holder = await records.bearer(c.env, c.req.header("Authorization"), now);
 	if (!holder) return c.json({ error: "Not a token." }, 401);
+	if (!holder.member) return c.notFound();
 	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
 		.bind(holder.githubId)
 		.first();
@@ -1636,7 +1645,7 @@ function returnTo(c: Ctx): string {
 	return triage.back(c.req.header("Referer"), new URL(c.req.url).origin);
 }
 
-app.get("/inbox", timing.timed, person, async (c) => {
+app.get("/inbox", timing.timed, member, async (c) => {
 	// The inbox shows private repository errors and decisions.
 	c.header("Cache-Control", "no-store");
 	const me = c.get("person");
@@ -1844,7 +1853,7 @@ function QueueCard(props: { view: queues.View; now: number }) {
 
 // Each queue's candidate and its checks as they run, its picks in line, and how recent ones left, live as they move:
 // those of the repositories the person maintains.
-app.get("/queue", timing.timed, person, async (c) => {
+app.get("/queue", timing.timed, member, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = c.get("person");
 	if (me.maintains.size === 0) return c.notFound();
@@ -1914,7 +1923,7 @@ async function token(c: Ctx, prompts: inbox.Prompt[]): Promise<string | null> {
 
 // Takes the recommendation of each decision the page's preview showed, with the choice it showed, never one that arrived
 // or changed since.
-app.post("/inbox/recommended", person, async (c) => {
+app.post("/inbox/recommended", member, async (c) => {
 	const form = await readForm(c);
 	if (form.has("id"))
 		return c.text("This inbox page is out of date: reload it and take the recommendations again.", 409);
@@ -1984,7 +1993,7 @@ app.post("/inbox/recommended", person, async (c) => {
 	return c.redirect(returnTo(c));
 });
 
-app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}", person, async (c) => {
+app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}", member, async (c) => {
 	const [repo, id] = [Number(c.req.param("repo")), Number(c.req.param("id"))];
 	const prompt = (await inbox.list(c.env, c.get("person").githubId, "waiting", { only: repo })).find(
 		(p) => p.id === id,
@@ -2025,19 +2034,15 @@ function failed(c: Ctx, what: string, err: unknown): Response {
 	return c.text(`${what}: ${err instanceof Error ? err.message : String(err)}`, 502);
 }
 
-// Merge: lands or picks the card as the person, or pushes its follow-up answers for a second tap on an ungated base.
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", person, async (c) => {
+// Merge: lands or picks the card as the person.
+app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", member, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
 	const me = c.get("person");
 	const form = await readForm(c);
 	const card = await cards.find(c.env, fanout.index(c.env, at.repositoryId), at.repositoryId, at.number, "waiting");
 	if (!card || card.head !== form.get("head") || card.base !== form.get("base")) return c.text(MOVED, 409);
-	// A card with no Merge, as a fork's whose decisions offer no inputs, is refused before its answers are read.
-	const refused = cards.blocked(card);
-	if (refused !== null) return c.text(`Not merged, since ${refused}`, 409);
-	const answered = cards.parseMerge(card, form);
-	if (typeof answered === "string") return c.text(answered, 400);
+	if (form.get("shown") !== cards.shown(card)) return c.text("The card changed since it was shown; look again.", 400);
 	const now = Date.now();
 	const tap = {
 		number: at.number,
@@ -2045,7 +2050,9 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", person, async 
 		head: card.head,
 		base: card.base,
 		shown: cards.shown(card),
-		answered,
+		// No answers, which an object a deploy back still reads and this one ignores. Such an object also refuses the tap as
+		// a changed card, since this deploy's `shown` lacks its follow-ups, until it moves to this deploy.
+		answered: [],
 	};
 	const token = await auth.userToken(c.env, me.githubId, now);
 	try {
@@ -2060,7 +2067,7 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", person, async 
 });
 
 // Skip: hides the card across new heads until someone lifts it, though only from the head it showed.
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/skip", person, async (c) => {
+app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/skip", member, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
 	const head = (await readForm(c)).get("head");
@@ -2070,7 +2077,7 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/skip", person, async (
 	return done ? c.redirect(returnTo(c)) : c.text(MOVED, 409);
 });
 
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/lift", person, async (c) => {
+app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/lift", member, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
 	const person = c.get("person").githubId;
@@ -2080,7 +2087,7 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/lift", person, async (
 });
 
 // Delete: its own tap, never implied by another; comments who chose to, then closes the pull request, as the person.
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/delete", person, async (c) => {
+app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/delete", member, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
 	const me = c.get("person");
@@ -2101,7 +2108,7 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/delete", person, async
 const DAY = 24 * 60 * 60 * 1000;
 
 // Defers a waiting prompt for the signed-in person, for as many days as the form says.
-app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/defer", person, async (c) => {
+app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/defer", member, async (c) => {
 	const form = await readForm(c);
 	const days = Number(form.get("days"));
 	if (!(inbox.DEFER_DAYS as readonly number[]).includes(days)) return c.text("Not a time to defer for.", 400);
@@ -2123,7 +2130,7 @@ app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/defer", person, async (c) => {
 });
 
 // Brings a deferred prompt back into the signed-in person's inbox.
-app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/undefer", person, async (c) => {
+app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/undefer", member, async (c) => {
 	const [repo, id] = [Number(c.req.param("repo")), Number(c.req.param("id"))];
 	if (!(await inbox.undefer(c.env, c.get("person").githubId, repo, id)))
 		return c.text("That prompt is not deferred.", 404);
@@ -2131,7 +2138,7 @@ app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/undefer", person, async (c) => {
 });
 
 // Forgets a quest's answer that was not recorded because its item changed.
-app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/dismiss", person, async (c) => {
+app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/dismiss", member, async (c) => {
 	const [repo, id] = [Number(c.req.param("repo")), Number(c.req.param("id"))];
 	const person = c.get("person").githubId;
 	const prompt = (await inbox.list(c.env, person, "returned", { only: repo })).find((p) => p.id === id);
@@ -2186,23 +2193,7 @@ export { Tokens } from "./tokens";
 alert.watch();
 
 export default {
-	// The Nix cache shares the Worker for its tokens and repository index, but none of the site's routes.
-	async fetch(request, env, ctx) {
-		if (new URL(request.url).hostname !== nix.HOST) return app.fetch(request, env, ctx);
-		let res: Response;
-		try {
-			res = await nix.serve(request, env, ctx);
-		} catch (err) {
-			// Paged as the site's routes are, since a broken cache only shows as every host building what it would fetch.
-			const ray = request.headers.get("cf-ray") ?? undefined;
-			const path = new URL(request.url).pathname;
-			console.error(`the Nix cache failed: ${request.method} ${path} (ray ${ray ?? "none"}):`, err);
-			alert.reportRequest({ route: `${request.method} nix`, version: env.VERSION.id, ray, error: err, pager: "nix" });
-			res = new Response("Something went wrong.\n", { status: 500, headers: { "Cache-Control": "no-store" } });
-		}
-		res.headers.set(VERSION_HEADER, env.VERSION.id);
-		return res;
-	},
+	fetch: app.fetch,
 	async scheduled(_controller, env, ctx) {
 		// The posts log, and each alerts log, is replayed for an entry whose derive failed after it was appended.
 		const now = Date.now();

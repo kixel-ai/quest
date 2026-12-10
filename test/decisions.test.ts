@@ -90,7 +90,14 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 }
 
 // Only the fields `askedDecisions` reads.
-const record = (role: Role, pulls: number[]) => ({ role, pulls }) as SessionRecord;
+/** A session's record, routed in writer A/B `arm` when it names one. */
+const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rulesVersion = "v1") =>
+	({
+		role,
+		pulls,
+		rulesVersion,
+		routing: arm === null ? null : { arm, cohort: "advisor-2026-11" },
+	}) as SessionRecord;
 
 const pull = (number: number, body: string): Pull => ({
 	number,
@@ -116,7 +123,6 @@ const BODY = [
 	"## Models",
 	"",
 	"- Size: M",
-	"- Implementer: Claude Code, claude-opus-5-5, high effort (arm A, cohort advisor-2026-11)",
 ].join("\n");
 
 function transcript(...records: object[]): string {
@@ -130,7 +136,7 @@ function build(
 	files: string[],
 	role: Role = "implementing",
 	extra: Partial<Session> = {},
-	more: Partial<Parameters<typeof askedDecisions>[0]> = {},
+	{ rulesVersion, ...more }: Partial<Parameters<typeof askedDecisions>[0]> & { rulesVersion?: string } = {},
 ): DecisionRecord[] {
 	const s = session(files, extra);
 	const answers = sessionAnswers(s, "acme/proj");
@@ -139,11 +145,11 @@ function build(
 		: askedDecisions({
 				repository: "acme/proj",
 				session: s,
-				record: record(role, [7]),
+				record: record(role, [7], "A", rulesVersion),
 				answers,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
-				rulesVersion: "v1",
+				known: ["acme/proj"],
 				...more,
 			});
 }
@@ -183,7 +189,7 @@ describe("askedDecisions", () => {
 			arm: "A",
 			cohort: "advisor-2026-11",
 		};
-		const base = { repository: "acme/proj", number: 7, session: "s1", outcome: null, disputes: [], surfaced: true };
+		const base = { repository: "acme/proj", number: 7, session: "s1", surfaced: true };
 		expect(found).toEqual([
 			{
 				...base,
@@ -287,7 +293,7 @@ describe("askedDecisions", () => {
 				[
 					{
 						at: at("2026-11-06T08:00:00Z"),
-						body: "## Models\n\n- Implementer: Claude Code, claude-opus-5-5, high effort (arm B)\n",
+						body: "## Models\n\n- Size: M\n",
 					},
 					{ at: at("2026-11-06T09:30:00Z"), body: BODY },
 					{ at: at("2026-11-06T09:40:00Z"), body: "" },
@@ -299,18 +305,97 @@ describe("askedDecisions", () => {
 			"implementing",
 			{ branches },
 			{
-				record: record("implementing", [8]),
+				record: record("implementing", [8], "B"),
 				pulls: [pull(7, ""), { ...pull(8, BODY), branch: "quest/m0/b" }],
 				history,
 			},
 		);
+		// The writer's arm is its routing's, on every PR it answered on.
 		expect(found.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm])).toEqual([
 			[7, 1, 0, "B"],
-			[8, 1, 2, "A"],
-			[8, 2, 2, "A"],
+			[8, 1, 2, "B"],
+			[8, 2, 2, "B"],
 			// A branch heading no PR names none.
-			[null, 1, 0, null],
+			[null, 1, 0, "B"],
 		]);
+	});
+
+	test("names the PR of a branch its kept start noted, as a Codex rollout records only its first", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "scratch", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:00:00Z") }];
+		const claimed = { name: "quest/m0/a", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") };
+		const start = { origin: "acme/proj", repositories: ["acme/proj"], branch: "scratch", branches: [claimed] };
+		const on = (more: Partial<Parameters<typeof askedDecisions>[0]>) =>
+			build([path], "implementing", { branches }, { pulls: [pull(7, BODY)], ...more }).map((d) => d.number);
+		expect(on({ start })).toEqual([7]);
+		expect(on({})).toEqual([null]);
+		// A branch noted only after the answer names none.
+		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
+			null,
+		]);
+	});
+
+	test("names only a PR headed from the session's own repositories, as session attribution does", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "main", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const own = { ...pull(7, BODY), branch: "main" };
+		// Another fork's newer PR from a branch of the same name, opened before the answer.
+		const stranger = {
+			...pull(9, ""),
+			url: "https://github.com/acme/proj/pull/9",
+			branch: "main",
+			repository: "stranger/proj",
+			created: at("2026-11-06T10:00:00Z"),
+		};
+		const on = (pulls: Pull[], more: Partial<Parameters<typeof askedDecisions>[0]> = {}) =>
+			build([path], "implementing", { branches }, { pulls, ...more }).map((d) => d.number);
+		expect(on([own, stranger])).toEqual([7]);
+		expect(on([stranger])).toEqual([null]);
+		// Without the session's repositories, a branch name alone names none.
+		expect(on([own], { known: null })).toEqual([null]);
+	});
+
+	test("names a PR that merged before the answer if it was open when the session reached its branch", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged = (closed: string): Pull => ({ ...pull(7, BODY), state: "merged", closed: at(closed) });
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		expect(on([merged("2026-11-06T09:30:00Z")])).toEqual([7]);
+		// One already closed when the session reached the branch names none.
+		expect(on([merged("2026-11-06T08:30:00Z")])).toEqual([null]);
+	});
+
+	test("names the replacement once the session reuses a merged PR's branch for a new one", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged: Pull = { ...pull(7, BODY), state: "merged", closed: at("2026-11-06T09:30:00Z") };
+		const replacement = (created: string, repository = "acme/proj"): Pull => ({
+			...pull(8, BODY),
+			url: "https://github.com/acme/proj/pull/8",
+			repository,
+			created: at(created),
+		});
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		// The post-merge follow-up: no replacement yet, so the merged PR keeps the answer.
+		expect(on([merged])).toEqual([7]);
+		// The reused branch: a replacement opened after the merge and by the answer takes it.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z")])).toEqual([8]);
+		// One opened only after the answer leaves it on the merged PR.
+		expect(on([merged, replacement("2026-11-06T10:10:00Z")])).toEqual([7]);
+		// Another fork's PR from a branch of the same name replaces nothing.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
 	});
 });
 
@@ -428,7 +513,12 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		...asked("q2", "2026-11-06T10:01:00Z", 1_000, [question("B?", "B", ["y (Recommended)"])], { "B?": "y" }),
 	);
-	const resend = build([later], "implementing", {}, { pulls: [pull(7, "")], rulesVersion: "v2" });
+	const resend = build(
+		[later],
+		"implementing",
+		{},
+		{ record: record("implementing", [7], null, "v2"), pulls: [pull(7, "")] },
+	);
 	// Read without keeping changes nothing on disk.
 	expect(firstSent(resend, dir, false)[1]).toMatchObject({ load: { waiting: 0 }, rulesVersion: "v2" });
 	const resent = firstSent(resend, dir, true);
@@ -474,9 +564,7 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 		recommended: "a",
 		picked: "a",
 		answer: "agreed",
-		outcome: null,
 		load: { prompts: index, waiting: 0, answerMs: 1_000 * index },
-		disputes: [],
 		rulesVersion: "v1",
 		...extra,
 	});

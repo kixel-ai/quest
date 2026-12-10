@@ -23,7 +23,10 @@ const deadline = Date.now() + 120_000;
 
 // Asks until the uploaded version answers, then requires `status` (200 unless given) with `body` if given. Only an answer
 // from another version, which carries a different X-Worker-Version or none, is asked again.
-async function check(path: string, body?: string, status = 200): Promise<void> {
+async function check(
+	path: string,
+	{ body, status = 200, cache = false }: { body?: string; status?: number; cache?: boolean } = {},
+): Promise<void> {
 	for (;;) {
 		let last: string;
 		const res = await fetch(new URL(path, origin), {
@@ -35,11 +38,13 @@ async function check(path: string, body?: string, status = 200): Promise<void> {
 			last = res;
 		} else {
 			const text = await res.text();
-			const version = res.headers.get("X-Worker-Version");
+			// Once the cache route takes precedence, verify its response independently of the site's rollout.
+			const cacheVersion = cache ? res.headers.get("X-Cache-Worker-Version") : null;
+			const version = cacheVersion ?? res.headers.get("X-Worker-Version");
 			last = `HTTP ${res.status} from version ${version}: ${text.slice(0, 200)}`;
-			if (version === expected) {
+			if (version === expected || cacheVersion) {
 				if (res.status !== status || (body !== undefined && text !== body)) throw new Error(`${path} answered ${last}`);
-				console.log(`${path} ok from version ${expected}`);
+				console.log(`${path} ok from version ${version}`);
 				return;
 			}
 		}
@@ -52,10 +57,13 @@ async function check(path: string, body?: string, status = 200): Promise<void> {
 // The rest ask at once once it serves the new version, each waiting out its own route's rollout.
 // Signed out, the site redirects to sign-in, which reads the App from D1: a Worker that throws on its first query fails
 // here, and one that answers 200 would be serving the site to anyone.
-await check("/", "", 302);
+await check("/", { body: "", status: 302 });
 await Promise.all([
 	// The Nix cache answers on its own host. A narinfo no bucket holds is a 404 only once both public buckets answered
 	// with their read keys; a key B2 rejects is a 500.
-	check("https://nix.kixel.quest/nix-cache-info", "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 41\n"),
-	check(`https://nix.kixel.quest/${"0".repeat(32)}.narinfo`, "Not Found", 404),
+	check("https://nix.kixel.quest/nix-cache-info", {
+		body: "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 41\n",
+		cache: true,
+	}),
+	check(`https://nix.kixel.quest/${"0".repeat(32)}.narinfo`, { body: "Not Found", status: 404, cache: true }),
 ]);

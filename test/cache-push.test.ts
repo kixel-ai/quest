@@ -1,4 +1,4 @@
-// quest cache push: building quest.toml's cache outputs and publishing the paths Kixel Quest's Nix cache lacks
+// quest cache push: building quest.toml's cache outputs, or taking the store paths given, and publishing the paths Kixel Quest's Nix cache lacks
 // through its push exchange, against a fake Kixel Quest and B2 and a fake Nix.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -348,7 +348,7 @@ test("a main push uploads only the missing paths, references first, and refreshe
 	expect(fake.narinfos.get(PATHS.a)?.References).toBe(
 		[PATHS.a, PATHS.b, PATHS.c].map((path) => path.slice(STORE.length + 1)).join(" "),
 	);
-	expect(stderr()).toContain("quest: refreshed 1 reused paths, 1 held by a release\n");
+	expect(stderr()).toContain("quest: kept 1 reused paths, 1 held by a release\n");
 
 	// Pushed again, the closure uploads nothing and refreshes every path.
 	fake.requests = [];
@@ -377,6 +377,26 @@ test("a private push writes only nix-private and names no reused path", async ()
 		"POST /push/upload private 3",
 		...Array(3).fill("POST /push/narinfo private 1"),
 	]);
+});
+
+test("given store paths, a push builds nothing and publishes their closures, quest.toml's cache aside", async () => {
+	const { fake, io, nixLog } = setup({ claims: { repository_visibility: "private" } });
+	// Run outside any Git checkout: store paths need no quest.toml.
+	await push(tempDir(), io, [PATHS.a]);
+	// A's closure is A, B, and C; the shell, which only the manifest names, stays out.
+	expect(nixLog.filter((line) => !line.startsWith("dump"))).toEqual([]);
+	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
+		"POST /push/missing private 3",
+		"POST /push/upload private 3",
+		...Array(3).fill("POST /push/narinfo private 1"),
+	]);
+
+	// Store paths only, refused before any request, without reading quest.toml.
+	const bad = setup({ manifest: '[repo]\nmerge = "main"\n' });
+	await expect(push(bad.dir, bad.io, [PATHS.a, "./result"])).rejects.toThrow(
+		"quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ./result",
+	);
+	expect(bad.fake.requests).toEqual([]);
 });
 
 test("a push fails before building without a token, and with Kixel Quest's reason when it refuses", async () => {
@@ -449,4 +469,58 @@ test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, n
 	forbidden.fake.fail.set("PUT", [403]);
 	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(/^B2 answered 403/);
 	expect(forbidden.fake.sleeps).toEqual([]);
+});
+
+test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waiting to send again", async () => {
+	for (const sibling of ["in flight", "waiting"] as const) {
+		const { dir, fake, io } = setup();
+		// 150 reused paths, so the refresh sends two batches side by side.
+		const many = Array.from({ length: 150 }, (_, i) => `${STORE}/${String(i).padStart(32, "0")}-p${i}`);
+		for (const path of many) fake.held["public-ci"].add(hashOf(path));
+		const nar = `sha256:${nix32(sha256(""))}`;
+		io.nix.closure = async () =>
+			many.map((path) => ({ path, narHash: nar, narSize: 0, references: [], deriver: null, ca: null }));
+		const first = many.slice(0, 100).map(hashOf);
+		let refusal: () => void = () => {};
+		const refused = new Promise<void>((done) => void (refusal = done));
+		const aborted: string[] = [];
+		// A clock that never reaches a resend's delay, so only an abort ends the wait.
+		io.sleep = (ms, signal) => {
+			fake.sleeps.push(ms);
+			refusal();
+			return new Promise((_, reject) =>
+				signal?.addEventListener("abort", () => {
+					aborted.push("sleep");
+					reject(signal.reason);
+				}),
+			);
+		};
+		const fetch = io.fetch;
+		io.fetch = async (url, init) => {
+			if (!url.endsWith("/push/refresh")) return fetch(url, init);
+			const hashes = (JSON.parse(String(init.body)) as { hashes: string[] }).hashes;
+			fake.requests.push(`POST /push/refresh ${hashes.length}`);
+			if (hashes[0] === first[0]) {
+				if (sibling === "waiting") return Response.json({ error: "GitHub is down." }, { status: 503 });
+				refusal();
+				return new Promise((_, reject) =>
+					init.signal?.addEventListener("abort", () => {
+						aborted.push("fetch");
+						reject(init.signal?.reason);
+					}),
+				);
+			}
+			await refused;
+			return Response.json({ error: "The cache no longer holds these paths; push them anew." }, { status: 409 });
+		};
+		await expect(push(dir, io)).rejects.toThrow("Kixel Quest answered 409 to POST /push/refresh");
+		expect(aborted).toEqual([sibling === "waiting" ? "sleep" : "fetch"]);
+		// Let the aborted sibling settle, then check neither batch sent anything after the refusal.
+		await new Promise((done) => setTimeout(done, 0));
+		expect(fake.requests.filter((r) => r.startsWith("POST /push/refresh"))).toEqual([
+			"POST /push/refresh 100",
+			"POST /push/refresh 50",
+		]);
+		expect(fake.sleeps).toEqual(sibling === "waiting" ? [RESEND_DELAYS[0]] : []);
+	}
 });

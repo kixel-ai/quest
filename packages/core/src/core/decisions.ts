@@ -85,10 +85,10 @@ export interface DecisionRecord {
 	picked: string | null;
 	/** Null for a decision nobody was asked or has not answered yet. */
 	answer: DecisionAnswer | null;
-	/** Absent from a post once its sender stops sending it; nothing sets it but null. */
+	/** Legacy input only: older posts carry null; the CLI no longer sends it. */
 	outcome?: DecisionOutcome | null;
 	load: MaintainerLoad;
-	/** The rulings on each refuted finding, exactly for a `review-dispute` decision; absent as `outcome` is, and never sent. */
+	/** Legacy input only: older posts carry an empty list; the CLI no longer sends it, and ingest refuses rulings. */
 	disputes?: DisputeOutcome[];
 	/** The rules the actor ran under, as its sender names them. */
 	rulesVersion: string;

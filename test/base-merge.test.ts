@@ -298,6 +298,13 @@ describe("GitHub's merge base", () => {
 		expect(git(dir, "merge-base", "--all", crossed, other).split("\n")).toHaveLength(2);
 		expect(await reader.mergeBase(crossed, other)).toBeNull();
 		expect(await reader.mergeBase(other, crossed)).toBeNull();
+		// The local history the other tests read answers as git does, without asking it.
+		const local = gitHistory(dir);
+		expect(await local.mergeBase(left, right)).toBe(root);
+		expect(await local.mergeBase(crossed, left)).toBe(left);
+		expect(await local.mergeBase(crossed, other)).toBeNull();
+		expect(await local.onBase(root)).toBe(true);
+		expect(await local.onBase(right)).toBe(false);
 	});
 });
 
@@ -309,9 +316,14 @@ describe("a quest file", () => {
 	const ATTRIBUTES = "* text=auto eol=lf\n\nquest/** merge=quest\n";
 
 	/** A quest the PR and the base each edit, reviewed at the PR's edit. */
-	function diverged(ours: string, theirs: string, attributes = ATTRIBUTES) {
+	function diverged(
+		ours: string,
+		theirs: string,
+		attributes = ATTRIBUTES,
+		base = quest("First.\n\nSecond.", ["a", "b", "c"]),
+	) {
 		const dir = repository();
-		commit(dir, { ".gitattributes": attributes, "quest/x.md": quest("First.\n\nSecond.", ["a", "b", "c"]) });
+		commit(dir, { ".gitattributes": attributes, "quest/x.md": base });
 		git(dir, "switch", "-q", "-c", "pr");
 		const head = commit(dir, { "quest/x.md": ours });
 		git(dir, "switch", "-q", "main");
@@ -335,6 +347,25 @@ describe("a quest file", () => {
 		const { dir, head } = diverged(ours, theirs);
 		expect(mergeMain(dir)).toBe(true);
 		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(quest("First.\n\nSecond.", ["a", "x", "c"]).trimEnd());
+		expect(await carries(dir, head)).toBe(true);
+	});
+
+	test("carries across a merge whose only conflict is a prose line each side re-linked elsewhere", async () => {
+		const line = (a: string, b: string) => `Split from ${a} and ${b}.\n\nSecond.`;
+		const { dir, head } = diverged(
+			quest(line("[a](/quest/a.md)", "[#2](https://github.com/o/r/pull/2)"), ["a", "b", "c"]),
+			quest(line("[#1](https://github.com/o/r/pull/1)", "[b](/quest/b.md)"), ["a", "b", "c"]),
+			ATTRIBUTES,
+			quest(line("[a](/quest/a.md)", "[b](/quest/b.md)"), ["a", "b", "c"]),
+		);
+		expect(mergeMain(dir)).toBe(true);
+		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(
+			quest(line("[#1](https://github.com/o/r/pull/1)", "[#2](https://github.com/o/r/pull/2)"), [
+				"a",
+				"b",
+				"c",
+			]).trimEnd(),
+		);
 		expect(await carries(dir, head)).toBe(true);
 	});
 
@@ -454,83 +485,112 @@ function edit(next: (n: number) => number, base: Record<string, string | null>):
 /** Files, null for an absent one, and the paths among them that are executable. */
 type Snapshot = { files: Record<string, string | null>; exec: Set<string> };
 
-/** One `git fast-import` stream's commit of `snapshot` on the commits marked `parents`, marked `mark`. */
-function fastImport(mark: number, { files, exec }: Snapshot, parents: number[]): string {
-	const present = PATHS.filter((path) => files[path] != null);
+/** A `git fast-import` commit on `ref`, marked `mark`, of `tree` lines on `parents` (marks or commit ids). */
+function fastCommit(ref: string, mark: number, parents: string[], tree: string[]): string {
 	return [
-		"commit refs/heads/main",
+		`commit ${ref}`,
 		`mark :${mark}`,
 		"committer Quest test <test@example.invalid> 0 +0000",
 		"data 6",
 		"commit",
-		...parents.map((parent, i) => `${i === 0 ? "from" : "merge"} :${parent}`),
-		"deleteall",
-		...present.flatMap((path) => [
-			`M ${exec.has(path) ? "100755" : "100644"} inline ${path}`,
-			`data ${Buffer.byteLength(files[path]!)}`,
-			files[path]!,
-		]),
+		...parents.map((parent, i) => `${i === 0 ? "from" : "merge"} ${parent}`),
+		...tree,
 		"",
 	].join("\n");
 }
 
-/** Commits `root`, then `ours` and `theirs` on it, in one process, leaving `main` at `theirs`; their ids. */
-function write(dir: string, root: Snapshot, ours: Snapshot, theirs: Snapshot): [string, string, string] {
-	const marks = join(dir, ".git", "marks");
-	// The reset makes the root a root, whatever `main` held before.
-	const input = [
-		"reset refs/heads/main\n",
-		fastImport(1, root, []),
-		fastImport(2, ours, [1]),
-		fastImport(3, theirs, [1]),
+/** The tree lines that make a commit's tree `snapshot`. */
+function snapshotTree({ files, exec }: Snapshot): string[] {
+	return [
+		"deleteall",
+		...PATHS.filter((path) => files[path] != null).flatMap((path) => [
+			`M ${exec.has(path) ? "100755" : "100644"} inline ${path}`,
+			`data ${Buffer.byteLength(files[path]!)}`,
+			files[path]!,
+		]),
 	];
-	execFileSync("git", ["-C", dir, "fast-import", "--quiet", "--force", `--export-marks=${marks}`], {
-		input: input.join(""),
+}
+
+/** Runs one `git fast-import` of `commits`; each mark's commit id. */
+function fastImport(dir: string, commits: string[]): Map<string, string> {
+	const marks = join(dir, ".git", "marks");
+	execFileSync("git", ["-C", dir, "fast-import", "--quiet", `--export-marks=${marks}`], {
+		input: commits.join(""),
 		stdio: ["pipe", "ignore", "inherit"],
 	});
-	const ids = new Map(
+	return new Map(
 		readFileSync(marks, "utf8")
 			.trim()
 			.split("\n")
 			.map((line) => line.split(" ") as [string, string]),
 	);
-	return [ids.get(":1")!, ids.get(":2")!, ids.get(":3")!];
 }
 
 test("judges a merge clean exactly when git merges its parents, without renames, into its tree", async () => {
-	let clean = 0;
-	let conflicted = 0;
-	// One repository for every history: objects are content-addressed, and `main` moves to each history's base side.
+	// One repository for every history, each written, merged, and committed for all seeds in one process: seed `s`
+	// roots its own history, its base side on `base-<s>`.
 	const dir = repository();
+	const seeds = Array.from({ length: 60 }, (_, i) => i + 1);
+	const written = fastImport(
+		dir,
+		seeds.flatMap((seed) => {
+			const next = random(seed);
+			const base = Object.fromEntries(PATHS.map((path) => [path, file(next)]));
+			const execs = () => new Set(PATHS.filter(() => next(6) === 0));
+			const side = (): Snapshot => ({ files: edit(next, base), exec: execs() });
+			const [ours, theirs] = [side(), side()];
+			const root = `:${3 * seed}`;
+			return [
+				fastCommit(`refs/heads/root-${seed}`, 3 * seed, [], snapshotTree({ files: base, exec: new Set() })),
+				fastCommit(`refs/heads/pr-${seed}`, 3 * seed + 1, [root], snapshotTree(ours)),
+				fastCommit(`refs/heads/base-${seed}`, 3 * seed + 2, [root], snapshotTree(theirs)),
+			];
+		}),
+	);
+	const parents = seeds.map((seed) => ({
+		ours: written.get(`:${3 * seed + 1}`)!,
+		theirs: written.get(`:${3 * seed + 2}`)!,
+	}));
+	// Each merge's status (1 clean, 0 conflicted), its tree, its conflicted paths, and an empty field.
+	const merged = execFileSync(
+		"git",
+		["-C", dir, "merge-tree", "--stdin", "--name-only", "--no-messages", "-X", "no-renames"],
+		{ input: parents.map(({ ours, theirs }) => `${ours} ${theirs}\n`).join(""), encoding: "utf8" },
+	).split("\0");
+	const merges = parents.map(() => {
+		const [status, tree] = merged.splice(0, 2);
+		merged.splice(0, merged.indexOf("") + 1);
+		return { clean: status === "1", tree: tree! };
+	});
+	expect(merged).toEqual([""]);
+	// Git's own merge, conflicted or not, and each parent's tree taken whole, each committed on the parents.
 	const objects = gitHistory(dir);
-	for (let seed = 1; seed <= 60; seed++) {
-		const next = random(seed);
-		const base = Object.fromEntries(PATHS.map((path) => [path, file(next)]));
-		const execs = () => new Set(PATHS.filter(() => next(6) === 0));
-		const side = (): Snapshot => ({ files: edit(next, base), exec: execs() });
-		const [, ours, theirs] = write(dir, { files: base, exec: new Set() }, side(), side());
-		const merged = spawnSync("git", ["-C", dir, "merge-tree", "--write-tree", "-X", "no-renames", ours, theirs], {
-			encoding: "utf8",
-		});
-		expect(merged.status === 0 || merged.status === 1, merged.stderr).toBe(true);
-		const tree = merged.stdout.split("\n")[0]!;
-		if (merged.status === 0) clean++;
-		else conflicted++;
-		// Git's own merge, conflicted or not, and each parent's tree taken whole.
-		const candidates = {
-			merge: tree,
-			ours: (await objects.commit(ours)).tree,
-			theirs: (await objects.commit(theirs)).tree,
-		};
-		for (const [name, candidate] of Object.entries(candidates)) {
-			const head = git(dir, "commit-tree", candidate, "-p", ours, "-p", theirs, "-m", "commit");
-			const expected = merged.status === 0 && candidate === tree;
-			expect(await new BaseMerges(gitHistory(dir), head).reaches(ours), `seed ${seed}, the ${name} tree`).toBe(
-				expected,
-			);
-		}
+	const cases = await Promise.all(
+		seeds.map(async (seed, i) => {
+			const { ours, theirs } = parents[i]!;
+			const candidates = {
+				merge: merges[i]!.tree,
+				ours: (await objects.commit(ours)).tree,
+				theirs: (await objects.commit(theirs)).tree,
+			};
+			return Object.entries(candidates).map(([name, tree]) => ({ seed, name, tree }));
+		}),
+	);
+	const heads = fastImport(
+		dir,
+		cases.flat().map(({ seed, name, tree }, mark) => {
+			const { ours, theirs } = parents[seed - 1]!;
+			return fastCommit(`refs/heads/head-${seed}-${name}`, mark + 1, [ours, theirs], [`M 040000 ${tree} ""`]);
+		}),
+	);
+	for (const [mark, { seed, name, tree }] of cases.flat().entries()) {
+		const { ours } = parents[seed - 1]!;
+		const { clean, tree: mergedTree } = merges[seed - 1]!;
+		const head = heads.get(`:${mark + 1}`)!;
+		const reached = await new BaseMerges(gitHistory(dir, `base-${seed}`), head).reaches(ours);
+		expect(reached, `seed ${seed}, the ${name} tree`).toBe(clean && tree === mergedTree);
 	}
 	// The histories cover both outcomes.
-	expect(clean).toBeGreaterThan(5);
-	expect(conflicted).toBeGreaterThan(5);
+	expect(merges.filter(({ clean }) => clean).length).toBeGreaterThan(5);
+	expect(merges.filter(({ clean }) => !clean).length).toBeGreaterThan(5);
 });

@@ -13,14 +13,15 @@ import {
 	codexFlags,
 	nextStep,
 	parseState,
-	savedRounds,
+	savedReview,
 	sessionFile,
 	tallied,
 	verdict,
 } from "../packages/cli/src/review";
+import { parseRouting } from "../packages/core/src/core";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, at, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -43,14 +44,21 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
-			{ number: 8, outcome: "findings accepted", rounds: [{ round: 1 }] },
+			{
+				number: 8,
+				outcome: "findings accepted",
+				status: "SC_2",
+				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
+			},
 		]);
+		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[0]!.outcomes).toMatchObject([
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
+			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
 	} finally {
 		unstubAllGlobals();
@@ -155,17 +163,35 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow(
 		"no earlier list",
 	);
-	// A finding kept open is reported again, so a reply cannot keep one open and read as clean.
+	// A finding kept open is reported again above low, naming it in `carries`, so a reply cannot keep one open and read
+	// as clean, nor credit another finding's copy.
 	const open = { ...fixed, disposition: "open" };
-	expect(() => verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1)).toThrow(
-		"keeps 1 earlier finding(s) open but reports 0 above low",
-	);
+	const carrying = { ...FINDING, carries: 1 };
+	const keeps = "keeps earlier finding(s) 1 open but its findings above low carry";
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1)).toThrow(`${keeps} none`);
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: null }], earlier: [open] } }, 1),
+	).toThrow(`${keeps} none`);
 	// A note holds nothing, so it cannot stand for the open finding.
-	const note = { ...FINDING, severity: "low" };
-	expect(() => verdict({ structured: { ...scored, findings: [note], earlier: [open] } }, 1)).toThrow(
-		"keeps 1 earlier finding(s) open but reports 0 above low",
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...carrying, severity: "low" }], earlier: [open] } }, 1),
+	).toThrow(`${keeps} none`);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying, carrying], earlier: [open] } }, 1)).toThrow(
+		`${keeps} 1, 1`,
 	);
-	expect(verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1).earlier).toEqual([open]);
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: 2 }], earlier: [fixed, open] } }, 1),
+	).toThrow("settle each");
+	// Once a reply settles earlier findings, every finding says whether it carries one; a first round's never does.
+	expect(() => verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1)).toThrow(
+		"finding 1 carries no earlier finding",
+	);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying] } }, 0)).toThrow(
+		"finding 1 carries no earlier finding",
+	);
+	const kept = verdict({ structured: { ...scored, findings: [carrying], earlier: [open] } }, 1);
+	expect(kept.earlier).toEqual([open]);
+	expect(kept.findings).toEqual([carrying]);
 	// Each of the last round's findings is settled exactly once, by its number.
 	for (const earlier of [[fixed], [fixed, fixed], [fixed, { ...refuted, finding: 3 }]]) {
 		expect(() => verdict({ structured: { ...scored, findings: [], earlier } }, 2)).toThrow("settle each");
@@ -212,7 +238,7 @@ test("the next step hands the user the findings a reviewer's third round still r
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
@@ -220,10 +246,19 @@ test("the next step hands the user the findings a reviewer's third round still r
 	// Notes hold nothing, and the done step says they need no answer.
 	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
 	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
-	// Across reviewers: a clean third round is no reason to stop.
-	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next respond: /);
+	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
+	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
+	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
+	// An attested checkpoint moves the next one two rounds on.
+	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
+	// The branch's round counts, not a restarted session's own.
+	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
+	// A PR's own build is never locked, so its stop says nothing of a lock.
+	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
@@ -240,7 +275,7 @@ fakes("a reviewer a --harness run left with findings is named for its own run", 
 	);
 });
 
-test("saved sessions are read only in the current format, or refused naming --new", () => {
+test("saved sessions are read only in the current format, or refused naming --new", async () => {
 	const finding = { severity: "low", file: "a.ts", line: 1, title: "t", body: "b" };
 	const session = {
 		reviewer: "codex",
@@ -261,39 +296,38 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	};
 	const floor = { level: "S", head: "a" };
 	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
-	expect(parseState(current)).toEqual(current);
-	// State with no level floor, as an earlier release saved it, needs --new rather than losing its open findings.
-	const { floor: __, ...floorless } = current;
-	expect(() => parseState(floorless)).toThrow("pass --new");
+	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
+	expect(parseState({ ...current, history })).toEqual({ ...current, history });
+	// State saved at the retired XXS and XXL levels reads them as XS and XL, keeping its floor and rounds.
+	const retiredRound = { ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XXS" })) };
+	expect(parseState({ ...current, sessions: [retiredRound], floor: { ...floor, level: "XXL" } })).toEqual({
+		...current,
+		sessions: [{ ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XS" })) }],
+		floor: { ...floor, level: "XL" },
+	});
+	const routing = { picked: { harness: "codex", model: "m", effort: "e" }, arm: null, cohort: null, passed: [] };
+	expect(parseRouting({ ...routing, size: "XXS" }).size).toBe("XS");
+	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("the routing's size");
 	// `quest advise`, which reads the rounds and has no --new, names the review's.
+	const { floor: __, ...floorless } = current;
 	const common = tempDir();
 	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
-	expect(() => savedRounds(common, common, "feature", "a", false)).toThrow("run `quest review --new`");
-	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
-	expect(parseState({ ...current, history })).toEqual({ ...current, history });
-	// A session saved before its start was kept cannot be queued whole, so it needs --new.
+	await expect(savedReview(common, common, "feature", "a", "a", undefined, undefined)).rejects.toThrow(
+		"run `quest review --new`",
+	);
 	const { started: _, ...unstarted } = session;
-	expect(() => parseState({ ...current, sessions: [unstarted] })).toThrow("pass --new");
-	// A shadow, the pick one effort away, no longer runs, so state holding its session or tally needs --new.
-	for (const shadowed of [
-		{ ...current, sessions: [session, { ...session, shadow: true }] },
-		{ ...current, tallies: [tally, { ...tally, shadow: true }] },
-	])
-		expect(() => parseState(shadowed)).toThrow("pass --new");
-	// A retired reviewer's tally is dropped so the record never names it; its session stays for the run's numbering.
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
-	expect(
-		parseState({ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] }),
-	).toEqual({ ...current, sessions: [session, retired] });
 	for (const older of [
 		null,
+		floorless,
+		{ ...current, sessions: [unstarted] },
+		{ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] },
 		// One reviewer's session alone, outside a sessions list.
 		{ branch: "feature", ...session },
 		{ sessions: [{ ...session, rounds: [{ head: "a", findings: 1 }] }] },
 		{ sessions: [{ ...session, rounds: [] }] },
 		{ sessions: [{ ...session, last: undefined }] },
-		// Saved before notes, or with a malformed history.
 		{ branch: "feature", floor, sessions: [{ ...session, last: {} }], tallies: [tally] },
 		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
@@ -302,63 +336,9 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
 		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
-		// Any shadow mark, even a malformed one.
-		{ branch: "feature", floor, sessions: [{ ...session, shadow: false }], tallies: [tally] },
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });
-
-fakes(
-	"a retired reviewer's open findings are dropped, keeping the numbers of the rest, and an old shadow needs --new",
-	async () => {
-		const s = setup();
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		// An opencode session from before its removal, with a finding open after the pick's.
-		const path = sessionFile(join(s.repo, ".git"), "feature");
-		const saved = JSON.parse(readFileSync(path, "utf8"));
-		const [pick] = saved.sessions;
-		const opencode = { ...pick, reviewer: "opencode", session: "ses_1" };
-		const write_ = (extra: { sessions: unknown[]; tallies: unknown[] }) =>
-			writeFileSync(
-				path,
-				JSON.stringify({
-					...saved,
-					sessions: [pick, opencode, ...extra.sessions],
-					tallies: [...saved.tallies, { ...saved.tallies[0], reviewer: "opencode" }, ...extra.tallies],
-				}),
-			);
-
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "fix");
-		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Refuted.\n");
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const responses = join(s.repo, ".tmp", "responses.md");
-		// A shadow, the pick one effort away, from before it stopped running, is refused before any reviewer runs.
-		write_({
-			sessions: [{ ...pick, shadow: true, session: "thread-2" }],
-			tallies: [{ ...saved.tallies[0], shadow: true }],
-		});
-		const calls = s.calls().length;
-		const shadowed = await quest("--root", s.repo, "review", "--responses", responses);
-		expect(shadowed.code).toBe(2);
-		expect(shadowed.stderr).toContain("pass --new");
-		expect(s.calls()).toHaveLength(calls);
-
-		write_({ sessions: [], tallies: [] });
-		const later = await quest("--root", s.repo, "review", "--responses", responses);
-		expect(later.code, later.stderr).toBe(0);
-		// Only the pick runs, settling its own finding.
-		expect(later.stdout.match(/^reviewer /gm)).toHaveLength(1);
-		expect(at(s.calls(), "medium")).toEqual([]);
-		expect(at(s.calls(), "xhigh").at(-1)!.stdin).toContain(
-			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>",
-		);
-		expect(later.stdout).not.toContain("opencode");
-		const after = JSON.parse(readFileSync(path, "utf8"));
-		expect(after.sessions.map((each: { reviewer: string }) => each.reviewer)).toEqual(["codex"]);
-		expect(after.tallies.map((each: { reviewer: string }) => each.reviewer)).not.toContain("opencode");
-	},
-);
 
 fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
 	const s = setup();
@@ -391,35 +371,39 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
 	expect(picked.code, picked.stderr).toBe(0);
-	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["codex", 2]]);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([
+		["codex", 2],
+		["claude", 2],
+	]);
 });
 
 fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// Sol is excluded, so Opus replaces it as the size's pick.
+	// --model names Astra, which replaces Sol as the size's pick.
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const sol = ["--exclude-model", "gpt-6.2-sol"];
+	const sol = ["--model", "gpt-6.2-astra"];
 	const unanswered = await quest("--root", s.repo, "review", ...sol);
 	expect(unanswered.code).toBe(2);
-	expect(unanswered.stderr).toContain("the last round reported 1 finding(s)");
-	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", ...sol, "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["claude", "high", 1, [1]],
+		["codex", "high", 1, [1]],
+		["claude", "medium", 2, [2]],
 	]);
-	const review = at(s.calls(), "high").find((call) => call.argv.includes("--session-id"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
-	// Sol's finding stays Sol's, fixed, while the pick that replaced it counts its own.
+	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(
 		JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
 	).toEqual([
-		["claude", 1, 1, 0],
-		["codex", 1, 1, 1],
+		["codex", 2, 2, 1],
+		["claude", 2, 2, 1],
 	]);
 });
 

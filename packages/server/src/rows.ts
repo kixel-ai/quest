@@ -11,9 +11,10 @@ import type {
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
-	ReviewUpload,
+	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
+import { sessionTiming } from "@kixel-ai/quest-core/core";
 
 import type { Sender } from "./auth";
 
@@ -54,7 +55,17 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
 	effort,
 });
 
-function session(r: SessionRecord, host: string): Record<string, unknown> {
+/**
+ * A session's row, its repository named by the ID its sender resolved, else 0 to resolve the name as of `namedAt`, when
+ * the sender read it.
+ */
+export function session(
+	r: SessionRecord,
+	host: string,
+	repositoryId: number,
+	namedAt: string,
+): Record<string, unknown> {
+	const timing = sessionTiming(r);
 	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
 		u64(
 			r.models.reduce((sum, m) => sum + u64(pick(m), field), 0),
@@ -65,6 +76,8 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 		session: r.session,
 		parent: r.parent,
 		repository: r.repository,
+		repository_id: u64(repositoryId, "the repository ID"),
+		named_at: namedAt,
 		branch: r.branch,
 		quest: r.quest,
 		pulls: r.pulls.map((n) => u32(n, "a PR number")),
@@ -74,6 +87,7 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 		effort: r.routing?.picked.effort ?? null,
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
+		rules_version: r.rulesVersion,
 		models: r.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,
@@ -98,15 +112,44 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 			end: instant(w.end, "a wait's end"),
 			until: w.until,
 		})),
+		timing: {
+			active_ms: timing.active,
+			wait_ms: timing.waiting,
+			unknown_ms: timing.unknown,
+			cpu_ms: timing.cpu,
+			waits_by_kind_ms: timing.byKind,
+		},
+		shell_groups: (r.shell ?? []).map((group) => ({
+			group_id: group.groupId ?? null,
+			cpu_ms: group.cpu,
+			shared: group.shared,
+			calls: group.calls.map((call) => ({
+				command: call.command,
+				start: instant(call.start, "a shell call's start"),
+				end: instant(call.end, "a shell call's end"),
+				exit: call.exit ?? null,
+			})),
+		})),
 		host,
 		raw: JSON.stringify(r),
 	};
 }
 
-function breakage(b: BreakageRecord): Record<string, unknown> {
+/**
+ * A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. The
+ * repository ID, when the sender's evidence carried it, covers its fix and replaced fix too, which are in the same
+ * repository; 0 leaves v_breakage_references to resolve the name as of `namedAt`, by default when it was observed.
+ */
+export function breakage(
+	b: BreakageRecord,
+	sender: number,
+	{ repositoryId = 0, namedAt }: { repositoryId?: number; namedAt?: string } = {},
+): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
+		repository_id: repositoryId,
+		sender: u64(sender, "the sender"),
 		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
 		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
 		culprit_tier: b.culprit?.tier ?? null,
@@ -115,41 +158,72 @@ function breakage(b: BreakageRecord): Record<string, unknown> {
 		culprit_reviewers: (b.culprit?.reviewers ?? []).map(seat),
 		// A posted breakage's fix is in its culprit's repository; only a merged fix's `## Caused by` names another.
 		fix_repository: b.fix === null ? "" : b.repository,
+		fix_repository_id: b.fix === null ? 0 : repositoryId,
 		fix: b.fix === null ? 0 : u32(b.fix, "the fix"),
 		incident: b.incident ?? "",
 		found: b.found,
 		reviewer: b.reviewer ?? null,
 		severity: b.severity ?? null,
 		replaces_repository: b.replaces == null ? null : b.repository,
+		replaces_repository_id: b.replaces == null ? 0 : repositoryId,
 		replaces: b.replaces == null ? null : u32(b.replaces, "the fix it replaces"),
 		at: instant(b.at, "a breakage's time"),
+		...(namedAt !== undefined && { named_at: namedAt }),
 	};
 }
 
-/** A record upload's sessions and breakages. */
-export function records(upload: RecordUpload, sender: Sender): Rows {
+/** A record upload's sessions and breakage reports, in the repository its ID names, received at `now`. */
+export function records(upload: RecordUpload, sender: Sender, now: number): Rows {
+	const namedAt = new Date(now).toISOString();
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
+	const reports = upload.breakages.map((b) => {
+		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
+		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
+		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
+		if (b.fix !== null || b.replaces != null)
+			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");
+		return breakage(b, sender.githubId, { repositoryId, namedAt });
+	});
 	return {
-		sessions: upload.records.map((r) => session(r, sender.host)),
-		breakages: upload.breakages.map(breakage),
+		sessions: upload.records.map((r) => session(r, sender.host, repositoryId, namedAt)),
+		breakage_reports: reports,
 	};
 }
 
-/** A review post's runs, rounds, findings, and outcomes. */
-export function reviews(upload: ReviewUpload, sender: Sender): Rows {
-	const rows: Rows = { review_runs: [], review_rounds: [], review_findings: [], finding_outcomes: [] };
+/**
+ * A review post's runs, rounds, findings, and outcomes, each run's repository by its ID in `ids` when the post carried
+ * one, else resolved by name as of `namedAt`, when the post read it.
+ */
+export function reviews(
+	upload: WorkerReviewUpload,
+	sender: Sender,
+	namedAt: string,
+	ids: Readonly<Record<string, number>> = {},
+): Rows {
+	const rows: Rows = {
+		review_runs: [],
+		review_rounds: [],
+		review_findings: [],
+		review_round_orders: [],
+		finding_outcomes: [],
+		finding_supersessions: [],
+	};
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
 		const classifier = r.risk.classifier;
+		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
+		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
 		rows.review_runs!.push({
 			repository: r.repository,
+			...named,
 			number,
 			head: r.head,
 			run,
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
-			level: r.level ?? null,
+			level: reviewed?.level ?? null,
 			tier: r.risk.tier,
 			classified: r.risk.classified,
 			risk_reason: r.risk.reason,
@@ -160,11 +234,9 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 			classifier_session: classifier?.session ?? null,
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
-			escalation_cohort: r.escalation?.cohort ?? null,
-			escalation_arm: r.escalation?.arm ?? null,
-			escalation_start: r.escalation?.startingLevel ?? null,
-			escalation_level: r.escalation?.escalatedLevel ?? null,
-			disputes: JSON.stringify(r.disputes ?? []),
+			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			carried_from: carried?.from ?? null,
+			carry_reason: carried?.reason ?? null,
 			host: sender.host,
 		});
 		for (const round of r.rounds) {
@@ -178,6 +250,7 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 			const notes = round.notes ?? [];
 			rows.review_rounds!.push({
 				...key,
+				...named,
 				head: r.head,
 				run,
 				model: round.model,
@@ -188,6 +261,15 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
+			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
+			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+				rows.review_round_orders!.push({
+					...key,
+					seat: round.seat,
+					github_id: sender.githubId,
+					review_order: r.order,
+				});
 			for (const [note, list] of [
 				[false, round.findings],
 				[true, notes],
@@ -207,47 +289,59 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				);
 		}
 	}
-	for (const o of upload.outcomes)
-		rows.finding_outcomes!.push({
+	for (const o of upload.outcomes) {
+		const key = {
 			repository: o.repository,
 			number: u32(o.number, "an outcome's number"),
 			harness: o.harness,
 			session: o.session,
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
-			outcome: o.outcome,
-			reason: o.reason,
-		});
+		};
+		// A supersession keys apart, so it never replaces a verdict however the rows merge.
+		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
+		else
+			rows.finding_outcomes!.push({
+				...key,
+				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				named_at: namedAt,
+				outcome: o.outcome,
+				reason: o.reason,
+			});
+	}
 	return rows;
 }
 
 /** A decision post's decisions. */
 export function decisions(upload: DecisionUpload): Rows {
 	return {
-		decisions: upload.decisions.map((d) => ({
-			repository: d.repository,
-			number: d.number === null ? null : u32(d.number, "a decision's number"),
-			harness: d.actor.harness,
-			session: d.session,
-			surfaced: d.surfaced,
-			ordinal: u16(d.index, "a decision's index"),
-			at: instant(d.at, "a decision's time"),
-			title: d.title,
-			role: d.actor.role,
-			model: d.actor.model,
-			effort: d.actor.effort,
-			arm: d.actor.arm,
-			cohort: d.actor.cohort,
-			category: d.category,
-			recommended: d.recommended,
-			picked: d.picked,
-			answer: d.answer,
-			prompts: u32(d.load.prompts, "the load's prompts"),
-			waiting: u32(d.load.waiting, "the load's waiting items"),
-			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
-			disputes: JSON.stringify(d.disputes ?? []),
-			rules_version: d.rulesVersion,
-		})),
+		decisions: upload.decisions.map((d) => {
+			// The table no longer stores rulings, and nothing produces one, so refuse any rather than drop it.
+			if (d.disputes?.length) throw new Unfit("a decision's disputes are no longer stored");
+			return {
+				repository: d.repository,
+				number: d.number === null ? null : u32(d.number, "a decision's number"),
+				harness: d.actor.harness,
+				session: d.session,
+				surfaced: d.surfaced,
+				ordinal: u16(d.index, "a decision's index"),
+				at: instant(d.at, "a decision's time"),
+				title: d.title,
+				role: d.actor.role,
+				model: d.actor.model,
+				effort: d.actor.effort,
+				arm: d.actor.arm,
+				cohort: d.actor.cohort,
+				category: d.category,
+				recommended: d.recommended,
+				picked: d.picked,
+				answer: d.answer,
+				prompts: u32(d.load.prompts, "the load's prompts"),
+				waiting: u32(d.load.waiting, "the load's waiting items"),
+				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+				rules_version: d.rulesVersion,
+			};
+		}),
 	};
 }
 
@@ -294,11 +388,13 @@ export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
 	};
 }
 
-/** A queue post's events. */
+/** A queue post's events, in the repository its ID names. */
 export function queue(upload: QueueUpload, sender: Sender): Rows {
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	return {
 		queue_events: upload.events.map((e) => ({
 			repository: e.repository,
+			repository_id: repositoryId,
 			base: e.base,
 			number: u32(e.number, "an event's number"),
 			candidate: e.candidate,
@@ -311,13 +407,14 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's run attempt, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
 		repository: run.repository,
 		run_id: u64(run.runId, "the run's ID"),
 		attempt: u16(run.attempt, "the run's attempt"),
+		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
 	return {
