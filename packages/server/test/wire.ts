@@ -12,9 +12,8 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// `quest review --carry` posts `carried` once this server has deployed.
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
+type Unsent = { decisions: "outcome" | "disputes" };
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
@@ -344,6 +343,32 @@ export const CANONICAL = {
 							findings: [{ path: "a.ts", start: null, end: null, severity: "medium", title: "A gap" }],
 						},
 					],
+				},
+			],
+			outcomes: [],
+		},
+		// Its own body, so the outcome variants, which reach every run in the first, never open a carried run's findings.
+		{
+			repositoryId: REPOSITORY_ID,
+			runs: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(4),
+					base: { ref: "main", sha: sha(2) },
+					risk: {
+						tier: "medium",
+						reason: `carried from ${sha(1)}`,
+						classified: "low",
+						classifier: { ...seat, session: "c1" },
+						riskFile: "0123456789ab",
+					},
+					outcome: "findings accepted",
+					rounds: [],
+					carried: { from: sha(1), reason: "a typo" },
+					rulesVersion: "v0.37.0",
+					order: 43,
+					status: "SC_kwDOB",
 				},
 			],
 			outcomes: [],
