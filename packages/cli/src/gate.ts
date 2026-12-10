@@ -1173,6 +1173,8 @@ function background(unit: string, enclosing: string | null): Measuring {
 						sampler = setInterval(() => sample(group), WORKING_SET_MS);
 					}),
 				resources: (group) => {
+					// Stop before the drain, whose leftover descendants and removed cgroup are not the command's.
+					clearInterval(sampler);
 					const metrics = cgroupMetrics(group);
 					peak = metrics.peakMemBytes ?? null;
 					report?.(metrics);
