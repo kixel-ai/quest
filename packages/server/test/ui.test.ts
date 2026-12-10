@@ -1351,6 +1351,145 @@ test("host uploads, late events and record retries reach the distilled operation
 	]);
 });
 
+test("lifecycle, dismissal escape, and Quest build panels aggregate across repositories and filter by one", async () => {
+	const [a, b] = ["panels/a", "panels/b"];
+	await admit(db, a, b);
+	const now = Date.now();
+	const build = "quest 8.0.0";
+	await insert(db, "sessions", [
+		session({
+			repository: a,
+			session: "pa-w",
+			pulls: [1],
+			cost: 2,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+		session({
+			repository: b,
+			session: "pb-w",
+			pulls: [1],
+			cost: 4,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository: a,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 10 * DAY),
+		}),
+		pull({
+			repository: b,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 9 * DAY),
+		}),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: a, fix_repository: a, culprit: 1, fix: 2, found: "check", at: iso(now - 8 * DAY) }),
+	]);
+	await insert(db, "review_rounds", [round({ repository: a, number: 1, session: "pa-r", model: "raiser" })]);
+	const dispute = {
+		roundId: "codex:pa-r:1",
+		finding: 1,
+		path: "src/a.ts",
+		start: null,
+		end: null,
+		title: "Races",
+		body: "Two writers race.",
+		writer: null,
+		peer: { harness: "claude", model: "peer", effort: "high", session: "p", refutation: "A lock holds." },
+		ruling: {
+			harness: "claude",
+			model: "tiebreaker",
+			effort: "high",
+			session: "t",
+			verdict: "dismiss",
+			irreversible: false,
+			reason: "The lock serializes them.",
+		},
+	};
+	await insert(db, "review_runs", [
+		reviewRun({ repository: a, number: 1, rules_version: build, disputes: JSON.stringify([dispute]) }),
+	]);
+
+	const deltas = async (repo: string) =>
+		(await data("rulesDeltas", `repo=${repo}`)).rows
+			.filter((row) => row.rules_version === build)
+			.map(({ merged, merged_7d, escaped_7d, escape_pct, reviewed, spend_per_pr_usd }) => ({
+				merged,
+				merged_7d,
+				escaped_7d,
+				escape_pct,
+				reviewed,
+				spend_per_pr_usd,
+			}));
+	expect(await deltas(ALL)).toEqual([
+		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
+	]);
+	expect(await deltas(b)).toEqual([
+		{ merged: 1, merged_7d: 1, escaped_7d: 0, escape_pct: 0, reviewed: 0, spend_per_pr_usd: 4 },
+	]);
+	expect(
+		(await data("rulesSpend", `repo=${a}`)).rows.map(({ rules_version, prs, per_pr_usd }) => ({
+			rules_version,
+			prs,
+			per_pr_usd,
+		})),
+	).toEqual([{ rules_version: build, prs: 1, per_pr_usd: 2 }]);
+
+	expect(
+		(await data("dismissalEscapes", `repo=${a}`)).rows.map(({ number, seat, raising_model, path, escaped_7d }) => ({
+			number,
+			seat,
+			raising_model,
+			path,
+			escaped_7d,
+		})),
+	).toEqual([{ number: 1, seat: "pick", raising_model: "raiser", path: "src/a.ts", escaped_7d: true }]);
+	expect((await data("dismissalModels", `repo=${a}`)).rows).toEqual([
+		{
+			seat: "pick",
+			peer_model: "peer",
+			tiebreaker_model: "tiebreaker",
+			dismissals: 1,
+			prs: 1,
+			mature_prs: 1,
+			escaped_prs: 1,
+			escape_pct: 100,
+		},
+	]);
+
+	// PR a#1 was claimed a day before it opened and merged a day after; nothing reviewed or queued it.
+	const stages = (await data("lifecycleStages", `repo=${a}&days=30`)).rows;
+	expect(stages.map((row) => row.stage)).toEqual([
+		"claim",
+		"implement",
+		"review",
+		"post-review",
+		"merge queue",
+		"total",
+		"iterating",
+		"decision wait",
+		"person wait",
+		"agent queue wait",
+	]);
+	expect(stages.filter((row) => Number(row.prs) > 0)).toEqual([
+		{ stage: "claim", prs: 1, median_ms: DAY, p90_ms: DAY },
+		// Its session measured no waits, so they count as unobserved, not as zero.
+		{ stage: "total", prs: 1, median_ms: 2 * DAY, p90_ms: 2 * DAY },
+	]);
+	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
+	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
+		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+	]);
+});
+
 test("an upload's unit digests, pass flags, and lookup and finish times reach cache_savings, and NULL without them", async () => {
 	const now = Date.now();
 	const at = now - 60_000;
