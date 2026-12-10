@@ -18,7 +18,7 @@ Decided 2026-12-08 (maintainer, [#1319](https://github.com/kixel-ai/quest/pull/1
 
 - Make `parseDecisions` strict, dropping the fields, types, and category above, so ingest answers 400 to a post carrying any of them; remove `decisions: "outcome" | "disputes"` from `Unsent` in `packages/server/test/wire.ts`.
 - Keep the legacy Worker reading historical posts through a decoder in `packages/web` that strips and validates the legacy fields over the strict parser, deleted with the Worker ([retire-cf-worker](/quest/m0/visibility/retire-cf-worker.md)). Drop the retired D1 table/column migration in `packages/web/src/decision-records.ts`.
-- Keep the [R2 backfill](/quest/m0/visibility/r2-backfill.md) stripping historical `outcome: null` and `disputes: []`, which already refuses non-empty ones (the backfill for `outcome`, the row mapper for `disputes`).
+- Keep the R2 backfill (`packages/server/src/backfill.ts`) stripping historical `outcome: null` and `disputes: []`, which already refuses non-empty ones (the backfill for `outcome`, the row mapper for `disputes`).
 - Drop the ClickHouse `decisions.disputes` column with a new migration under the next free number (applied migrations never change).
 
 Tests: ingest refuses `outcome`, `disputes`, and `review-dispute` with 400; the legacy Worker replay and R2 backfill still read historical posts carrying the empty fields; non-empty ones stay refused.
