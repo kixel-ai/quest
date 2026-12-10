@@ -63,7 +63,7 @@ export const queries = {
 		description:
 			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, and streams with no arrivals in the window.",
 		sql: `SELECT active_hosts, quiet_hosts, empty_streams
-			FROM (SELECT countIf(status = 'active') AS active_hosts, countIf(status IN ('stale', 'no heartbeat')) AS quiet_hosts
+			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
 				(SELECT countIf(events = 0) AS empty_streams FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
@@ -85,9 +85,9 @@ export const queries = {
 	coverage: {
 		title: "Host coverage",
 		description:
-			"What each host sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived.",
-		sql: `SELECT host, status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
-			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY status = 'active', host`,
+			"What each host seen in the last 30 days sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived, as do backfilled rows.",
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
+			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 	milestones: {
 		title: "Milestone progress",

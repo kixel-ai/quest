@@ -214,7 +214,7 @@ function tableOverrides(): Override[] {
 				{ id: "custom.cellOptions", value: { type: "color-text" } },
 			],
 		},
-		...["state", "risk_tier", "culprit_tier", "tier", "status"].map((name) => ({
+		...["state", "risk_tier", "culprit_tier", "tier", "host_status"].map((name) => ({
 			matcher: { id: "byName" as const, options: name },
 			properties: [
 				{ id: "mappings", value: [colors(STATE_COLORS)] },

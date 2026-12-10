@@ -12,6 +12,7 @@ import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
+import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
@@ -1391,6 +1392,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		{ host: "cover-partial", at: minutes(STALE_MINUTES - 5), ended: [] },
 		{ host: "cover-stale", at: minutes(STALE_MINUTES + 5), ended: [] },
 		{ host: "cover-stale", at: minutes(3 * 24 * 60), ended: [] },
+		// Retired: last heard past the 30-day window, so it drops off every view.
+		{ host: "cover-retired", at: minutes(31 * 24 * 60), ended: [] },
 	]);
 	await insert(db, "sessions", [
 		session({
@@ -1412,6 +1415,19 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			session: "cover-3",
 			host: "cover-silent",
 		}),
+		// The backfill's placeholder names no sender, so it counts as unattributed.
+		session({
+			repository: "health/backfill",
+			session: "cover-4",
+			host: BACKFILL_HOST,
+		}),
+	]);
+	// A row the backfill imported never reads as the stream's latest arrival.
+	await insert(db, "breakage_reports", [
+		{
+			...breakage({ repository: "health/imported", fix_repository: "health/imported" }),
+			ingested_at: iso(Date.UTC(1926, 0, 1)),
+		},
 	]);
 	await insert(db, "review_runs", [reviewRun({ repository: "health/attrib", number: 5, host: "cover-active" })]);
 	await insert(db, "host_metrics", [{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cores: 2 }]);
@@ -1446,7 +1462,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	await insert(db, "decisions", [decision("cover-1"), decision("cover-orphan")]);
 
 	const coverage = (await data("coverage", "days=1")).rows;
-	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$/.test(String(host)));
+	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
 	expect(
 		covered.map(({ last_heartbeat_at, ...row }): Record<string, unknown> => ({
 			...row,
@@ -1455,9 +1471,9 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	).toEqual([
 		{
 			host: "(unknown)",
-			status: "unattributed",
+			host_status: "unattributed",
 			beat: false,
-			sessions: 0,
+			sessions: 1,
 			reviews: 0,
 			decisions: 1,
 			host_metrics: 0,
@@ -1465,7 +1481,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 		{
 			host: "cover-silent",
-			status: "no heartbeat",
+			host_status: "no heartbeat",
 			beat: false,
 			sessions: 1,
 			reviews: 0,
@@ -1475,7 +1491,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 		{
 			host: "cover-stale",
-			status: "stale",
+			host_status: "stale",
 			beat: true,
 			sessions: 0,
 			reviews: 0,
@@ -1485,7 +1501,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 		{
 			host: "cover-active",
-			status: "active",
+			host_status: "active",
 			beat: true,
 			sessions: 1,
 			reviews: 1,
@@ -1495,7 +1511,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 		{
 			host: "cover-partial",
-			status: "active",
+			host_status: "active",
 			beat: true,
 			sessions: 1,
 			reviews: 0,
@@ -1508,16 +1524,21 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	expect(
 		await rows(
 			grafana,
-			"SELECT days, heartbeats, status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
+			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
 			{
 				use_query_cache: "0",
 			},
 		),
 	).toEqual([
-		{ days: 1, heartbeats: 1, status: "stale" },
-		{ days: 7, heartbeats: 2, status: "stale" },
-		{ days: 30, heartbeats: 2, status: "stale" },
+		{ days: 1, heartbeats: 1, host_status: "stale" },
+		{ days: 7, heartbeats: 2, host_status: "stale" },
+		{ days: 30, heartbeats: 2, host_status: "stale" },
 	]);
+	expect(
+		await rows(grafana, "SELECT count() AS n FROM ui_host_coverage WHERE host = 'cover-retired'", {
+			use_query_cache: "0",
+		}),
+	).toEqual([{ n: 0 }]);
 
 	const counts = (result: typeof before) =>
 		Object.fromEntries(result.rows.map(({ stream, events }) => [stream, events]));
@@ -1530,15 +1551,20 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	);
 	expect(added).toEqual({
 		...Object.fromEntries(STREAMS.map((s) => [s, 0])),
-		sessions: 3,
+		sessions: 4,
 		review_runs: 1,
 		decisions: 2,
 		host_metrics: 1,
 	});
 	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
+	const latest = (result: typeof before) =>
+		result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
+	expect(latest(after)).toEqual(latest(before));
 
-	const quiet = coverage.filter(({ status }) => status === "stale" || status === "no heartbeat").length;
-	const active = coverage.filter(({ status }) => status === "active").length;
+	const quiet = coverage.filter(
+		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
+	).length;
+	const active = coverage.filter(({ host_status }) => host_status === "active").length;
 	const empty = after.rows.filter(({ events }) => events === 0).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{ active_hosts: active, quiet_hosts: quiet, empty_streams: empty },
