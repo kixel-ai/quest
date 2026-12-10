@@ -258,7 +258,9 @@ test("a review counts the PR's recorded writer, and reads none without the query
 		"claude-opus-5-5",
 		"gpt-6.2-sol",
 	]);
-	expect(await knownWriters(pull, null, { env: {}, fetch, home: "/nonexistent" })).toEqual([]);
+	// No `query.json` either: an empty env alone would read this host's own and query its server.
+	const unconfigured = { XDG_CONFIG_HOME: "/nonexistent" };
+	expect(await knownWriters(pull, null, { env: unconfigured, fetch, home: "/nonexistent" })).toEqual([]);
 	expect(await knownWriters(undefined, null, { env, fetch, home: "/nonexistent" })).toEqual([]);
 	// A configured server that refuses fails the review rather than dropping the writer.
 	await expect(

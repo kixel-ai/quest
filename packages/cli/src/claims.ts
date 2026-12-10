@@ -186,7 +186,7 @@ export async function destination(
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
-export async function identify(
+export async function currentRepository(
 	client: GitHub,
 	repository: Repository,
 ): Promise<{ repository: Repository; id: number }> {

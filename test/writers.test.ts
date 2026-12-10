@@ -50,9 +50,7 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {
 	const sql = writerSql({ repository: "Kixel-AI/quest", repositoryId: 9, number: 7 });
-	expect(sql).toContain("AS id) = 9");
-	expect(sql).toContain("OR (id = 0 AND repository = 'kixel-ai/quest'))");
-	expect(sql).toContain("has(pulls, 7)");
+	expect(sql).toContain("(id = 9 OR unresolved = 'kixel-ai/quest') AND has(pulls, 7)");
 	expect(() => writerSql({ repository: "a'b/c", repositoryId: 9, number: 7 })).toThrow("is not a repository name");
 	expect(() => writerSql({ repository: "a/c", repositoryId: 0, number: 7 })).toThrow("is not a repository ID");
 	expect(() => writerSql({ repository: "a/c", repositoryId: 9, number: 0 })).toThrow("is not a PR number");

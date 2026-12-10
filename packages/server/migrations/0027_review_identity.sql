@@ -7,7 +7,7 @@ CREATE OR REPLACE VIEW v_finding_outcomes AS
 WITH
 	(SELECT aliases FROM v_alias_lookup) AS aliases,
 	posted AS (
-		SELECT DISTINCT repository, number, harness, session, round,
+		SELECT repository, number, harness, session, round,
 			if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
 		FROM review_rounds FINAL
 	),
@@ -89,3 +89,16 @@ FROM review_runs FINAL
 ORDER BY ingested_at DESC
 LIMIT 1 BY id, unresolved, number, head, run
 COMMENT 'Review runs, each once by its resolved repository ID (`id`, else its name as `unresolved`), PR, head and run';
+
+-- Each writing session's spend on each model, by the repository ID its sender carried, else the one its name resolved
+-- to when it was read, so `quest review` and `quest writer` find a renamed repository's writers under its ID.
+CREATE OR REPLACE VIEW v_writer_spend AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+SELECT harness, session, start, arm, cohort, pulls, tupleElement(m, 'model') AS model, tupleElement(m, 'effort') AS effort,
+	tupleElement(m, 'cost') AS cost, repository,
+	if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+	if(id = 0, repository, '') AS unresolved
+FROM v_sessions
+LEFT ARRAY JOIN models AS m
+WHERE role IN ('implementing', 'iterating')
+COMMENT 'Implementing and iterating sessions'' spend per model, by resolved repository ID (`id`, else its name as `unresolved`); `cost` is the session''s whole spend on the model, over all its `pulls`';

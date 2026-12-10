@@ -38,9 +38,8 @@ export interface WrittenPull {
 }
 
 /**
- * The SQL that lists `pull`'s writing spend by session and model, oldest session first. A session counts by the
- * repository ID its sender carried, else the one its name resolved to when it was read, so sessions under a former
- * name count; one no evidence resolves counts under the current name.
+ * The SQL that lists `pull`'s writing spend by session and model, oldest session first, by the repository ID each
+ * session resolves to, so sessions under a former name count, or by the current name where none resolved.
  */
 export function writerSql(pull: WrittenPull): string {
 	const repository = pull.repository.toLowerCase();
@@ -49,16 +48,9 @@ export function writerSql(pull: WrittenPull): string {
 	if (!Number.isSafeInteger(pull.repositoryId) || pull.repositoryId < 1)
 		throw new Error(`${pull.repositoryId} is not a repository ID`);
 	if (!Number.isSafeInteger(pull.number) || pull.number < 1) throw new Error(`${pull.number} is not a PR number`);
-	return `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
-SELECT harness, session, toString(start) AS start, arm, cohort,
-	tupleElement(m, 'model') AS model, tupleElement(m, 'effort') AS effort,
-	tupleElement(m, 'cost') / length(pulls) AS cost
-FROM v_sessions
-LEFT ARRAY JOIN models AS m
-WHERE ((if(repository_id != 0, repository_id,
-		tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id) = ${pull.repositoryId}
-		OR (id = 0 AND repository = '${repository}'))
-	AND has(pulls, ${pull.number}) AND role IN ('implementing', 'iterating')
+	return `SELECT harness, session, toString(start) AS start, arm, cohort, model, effort, cost / length(pulls) AS cost
+FROM v_writer_spend
+WHERE (id = ${pull.repositoryId} OR unresolved = '${repository}') AND has(pulls, ${pull.number})
 ORDER BY start, session`;
 }
 
