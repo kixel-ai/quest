@@ -2,7 +2,7 @@
 
 ## Goal
 
-Let a repository declare generated files and a base-owned regeneration command under `[land.generated]` in `quest.toml` so `quest land` deterministically regenerates them with no AI agent after a merge (both when a merge conflicts only in declared paths and when a clean merge leaves declared files stale), exempting only those declared paths from `validateFix`'s `BUILD` protection and carrying the prior head's `quest review` forward across that deterministic commit.
+Let a repository declare generated files and a base-owned regeneration command under `[land.generated]` in `quest.toml` so `quest land` deterministically regenerates them with no AI agent after a merge (both when a merge conflicts only in declared paths and when a clean merge leaves declared files stale), verified by a dedicated deterministic allowlist validator (leaving `validateFix`'s `BUILD` protection strictly unchanged for AI fixer runs) and carrying the prior head's `quest review` forward across that deterministic commit.
 
 Non-goals: allowing the AI fixer agent to invoke `[land.generated]` or edit any `BUILD` path, exempting gitlink or undeclared-path edits, or broadening review carry-forward for arbitrary fixer commits.
 
@@ -24,7 +24,7 @@ Implementation design:
    - Strictly validate the resulting commit before publishing: it must descend from the merged base+head (or pinned head), differ from the plain merge tree only in declared `paths` (exact allowlist), leave every gitlink and every other `BUILD` path unchanged from the plain merge, and leave zero unresolved conflicts. Reject any extra edit, changed executable/config input, or gitlink change.
    - Keep `validateFix` strictly unchanged for AI agent fixer runs: no AI agent may settle a conflict in or edit any `BUILD` path (`flake.nix`, `flake.lock`, `nix`, `.github`, etc.), even if declared under `[land.generated]`.
 3. **Review carry-forward (`packages/cli/src/land-watch-fix.ts`, `packages/cli/src/land-regenerate.ts`):**
-   - Verify that the deterministic no-agent commit came from the watcher's own `[land.generated]` pass and touched only the base-declared `paths`, and allow `requeue()` to carry the prior head's passing `quest review` across it while the queue build's required checks verify the regenerated files against the merged lockfiles.
+   - Prove provenance first-hand from the watcher's own persisted job state for the deterministic `[land.generated]` pass (binding the exact validated head SHA produced by that pass rather than trusting a commit marker, and replacing `regeneratedFrom()` replay for this case), and allow `requeue()` to carry the prior head's passing `quest review` across it while the queue build's required checks verify the regenerated files against the merged lockfiles.
    - Keep contributor security-pass enforcement unchanged.
 4. **Verification:**
    - Add unit and integration tests covering `quest.toml` `[land.generated]` parsing/validation, conflict-only regeneration on declared `nix/` paths, clean-but-stale regeneration, strict rejection of undeclared edits / gitlink changes / non-generated conflicts / PR-supplied `quest.toml` commands, strict refusal of AI fixer edits to declared paths, and review carry-forward on high-risk heads.

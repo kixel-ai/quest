@@ -8,7 +8,7 @@ Non-goals: deduplicating multi-URL sender passes (handled independently in [Dedu
 
 ## Plan
 
-Verified in `packages/cli/src/implementer.ts:81-84`, `packages/cli/src/send.ts:802`, and `packages/cli/src/usage.ts:473-509`: all three callers scan every harness and every session since `since` even though `implementer` already knows its exact `(harness, session)`, `send` knows its queued stops' session IDs, and `parseSessions()` immediately discards harnesses Quest does not consume. On `mini`, `-7d`/`-30d` remembered resends full-parse 3,900-11,000 sessions (23 CPU-s, 600 MB-1.3 GB RSS) and read `opencode.db` on every run.
+Verified in `packages/cli/src/implementer.ts:81-84`, `packages/cli/src/send.ts:802`, and `packages/cli/src/usage.ts:473-509`: all three callers scan every harness and every session since `since` even though `implementer` already knows its exact `(harness, session)`, `send` knows its queued stops' session IDs, and `parseSessions()` immediately discards harnesses Quest does not consume. On an agent host, `-7d`/`-30d` remembered resends full-parse 3,900-11,000 sessions (23 CPU-s, 600 MB-1.3 GB RSS) and read `opencode.db` on every run.
 
 Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) lands and Quest updates its `flake.lock` `token-max` pin:
 
