@@ -2,7 +2,7 @@
 
 ## Goal
 
-Audit roughly 30 to 50 real, mature Round 2+ PRs handled by the v3 cross-check and tiebreaker (`#1499`) across Quest repositories once cross-host dispute posting rolls out, measuring dismissal escape safety, non-blocking `recommendation` adoption, and Neon `medium` versus `high` ruling quality, then recommend any prompt or effort adjustments to the maintainer with the evidence.
+Audit roughly 30 to 50 real, mature PRs handled by the v3 cross-check and tiebreaker (`#1499`, extended to Round 1 in `#1715`) across Quest repositories once cross-host dispute posting rolls out, measuring dismissal escape safety (tracking PRs that pass after a Round 1 dismissal separately from Round 2+ rounds), non-blocking `recommendation` adoption, and Neon `medium` versus `high` ruling quality, then recommend any prompt or effort adjustments to the maintainer with the evidence.
 
 Non-goals: running offline replay evals or maintaining a synthetic golden set (the 2026-11-23 rule against maintained offline evals stands); changing the posted `PostedDispute` wire schema before the audit shows `recommendation` earns its tokens.
 
@@ -10,7 +10,7 @@ Non-goals: running offline replay evals or maintaining a synthetic golden set (t
 
 Decided 2026-12-07 (maintainer, `/quest-plan` of evals and pipeline confidence):
 
-- **Post-ship audit scope.** ✅ Audit ~30–50 live Round 2+ PRs after [cross-host stall detection](/quest/m0/advise-stop-sender.md) posts live disputes, using real production outcomes and zero replay tokens (rejected: relying on aggregate `dispute-rulings.md` win rates and weekly `mistake-audit.md` alone). Why: [the tiebreaker spike](/docs/spikes/review-tiebreaker-eval.md) tested the v3 two-job prompt on only 4 PRs and skipped a live A/B.
+- **Post-ship audit scope.** ✅ Audit ~30–50 live PRs (covering both Round 1 dismissals and Round 2+ rounds) after [cross-host stall detection](/quest/m0/advise-stop-sender.md) posts live disputes, using real production outcomes and zero replay tokens (rejected: relying on aggregate `dispute-rulings.md` win rates and weekly `mistake-audit.md` alone). Why: [the tiebreaker spike](/docs/spikes/review-tiebreaker-eval.md) tested the v3 two-job prompt on only 4 PRs and skipped a live A/B.
 - **Recommendation tracking.** ✅ Read `tiebreak.recommendation` from local `.git/quest/review/` state across hosts during this one-time audit rather than changing the `PostedDispute` wire schema upfront (rejected: adding `recommendation` to ClickHouse ingest before proving writers actually use it).
 
 What to measure and report:
@@ -26,7 +26,7 @@ What to measure and report:
 
 ## Waiting
 
-- Live tiebreaker sample: Wait until 30–50 live Round 2+ PRs with tiebreaker v3 rulings have completed a 7-day post-merge escape window after cross-host dispute posting rolls out. Verify sample size from posted disputes in Kixel Quest (`quest query`) and local `.git/quest/review/` state across hosts.
+- Live tiebreaker sample: Wait until 30–50 live PRs with tiebreaker v3 rulings have completed a 7-day post-merge escape window after cross-host dispute posting rolls out. Verify sample size from posted disputes in Kixel Quest (`quest query`) and local `.git/quest/review/` state across hosts.
 
 ## Required
 

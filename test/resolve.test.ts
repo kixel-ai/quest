@@ -186,6 +186,15 @@ describe("resolve", () => {
 		expect(result.text).toContain(["a", "x", "c"].map((n) => item(n)).join("\n"));
 	});
 
+	test("shows a conflict's base exactly when asked for diff3 style", () => {
+		const shown = merge("base\n", "ours\n", "theirs\n", { diff3: true });
+		expect(shown).toEqual({
+			text: "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n",
+			conflicts: 1,
+		});
+		expect(merge("base\n", "ours\n", "theirs\n", { diff3: false }).text).not.toContain("|||||||");
+	});
+
 	test("rejects multiline labels before a conflict could be mistaken for clean text", () => {
 		expect(() => merge("base\n", "ours\n", "theirs\n", { oursLabel: "one\ntwo" })).toThrow("single lines");
 	});
@@ -725,7 +734,10 @@ describe("a prose line whose links changed", () => {
 				const at = next(text.length);
 				theirText = text.map((t, i) => (i === at ? `${t}edited ` : t));
 			}
-			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)));
+			// The style given, so each conflict asks git nothing.
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)), {
+				diff3: false,
+			});
 			expect(result.conflicts, `seed ${seed}: ${result.text}`).toBe(1);
 		}
 	});

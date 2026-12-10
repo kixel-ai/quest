@@ -54,7 +54,7 @@ export interface PostedRound {
 	notes?: PostedFinding[];
 }
 
-/** How a Round 2+ tiebreaker rules on a disputed finding. */
+/** How the tiebreaker rules on a disputed finding. */
 export const RULINGS = ["uphold", "dismiss"] as const;
 export type RulingVerdict = (typeof RULINGS)[number];
 
@@ -76,7 +76,7 @@ export interface PostedRuling extends PostedModel {
 }
 
 /**
- * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat's Round 2+ cross-check, which a
+ * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat's cross-check, which a
  * tiebreaker may then rule on. At least one refutation is present.
  */
 export interface PostedDispute {
