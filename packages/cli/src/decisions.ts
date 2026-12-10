@@ -193,7 +193,7 @@ export function agentEntries(body: string): string[] {
 	if (bounds === null) return [];
 	const items: string[] = [];
 	let open: string[] | null = null;
-	for (const line of body.slice(bounds.start, bounds.end).split("\n")) {
+	for (const line of body.slice(bounds.start, bounds.end).split(/\r?\n/)) {
 		const item = /^[-*+][ \t]+(.*)$/.exec(line);
 		if (item) {
 			open = /^Agent:/.test(item[1]!) ? [item[1]!.replace(/^Agent:/, "")] : null;
@@ -221,7 +221,16 @@ export interface UnclaimedEdit {
 	reason: UnclaimedReason;
 }
 
-/** One session whose decisions are read, as `sessionDecisions` takes it. */
+/** Another session of this host, which claims nothing but makes an edit it was on ambiguous. */
+export interface Bystander {
+	session: Session;
+	start: Started | null;
+	known: string[] | null;
+	/** Its record's role, or null for one with no record, which counts as a writer unless token-max flags a review. */
+	role: Role | null;
+}
+
+/** One session whose decisions are read, as `readDecisions` takes it. */
 export interface DecidingSession {
 	session: Session;
 	record: SessionRecord;
@@ -231,34 +240,45 @@ export interface DecidingSession {
 	known: string[] | null;
 }
 
-/** What `sessionDecisions` reads. */
-export interface SessionDecisionSources {
+/** What `readDecisions` reads. */
+export interface DecisionRead {
 	repository: string;
 	sessions: DecidingSession[];
-	/** This host's other sessions, which claim nothing but make an edit they were on ambiguous. */
-	bystanders: Omit<DecidingSession, "record" | "answers">[];
+	bystanders: Bystander[];
 	pulls: Pull[];
-	history: Map<number, BodyVersion[]>;
+	/** Reads PRs' body histories, as `bodyHistory` does. */
+	history: (numbers: number[]) => Promise<Map<number, BodyVersion[]>>;
+}
+
+/** Each of `sources.sessions`' decisions, asked then unasked, and the edits whose entries none could claim. */
+export interface SessionDecisions {
+	decisions: DecisionRecord[][];
+	unclaimed: UnclaimedEdit[];
 }
 
 /**
- * Each of `sessions`' decisions, asked then unasked, and the edits that introduced entries none could claim. An
- * `Agent:` entry is claimed by the one session of this host on its PR's branch when the edit first holding its text
- * landed, as `onPull` says, other than one that only reads the PR; a sub-agent on it with its parent leaves it to the
- * parent. A
- * later edit that carries an entry claims nothing, so it counts once, and one removed later still counts.
+ * Each session's decisions, reading the body history of each PR its asked decisions name or a writing session
+ * worked on. An `Agent:` entry is claimed by the one writing session of this host on its PR's branch when the edit
+ * first holding its text landed, as `onPull` says; a sub-agent on it with its parent leaves it to the parent. A later
+ * edit that carries an entry claims nothing, so it counts once, and one removed later still counts.
  */
-export function sessionDecisions(sources: SessionDecisionSources): {
-	decisions: DecisionRecord[][];
-	unclaimed: UnclaimedEdit[];
-} {
-	const { repository, sessions, bystanders, pulls, history } = sources;
+export async function readDecisions(sources: DecisionRead): Promise<SessionDecisions> {
+	const { repository, sessions, bystanders, pulls } = sources;
+	const present = (each: DecidingSession): Present => ({ ...each, role: each.record.role, pins: each.record.pulls });
+	const writers = sessions.map(present).filter(writes);
+	const worked = new Set(writers.flatMap((each) => candidates(each, pulls)));
+	const named = sessions.flatMap((each) =>
+		askedDecisions({ repository, ...each, pulls, history: new Map() }).flatMap((d) =>
+			d.number === null ? [] : [d.number],
+		),
+	);
+	const numbers = [...new Set([...worked, ...named])];
+	const history = numbers.length > 0 ? await sources.history(numbers) : new Map<number, BodyVersion[]>();
 	const asked = sessions.map((each) => askedDecisions({ repository, ...each, pulls, history }));
 	const claims = sessions.map((): { at: number; number: number; body: string }[] => []);
-	const everyone = [...sessions, ...bystanders];
+	const everyone = [...writers, ...bystanders.map((each) => ({ ...each, pins: [] })).filter(writes)];
 	const unclaimed: UnclaimedEdit[] = [];
-	const numbers = new Set(sessions.flatMap(({ record }) => record.pulls));
-	for (const pull of pulls.filter((p) => numbers.has(p.number))) {
+	for (const pull of pulls.filter((p) => worked.has(p.number))) {
 		const read = history.get(pull.number) ?? [];
 		const versions = read.length > 0 ? read : [{ at: pull.created, body: pull.body }];
 		const seen = new Set<string>();
@@ -270,9 +290,11 @@ export function sessionDecisions(sources: SessionDecisionSources): {
 			for (const entry of entries) seen.add(entry);
 			previous = entries;
 			if (added.length === 0) return;
-			const on = everyone.filter((each) => writes(each) && onPull(each, pulls, pull, version.at));
+			const on = everyone.filter((each) => onPull(each, pulls, pull, version.at));
 			const ids = new Set(on.map((each) => `${each.session.harness}\0${each.session.id}`));
 			const claimants = on.filter(({ session: s }) => s.parent === null || !ids.has(`${s.harness}\0${s.parent}`));
+			// An edit no session here was on, as another host's or a person's, is not this host's to report.
+			if (claimants.length === 0) return;
 			const reason: UnclaimedReason | null =
 				i === 0 && read.length >= HISTORY_EDITS
 					? "truncated"
@@ -281,8 +303,6 @@ export function sessionDecisions(sources: SessionDecisionSources): {
 						: claimants.length > 1
 							? "sessions"
 							: null;
-			// An edit no session here was on, as another host's or a person's, is not this host's to report.
-			if (claimants.length === 0) return;
 			if (reason !== null) {
 				unclaimed.push({
 					number: pull.number,
@@ -292,7 +312,7 @@ export function sessionDecisions(sources: SessionDecisionSources): {
 				});
 				return;
 			}
-			const mine = sessions.findIndex((each) => each === claimants[0]);
+			const mine = sessions.findIndex((each) => each.session === claimants[0]!.session);
 			if (mine >= 0)
 				claims[mine]!.push(...added.map(() => ({ at: version.at, number: pull.number, body: version.body })));
 		});
@@ -338,25 +358,33 @@ export function sessionDecisions(sources: SessionDecisionSources): {
 	return { decisions, unclaimed };
 }
 
+/** A session as claiming reads it: its role, and the PRs it is pinned to where it names no branch, as Antigravity's. */
+interface Present extends Bystander {
+	pins: number[];
+}
+
 /** The roles whose sessions only read a PR, as `quest review`'s seats do, so never write its `## Decisions`. */
 const READING: readonly Role[] = ["reviewing", "classifying", "advising"];
 
 /** Whether a session may have written a PR body's entries: none that only reads it, as one of a review's seats. */
-const writes = (each: DecidingSession | Omit<DecidingSession, "record" | "answers">) =>
-	"record" in each ? !READING.includes(each.record.role) : !each.session.review;
+const writes = ({ role, session }: Present) => (role === null ? !session.review : !READING.includes(role));
+
+/** The PRs a session may have edited: those it is pinned to, and those headed from a branch it reached. */
+function candidates({ session, start, pins }: Present, pulls: Pull[]): number[] {
+	const names = new Set(reachedBranches(session, start).map((b) => b.name));
+	return [...pins, ...pulls.filter((p) => names.has(p.branch)).map((p) => p.number)];
+}
 
 /**
  * Whether a session of this host was on `pull`'s branch at `at`, epoch ms: begun by then, since a session makes its
  * edit after its first line, and ended no more than `CLOCK_SKEW` before, as a transcript may stop short of the edit.
+ * One that names no branch, as an Antigravity writer, is on the PRs it is pinned to.
  */
-function onPull(
-	{ session, start, known }: Omit<DecidingSession, "record" | "answers">,
-	pulls: Pull[],
-	pull: Pull,
-	at: number,
-): boolean {
+function onPull(present: Present, pulls: Pull[], pull: Pull, at: number): boolean {
+	const { session, start, known, pins } = present;
 	if (session.host !== null || session.id === null) return false;
 	if (at < session.start || at > session.end + CLOCK_SKEW) return false;
+	if (reachedBranches(session, start).length === 0) return pins.includes(pull.number);
 	const when = Math.max(Math.min(at, session.end), session.start, pull.created);
 	const branch = branchAt(session, start, when);
 	return (
@@ -590,8 +618,6 @@ export interface DecisionRow {
 	asked: number;
 	unasked: number;
 	pulls: number;
-	/** The Wilson 95% interval of `asked / (asked + unasked)`, the share surfaced; null while none were made. */
-	surfacedShare: { low: number; high: number } | null;
 	/** Those answered against a recommendation: the N of the agreement rate. */
 	answered: number;
 	agreed: number;
@@ -674,7 +700,6 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 				asked,
 				unasked: group.length - asked,
 				pulls: new Set(group.flatMap((d) => (d.number === null ? [] : [d.number]))).size,
-				surfacedShare: wilson(asked, group.length),
 				answered,
 				agreed,
 				otherOption: count("other-option"),
@@ -684,6 +709,53 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 				judged: judged.size,
 				escaped: escapes,
 				escape: wilson(escapes, judged.size),
+			};
+		});
+}
+
+/** Decisions of one rules version and proposing seat across categories, and the share of them surfaced. */
+export interface SurfacingRow {
+	rulesVersion: string;
+	role: Role;
+	harness: string;
+	model: string;
+	effort: string;
+	arm: string | null;
+	cohort: string | null;
+	asked: number;
+	unasked: number;
+	/** The Wilson 95% interval of `asked / (asked + unasked)`; never null, since a row holds a decision. */
+	surfaced: { low: number; high: number };
+}
+
+/**
+ * The decisions rolled up by rules version, role, harness, model, effort, arm, and cohort, in that order: how many
+ * were asked and made unasked. Unasked decisions are all `local-choice`, which no asked one is, so only a seat's
+ * total compares how often it surfaces what it decides.
+ */
+export function surfacingRows(decisions: DecisionRecord[]): SurfacingRow[] {
+	const groups = new Map<string, DecisionRecord[]>();
+	for (const d of decisions) {
+		const { role, harness, model, effort, arm, cohort } = d.actor;
+		const id = JSON.stringify([d.rulesVersion, role, harness, model, effort, arm, cohort]);
+		groups.set(id, [...(groups.get(id) ?? []), d]);
+	}
+	return [...groups]
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		.map(([, group]) => {
+			const { rulesVersion, actor } = group[0]!;
+			const asked = group.filter((d) => d.surfaced).length;
+			return {
+				rulesVersion,
+				role: actor.role,
+				harness: actor.harness,
+				model: actor.model,
+				effort: actor.effort,
+				arm: actor.arm,
+				cohort: actor.cohort,
+				asked,
+				unasked: group.length - asked,
+				surfaced: wilson(asked, group.length)!,
 			};
 		});
 }

@@ -40,15 +40,16 @@ import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
-	type BodyVersion,
 	type DecidingSession,
 	type DecisionRow,
+	type SurfacingRow,
 	type UnclaimedEdit,
 	bodyHistory,
 	decisionRows,
 	firstSent,
+	readDecisions,
 	sessionAnswers,
-	sessionDecisions,
+	surfacingRows,
 } from "./decisions";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
@@ -327,6 +328,8 @@ export interface Usage {
 	online: OnlineRow[];
 	/** The decisions this host's reported sessions made in the window, asked or unasked, and how they were answered. */
 	decisions: DecisionRow[];
+	/** The same decisions by seat across categories, with the share surfaced. */
+	surfacing: SurfacingRow[];
 	/** The sessions whose transcripts quest could not read for asked decisions, which `decisions` leaves out. */
 	unreadDecisions: { harness: string; session: string | null; error: string }[];
 	/** The edits in the window that introduced `Agent:` entries no session of this host could claim, and why. */
@@ -2116,25 +2119,18 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 			deciding.push({ ...each, answers: [] });
 		}
 	}
-	const build = (history: Map<number, BodyVersion[]>) =>
-		sessionDecisions({
-			repository: key(repository),
-			sessions: deciding,
-			bystanders: bystanders
-				.filter((s) => s.host === null && !records.has(s))
-				.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
-			pulls,
-			history,
-		});
-	const numbers = [
-		...deciding.flatMap(({ record }) => record.pulls),
-		...build(new Map()).decisions.flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number]))),
-	];
-	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
+	const built = await readDecisions({
+		repository: key(repository),
+		sessions: deciding,
+		bystanders: bystanders
+			.filter((s) => s.host === null && !records.has(s))
+			.map((session) => ({ session, start: startOf(session, started), known: known(session), role: null })),
+		pulls,
+		history: (numbers) => bodyHistory(client, repository, numbers),
+	});
 	const kept = join(stateDirectory(process.env), "decisions");
 	const reported = (number: number | null, at: string) =>
 		Date.parse(at) >= since && (only === null || (number !== null && only.has(number)));
-	const built = build(history);
 	unclaimed.push(...built.unclaimed.filter((edit) => reported(edit.number, edit.at)));
 	return built.decisions.flatMap((list) => firstSent(list, kept, false)).filter((d) => reported(d.number, d.at));
 }
@@ -2189,6 +2185,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let incomplete: Session[] = [];
 	let folded: Session[] = dropped;
 	let decisions: DecisionRow[] = [];
+	let surfacing: SurfacingRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	const unclaimedEntries: Usage["unclaimedEntries"] = [];
 	if (exported !== null) {
@@ -2266,22 +2263,23 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						started,
 						posted,
 					});
+		const made = await reportedDecisions({
+			client,
+			repository,
+			pulls: all,
+			since,
+			// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
+			// session on a PR, keeping only the decisions on the PRs it reports.
+			records: new Map([...records, ...unplaced]),
+			only,
+			unread: unreadDecisions,
+			unclaimed: unclaimedEntries,
+			bystanders: sessions,
+			started,
+			known,
+		});
 		decisions = decisionRows(
-			await reportedDecisions({
-				client,
-				repository,
-				pulls: all,
-				since,
-				// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
-				// session on a PR, keeping only the decisions on the PRs it reports.
-				records: new Map([...records, ...unplaced]),
-				only,
-				unread: unreadDecisions,
-				unclaimed: unclaimedEntries,
-				bystanders: sessions,
-				started,
-				known,
-			}),
+			made,
 			new Map(
 				all.flatMap((each) =>
 					each.state === "merged" && each.closed !== null
@@ -2290,6 +2288,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				),
 			),
 		);
+		surfacing = surfacingRows(made);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
 			for (const session of left) for (const spent of session.models) add(unattributed, spent);
@@ -2343,6 +2342,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		decisions,
+		surfacing,
 		unreadDecisions,
 		unclaimedEntries,
 		breakages,
@@ -2431,7 +2431,6 @@ function table(rows: string[][]): string[] {
 const advised = (row: { effort: string; advisor: string | null }) =>
 	row.advisor === null ? row.effort : `${row.effort}, advisor ${row.advisor}`;
 
-/** The report as plain lines: each PR, then the rollups. */
 /** Why an edit's `Agent:` entries went unclaimed, as the report says it. */
 const UNCLAIMED: Record<UnclaimedEdit["reason"], string> = {
 	sessions: "several sessions here were on its branch",
@@ -2439,6 +2438,7 @@ const UNCLAIMED: Record<UnclaimedEdit["reason"], string> = {
 	truncated: "its PR has more edits than are read and the entry predates them",
 };
 
+/** The report as plain lines: each PR, then the rollups. */
 export function usageLines(report: Usage): string[] {
 	const lines = [
 		`${report.repository}, PRs updated and sessions active since ${report.since}; costs (~$) estimate API list prices`,
@@ -2605,7 +2605,7 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		"Decisions asked, by rules, category, and asker; surfaced is the 95% Wilson interval of decisions asked rather than made unasked as an Agent: entry under ## Decisions, agreement that of picks matching the recommendation, and escaped the share of the PRs they concern by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
+		"Decisions, by rules, category, and asker, asked or made unasked as an Agent: entry under ## Decisions; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they concern by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
 		table(
 			report.decisions.map((d) => [
 				" ",
@@ -2616,11 +2616,7 @@ export function usageLines(report: Usage): string[] {
 				d.model,
 				d.effort,
 				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
-				`${d.asked} asked, ${d.unasked} unasked on ${d.pulls} PRs; surfaced ${d.asked}/${d.asked + d.unasked}${
-					d.surfacedShare === null
-						? ""
-						: ` (${Math.round(100 * d.surfacedShare.low)}-${Math.round(100 * d.surfacedShare.high)}%)`
-				}; agreed ${d.agreed}/${d.answered}${
+				`${d.asked} asked, ${d.unasked} unasked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
 					d.agreement === null
 						? ""
 						: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
@@ -2629,6 +2625,21 @@ export function usageLines(report: Usage): string[] {
 				}; escaped ${d.escaped}/${d.judged}${
 					d.escape === null ? "" : ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
 				}`,
+			]),
+		),
+	);
+	section(
+		"Decisions surfaced, by rules and asker across categories; surfaced is the 95% Wilson interval of the share asked rather than made unasked:",
+		table(
+			report.surfacing.map((d) => [
+				" ",
+				d.rulesVersion,
+				d.role,
+				d.harness,
+				d.model,
+				d.effort,
+				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+				`surfaced ${d.asked}/${d.asked + d.unasked} (${Math.round(100 * d.surfaced.low)}-${Math.round(100 * d.surfaced.high)}%)`,
 			]),
 		),
 	);

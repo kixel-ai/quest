@@ -28,6 +28,7 @@ import {
 	type RecordUpload,
 	type Repository,
 	type Routing,
+	type Role,
 	type SessionRecord,
 	INGEST,
 	parseDecisions,
@@ -39,13 +40,12 @@ import { culpritOf } from "./breakage";
 import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
-	type BodyVersion,
 	type DecidingSession,
 	bodyHistory,
 	firstSent,
 	pruneFirstSent,
+	readDecisions,
 	sessionAnswers,
-	sessionDecisions,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
 import { destination } from "./claims";
@@ -925,20 +925,22 @@ async function sendTo(
 			}
 			if (emit.size === 0) continue;
 			const incomplete = incompleteTrees(emit, byId);
-			const records = sessionRecords({
-				repository: key(repository),
-				sessions: [...kept, ...untracked],
-				evidence: exported,
-				pulls,
-				waits,
-				calls,
-				emit,
-				since,
-				pins,
-				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
-				rulesVersion: rulesOf(bySession(group), byId),
-				started,
-			});
+			const recordsOf = (emitted: Set<Session>) =>
+				sessionRecords({
+					repository: key(repository),
+					sessions: [...kept, ...untracked],
+					evidence: exported,
+					pulls,
+					waits,
+					calls,
+					emit: emitted,
+					since,
+					pins,
+					routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
+					rulesVersion: rulesOf(bySession(group), byId),
+					started,
+				});
+			const records = recordsOf(emit);
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const ingest = url.endsWith("/ingest");
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
@@ -950,7 +952,12 @@ async function sendTo(
 				repository,
 				client,
 				records,
-				sessions: [...kept, ...untracked],
+				// Every session's role, so one of a review's seats sent in an earlier pass still only reads.
+				everyone: () => {
+					const all = [...kept, ...untracked];
+					const roles = recordsOf(new Set(all.filter((s) => s.id !== null)));
+					return all.map((s) => [s, roles.get(s)?.role ?? null] as const);
+				},
 				pulls,
 				notes,
 				started,
@@ -1325,8 +1332,8 @@ interface GroupDecisions {
 	repository: Repository;
 	client: GitHub;
 	records: Map<Session, SessionRecord>;
-	/** Every session read, which an edit a record's session was on with them leaves unclaimed. */
-	sessions: Session[];
+	/** Every session read and its record's role, which an edit a session of `records` was on with them leaves unclaimed. */
+	everyone: () => (readonly [Session, Role | null])[];
 	pulls: Pull[];
 	notes: string[];
 	/** Where each session started. */
@@ -1342,12 +1349,12 @@ interface GroupDecisions {
  * leave this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
-	const { env, repository, records, sessions, pulls, notes, started, known } = read;
+	const { env, repository, records, pulls, notes, started, known } = read;
 	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const deciding: DecidingSession[] = [];
+	const sessions: DecidingSession[] = [];
 	for (const [session, record] of records) {
 		let answers: Asked[] = [];
 		try {
@@ -1357,30 +1364,22 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 				`${session.harness} session ${session.id} was sent without its asked decisions: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
-		deciding.push({ session, record, answers, start: startOf(session, started), known: known(session) });
+		sessions.push({ session, record, answers, start: startOf(session, started), known: known(session) });
 	}
-	if (deciding.length === 0) return [];
-	const build = (history: Map<number, BodyVersion[]>) =>
-		sessionDecisions({
-			repository: name,
-			sessions: deciding,
-			bystanders: sessions
-				.filter((s) => !records.has(s))
-				.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
-			pulls,
-			history,
-		}).decisions;
-	// Every PR a session worked on is read, since an entry its body gained since the last send is new.
-	const numbers = [
-		...deciding.flatMap(({ record }) => record.pulls),
-		...build(new Map()).flatMap((decisions) => decisions.flatMap((d) => (d.number === null ? [] : [d.number]))),
-	];
-	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
-	// does, with nothing sent yet to send again.
-	const history = numbers.length
-		? await bodyHistory(read.client, repository, numbers)
-		: new Map<number, BodyVersion[]>();
-	return build(history).flatMap((decisions) => firstSent(decisions, dir, true));
+	if (sessions.length === 0) return [];
+	const { decisions } = await readDecisions({
+		repository: name,
+		sessions,
+		bystanders: read
+			.everyone()
+			.filter(([session]) => !records.has(session))
+			.map(([session, role]) => ({ session, start: startOf(session, started), known: known(session), role })),
+		pulls,
+		// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
+		// does, with nothing sent yet to send again.
+		history: (numbers) => bodyHistory(read.client, repository, numbers),
+	});
+	return decisions.flatMap((list) => firstSent(list, dir, true));
 }
 
 /** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */

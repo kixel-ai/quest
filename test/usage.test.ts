@@ -1698,7 +1698,6 @@ exec sh -c "$*"
 				asked: 2,
 				unasked: 0,
 				pulls: 1,
-				surfacedShare: wilson(2, 2),
 				answered: 2,
 				agreed: 1,
 				otherOption: 1,
@@ -1712,18 +1711,34 @@ exec sh -c "$*"
 				escape: wilson(0, 1),
 			},
 		]);
-		expect(report.decisions.map((d) => [d.category, d.asked, d.unasked, d.pulls, d.surfacedShare])).toEqual([
-			["local-choice", 0, 1, 1, wilson(0, 1)],
-			["scope", 2, 0, 1, wilson(2, 2)],
+		expect(report.decisions.map((d) => [d.category, d.asked, d.unasked, d.pulls])).toEqual([
+			["local-choice", 0, 1, 1],
+			["scope", 2, 0, 1],
+		]);
+		// Across categories, the implementer surfaced 2 of its 3 decisions.
+		expect(report.surfacing).toEqual([
+			{
+				rulesVersion: "unknown",
+				role: "implementing",
+				harness: "claude",
+				model: "claude-opus-5-5",
+				effort: "high",
+				arm: null,
+				cohort: null,
+				asked: 2,
+				unasked: 1,
+				surfaced: wilson(2, 3),
+			},
 		]);
 		expect(report.unclaimedEntries).toEqual([]);
 		const text = usageLines(report).join("\n");
 		expect(text).toMatch(
-			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked, 0 unasked on 1 PRs; surfaced 2\/2 \(34-100%\); agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
+			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked, 0 unasked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
 		);
 		expect(text).toMatch(
-			/local-choice\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+0 asked, 1 unasked on 1 PRs; surfaced 0\/1 \(0-79%\)/,
+			/local-choice\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+0 asked, 1 unasked on 1 PRs;/,
 		);
+		expect(text).toMatch(/unknown\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+surfaced 2\/3 \(21-94%\)/);
 		// Narrowed, each decision counts on the PR it concerns.
 		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(2);
 		expect((await usage(root, { since: "2026-11-05", pr: 11 }, deps(local))).decisions).toEqual([]);

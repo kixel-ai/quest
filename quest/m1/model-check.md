@@ -135,7 +135,7 @@ checkpoints and outages to count by hand:
   preserves the earlier audits and experiment decisions.
 - Any proposal to relax or remove a gate needs a preregistered minimum sample
   size and confidence bounds per decision category, plus maintainer sign-off
-  before changing the gate. `quest usage`'s `Decisions asked` table reports
+  before changing the gate. `quest usage`'s `Decisions` table reports
   the lower bound on maintainer agreement and the upper bound on 7-day
   escapes, counting escapes once per PR.
   [Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)

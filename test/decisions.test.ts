@@ -11,7 +11,11 @@ import {
 	decisionRows,
 	firstSent,
 	sessionAnswers,
-	sessionDecisions,
+	type DecidingSession,
+	type DecisionRead,
+	type SessionDecisions,
+	readDecisions,
+	surfacingRows,
 	wilson,
 } from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/usage";
@@ -580,24 +584,25 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	// #7 escaped its first week, and counts once for its two decisions; #8 merged too recently to judge; #10's one
 	// decision was answered after it merged, so it judges nothing.
 	const merged = Date.parse("2026-11-07T00:00:00Z");
+	const made = [
+		decision(1, {}),
+		decision(2, { answer: "other-option", number: 8 }),
+		decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
+		decision(4, { answer: "override", number: null }),
+		decision(5, { category: "merge-pick", number: 9 }),
+		decision(6, { rulesVersion: "v2" }),
+		decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
+		// Made unasked, so it counts toward its row's surfaced share and none of its answers.
+		decision(1, {
+			surfaced: false,
+			recommended: null,
+			picked: null,
+			answer: null,
+			load: { prompts: 0, waiting: 0, answerMs: null },
+		}),
+	];
 	const rows = decisionRows(
-		[
-			decision(1, {}),
-			decision(2, { answer: "other-option", number: 8 }),
-			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-			decision(4, { answer: "override", number: null }),
-			decision(5, { category: "merge-pick", number: 9 }),
-			decision(6, { rulesVersion: "v2" }),
-			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
-			// Made unasked, so it counts toward its row's surfaced share and none of its answers.
-			decision(1, {
-				surfaced: false,
-				recommended: null,
-				picked: null,
-				answer: null,
-				load: { prompts: 0, waiting: 0, answerMs: null },
-			}),
-		],
+		made,
 		new Map([
 			[7, { merged, escaped: true }],
 			[8, { merged, escaped: null }],
@@ -611,8 +616,12 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 		["v2", "scope", 1, 0, 1, 1, 1],
 		["v3", "scope", 1, 0, 1, 1, 1],
 	]);
-	expect(rows[1]!.surfacedShare).toEqual(wilson(4, 5));
-	expect(rows[0]!.surfacedShare).toEqual(wilson(1, 1));
+	// Across categories, the v1 seat asked 5 of the 6 decisions it made.
+	expect(surfacingRows(made).map((r) => [r.rulesVersion, r.asked, r.unasked, r.surfaced])).toEqual([
+		["v1", 5, 1, wilson(5, 6)],
+		["v2", 1, 0, wilson(1, 1)],
+		["v3", 1, 0, wilson(1, 1)],
+	]);
 	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
 	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
@@ -625,7 +634,7 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	expect(rows[3]!.escape).toBeNull();
 });
 
-describe("sessionDecisions", () => {
+describe("readDecisions", () => {
 	const at = (minute: number) => Date.parse("2026-11-06T10:00:00Z") + minute * 60_000;
 	/** A local session `id` on #7's branch from `from` to `to`, in minutes past 10:00. */
 	const on = (id: string, from: number, to: number, extra: Partial<Session> = {}) =>
@@ -636,50 +645,71 @@ describe("sessionDecisions", () => {
 			end: at(to),
 			...extra,
 		});
-	const deciding = (s: Session, role: Role = "implementing") => ({
+	const deciding = (s: Session, role: Role = "implementing", pulls = [7]): DecidingSession => ({
 		session: s,
-		record: record(role, [7], "B"),
+		record: record(role, pulls, "B"),
 		answers: [],
 		start: null,
 		known: ["acme/proj"],
 	});
+	const bystander = (s: Session, role: Role | null = null) => ({
+		session: s,
+		start: null,
+		known: ["acme/proj"],
+		role,
+	});
 	const decisions = (body: string) => `Intro.\n\n## Decisions\n\n${body}\n## Models\n\n- Size: M\n`;
+	/** Decisions read with `history`, recording the PRs whose history was asked for. */
+	const sources = (more: Partial<DecisionRead> & { versions?: Map<number, BodyVersion[]> }) => {
+		const asked: number[][] = [];
+		const { versions = new Map(), ...rest } = more;
+		return {
+			asked,
+			read: readDecisions({
+				repository: "acme/proj",
+				sessions: [],
+				bystanders: [],
+				pulls: [pull(7, "")],
+				history: async (numbers) => {
+					asked.push(numbers);
+					return versions;
+				},
+				...rest,
+			}),
+		};
+	};
 	const read = (sessions: Session[], versions: [number, string][], bystanders: Session[] = []) =>
-		sessionDecisions({
-			repository: "acme/proj",
+		sources({
 			sessions: sessions.map((s) => deciding(s)),
-			bystanders: bystanders.map((s) => ({ session: s, start: null, known: ["acme/proj"] })),
-			pulls: [pull(7, "")],
-			history: new Map([[7, versions.map(([minute, body]) => ({ at: at(minute), body }))]]),
-		});
-	const entries = (found: ReturnType<typeof read>) =>
+			bystanders: bystanders.map((s) => bystander(s)),
+			versions: new Map([[7, versions.map(([minute, body]) => ({ at: at(minute), body }))]]),
+		}).read;
+	const entries = (found: SessionDecisions) =>
 		found.decisions.map((list) => list.map((d) => [d.session, d.index, d.at, d.load.waiting]));
 
-	test("reads each Agent: entry under ## Decisions, joining wrapped lines", () => {
-		expect(
-			agentEntries(
-				[
-					"## Decisions",
-					"",
-					"- Agent: kept the",
-					"  old  flag",
-					"  - nested detail",
-					"- Maintainer: picked D1",
-					"* Agent: one more",
-					"",
-					"## Waiting",
-					"",
-					"- Agent: not a decision",
-				].join("\n"),
-			),
-		).toEqual(["kept the old flag", "one more"]);
+	test("reads each Agent: entry under ## Decisions, joining wrapped lines, whatever the line endings", () => {
+		const body = [
+			"## Decisions",
+			"",
+			"- Agent: kept the",
+			"  old  flag",
+			"  - nested detail",
+			"- Maintainer: picked D1",
+			"* Agent: one more",
+			"",
+			"## Waiting",
+			"",
+			"- Agent: not a decision",
+		];
+		expect(agentEntries(body.join("\n"))).toEqual(["kept the old flag", "one more"]);
+		expect(agentEntries(body.join("\r\n"))).toEqual(["kept the old flag", "one more"]);
 		expect(agentEntries("- Agent: no section\n")).toEqual([]);
 	});
 
-	test("an entry counts once, for the session that introduced it, however many later sessions carry it", () => {
+	test("an entry counts once, for the session that introduced it, however many later sessions carry it", async () => {
 		const writer = on("s1", 0, 10);
 		const iterator = on("s2", 20, 30);
-		const found = read(
+		const found = await read(
 			[writer, iterator],
 			[
 				[0, "Opened."],
@@ -724,9 +754,9 @@ describe("sessionDecisions", () => {
 		expect(parseDecisions({ decisions: found.decisions.flat() }).decisions).toHaveLength(3);
 	});
 
-	test("a reworded entry, a shared branch, or an entry older than the edits read claims nothing, and says so", () => {
+	test("a reworded entry, a shared branch, or an entry older than the edits read claims nothing, and says so", async () => {
 		const writer = on("s1", 0, 10);
-		const reworded = read(
+		const reworded = await read(
 			[writer],
 			[
 				[1, decisions("- Agent: a\n")],
@@ -738,66 +768,95 @@ describe("sessionDecisions", () => {
 			{ number: 7, at: new Date(at(2)).toISOString(), entries: 1, reason: "reworded" },
 		]);
 		// Another session of this host on the branch at the edit, even one not being sent.
-		const shared = read([writer], [[5, decisions("- Agent: a\n")]], [on("s2", 4, 6)]);
+		const shared = await read([writer], [[5, decisions("- Agent: a\n")]], [on("s2", 4, 6)]);
 		expect(entries(shared)).toEqual([[]]);
 		expect(shared.unclaimed.map((u) => u.reason)).toEqual(["sessions"]);
 		// Within the clock skew of one session's run but not the other's.
-		expect(entries(read([writer], [[11, decisions("- Agent: a\n")]], [on("s2", 13, 14)]))).toEqual([
+		expect(entries(await read([writer], [[11, decisions("- Agent: a\n")]], [on("s2", 13, 14)]))).toEqual([
 			[["s1", 1, new Date(at(11)).toISOString(), 0]],
 		]);
-		const truncated = read(
+		const truncated = await read(
 			[writer],
 			Array.from({ length: 100 }, (_, i) => [5, decisions(i < 99 ? "- Agent: a\n" : "- Agent: a\n- Agent: b\n")]),
 		);
 		expect(entries(truncated)).toEqual([[["s1", 1, new Date(at(5)).toISOString(), 0]]]);
 		expect(truncated.unclaimed.map((u) => [u.reason, u.entries])).toEqual([["truncated", 1]]);
 		// An edit no session here was on, as a person's, is not this host's to report.
-		expect(read([writer], [[40, decisions("- Agent: a\n")]])).toEqual({ decisions: [[]], unclaimed: [] });
+		expect(await read([writer], [[40, decisions("- Agent: a\n")]])).toEqual({ decisions: [[]], unclaimed: [] });
 	});
 
-	test("a session begun after the edit, or one that only reads the PR, never competes for it", () => {
+	test("a session begun after the edit, or one that only reads the PR, never competes for it", async () => {
 		const writer = on("s1", 0, 10);
-		// `quest review`'s seats start in the same checkout moments after the writer's edit, or run through it.
-		const late = on("s2", 5.25, 9);
-		const reviewer = { ...deciding(on("s3", 1, 9)), record: record("reviewing", [7]) };
-		const found = sessionDecisions({
-			repository: "acme/proj",
-			sessions: [deciding(writer), reviewer],
+		// `quest review`'s seats start in the same checkout moments after the writer's edit, or run through it, and
+		// one sent in an earlier pass is a bystander whose record still names its role.
+		const found = await sources({
+			sessions: [deciding(writer), deciding(on("s3", 1, 9), "reviewing")],
 			bystanders: [
-				{ session: late, start: null, known: ["acme/proj"] },
-				{ session: on("s4", 1, 9, { review: true }), start: null, known: ["acme/proj"] },
+				bystander(on("s2", 5.25, 9)),
+				bystander(on("s4", 1, 9, { review: true })),
+				bystander(on("s5", 1, 9), "classifying"),
 			],
-			pulls: [pull(7, "")],
-			history: new Map([[7, [{ at: at(5), body: decisions("- Agent: a\n") }]]]),
-		});
+			versions: new Map([[7, [{ at: at(5), body: decisions("- Agent: a\n") }]]]),
+		}).read;
 		expect(found.decisions.map((list) => list.map((d) => d.session))).toEqual([["s1"], []]);
 		expect(found.unclaimed).toEqual([]);
 	});
 
-	test("a sub-agent on the branch with its parent leaves the entry to the parent", () => {
+	test("a sub-agent on the branch with its parent leaves the entry to the parent", async () => {
 		const parent = on("s1", 0, 10);
 		const child = on("s9", 4, 6, { parent: "s1" });
-		expect(entries(read([parent, child], [[5, decisions("- Agent: a\n")]]))).toEqual([
+		expect(entries(await read([parent, child], [[5, decisions("- Agent: a\n")]]))).toEqual([
 			[["s1", 1, new Date(at(5)).toISOString(), 0]],
 			[],
 		]);
 	});
 
-	test("an entry numbers apart from asked decisions, counting the prompts on its PR before it", () => {
+	test("reads every PR a writer's branches headed, and an Antigravity writer's pinned PR, but none for a reader", async () => {
+		// The writer reached #8's branch after #7's, so its record names only #7.
+		const writer = session([], {
+			id: "s1",
+			branches: [
+				{ name: "quest/m0/a", first: at(0), last: at(4) },
+				{ name: "quest/m0/b", first: at(5), last: at(10) },
+			],
+			start: at(0),
+			end: at(10),
+		});
+		const second = { ...pull(8, ""), branch: "quest/m0/b" };
+		const { read: found, asked } = sources({
+			sessions: [deciding(writer)],
+			pulls: [pull(7, ""), second],
+			versions: new Map([[8, [{ at: at(6), body: decisions("- Agent: a\n") }]]]),
+		});
+		expect((await found).decisions[0]!.map((d) => d.number)).toEqual([8]);
+		expect(asked).toEqual([[7, 8]]);
+		const agy = session([], { id: "g1", harness: "agy", start: at(0), end: at(10) });
+		const pinned = sources({
+			sessions: [deciding(agy, "implementing", [8])],
+			pulls: [pull(7, ""), second],
+			versions: new Map([[8, [{ at: at(6), body: decisions("- Agent: a\n") }]]]),
+		});
+		expect((await pinned.read).decisions[0]!.map((d) => [d.actor.harness, d.number])).toEqual([["agy", 8]]);
+		const reader = sources({ sessions: [deciding(on("s3", 0, 10), "reviewing")] });
+		expect(await reader.read).toEqual({ decisions: [[]], unclaimed: [] });
+		expect(reader.asked).toEqual([]);
+	});
+
+	test("an entry numbers apart from asked decisions, counting the prompts on its PR before it", async () => {
 		const dir = tempDir();
 		const path = transcript(
 			...asked("q1", "2026-11-06T10:03:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		);
 		const s = on("s1", 0, 10, { files: [path] });
-		const read = (created: number, history: BodyVersion[]) =>
-			sessionDecisions({
-				repository: "acme/proj",
-				sessions: [{ ...deciding(s), answers: sessionAnswers(s, "acme/proj")! }],
-				bystanders: [],
-				pulls: [{ ...pull(7, decisions("- Agent: a\n")), created: at(created) }],
-				history: new Map([[7, history]]),
-			}).decisions[0]!;
-		const found = read(2, [
+		const read = async (created: number, history: BodyVersion[]) =>
+			(
+				await sources({
+					sessions: [{ ...deciding(s), answers: sessionAnswers(s, "acme/proj")! }],
+					pulls: [{ ...pull(7, decisions("- Agent: a\n")), created: at(created) }],
+					versions: new Map([[7, history]]),
+				}).read
+			).decisions[0]!;
+		const found = await read(2, [
 			{ at: at(2), body: "Opened." },
 			{ at: at(5), body: decisions("- Agent: a\n") },
 		]);
@@ -806,7 +865,7 @@ describe("sessionDecisions", () => {
 			[false, 1, 1],
 		]);
 		// A PR never edited holds its entries from when it opened.
-		expect(read(4, []).at(-1)).toMatchObject({ surfaced: false, at: new Date(at(4)).toISOString() });
+		expect((await read(4, [])).at(-1)).toMatchObject({ surfaced: false, at: new Date(at(4)).toISOString() });
 		// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one to keep.
 		firstSent([found[0]!], dir, true);
 		const later = found.map((d) => ({ ...d, load: { ...d.load, waiting: 5 } }));
