@@ -2338,7 +2338,8 @@ a release tag's commit, never a branch:
   same-user code on macOS can still read it from an ancestor process, so code
   merged to those branches and its dependencies can mint a token there), while
   Windows, `merge_group`, and uncached runs keep `contents: read` only, and
-  macOS reads the remote cache without recording passes on disk. A
+  those other cache-enabled macOS runs read the remote cache without recording
+  passes on disk. A
   `post` job never fails the run, and re-running one alone posts nothing, since
   its token covers only its own attempt. Without `base` it runs every task
   (`--all`).
