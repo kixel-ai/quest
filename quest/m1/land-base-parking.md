@@ -26,7 +26,7 @@ Implementation notes:
    - While still parked in own-queue mode, keep the PR out of `own.start` selection and report its `quest queue` check as waiting for `<base>` to move past `<baseSha>` so queued fix PRs proceed ahead of parked ones without spinning.
    - Once `base` advances past `baseSha`, verify the PR is still open, unheld, on the parked head, and still targeting the same base (dropping its parking record cleanly if its pick ended), then call `requeue` (continuing the standing pick, as `requeuedHeads` tracks) and clear its parking record.
    - Keep restarts idempotent: recording the park before posting the comment and clearing only after `requeue` succeeds (matching the existing `job.requeuing`/`job.requeued` crash-recovery pattern).
-3. **Tests & docs (`test/land-fixer.test.ts`, `test/land-queue.test.ts`, `README.md`):**
+3. **Tests & docs (`test/land-fixer.test.ts`, `test/land-queue-*.test.ts`, `test/land-watch.test.ts`, `README.md`):**
    - Add tests covering: `cause: "base"` parks instead of requeuing onto the same SHA; a second PR hitting the same `(baseSha, failure)` parks with zero fixer spawns; a different PR (e.g. a base-fix PR) still builds and lands on that SHA; once `base` advances, parked PRs auto-requeue without incrementing `REQUEUE_LIMIT`; writer pushes/holds/closes drop stale parked entries cleanly; restart recovery preserves parked entries; and if `base` already moved before a `cause: "base"` fixer finished, it requeues immediately.
    - Update `README.md`'s `quest land` documentation concisely to match.
 

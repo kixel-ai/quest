@@ -22,14 +22,22 @@ Implementation notes:
    - Keep the union of every decision flagged on the branch in its review state; it stays set until the maintainer's pick (`assets/skills/run.md` already ends auto-merge at the first `Ask first` exclusion). Show later rounds that list, as `notedParts` does for notes, so they report only new ones.
    - Tighten the bar in `assets/REVIEW.md` and `reviewPrompt`/`laterPrompt`: flag only the `assets/CONTEXT.md` `## Decisions` categories, never a minor local choice or anything the base quest Plan or a write-access comment settles. Quest drift (missing the quest Goal, contradicting its Plan, unrelated scope) stays a blocking finding, not a decision. Pass the seats the base quest text the tiebreaker already loads, so "beyond the Plan" is checkable.
 2. **Commit status attestation, carry-forward, and `quest status` (`packages/core/src/github/review-trust.ts`, `packages/core/src/github/status.ts`, `packages/core/src/core/forge.ts`, `packages/cli/src/status.ts`, `packages/cli/src/review.ts`):**
-   - Extend `attestation()` and `ATTESTED` with an optional `, decisions` flag on passing statuses, verifying the worst-case length (contributor security pass, `carried from`, `unrecorded`) stays within 140 characters in tests. Pre-production, the writer and parser change in one PR, as `, carried from` did in [#1634](https://github.com/kixel-ai/quest/pull/1634): until hosts and the Worker update, an older `ATTESTED` reads a marked status as naming no risk, which fails closed (the land watcher hands it back as unreviewed).
+   - Write the `, decisions` flag from `attestation()` on passing statuses, verifying the worst-case length (contributor security pass, `carried from`, `unrecorded`) stays within 140 characters in tests. Readers accept it from [the parser quest](/quest/m1/review-decisions-parser.md), shipped first as decided 2026-12-10 (maintainer, after `quest review` round 2): an older `ATTESTED` cannot match a suffixed status, so `statusHigh` would stop seeing its high rating and an uncovered high-risk head could land.
    - `quest review --carry` preserves `, decisions` so trivial post-review edits cannot drop the hold; `unreviewedHigh` and `quest land` accept passing statuses carrying it.
-   - Add a `decisions` field to `Status` read from the counted `quest review` status via `countedReview`, with three states: `pending`, `clear`, and `unknown`. A Worker older than the field sends none, which must parse as `unknown` (not `clear`) in `statusFields`, and `/quest-run` holds auto-merge on `unknown` as on `pending`.
+   - Add an optional `decisions` field (`pending` or `clear`) to `Status`, read from the counted `quest review` status via `countedReview`. A Worker older than the field sends none, which `/quest-run` already reads as unknown (`assets/skills/run.md`), so only an explicit `clear` permits auto-merge.
 3. **Skills & docs (`assets/skills/review.md`, `assets/skills/run.md`, `README.md`):**
    - In `assets/skills/review.md`, record reviewer-flagged decisions, with the seats that flagged each, under PR `## Review` (before the final round on a contributor PR, whose pass binds its body) so the pick prompt has their text.
-   - In `assets/skills/run.md`, treat a `pending` or `unknown` `decisions` state in `quest status` as an `Ask first` exclusion, prompting the maintainer with the flagged decisions from PR `## Review`.
+   - In `assets/skills/run.md`, make any `decisions` state but an explicit `clear` in `quest status` an `Ask first` exclusion, prompting the maintainer with the flagged decisions from PR `## Review`.
    - Update `README.md`'s `quest review` and `quest status` output to match.
-4. **Tests** in the existing review, review-trust, status, and skills suites covering: schema parsing, the sticky union across rounds, attestation max length, `--carry` preservation of `, decisions`, `unknown` from a field-less forge status, `quest status` plain/`--json` output, and the `/quest-run` auto-merge exclusion wording.
+4. **Tests** in the existing review, review-trust, status, and skills suites covering: schema parsing, the sticky union across rounds, attestation max length, `--carry` preservation of `, decisions`, `quest status` plain/`--json` output, and the `/quest-run` auto-merge exclusion wording.
+
+## Required
+
+- [Parse a decisions marker on quest review statuses](/quest/m1/review-decisions-parser.md) - readers must accept the marker before this quest writes it
+
+## Waiting
+
+- Maintainer (action): once the parser quest merges, update every land-watcher host and the deployed Worker to a build that includes it, then delete this item; verify with `quest --version` on each host and the Worker deploy log before this quest emits `, decisions`
 
 ## Related
 
