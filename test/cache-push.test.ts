@@ -394,7 +394,7 @@ test("given store paths, a push builds nothing and publishes their closures, que
 	// Store paths only, refused before any request, without reading quest.toml.
 	const bad = setup({ manifest: '[repo]\nmerge = "main"\n' });
 	await expect(push(bad.dir, bad.io, [PATHS.a, "./result"])).rejects.toThrow(
-		"quest cache push takes only store paths, such as $(readlink -e result): ./result",
+		"quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ./result",
 	);
 	expect(bad.fake.requests).toEqual([]);
 });

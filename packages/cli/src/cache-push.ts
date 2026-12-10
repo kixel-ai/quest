@@ -484,7 +484,7 @@ async function buildOutputs(io: PushIO, top: string, outputs: string[], work: st
 export async function push(root: string, io: PushIO, paths: string[] = []): Promise<void> {
 	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
 	if (bad.length > 0)
-		throw new Error(`quest cache push takes only store paths, such as $(readlink -e result): ${bad.join(" ")}`);
+		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
 	const manifest = paths.length > 0 ? null : manifestOutputs(root);
 	const token = await Token.open(io);
 	const cache = targetCache(token.claims);
