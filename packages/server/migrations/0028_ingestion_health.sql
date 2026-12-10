@@ -31,8 +31,8 @@ COMMENT 'Dashboard: each ingestion stream''s latest arrival and arrivals per win
 -- to 60 minutes, so one quiet for 2 hours is stale, as `/api/health` calls it by default (STALE_MINUTES in
 -- src/health.ts). Decisions carry no host, so each is counted under its session's host; one whose session never
 -- arrived counts under `(unknown)`, which no host name can be, so an opted-in host whose sessions are missing never
--- reads as zero. The R2 backfill's placeholder host (BACKFILL_HOST in src/backfill.ts) names no sender, so its rows
--- count there too.
+-- reads as zero. The R2 backfill's placeholder host (BACKFILL_HOST in src/backfill.ts) names no sender, so a row
+-- naming it counts there too; imported rows themselves arrive stamped before 2000, outside every window, so they drop out.
 CREATE OR REPLACE VIEW ui_host_coverage AS
 SELECT days, host, maxIfOrNull(at, stream = 'heartbeats') AS last_heartbeat_at,
 	multiIf(host = '(unknown)', 'unattributed', last_heartbeat_at IS NULL, 'no heartbeat',
