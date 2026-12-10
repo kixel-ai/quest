@@ -2379,7 +2379,7 @@ function breakageText(b: Breakage): string {
 	const c = b.culprit!;
 	// The severity sits beside the tier, so a reader compares the blast radius predicted at review with the one that resulted.
 	const made = [
-		c.tier ?? "no tier",
+		`tier ${c.tier ?? "unrecorded"}`,
 		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
 		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
