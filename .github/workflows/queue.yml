@@ -1,7 +1,7 @@
 name: Queue
 
-# GitHub's merge queue tests each picked PR on top of main, one at a time, on
-# the host's self-hosted runner, and merges exactly the tree it tested. When the
+# GitHub's merge queue tests picked PRs on top of main on self-hosted runners
+# and merges exactly the trees it tested. When the
 # queue drops a PR, kixel-ai/quest's queue watcher on the host runs the land
 # fixer and re-enqueues it at the back of the queue.
 #

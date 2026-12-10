@@ -194,6 +194,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
+		land: { concurrency: 1 },
 		repo: { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] },
 		tasks: [],
 		fmt: null,

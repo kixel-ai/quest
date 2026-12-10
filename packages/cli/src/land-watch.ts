@@ -1,5 +1,5 @@
 // The merge queue watcher: notice each PR GitHub's merge queue drops unmerged, record why, and say so on it,
-// or, on a base without GitHub's merge queue, run the watcher's own serial queue (`land-queue.ts`).
+// or, on a base without GitHub's merge queue, run the watcher's own queue (`land-queue.ts`).
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -13,9 +13,9 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { MANIFEST_FILE, parseQuestManifest, type Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import { baseRemote, type Entry, git, isHeld, type LandMethod, type Plan, readPull, type RemoteRead } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -65,6 +65,8 @@ export interface WatchOptions {
 	method: LandMethod;
 	/** Minutes an own-queue build may run before it is dropped as timed out. */
 	timeout: number;
+	/** Maximum concurrent own-queue builds, overriding the base manifest. */
+	concurrency?: number;
 	/** Empty for the default, `defaultState`. */
 	state: string;
 	appId: string;
@@ -180,6 +182,7 @@ const REMOVALS = `pageInfo { hasNextPage endCursor }
 	nodes {
 		... on RemovedFromMergeQueueEvent {
 			id createdAt reason actor { login } enqueuer { login }
+			beforeCommit { oid parents(first: 1) { nodes { oid } } }
 		}
 	}`;
 
@@ -516,20 +519,20 @@ export async function listed(github: GitHub, path: string, field: string): Promi
 }
 
 /**
- * The failing jobs of the PR's last `merge_group` build before `at`, and their logs. At build
- * concurrency 1 a merge group holds only this PR on the base, so its failure is the PR's own. The
- * group's branch, `gh-readonly-queue/<base>/pr-<number>-<base sha>`, names the base it was built on.
+ * The failing jobs of the PR's last merge group before the removal. An entirely cancelled group
+ * stacked on an unlanded predecessor is invalidated by the queue and supplies no fixer input.
  */
 async function failedBuild(
 	github: GitHub,
 	repository: string,
-	base: string,
+	base: { ref: string; sha: string },
 	number: number,
 	from: string,
 	at: string,
 	timedOut: boolean,
-): Promise<{ jobs: (FailedJob & { log: string })[]; base?: string }> {
-	const prefix = `gh-readonly-queue/${base}/pr-${number}-`;
+	before: ObjectValue | null,
+): Promise<{ jobs: (FailedJob & { log: string })[]; base?: string } | { invalidated: true }> {
+	const prefix = `gh-readonly-queue/${base.ref}/pr-${number}-`;
 	const created = encodeURIComponent(`${from}..${at}`);
 	const runs = (
 		await listed(
@@ -539,16 +542,15 @@ async function failedBuild(
 		)
 	).filter((run) => string(run.head_branch).startsWith(prefix) && string(run.created_at) <= at);
 	runs.sort((a, b) => string(a.created_at).localeCompare(string(b.created_at)));
-	const last = runs.at(-1);
+	const last = runs.findLast((run) => run.head_sha === before?.oid) ?? runs.at(-1);
 	if (!last) return { jobs: [] };
-	const group = string(last.head_branch);
-	const jobs = await failingJobs(
-		github,
-		repository,
-		runs.filter((item) => item.head_sha === last.head_sha),
-		timedOut,
-	);
-	return { jobs, base: group.slice(prefix.length) };
+	const built = string(last.head_branch).slice(prefix.length);
+	const group = runs.filter((item) => item.head_sha === last.head_sha);
+	if (before?.oid === last.head_sha && before?.parents && group.every((run) => run.conclusion === "cancelled")) {
+		const parent = array(object(before.parents).nodes)[0]?.oid;
+		if (typeof parent === "string" && parent !== built && parent !== base.sha) return { invalidated: true };
+	}
+	return { jobs: await failingJobs(github, repository, group, timedOut), base: built };
 }
 
 /**
@@ -732,13 +734,15 @@ async function handle(
 			? await failedBuild(
 					github,
 					repository,
-					base.ref,
+					base,
 					number,
 					queued ?? new Date(Date.parse(at) - LOOKBACK).toISOString(),
 					at,
 					reason === "checks_timed_out",
+					event.beforeCommit == null ? null : object(event.beforeCommit),
 				)
 			: { jobs: [] };
+	if ("invalidated" in build) return undefined;
 	const built = /^[0-9a-f]{40}$/.test(build.base ?? "") ? build.base! : base.sha;
 
 	const log = removalLog(
@@ -970,6 +974,24 @@ export async function ownQueue(github: GitHub, repository: Repository, base: str
 	return !(await github.all(path)).some((rule) => rule.type === "merge_queue");
 }
 
+/** Read concurrency from the landed manifest, independently of the daemon's checkout and any PR. */
+export async function baseConcurrency(
+	root: string,
+	repository: Repository,
+	base: string,
+	read: RemoteRead,
+): Promise<number> {
+	const remote = baseRemote({ repository: `${repository.owner}/${repository.repo}` });
+	await read(root, ["fetch", "--quiet", "--no-tags", remote, `refs/heads/${base}`]);
+	const sha = git(root, ["rev-parse", "FETCH_HEAD"]);
+	const file = git(root, ["ls-tree", sha, "--", MANIFEST_FILE]);
+	if (file === "") return 1;
+	if (!/^100[0-7]{3} blob /.test(file)) throw new Error(`${base}:${MANIFEST_FILE} must be a regular file`);
+	const result = parseQuestManifest(git(root, ["cat-file", "blob", `${sha}:${MANIFEST_FILE}`]));
+	if (!result.ok) throw new Error(result.problems.join("\n"));
+	return result.manifest.land.concurrency;
+}
+
 type Permissions = Record<string, "read" | "write">;
 
 /**
@@ -1095,12 +1117,14 @@ export async function watch(
 			{ ...now, warn },
 		);
 		const observe = report && observeQueue(report, warn);
+		let concurrency = options.concurrency;
 		const queue: OwnQueue = {
 			report,
 			root: trusted,
 			state: options.state,
 			method: options.method,
 			timeout: options.timeout,
+			concurrency: concurrency ?? 1,
 			refuseForks: options.refuseForks === true,
 			token,
 			read,
@@ -1147,6 +1171,8 @@ export async function watch(
 			const api = new GitHub(probe);
 			let again = false;
 			if (await ownQueue(api, repository, base)) {
+				concurrency ??= await baseConcurrency(trusted, repository, base, read);
+				queue.concurrency = concurrency;
 				const pass = await ownPass(repository, base, queue, ownDeps, fix);
 				for (const line of pass.lines) warn(line);
 				again = pass.again;

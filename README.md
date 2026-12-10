@@ -1340,8 +1340,7 @@ reads it.
 
 ### The watcher's own queue
 
-On a base without GitHub's merge queue, the watcher runs a serial queue of its
-own, one build at a time, so a failure is the one PR's with no triage. The
+On a base without GitHub's merge queue, the watcher runs its own queue. The
 base keeps requiring the `quest land` context nobody reports, with the App as
 the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
@@ -1369,8 +1368,17 @@ merge driver, in the daemon's private repository, and pushes that merge to
 `quest-queue/<base>/<number>`. The repository's queue workflow builds that
 branch on push, as it builds a merge group; the header of this repository's
 `.github/workflows/queue.yml` shows the trigger. The base's required checks
-other than `quest land`, reported on the merge, decide the build: once they
-pass, the watcher lands the pick. It lease-pushes the merge to the PR's branch, merges it with GitHub's merge API
+other than `quest land`, reported on the merge, decide the build. Set
+`concurrency = N` in the base branch's `[land]` table in `quest.toml`, or pass
+`--concurrency N` to override it. The watcher reads the setting when it first
+enters own-queue mode, and defaults to one build at a time. Each additional
+build stacks on the preceding candidate, and the watcher lands green picks
+in order. A child keeps its run if its parent's landed tree matches exactly.
+A failed or withdrawn parent invalidates its dependent runs without
+charging their picks a retry. Conflicts and failures behind an unlanded
+parent wait for its outcome.
+
+The watcher lease-pushes the merge to the PR's branch, merges it with GitHub's merge API
 pinned to that head, as a squash or, with `--method merge`, a merge commit, and
 checks that the landed tree is the tested one, logging `CRITICAL` when it is
 not. It lands only on the base it tested: a base that moved during the build

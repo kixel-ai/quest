@@ -168,7 +168,6 @@ export async function prepareHead(
 			return { reason: "tree_mismatch", detail: `PR #${entry.number}'s head tree differs from the tested chain` };
 		return { head: entry.head };
 	}
-	if (entry.repository !== plan.repository && !entry.maintainerCanModify) return { fallback: true };
 	// Rebuild directly on the original pin, even when replacing a prior daemon merge after a restart.
 	const prepared = mergeBase(root, entry.approved, base);
 	if ("reason" in prepared) return prepared;
@@ -177,6 +176,7 @@ export async function prepareHead(
 			reason: "tree_mismatch",
 			detail: `PR #${entry.number}'s resolved merge tree ${prepared.tree} differs from tested ${tree}`,
 		};
+	if (entry.repository !== plan.repository && !entry.maintainerCanModify) return { fallback: true };
 	save(recordPath(state, entry.number, prepared.head), {
 		...prepared,
 		approved: entry.approved,

@@ -50,6 +50,8 @@ function includes(run: TaskTier, task: TaskTier): boolean {
 /** A parsed `quest.toml`. */
 export interface Manifest {
 	repo: ManifestRepo;
+	/** Maximum concurrent candidates in the own land queue. */
+	land: { concurrency: number };
 	/** The `[tests.*]` then the `[setup.*]` entries, each in the order the manifest declares them. */
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
@@ -271,8 +273,9 @@ export function parseQuestManifest(text: string): ParsedManifest {
 			"top level",
 			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
 		);
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "tasks"]);
+	read.keys("top level", root, ["repo", "land", "tests", "setup", "fmt", "tasks"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
+	const land = readLand(read, root.land ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
@@ -304,7 +307,19 @@ export function parseQuestManifest(text: string): ParsedManifest {
 	checkReports(read, tasks);
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
-		: { ok: true, manifest: { repo, tasks, fmt } };
+		: { ok: true, manifest: { repo, land, tasks, fmt } };
+}
+
+function readLand(read: Reader, table: unknown): Manifest["land"] {
+	if (!isTable(table)) read.problem("[land]", "expected a table");
+	else {
+		read.keys("[land]", table, ["concurrency"]);
+		const concurrency = table.concurrency;
+		if (typeof concurrency === "number" && Number.isSafeInteger(concurrency) && concurrency > 0)
+			return { concurrency };
+		if (concurrency !== undefined) read.problem("[land] concurrency", "expected a positive safe integer");
+	}
+	return { concurrency: 1 };
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {

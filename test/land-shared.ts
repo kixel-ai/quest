@@ -605,6 +605,7 @@ export function queueSetup(
 		state: tempDir(),
 		method: "squash",
 		timeout: 60,
+		concurrency: 1,
 		token: async () => "",
 		read: readRemote,
 		...options,

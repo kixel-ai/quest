@@ -44,7 +44,8 @@ questOnPath();
 
 /** The own queue's build record, as `queue.json` holds it. */
 const readBuild = (state: string) =>
-	JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { started: string; lost?: unknown };
+	(JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { builds: { started: string; lost?: unknown }[] })
+		.builds[0];
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {

@@ -58,6 +58,7 @@ interface Removed {
 	actor: string;
 	enqueuer?: string;
 	before?: string | null;
+	group?: { oid: string; parent: string };
 }
 interface Added {
 	createdAt: string;
@@ -171,7 +172,12 @@ function removalNode(event: Removed) {
 		actor: { login: event.actor },
 		enqueuer: event.enqueuer === undefined ? { login: "maintainer" } : { login: event.enqueuer },
 		// GitHub's `beforeCommit` is the merge group's commit on the base, never the PR's head.
-		beforeCommit: event.before === null ? null : { oid: GROUP },
+		beforeCommit:
+			event.before === null
+				? null
+				: event.group
+					? { oid: event.group.oid, parents: { nodes: [{ oid: event.group.parent }] } }
+					: { oid: GROUP },
 	};
 }
 
@@ -877,6 +883,34 @@ test("a build GitHub cancelled past its time limit is its failing job, unless an
 	expect(github.comments[11][0].body).toContain("Terminate orphan process");
 	expect(readRemoval(state, 12)!.jobs).toMatchObject([{ name: "test", conclusion: "failure" }]);
 	expect(github.requests.filter((request) => request.includes("/actions/jobs/81/logs"))).toEqual([]);
+});
+
+test("an invalidated speculative merge group does not send its pick to the fixer", async () => {
+	const state = tempDir();
+	const predecessor = "8".repeat(40);
+	const cancelled = { ...failedRun(12, at(3)), id: 8, conclusion: "cancelled", jobs: [] };
+	const standalone = { ...failedRun(13, at(3)), id: 9, conclusion: "cancelled", jobs: [] };
+	const github = world(
+		[cancelled, standalone].map((run, index) => ({
+			number: 12 + index,
+			head: HEAD,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{
+					id: `R${index}`,
+					createdAt: at(5),
+					reason: "failed_checks",
+					actor: "github-merge-queue",
+					group: { oid: run.head_sha, parent: index === 0 ? predecessor : BUILT },
+				},
+			],
+		})),
+		[cancelled, standalone],
+	);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 13 failed_checks fix"]);
+	expect(readRemoval(state, 12)).toBeUndefined();
+	expect(github.comments[12]).toBeUndefined();
+	expect(readRemoval(state, 13)?.verdict).toBe("fix");
 });
 
 test("the first pass reads removals from SETTLE before it, and forgets closed PRs", async () => {

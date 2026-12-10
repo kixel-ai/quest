@@ -32,13 +32,8 @@ jobs:
     # before the group expires; Kixel Quest's queue waits for the report.
     timeout-minutes: 60
     steps:
-      # The base the build diffs against and, for each pick, its commit, the
-      # commit before it, and its head branch. A merge group holds one PR:
-      # build concurrency and group size are both one in main's ruleset. A
-      # candidate holds one squash commit per pick, each titled
-      # `<title> (#<number>)`, on the base it was built on, which stays its
-      # merge base with main: only the queue moves main, by fast-forwarding it
-      # to a tested candidate. The runner has no jq of its own, so gh's parses.
+      # Both queues can stack several picks. Validate each squash commit against its
+      # immediate parent, and build the whole chain against the original base.
       - name: Find the base and the picks
         id: picks
         env:
@@ -49,30 +44,39 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: |
-          picks=()
           if [[ "$EVENT" == merge_group ]]; then
-            base=$GROUP_BASE
+            [[ "$GROUP_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::missing merge group base" >&2; exit 1; }
             [[ "$GROUP_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] || { echo "::error::unexpected merge group ref" >&2; exit 1; }
-            picks=("$SHA $GROUP_BASE ${BASH_REMATCH[1]}")
+            last_pick=${BASH_REMATCH[1]}
+            start=$GROUP_BASE
           else
-            # The merge base, then `<commit> <parent> <number>` per commit, `-`
-            # for any part a pick's squash commit would not have. GitHub lists
-            # at most 250 commits; a candidate never holds that many picks.
-            listed=$(gh api "repos/$REPO/compare/main...$SHA" --jq '
-              if .total_commits > 0 and .total_commits == (.commits | length) then
-                .merge_base_commit.sha,
-                (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
-                  (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
-              else "-" end')
-            mapfile -t lines <<<"$listed"
-            base=${lines[0]}
-            [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
-            for line in "${lines[@]:1}"; do
-              # Anything but the queue's squash commits would build a tree no pick names.
-              [[ "$line" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}\ [0-9]+$ ]] || { echo "::error::candidate commit ${line%% *} is not one pick's squash commit" >&2; exit 1; }
-              picks+=("$line")
-            done
+            start=main
           fi
+
+          # Compare lists commits chronologically. Verify that they form one
+          # squash commit per pick on the base, through the tested commit.
+          listed=$(gh api "repos/$REPO/compare/$start...$SHA" --jq '
+            if .total_commits > 0 and .total_commits == (.commits | length) then
+              .merge_base_commit.sha,
+              (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
+                (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
+            else "-" end')
+          mapfile -t lines <<<"$listed"
+          base=${lines[0]}
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the queue did not produce a short chain of commits" >&2; exit 1; }
+          [[ "$EVENT" != merge_group || "$base" == "$GROUP_BASE" ]] || { echo "::error::merge group is not on its event base" >&2; exit 1; }
+          previous=$base
+          picks=()
+          for line in "${lines[@]:1}"; do
+            read -r commit parent number <<<"$line"
+            [[ "$commit" =~ ^[0-9a-f]{40}$ && "$parent" == "$previous" ]] || { echo "::error::unexpected queue commit $commit" >&2; exit 1; }
+            # The merge group ref identifies its tip PR even when its title omits the number.
+            if [[ "$EVENT" == merge_group && "$commit" == "$SHA" ]]; then number=$last_pick; fi
+            [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::queue commit $commit does not name its pick" >&2; exit 1; }
+            picks+=("$commit $parent $number")
+            previous=$commit
+          done
+          [[ "$previous" == "$SHA" ]] || { echo "::error::the queue chain does not end at $SHA" >&2; exit 1; }
           echo "base=$base" >>"$GITHUB_OUTPUT"
           # A branch name holds no whitespace, so one pick per line keeps each
           # whole, and a fork's branch name cannot guess the delimiter to end
