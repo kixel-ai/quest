@@ -598,6 +598,24 @@ test("draining reads only top-level daily logs, skips stale and malformed lines,
 	expect(more.gateRuns).toHaveLength(0);
 });
 
+test("a logged gate run's local working-set peak is checked but never drained into the upload", () => {
+	const dir = tempDir();
+	const now = T0 + HOUR;
+	const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+	write(
+		join(dir, "2026-11-30.jsonl"),
+		line({ ...gateRun(T0), peakWorkingSetBytes: 4096 }) +
+			line({ ...gateRun(T0 + 1), peakWorkingSetBytes: null }) +
+			// An older line, from before the field.
+			line(gateRun(T0 + 2)) +
+			line({ ...gateRun(T0 + 3), peakWorkingSetBytes: -1 }) +
+			line({ ...gateRun(T0 + 4), peakWorkingSetBytes: "4096" }),
+	);
+	const lists = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
+	drainLog(dir, undefined, now, lists);
+	expect(lists.gateRuns).toEqual([gateRun(T0), gateRun(T0 + 1), gateRun(T0 + 2)]);
+});
+
 /** A host opted in to host metrics with an ingest server, whose answers the test scripts. */
 function optedIn(answers: (() => Response)[] = []) {
 	const env: NodeJS.ProcessEnv = {

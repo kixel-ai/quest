@@ -3605,7 +3605,10 @@ macOS and Windows report CPU, memory, load, and disk space, with Linux-only
 fields null. After each UTC clock hour it posts that hour's rollup with the
 hardware spec and the `host-runs/` and `cache-savings/` entries logged since to
 `/ingest/host-metrics`, as `HostMetricsUpload` in
-`packages/core/src/core/host-metrics.ts` defines. Uploads stay queued under
+`packages/core/src/core/host-metrics.ts` defines. A gate run's line also keeps
+`peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
+inactive file cache (null for a run shorter than one sample or without a
+scope), which stays on this host. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.

@@ -227,6 +227,12 @@ export type HostGateRun = {
 } & CommandMetrics &
 	Caller;
 
+/**
+ * A gate run as this host's `host-runs/` log keeps it: the uploaded fields plus the most working set (memory less
+ * inactive file cache) a sample of its Linux scope saw, null where none was taken. Never uploaded.
+ */
+export type LoggedGateRun = HostGateRun & { peakWorkingSetBytes: number | null };
+
 /** A wait before launching an agent. */
 export type HostAdmitWait = { kind: "agent-admit"; start: string; end: string; waitReason: WaitReason } & Caller;
 
@@ -744,6 +750,7 @@ function checks(now: number) {
 		line,
 		matching,
 		whole,
+		real,
 		maybe,
 		flag,
 		instant,
@@ -764,8 +771,13 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 	const c = checks(now);
 	if (!c.isObject(value)) return c.fail("an entry is not an object");
 	switch (value.kind) {
-		case "gate":
-			return c.gateRun(value);
+		case "gate": {
+			// Older lines lack the local-only working-set peak; the upload never carries it.
+			const { peakWorkingSetBytes, ...run } = value;
+			if (peakWorkingSetBytes !== undefined)
+				c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
+			return c.gateRun(run);
+		}
 		case "agent-admit":
 			return c.admitWait(value);
 		case "run":
