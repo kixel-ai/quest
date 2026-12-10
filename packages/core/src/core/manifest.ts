@@ -93,7 +93,7 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
 
 /**
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
- * prerequisite that runs only when a picked test runs after it, or `--only` names it.
+ * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
 export interface ManifestTask {
 	name: string;

@@ -854,6 +854,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			hits.set(unit, hit);
 		}
 	}
+	// A cache hit needs only its reports restored. Work backward from misses and explicit requests so setup
+	// chains run only when they have work to prepare.
+	const needed = new Set(options.only ?? []);
+	for (const unit of [...units].reverse()) {
+		const { task } = unit;
+		if (task.kind === "setup" ? needed.has(task.name) : !hits.has(unit))
+			for (const name of task.after) needed.add(name);
+	}
+	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
 	// `after`, since what it writes under that digest must not vary either. Units come after those they run after.
 	const keyed = new Set<Unit>();
@@ -1007,6 +1016,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						outcomes.set(unit, "skipped");
 						io.stderr(`quest: ${unit.name} skipped, since ${blocker.task.name} did not pass\n`);
 					} else if (!stopping && before.every((each) => outcomes.get(each) === "passed")) {
+						// Preserve ordering through omitted steps when an earlier setup is still needed elsewhere.
+						if (omitSetup(unit)) {
+							outcomes.set(unit, "passed");
+							continue;
+						}
 						// A workspace task's units start together: its hits replay, and its misses run as one batch,
 						// since they share its reports and Cargo's build lock, and one Cargo builds them in parallel.
 						if (task.workspace !== null && !clearReports(unit)) continue;
@@ -1310,6 +1324,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	const counts = new Map<Outcome, number>();
 	for (const unit of units) {
+		if (omitSetup(unit)) continue;
 		const outcome = outcomes.get(unit) ?? "skipped";
 		counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
 		const result = results.get(unit);

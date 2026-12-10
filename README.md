@@ -1918,12 +1918,13 @@ there.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
 prerequisite rather than a verification: it takes no `tier`, `paths`, or
-`cache`, runs only when a selected test runs `after` it (or `--only` names
-it), and runs uncached every time, since a reused pass would restore none of
-the files it writes. Its `inputs`, less its `exclude` patterns, select and key
-only the tests after it. A setup step runs after only other setup steps, and
-tests and setup steps share one name space, so each `after` entry names one.
-In this section, a task is either.
+`cache`. It runs when a selected test needs to execute `after` it, or
+`--only` names it. When all its selected consumers replay cached passes,
+Quest skips the setup unless it was explicitly requested or is needed by
+another setup step that runs. Its `inputs`, less its `exclude` patterns,
+select and key only the tests after it. A setup step runs after only other
+setup steps. Tests and setup steps share one name space, so each `after`
+entry names one. In this section, a task is either.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
