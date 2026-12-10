@@ -2432,12 +2432,28 @@ test.each([true, false])("outer gates record manual command resources only with 
 			peakMemBytes: expect.any(Number),
 		}),
 	]);
+	expect(records[0]).toHaveProperty("peakWorkingSetBytes");
 	expect(records[0]).not.toHaveProperty("session");
 	const { cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes } = records[0];
 	if (process.platform !== "win32") {
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({ cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes });
 	} else expect(existsSync(output)).toBe(false);
+});
+
+test.if(process.platform === "linux")("outer gates log the working set their scope held at its peak", async () => {
+	const { logs } = hostMetricsConfig(true);
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const held = 256 * 1024 * 1024;
+	// Touched anonymous memory, held across several samples.
+	const script = `const b = Buffer.alloc(${held}, 1); setTimeout(() => b.length, 1500);`;
+	expect(await gate([process.execPath, "-e", script], { host })).toBe(0);
+	const [record] = readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(record.peakWorkingSetBytes).toBeGreaterThanOrEqual(held);
+	expect(record.peakWorkingSetBytes).toBeLessThanOrEqual(record.peakMemBytes);
 });
 
 test.if(process.platform === "linux")("nested task metrics stay in the outer cgroup", async () => {

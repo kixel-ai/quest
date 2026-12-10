@@ -22,14 +22,27 @@ afterAll(async () => {
 	await clickhouse?.stop();
 });
 
-/** Run `sql` as Grafana's user with the data source's timeout, past the query cache so each read runs. */
-const read = (sql: string) => rows(grafana, sql, { max_execution_time: "10", use_query_cache: "0" });
+const reads = new Map<string, Promise<Record<string, unknown>[]>>();
+
+/**
+ * Run `sql` as Grafana's user with the data source's timeout, past the query cache so each read runs, once per distinct
+ * statement: a panel that ignores a variable interpolates to the same SQL for each of its options, and those repeats
+ * were over a third of the test's reads, each costing up to a few hundred ms of ClickHouse CPU.
+ */
+function read(sql: string) {
+	let result = reads.get(sql);
+	if (!result) {
+		result = rows(grafana, sql, { max_execution_time: "10", use_query_cache: "0" });
+		reads.set(sql, result);
+	}
+	return result;
+}
 
 // Every dashboard's variables list their options, and every panel's query runs as Grafana's user against a populated
 // store, as Grafana would send it: with All, and with each variable set to an option its own query lists (the populated
 // repositories and hosts, and their milestones and PRs) or Unattributed. Every panel but PR Detail's, whose PRs the fixture
 // gives no disputes or breakages, shows rows for some setting. Wall-clock latency varies with host load, so `pages.ts`
-// measures it instead of the gate. One test per dashboard, so each has its own timeout as dashboards gain panels.
+// measures it instead of the gate. One test per dashboard, so a test's reads stay one dashboard's however many are added.
 for (const dashboard of dashboards) {
 	test(`${dashboard.uid}: every variable and panel reads the populated store as Grafana's user`, async () => {
 		const selected: Record<string, Value> = {};

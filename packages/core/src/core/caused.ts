@@ -132,7 +132,7 @@ export function refused(body: string): string | null {
 	const problems = [];
 	if (missing.length > 0)
 		problems.push(
-			`${subject(missing)} a culprit with no finder from ${FINDERS.join(", ")}. Use (found by <finder>), such as "(found by check)"`,
+			`${subject(missing)} a culprit with no finder from ${FINDERS.join(", ")}. Use (found by <finder>; severity <low|medium|high>), such as "(found by check; severity medium)"`,
 		);
 	if (unnamed.length > 0)
 		problems.push(

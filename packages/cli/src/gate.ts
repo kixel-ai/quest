@@ -1144,30 +1144,61 @@ export const inside: Owner = plain(true);
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
 	let peak: number | null = null;
+	let held: number | null = null;
 	const run: Owner = async (command, env, cancel, report) => {
-		peak = null;
-		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
-			env: { ...env, [GROUP]: undefined },
-			cancel,
-			within: enclosing,
-			slice: BACKGROUND_SLICE,
-			resources: (group) => {
-				const metrics = cgroupMetrics(group);
-				peak = metrics.peakMemBytes ?? null;
-				report?.(metrics);
-			},
-		});
-		used = cpu === null ? null : Math.round(cpu / 1000);
-		return status;
+		peak = held = null;
+		let sampler: ReturnType<typeof setInterval> | undefined;
+		let failed = false;
+		const sample = (group: string) => {
+			if (failed) return;
+			try {
+				const now = cgroupHeld(group);
+				if (now !== undefined) held = Math.max(held ?? 0, now);
+			} catch (error) {
+				// The reading only informs the host-runs log, so it never changes how the run ends.
+				failed = true;
+				process.stderr.write(`quest gate: cannot sample the command's memory: ${message(error)}\n`);
+			}
+		};
+		try {
+			const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
+				env: { ...env, [GROUP]: undefined },
+				cancel,
+				within: enclosing,
+				slice: BACKGROUND_SLICE,
+				// Sampled only for the host-runs log. Not on entry, which would read the launcher's shell.
+				entered:
+					report &&
+					((group) => {
+						sampler = setInterval(() => sample(group), WORKING_SET_MS);
+					}),
+				resources: (group) => {
+					// Stop before the drain, whose leftover descendants and removed cgroup are not the command's.
+					clearInterval(sampler);
+					const metrics = cgroupMetrics(group);
+					peak = metrics.peakMemBytes ?? null;
+					report?.(metrics);
+				},
+			});
+			used = cpu === null ? null : Math.round(cpu / 1000);
+			return status;
+		} finally {
+			clearInterval(sampler);
+			if (failed) held = null;
+		}
 	};
-	return Object.assign(run, { cpu: () => used, peak: () => peak });
+	return Object.assign(run, { cpu: () => used, peak: () => peak, workingSet: () => held });
 }
 
+/** How often a background scope's working set is sampled for the host-runs log while its command runs. */
+const WORKING_SET_MS = 500;
+
 /**
- * An owner that also reports the CPU milliseconds its last run used and the most memory its scope held, file cache
- * included (the kernel's `memory.peak`), each null when it could not read them.
+ * An owner that also reports the CPU milliseconds its last run used, the most memory its scope held, file cache
+ * included (the kernel's `memory.peak`), and, when it reported metrics, the most working set (see `cgroupHeld`) a
+ * WORKING_SET_MS sample saw; each null when it could not read them.
  */
-export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
+export type Measuring = Owner & { cpu(): number | null; peak(): number | null; workingSet(): number | null };
 
 /** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
 export const scope = (unit: string): Measuring => background(unit, null);
@@ -1401,6 +1432,8 @@ interface Observed {
 	/** What its admission waited on. */
 	waited?: Waited;
 	resources?: Partial<CommandMetrics>;
+	/** The most working set a sample of the command's scope saw, where its owner sampled one. */
+	workingSet?: number | null;
 }
 
 /**
@@ -1492,6 +1525,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 									exit: status,
 									cancelled: cancel.signal.aborted,
 									...commandMetrics(resources),
+									peakWorkingSetBytes: observed.workingSet ?? null,
 								},
 								now,
 								process.env,
@@ -1586,7 +1620,10 @@ async function gated(
 		);
 	} finally {
 		stop.abort();
-		if ("cpu" in run) observed.cpu = run.cpu();
+		if ("cpu" in run) {
+			observed.cpu = run.cpu();
+			observed.workingSet = run.workingSet();
+		}
 	}
 	const failed = await measuring;
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);

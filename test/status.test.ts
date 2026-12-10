@@ -190,7 +190,7 @@ describe("the head auto-merge was enabled on", () => {
 			reviews: page([]),
 			threads: page([]),
 			headRefName: "feature/x",
-			headRepository: { nameWithOwner: "fork/project" },
+			headRepository: { id: "R_fork", nameWithOwner: "fork/project" },
 			autoMergeRequest: {
 				enabledAt: ENABLED,
 				mergeMethod: "MERGE",
@@ -1443,7 +1443,29 @@ describe("security pass", () => {
 	test("a writer's PR reports none", async () => {
 		const found = await read({}, {});
 		expect(found.line).toBeUndefined();
-		expect(found.status.securityPass).toBeNull();
+		expect(found.status).toMatchObject({ securityPass: null, securityPassExempt: false });
+	});
+
+	test("a bot's head in the base repository is exempt, whatever review status sits on it", async () => {
+		const bot = { author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE", body: "Bump." };
+		const bare = await read(bot, {});
+		expect(bare.line).toBe("security-pass exempt");
+		// A pinned client that predates the exemption drops its field and prints the pass beneath, failing closed.
+		expect(bare.status).toMatchObject({ securityPass: "missing", securityPassExempt: true });
+		const failed = reviewStatus("FAILURE", await attested("failed", "Bump."), A);
+		expect((await read(bot, { [A]: failed })).line).toBe("security-pass exempt");
+		const clear = reviewStatus("SUCCESS", await attested("clear", "Bump.", "passed"), A);
+		expect((await read(bot, { [A]: clear })).line).toBe("security-pass exempt");
+	});
+
+	test("a bot's fork or deleted fork, a human's in-base head, or another actor type needs a pass", async () => {
+		const bot = { author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE" };
+		const fork = { headRepository: { id: "R_fork", nameWithOwner: "dependabot/project" } };
+		expect((await read({ ...bot, ...fork }, {})).line).toBe("security-pass missing");
+		expect((await read({ ...bot, headRepository: null }, {})).line).toBe("security-pass missing");
+		expect((await read(stranger, {})).line).toBe("security-pass missing");
+		const mannequin = { author: { __typename: "Mannequin", login: "old" }, authorAssociation: "NONE" };
+		expect((await read(mannequin, {})).line).toBe("security-pass missing");
 	});
 
 	test("a run clears the pass only when a reviewer left no `Security pass:` finding open, whatever else is", async () => {

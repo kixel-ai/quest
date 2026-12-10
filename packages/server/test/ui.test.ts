@@ -1489,3 +1489,257 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
 	]);
 });
+
+test("an upload's unit digests, pass flags, and lookup and finish times reach cache_savings, and NULL without them", async () => {
+	const now = Date.now();
+	const at = now - 60_000;
+	const repository = "example/cache-digests";
+	const digest = "d".repeat(64);
+	const base = {
+		task: "test",
+		crate: null,
+		baselineProvenance: null,
+		seconds: 2,
+		cpuMs: 2000,
+		peakMemBytes: null,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		reportBytes: null,
+	};
+	const upload: HostMetricsUpload = {
+		host: "ops-fixture",
+		at: iso(now),
+		spec: {
+			host: "ops-fixture",
+			os: "linux",
+			arch: "x64",
+			cpuModel: null,
+			physicalCores: null,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: null,
+			isBattery: null,
+		},
+		rollups: [],
+		gateRuns: [],
+		admitWaits: [],
+		cacheSavings: [
+			{
+				kind: "run",
+				at: iso(at),
+				repository,
+				tier: "gate",
+				devShellEvalMs: null,
+				devShellCaptureMs: null,
+				nix: null,
+				units: [
+					{
+						...base,
+						unit: "ran",
+						task: "ran",
+						outcome: "ran",
+						digest,
+						passed: true,
+						lookedUpAt: iso(at + 100),
+						finishedAt: iso(at + 2100),
+					},
+					{
+						...base,
+						unit: "hit",
+						task: "hit",
+						outcome: "hit-local",
+						digest,
+						passed: null,
+						lookedUpAt: iso(at + 100),
+						finishedAt: null,
+					},
+					{ ...base, unit: "legacy", task: "legacy", outcome: "ran" },
+				],
+			},
+		],
+		cacheScrapes: [],
+	};
+	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
+		method: "POST",
+		headers: { authorization: `Bearer ${HOST_TOKEN}` },
+		body: JSON.stringify(upload),
+	});
+	expect(response.status).toBe(200);
+	const ch = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
+	expect(
+		await rows(
+			db,
+			`SELECT task, digest, passed, looked_up_at, finished_at FROM cache_savings FINAL
+			 WHERE repository = '${repository}' ORDER BY task`,
+		),
+	).toEqual([
+		{ task: "hit", digest, passed: null, looked_up_at: ch(at + 100), finished_at: null },
+		{ task: "legacy", digest: null, passed: null, looked_up_at: null, finished_at: null },
+		{ task: "ran", digest, passed: true, looked_up_at: ch(at + 100), finished_at: ch(at + 2100) },
+	]);
+});
+
+test("v_cache_repeats lists each run of a digest another host passed by its lookup, as a reference model does", async () => {
+	const prefix = "repeats/";
+	const t0 = Date.parse("2030-01-01T00:00:00Z");
+	type Row = {
+		host: string;
+		repository: string | null;
+		task: string;
+		crate: string | null;
+		digest: string | null;
+		outcome: "ran" | "hit-local" | "hit-remote" | "skipped-diff";
+		passed: boolean | null;
+		lookedUp: number | null;
+		finished: number | null;
+	};
+	const digest = (c: string) => c.repeat(64);
+	const scenario = `${prefix}explicit`;
+	const row = (r: Partial<Row> & Pick<Row, "host" | "outcome">): Row => ({
+		repository: scenario,
+		task: "test",
+		crate: null,
+		digest: digest("a"),
+		passed: r.outcome === "ran" ? true : null,
+		lookedUp: null,
+		finished: null,
+		...r,
+	});
+	const ran = (host: string, lookedUp: number, finished: number, extra: Partial<Row> = {}) =>
+		row({ host, outcome: "ran", lookedUp, finished, ...extra });
+	const explicit: Row[] = [
+		// h1 passes `a` at 10; h1 again at 20 (same host, no repeat), h2 at 20 (repeat of h1's pass).
+		ran("h1", 0, 10),
+		ran("h1", 20, 30),
+		ran("h2", 20, 30),
+		// h3 looks `a` up at 5, before any pass finished: a cold run, not a repeat, whose pass at 25 is too late for both.
+		ran("h3", 5, 25),
+		// `b`: h1 passes at 10; h2 looks up at 8 and spawns later: the pass was not available at the lookup.
+		ran("h1", 0, 10, { digest: digest("b") }),
+		ran("h2", 8, 40, { digest: digest("b") }),
+		// `c`: h1 and h2 overlap cold; neither is a repeat.
+		ran("h1", 0, 50, { digest: digest("c") }),
+		ran("h2", 1, 51, { digest: digest("c") }),
+		// `e`: h1's hit at 3 is a pass from then; h2 fails at 4.
+		row({ host: "h1", outcome: "hit-remote", digest: digest("e"), lookedUp: 3 }),
+		ran("h2", 4, 9, { digest: digest("e"), passed: false }),
+		// `f`: h1's earlier run failed, so h2's run is not a repeat.
+		ran("h1", 0, 10, { digest: digest("f"), passed: false }),
+		ran("h2", 20, 30, { digest: digest("f") }),
+		// No digest, or no repository, matches nothing.
+		ran("h1", 0, 10, { digest: null }),
+		ran("h2", 20, 30, { digest: null }),
+		ran("h1", 0, 10, { repository: null, digest: digest("9") }),
+		ran("h2", 20, 30, { repository: null, digest: digest("9") }),
+		// `g` passed in another repository does not make this one's run a repeat.
+		ran("h1", 0, 10, { repository: `${prefix}other`, digest: digest("8") }),
+		ran("h2", 20, 30, { digest: digest("8") }),
+	];
+	// Seeded generated rows over small domains so digests, hosts, and times collide often.
+	let seed = 1;
+	const next = (n: number) => {
+		seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+		// The low bits of this generator cycle quickly.
+		return Math.floor(seed / 2 ** 16) % n;
+	};
+	const pick = <T>(values: readonly T[]) => values[next(values.length)]!;
+	const generated: Row[] = Array.from({ length: 400 }, () => {
+		const outcome = pick(["ran", "ran", "ran", "hit-local", "hit-remote", "skipped-diff"] as const);
+		const lookedUp = outcome === "skipped-diff" || next(10) === 0 ? null : next(100);
+		const task = pick(["test", "build"]);
+		return {
+			host: pick(["h1", "h2", "h3"]),
+			repository: pick([`${prefix}a`, `${prefix}b`, null]),
+			task,
+			crate: task === "build" ? pick(["x", "y"]) : null,
+			digest: outcome === "skipped-diff" || next(8) === 0 ? null : digest(pick(["1", "2", "3"])),
+			outcome,
+			passed: outcome === "ran" ? next(4) !== 0 : null,
+			lookedUp,
+			finished: outcome === "ran" ? (lookedUp ?? 0) + next(40) : null,
+		};
+	});
+	const all = [...explicit, ...generated];
+	const ch = (s: number | null) =>
+		s === null
+			? null
+			: iso(t0 + s * 1000)
+					.replace("T", " ")
+					.replace("Z", "");
+	await insert(
+		db,
+		"cache_savings",
+		all.map((r, i) => ({
+			host: r.host,
+			hour: ch(0),
+			cache: "tasks",
+			hits: Number(r.outcome.startsWith("hit")),
+			misses: Number(r.outcome === "ran"),
+			saved_ms: 0,
+			bytes: 0,
+			event_id: `repeat-${i}`,
+			person: `p-${r.host}`,
+			at: ch(0),
+			repository: r.repository,
+			os: "linux",
+			arch: "x64",
+			tier: "pr",
+			task: r.task,
+			crate: r.crate,
+			outcome: r.outcome,
+			cpu_ms: i,
+			elapsed_seconds: i / 10,
+			digest: r.digest,
+			passed: r.passed,
+			looked_up_at: ch(r.lookedUp),
+			finished_at: ch(r.finished),
+		})),
+	);
+	const model = all.flatMap((r, i) => {
+		if (r.outcome !== "ran" || r.lookedUp === null || r.digest === null || r.repository === null) return [];
+		const passes = all
+			.filter(
+				(p) =>
+					p.repository === r.repository &&
+					p.task === r.task &&
+					p.crate === r.crate &&
+					p.digest === r.digest &&
+					p.host !== r.host,
+			)
+			.flatMap((p) => {
+				const available = p.outcome === "ran" ? (p.passed ? p.finished : null) : p.lookedUp;
+				return available !== null && available <= r.lookedUp! ? [{ host: p.host, available }] : [];
+			})
+			.sort((a, b) => a.available - b.available || a.host.localeCompare(b.host));
+		const first = passes[0];
+		if (first === undefined) return [];
+		return [
+			{
+				host: r.host,
+				person: `p-${r.host}`,
+				repository: r.repository,
+				task: r.task,
+				crate: r.crate,
+				digest: r.digest,
+				passed: r.passed,
+				cpu_ms: i,
+				first_host: first.host,
+				first_available_at: ch(first.available),
+			},
+		];
+	});
+	const view = await rows(
+		db,
+		`SELECT host, person, repository, task, crate, digest, passed, cpu_ms, first_host, first_available_at
+		 FROM v_cache_repeats WHERE startsWith(repository, '${prefix}') ORDER BY cpu_ms`,
+	);
+	expect(view).toEqual(model);
+	// The explicit cases: only h2's run after h1's pass of `a`, and h2's failed run after h1's hit of `e`.
+	expect(model.filter((r) => r.repository === scenario).map((r) => [r.cpu_ms, r.first_host, r.passed])).toEqual([
+		[2, "h1", true],
+		[9, "h1", false],
+	]);
+	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
+});

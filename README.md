@@ -729,7 +729,7 @@ comes last, and a missing value prints as `-`:
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
-| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, or `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass. Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear`, except for a bot's head in the base repository, which needs no pass (a bot's fork head does). |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -865,7 +865,9 @@ ingest server's `/ingest/reviews` also takes the runs' repository's GitHub ID,
 on its head, which Kixel Quest checks with GitHub; the newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
 whichever arrives first, while a run with no order supersedes nothing beyond
-its explicit outcomes. An explicit outcome always outranks a supersession.
+its explicit outcomes. An explicit outcome always outranks a supersession. A
+run `quest review --carry` posts has `carried`, `{"from", "reason"}`, naming
+the reviewed head whose pass it carries, no rounds, and that review's outcome.
 
 ### Work on pull requests with `quest pr`
 
@@ -1288,7 +1290,10 @@ rename split, and keeps that set as a plain merge of the base leaves it. It cove
 `flake.nix`, `flake.lock`, `shell.nix`, `default.nix`, `nix/`, `.envrc`, `.github/`,
 `.gitmodules`, and gitlinks anywhere. A high head gets fixes like any other, but
 the watcher puts it back in the queue only when a `quest review` status covers
-the new head's diff, as `quest merge --land` requires; otherwise it hands the PR back
+the new head's diff, as `quest merge --land` requires, or when the fix commit is
+`quest check --fix` replayed byte for byte on its only parent, whose review then
+covers it; no other status, such as one an App set, stands in for a review.
+Otherwise it hands the PR back
 for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
 no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
 clean object repository. It skips the packs fetched at launch, whose objects the clean
@@ -3095,6 +3100,29 @@ requirement.
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
+`--carry <reviewed-sha> --reason <why>` carries only a high review: a passing
+high review, to a head whose commits since are trivial, such as formatting, typos, comment wording, a
+one-line mechanical fix, or `quest check --fix`, running no reviewer or
+classifier:
+
+```console
+$ quest review --carry 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a --reason "fix a typo in a comment"
+carried 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a to 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f: fix a typo in a comment
+risk high, passed
+record https://github.com/acme/widget/pull/7
+next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a
+```
+
+The reviewed commit must be an ancestor of `HEAD` whose diff a writer's passing
+`quest review` status covers against the base's current `RISK.md`, as the land
+gate counts it. Only a writer carries, on a PR into the base repository whose
+author can push too, so a contributor's head always gets its own security pass.
+It refuses a `low` or `medium` review, since the land gate holds only `high`
+heads and no edit can raise a tier above `high`. It sets the head's
+`quest review` status with the reviewed tier and outcome and `, carried from
+<12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest
+stores a run with no rounds naming the carried head and reason, then success.
+
 ## Ask for advice
 
 `quest advise` asks a stronger model, read-only, about a PR decision, a fresh
@@ -3300,9 +3328,15 @@ and spend on a model no line names, such as a sub-agent on a smaller model,
 to the line that took the most. Spend that fits several lines goes to the
 first line when an implementing session spent it and to the later ones when an
 iterating one did. Local reviewers roll up the same way, by the
-PR's size and each reviewer's harness, model, effort, and seat: PRs
-reviewed, tallies, first rounds, and reviewing cost per PR, where a session
-the record names, or its sub-agent, goes to that reviewer. Spend still left
+review level each posted run names and the harness, model, effort, and seat
+that ran each round, whatever seated it (a fallthrough, an override, or an
+older release): PRs reviewed, tallies, first rounds, fixes per PR, unique
+findings, 7-day escapes, and reviewing cost per PR, where a session the
+record names, or its sub-agent, goes to that reviewer. A unique finding is
+one a later round fixed, raised on a head another seat also reviewed, where
+no other seat on the PR raised one on the same file within 3 lines. Runs
+posted before runs named their level, and `## Review` records, count at no
+level. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose
 sessions no record names, is split evenly among them and reported as `split`.
 Each risk tier's PRs, how many merged,
@@ -3317,10 +3351,10 @@ it. A PR whose file list GitHub cuts short, at 3,000 files, counts under none
 and is named. A local reviewer
 row marked `second` shows what the high tier's second review catches. Each breakage a merged PR in the
 window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the culprit's tier, size,
-writers, and local reviewers, who found it and the incident it closes when
+older than the window, which is read from GitHub: the culprit's tier with the
+breakage's severity beside it, its size, writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
-`(found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)` as the
+`(found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)` as the
 rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
 Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
 When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
@@ -3610,7 +3644,10 @@ macOS and Windows report CPU, memory, load, and disk space, with Linux-only
 fields null. After each UTC clock hour it posts that hour's rollup with the
 hardware spec and the `host-runs/` and `cache-savings/` entries logged since to
 `/ingest/host-metrics`, as `HostMetricsUpload` in
-`packages/core/src/core/host-metrics.ts` defines. Uploads stay queued under
+`packages/core/src/core/host-metrics.ts` defines. A gate run's line also keeps
+`peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
+inactive file cache (null for a run shorter than one sample or without a
+scope), which stays on this host. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.

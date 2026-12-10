@@ -75,7 +75,7 @@ risk-tier seating with one 7-rung `(size + risk)` reviewer ladder
 retired, and rungs `5`–`6` (`L high`, `XL med`, `XL high`) add `gemini-4-neon`
 via `agy` as a 3rd reviewer reusing `quest advise`'s
 read-only `agy` runner (rejected: a 15-cell 2D matrix; clamping `low`/`high`
-seats; keeping `low` unreviewed; 2 reviewers max without Neon). Replaced 2026-11-28 (maintainer, `/quest-run`) by review levels `XXS`–`XXL` with cross-vendor fallthrough and a 25% first-model skip, in [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999); posting their [levels](/quest/m0/review-third-seat.md) remains.
+seats; keeping `low` unreviewed; 2 reviewers max without Neon). Replaced 2026-11-28 (maintainer, `/quest-run`) by review levels `XXS`–`XXL` with cross-vendor fallthrough and a 25% first-model skip, in [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999).
 Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Raise the
 decision and review bar across `quest` and `kixel.quest`: delete `afk merge`
 and stop `/quest-afk` from taking unilateral decisions or merges (amended 2026-12-08: interactive `/quest-run` auto-merges clean write-access PRs outside its `Ask first` exclusions—which keep standalone `quest-plan/*` and unpicked/`Agent:`-decision `quest-import/*` PRs prompted, while minor `Agent:` choices on normal PRs stay in PR `## Decisions` without blocking auto-merge—and `/quest-afk` queues all prompts while continuing those auto-merges for a `/quest-run` the user started); block
@@ -112,8 +112,8 @@ Opus `medium` (amended 2026-12-03: Grok dropped from the ladder and its reviewer
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`; `L` Sol `xhigh` + Opus `high`; `XL` Astra `high` +
 Opus `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` (amended 2026-12-03: Neon and Fable dropped
 from every review level and no level from `M` up falls back, keeping Neon's usage for the maintainer, since Neon raised few valid findings the
-other seats missed and Fable fewer than Opus at several times the cost; amended 2026-12-04: Sol's third seat dropped from `XL` and `XXL`, capping every level at two seats, and Round 2+ runs in fresh scoped CLI sessions)
-([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
+other seats missed and Fable fewer than Opus at several times the cost; amended 2026-12-04: Sol's third seat dropped from `XL` and `XXL`, capping every level at two seats, and Round 2+ runs in fresh scoped CLI sessions);
+advice runs Neon, then
 Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012); amended 2026-12-07 below to pilot Neon high ahead of Sol on `L` and `XL`) (rejected: the 0–6 rung

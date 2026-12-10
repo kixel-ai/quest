@@ -311,6 +311,7 @@ export {
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostPressure,
