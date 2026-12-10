@@ -3345,10 +3345,10 @@ it. A PR whose file list GitHub cuts short, at 3,000 files, counts under none
 and is named. A local reviewer
 row marked `second` shows what the high tier's second review catches. Each breakage a merged PR in the
 window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the culprit's tier, size,
-writers, and local reviewers, who found it and the incident it closes when
+older than the window, which is read from GitHub: the culprit's tier with the
+breakage's severity beside it, its size, writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
-`(found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)` as the
+`(found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)` as the
 rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
 Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
 When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
