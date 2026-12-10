@@ -3626,7 +3626,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
-				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
