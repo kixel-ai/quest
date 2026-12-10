@@ -6,4 +6,4 @@ Feed production dashboards into ClickHouse's measurement loop and fold cached fu
 
 ## Required
 
-- [m1: visibility, metrics, and CI](/quest/m1/README.md) - completes first
+- [m1: visibility follow-ups, metrics, and audits](/quest/m1/README.md) - completes first
