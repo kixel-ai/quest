@@ -9,7 +9,7 @@ Measured 2026-12-09 by replaying historical Round 1 heads at `d442c19`.
 
 - **Code under test:** `review()` from `packages/cli/src/review.ts` at `d442c19`, called directly with `harness: "codex"`, the model under test, `fresh: true`, and `own: true`, and with no posting, records, or session queue, so nothing reached GitHub or Kixel Quest. Codex CLI 0.175.0 routed every model through the gateway's Responses API.
 - **Replay:** each run checked out a historical PR's Round 1 `head` detached in a throwaway shared clone, with `origin/main` set to that round's `mergeBase`.
-- **Corpus (13 PRs):** 10 XS/S/M PRs whose Round 1 raised 28 findings between the `gpt-6.2-sol` and `claude-opus-5-5` seats, plus 3 that both seats passed clean:
+- **Corpus (13 PRs):** 10 XS/S/M PRs whose Round 1 raised 27 findings between the `gpt-6.2-sol` and `claude-opus-5-5` seats, plus 3 that both seats passed clean:
   - XS: [#1572](https://github.com/kixel-ai/quest/pull/1572), [#1577](https://github.com/kixel-ai/quest/pull/1577) (clean), [#1580](https://github.com/kixel-ai/quest/pull/1580), [#1582](https://github.com/kixel-ai/quest/pull/1582), [#1597](https://github.com/kixel-ai/quest/pull/1597) (clean), [#1613](https://github.com/kixel-ai/quest/pull/1613)
   - S: [#1559](https://github.com/kixel-ai/quest/pull/1559), [#1565](https://github.com/kixel-ai/quest/pull/1565), [#1578](https://github.com/kixel-ai/quest/pull/1578)
   - M: [#1574](https://github.com/kixel-ai/quest/pull/1574), [#1594](https://github.com/kixel-ai/quest/pull/1594), [#1617](https://github.com/kixel-ai/quest/pull/1617), [#1651](https://github.com/kixel-ai/quest/pull/1651) (clean)
@@ -19,7 +19,7 @@ Measured 2026-12-09 by replaying historical Round 1 heads at `d442c19`.
 
 ## Results
 
-| Model | Major found (of 9) | Major | Minor | Invalid | Failed runs | Median / p90 / max s |
+| Model | Major found (of 9) | Major | Minor | Invalid | Failed runs | Median / p90 / max s (successful runs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Historical Round 1 (Sol + Opus) | **8** | 11 | 16 | 0 | - | - |
 | `gpt-6.2-sol` | **8** | 8 | 13 | 0 | 0 | 100 / 280 / 311 |
@@ -61,4 +61,4 @@ Running any Devin model, the Sol mirror included, needs the reply schema in the 
 
 ## Reproduce
 
-The scripts, jobs, eval patch, per-run results, blind grading packets, verdicts, and model key are in [`docs/spikes/devin-review-eval/` at 0e94d28](https://github.com/kixel-ai/quest/tree/0e94d28180bb547cac9306c9ad930ecbbfb50b0d/docs/spikes/devin-review-eval), which this report's PR keeps reachable. Apply `eval.diff`, set `QUEST_SOURCE` to a clone holding the historical commits, run `all.sh`, then `python3 score.py` to recompute the tables from `grade/`.
+The scripts, jobs, eval patch, per-run results, blind grading packets, verdicts, and model key are in [`docs/spikes/devin-review-eval/` at 0e94d28](https://github.com/kixel-ai/quest/tree/0e94d28180bb547cac9306c9ad930ecbbfb50b0d/docs/spikes/devin-review-eval), which this report's PR keeps reachable. Apply `eval.diff`, set `QUEST_SOURCE` to a clone holding the historical commits, run `all.sh` to replay into `.tmp/devin-eval/out` (then grade it afresh). `python3 score.py` recomputes the verdict and recall columns from the archived `grade/` verdicts; latency and tool calls come from `runs.tsv`, which includes the failed runs.
