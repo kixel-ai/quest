@@ -1434,7 +1434,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--refuse-forks",
-			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner; without it, a contributor's pick still waits for a security pass, as quest security-check sets, so pass it only where the repository allows no fork builds at all",
+			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner",
 		)
 		.option(
 			"--bump",
@@ -3100,13 +3100,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Make a fast, read-only security pass over a contributor's PR")
 		.description(
 			"Make a security pass over the open PR of a contributor who cannot push to the base, so its head may run read-only " +
-				"CI and queue builds before a full quest review: it fetches the head and the base's tip into a scratch bare " +
+				"PR CI before a full quest review (queueing it still takes quest merge after a full review passes): it fetches the head and the base's tip into a scratch bare " +
 				"repository, checking out and running nothing, and reads the whole diff from the merge base " +
 				"(git --attr-source=<empty tree> diff --text, so the head's .gitattributes hides no hunk), the commit messages, " +
 				"and the PR body as data. " +
 				`${SECURITY_CHECK.fast.model} ${SECURITY_CHECK.fast.effort} passes it first, and alone clears only a diff whose every path is ` +
-				"documentation or a quest plan (quest/**/*.md, docs/**/*.md, README.md, CHANGELOG.md, LICENSE*) and no agent " +
-				"instructions; any other diff, or one Haiku flags or cannot pass, escalates to the first of " +
+				"documentation or a quest plan (quest/**/*.md, docs/**/*.md, README.md, CHANGELOG.md) and no agent " +
+				"instructions, docs/context.md included; any other diff, or one Haiku flags or cannot pass, escalates to the first of " +
 				`${SECURITY_CHECK.escalated.map((e) => `${e.model} ${e.effort}`).join(", then ")} that can run, whose verdict stands, ` +
 				"and Haiku's flag stands when none can.\n\n" +
 				"It sets the head's quest review status, as a failure recording findings open so no gate counts it as a passing " +
@@ -3115,8 +3115,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"new commit or a quest review round. The tier is high when the base's risk file holds a changed path high, else " +
 				"medium. It sets nothing, exiting 1, when no verdict could be made: binary files, submodule updates, a diff that is " +
 				"not UTF-8 or past what a pass reads, a body over 100,000 characters, or no model able to answer. It never " +
-				"replaces a status that already attests a pass of the current body, a failed pass with a clear one, or a passing " +
-				"review with a clear pass of an edited body, which needs quest review again.\n\n" +
+				"replaces a status that already attests a pass of the current body or a failed pass with a clear one, and leaves a " +
+				"head a passing review covers to quest review, running no model.\n\n" +
 				"Prints 'security clear <head>' or 'security failed <head>' with each finding, 'exempt' for a PR whose author " +
 				"can push (or a bot's head in the base repository), which needs no pass, or the status --dry-run would set. " +
 				"Exits 0 when the head is clear or exempt, 1 when it failed or stays un-cleared, and 2 for invalid arguments. " +

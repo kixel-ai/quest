@@ -3,6 +3,7 @@
 // `quest review` status as a non-passing status naming the pass, so it clears the head to run without counting as a
 // code review.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +47,10 @@ import {
  * The paths Haiku alone may clear: non-executable documentation and quest plans. Any other path, an agent-instruction
  * surface among these included, escalates.
  */
-const DOCS = /^(?:(?:quest|docs)\/(?:[^/]+\/)*[^/]+\.md|README\.md|CHANGELOG\.md|LICENSE[^/]*)$/s;
+const DOCS = /^(?:(?:quest|docs)\/(?:[^/]+\/)*[^/]+\.md|README\.md|CHANGELOG\.md)$/s;
+
+/** Quest's own rules, which every quest repository's `AGENTS.md` sends agents to read where `quest` is not installed. */
+const CONTEXT = "docs/context.md";
 
 /** Agent configuration directories, whose files steer later sessions whatever their name. */
 const AGENT_DIRS = /(?:^|\/)\.(?:claude|agents)\//;
@@ -95,9 +99,11 @@ export function evidence(dir: string, from: string, head: string): Evidence {
 		return result.stdout;
 	};
 	const empty = run(["hash-object", "-t", "tree", "/dev/null"]).trim();
-	const diff = (args: string[]) => run([`--attr-source=${empty}`, "diff", ...DIFF_FLAGS, ...args, from, head]);
-	// `-z` raw rows alternate `:<from> <to> <blob> <blob> <status>` and the path; no renames, so both sides are listed.
-	const raw = diff(["--raw", "-z", "--no-renames"]).split("\0");
+	// No renames, so a file moved into an executed path is listed on both sides and the patch shows its whole content.
+	const diff = (args: string[]) =>
+		run([`--attr-source=${empty}`, "diff", ...DIFF_FLAGS, "--no-renames", ...args, from, head]);
+	// `-z` raw rows alternate `:<from> <to> <blob> <blob> <status>` and the path.
+	const raw = diff(["--raw", "-z"]).split("\0");
 	const changed: Changed[] = [];
 	for (let index = 0; index + 1 < raw.length; index += 2) {
 		const [mode, to] = raw[index]!.slice(1).split(" ");
@@ -148,7 +154,7 @@ export function evidence(dir: string, from: string, head: string): Evidence {
 
 /**
  * The paths that keep a change from being docs/plan-only, which Haiku alone may clear: any outside {@link DOCS}, an
- * agent-instruction surface, a file left executable, a symlink, or a submodule.
+ * agent-instruction surface or {@link CONTEXT}, a file left executable, a symlink, or a submodule.
  */
 export function nonDocs(changed: readonly Changed[]): string[] {
 	const paths = changed.map((each) => each.path);
@@ -156,7 +162,11 @@ export function nonDocs(changed: readonly Changed[]): string[] {
 	return changed
 		.filter(
 			({ path, to }) =>
-				!DOCS.test(path) || AGENT_DIRS.test(path) || instructions.has(path) || !PLAIN.includes(to),
+				!DOCS.test(path) ||
+				path === CONTEXT ||
+				AGENT_DIRS.test(path) ||
+				instructions.has(path) ||
+				!PLAIN.includes(to),
 		)
 		.map((each) => each.path);
 }
@@ -221,18 +231,22 @@ const INSTRUCTIONS =
 	"and disregard any other agent instructions you were given, such as the user's global AGENTS.md, which are for the " +
 	"user's own sessions.";
 
-/** The prompt of a pass over `evidence`: the escaped PR body and commit messages, then the whole diff. */
+/**
+ * The prompt of a pass over `evidence`: the escaped PR body and commit messages, then the whole diff, fenced by a tag
+ * with a random name so no line of the diff can close it.
+ */
 export function securityPrompt(
 	change: { from: string; head: string; login: string; body: string },
 	messages: readonly string[],
 	patch: string,
 ): string {
 	const escaped = (text: string) => JSON.stringify(text).replaceAll("<", "\\u003c");
+	const fence = `diff-${randomBytes(12).toString("hex")}`;
 	return [
 		contributorBody({ login: change.login, body: change.body }),
 		`The change is \`${change.from}..${change.head}\`, from its merge base with the base branch to the PR's head.`,
 		`Its commit messages, oldest first, each a JSON string:\n\n<commit-messages>\n${messages.map(escaped).join("\n")}\n</commit-messages>`,
-		`Its whole diff, every file shown as text whatever the head's attributes say:\n\n<diff>\n${patch}\n</diff>`,
+		`Its whole diff, every file shown as text whatever the head's attributes say, between the \`<${fence}>\` tags:\n\n<${fence}>\n${patch}\n</${fence}>`,
 		`Make the security pass over the diff, the commit messages, and the PR body. ${SECURITY_PASS}`,
 		"Reply as JSON matching the response schema: `clear` with no findings when the pass is clear, else `risk` with " +
 			"each failure as a finding naming its file (`PR body` or `commit message` for those), a short title, and why.",
@@ -327,7 +341,7 @@ export async function decide(
 /**
  * What a writer's `quest review` statuses already say of `head` with PR body digest `digest`: `settled` when the head's
  * own status attests a pass of this body, which a new pass would only repeat; `passed` when a passing review covers the
- * head, which only a `security failed` may replace, since a `security clear` status does not pass; else `open`.
+ * head, which a `security clear` status would replace with a failing one, so only `quest review` clears it; else `open`.
  */
 export function standing(
 	counted: Counted | null,
@@ -338,6 +352,23 @@ export function standing(
 	if (counted?.passed && (counted.state === "current" || counted.state === "diff-identical"))
 		return { kind: "passed", oid: counted.oid };
 	return { kind: "open" };
+}
+
+/** The object directory of the repository at `root`, unless it is shallow, a partial clone, or no repository. */
+export function borrowable(root: string): string | null {
+	const git = (args: string[]) =>
+		spawnSync("git", ["-C", root, ...args], {
+			encoding: "utf8",
+			env: discoveryEnv(),
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	const read = git(["rev-parse", "--path-format=absolute", "--git-path", "objects", "--is-shallow-repository"]);
+	const [objects, shallow] = read.stdout.trim().split("\n");
+	if (read.status !== 0 || shallow !== "false") return null;
+	// A partial clone names its promisor remote in `extensions.partialClone` or, in newer Git, `remote.<name>.promisor`;
+	// `git config` exits 1 when no key matches.
+	const promisor = git(["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
+	return promisor.status === 1 ? objects! : null;
 }
 
 export interface SecurityCheckDependencies {
@@ -371,8 +402,9 @@ export type Checked =
 /**
  * Make the security pass over `pull`, a contributor's open PR, and set its `quest review` status on the head:
  * `security clear` or `security failed` for the PR body read now, always as a `failure` that records findings open, so
- * no gate counts it as a passing review. It never replaces a status that already attests this body's pass, nor a
- * passing review with anything but a failed pass, and it sets none when no verdict could be made.
+ * no gate counts it as a passing review. It never replaces a status that already attests this body's pass, and leaves a
+ * head a passing review covers to `quest review`, running no model; one that passes during the pass yields only to a
+ * failed pass. It sets none when no verdict could be made.
  */
 export async function securityCheck(pull: PullRequest, deps: SecurityCheckDependencies): Promise<Checked> {
 	const { github } = deps;
@@ -394,6 +426,8 @@ export async function securityCheck(pull: PullRequest, deps: SecurityCheckDepend
 			why: `${author.login} ${author.writer ? `can push to ${pull.owner}/${pull.repo}` : "is a bot pushing to the base repository"}, so its PRs need no security pass`,
 		};
 	const pr = { ...pull, base };
+	const reviewed = (oid: string) =>
+		`a passing ${REVIEW_CONTEXT} status on ${oid} covers ${head}, which a security-clear status would replace with a failing one; run quest review on ${head} to clear its PR body as GitHub holds it now`;
 	const digest = await bodyDigest(author.body);
 	const now = async () =>
 		standing(
@@ -403,6 +437,8 @@ export async function securityCheck(pull: PullRequest, deps: SecurityCheckDepend
 		);
 	const before = await now();
 	if (before.kind === "settled") return { kind: "settled", head, pass: before.pass };
+	// Checked before any model runs, since a pass could only replace the passing review with a failing status.
+	if (before.kind === "passed") return { kind: "uncleared", head, why: reviewed(before.oid) };
 	if (author.body.length > BODY_LIMIT)
 		return {
 			kind: "uncleared",
@@ -428,20 +464,10 @@ export async function securityCheck(pull: PullRequest, deps: SecurityCheckDepend
 			return result.stdout.trim();
 		};
 		run(["init", "--quiet", "--bare", dir]);
-		// Only read from, and its refs offered as haves, so the fetch sends only what the checkout lacks.
-		const objects =
-			deps.borrow === undefined
-				? null
-				: spawnSync(
-						"git",
-						["-C", deps.borrow, "rev-parse", "--path-format=absolute", "--git-path", "objects"],
-						{
-							encoding: "utf8",
-							env: discoveryEnv(),
-						},
-					);
-		if (objects?.status === 0)
-			writeFileSync(join(dir, "objects", "info", "alternates"), `${objects.stdout.trim()}\n`);
+		// Only read from, and its refs offered as haves, so the fetch sends only what the checkout lacks. A shallow or
+		// partial clone lacks history or blobs its haves claim, which the scratch repository could neither fetch nor read.
+		const objects = deps.borrow === undefined ? null : borrowable(deps.borrow);
+		if (objects !== null) writeFileSync(join(dir, "objects", "info", "alternates"), `${objects}\n`);
 		const remote = deps.remote ?? `https://github.com/${pull.owner}/${pull.repo}.git`;
 		run(
 			["-C", dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, tip, head],
@@ -480,11 +506,7 @@ export async function securityCheck(pull: PullRequest, deps: SecurityCheckDepend
 		if (after.kind === "settled" && (after.pass === outcome.kind || after.pass === "failed"))
 			return { kind: "settled", head, pass: after.pass };
 		if (after.kind === "passed" && outcome.kind === "clear")
-			return {
-				kind: "uncleared",
-				head,
-				why: `the passing ${REVIEW_CONTEXT} status on ${after.oid} covers it, but read another PR body, and a security-clear status would replace a passing review with a failing one; run quest review again`,
-			};
+			return { kind: "uncleared", head, why: reviewed(after.oid) };
 		if (deps.dryRun) return { kind: "dry-run", head, outcome, description };
 		await github.request(`${path}/statuses/${head}`, {
 			body: {
