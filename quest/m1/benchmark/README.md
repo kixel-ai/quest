@@ -167,7 +167,8 @@ unavailable.
 ## Waiting
 
 - Host configuration: Finish the [visibility cutover](/quest/m0/visibility/webhooks.md)
-  (the historical R2 backfill ran 2026-12-08). Then compare the
+  (the historical R2 import of 2026-12-08 is provisional until
+  [retirement](/quest/m0/visibility/retire-cf-worker.md) re-imports it). Then compare the
   dashboard and `quest query` with `quest usage` for one mature PR whose
   first-session records are available, starting with the candidate above.
   Historical R2 records have timed waits and may have CPU samples. Turn
