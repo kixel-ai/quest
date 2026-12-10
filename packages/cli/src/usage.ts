@@ -76,7 +76,7 @@ import { stateDirectory } from "./send";
 import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
-import { type PostedReview, type PostedReviews, readPostedReviews } from "./posted-reviews";
+import { type PostedReview, type PostedReviews, type ReviewCell, readPostedReviews } from "./posted-reviews";
 import type { QueryDependencies } from "./query";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
@@ -150,6 +150,8 @@ interface PullRow {
 	 * rounds, rather than its body's record, whose tallies span every PR from its branch.
 	 */
 	posted: boolean;
+	/** Its reviewers' rounds by level, model, and effort; a body's record gives one per seat, at no level. */
+	cells: ReviewCell[];
 	/** The risk tier the record names for its head, null when it names none. */
 	risk: RecordedRisk | null;
 	/** Why part of its `## Review` record could not be read: its reviewers, its tier, or both, which it then lacks. */
@@ -219,9 +221,13 @@ interface AccuracyRow {
 	fixes: number;
 }
 
-/** One local reviewer seat over the PRs reported, by the PR's size, since review efforts follow it. */
+/**
+ * One local reviewer seat over the PRs reported, by the level it reviewed at and the model and effort that ran it,
+ * whatever seated it: the ladder, a fallthrough, an override, or an older release.
+ */
 interface ReviewerRow {
-	size: Size | null;
+	/** Null for rounds a run named no level for, as an older release's or a PR body's record. */
+	level: Size | null;
 	harness: string;
 	model: string;
 	effort: string;
@@ -231,6 +237,11 @@ interface ReviewerRow {
 	reviewed: number;
 	tally: Omit<Counts, "first">;
 	firstRounds: FirstRounds;
+	/** PRs on which another seat reviewed one of its heads, and its fixed findings there that no other seat raised. */
+	unique: { pulls: number; findings: number };
+	/** Of its reviewed PRs, the merged ones old enough to judge their 7-day escape, and how many escaped. */
+	judged: number;
+	escaped: number;
 	/** Its reviewing sessions' spend, so `spent.cost / spent.pulls` is its cost per PR reviewed. */
 	spent: Spend;
 }
@@ -1057,8 +1068,8 @@ function pullRow(
 	posted: PostedReview | undefined,
 ): PullRow {
 	const own = recorded(each.body);
-	const { review, risk, unreadReview } = posted
-		? { review: posted.review, risk: posted.risk, unreadReview: null }
+	const { review, cells, risk, unreadReview } = posted
+		? { review: posted.review, cells: posted.cells, risk: posted.risk, unreadReview: null }
 		: bodyReview(each);
 	return {
 		number: each.number,
@@ -1077,6 +1088,7 @@ function pullRow(
 		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
 		review,
 		posted: posted !== undefined,
+		cells,
 		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
@@ -1093,7 +1105,7 @@ function pullRow(
  * cannot read is reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart,
  * so a garbled line in one keeps the other.
  */
-function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview"> {
+function bodyReview(each: Pull): Pick<PullRow, "review" | "cells" | "risk" | "unreadReview"> {
 	const unread: string[] = [];
 	let review: PullRow["review"] = [];
 	try {
@@ -1104,7 +1116,17 @@ function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview
 	const named = recordedRisk(each.body);
 	if (named !== null && "malformed" in named) unread.push(named.malformed);
 	const risk = named === null || "malformed" in named ? null : named;
-	return { review, risk, unreadReview: unread.length ? unread.join("; ") : null };
+	const cells = review.map(({ harness, model, effort, seat, sessions, tally }): ReviewCell => ({
+		level: null,
+		harness,
+		model,
+		effort,
+		seat,
+		sessions,
+		tally,
+		unique: null,
+	}));
+	return { review, cells, risk, unreadReview: unread.length ? unread.join("; ") : null };
 }
 
 const add = (to: Tokens, from: Tokens) => {
@@ -1699,50 +1721,60 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 	const rows = new Map<string, ReviewerRow>();
 	const latest = tallied(pulls, () => true);
-	const row = (each: PullRow, review: ReviewSummary) => {
-		const model = canonicalModel(review.model);
-		const id = JSON.stringify([each.size, review.harness, model, review.effort, review.seat]);
+	const row = (cell: ReviewCell) => {
+		const model = canonicalModel(cell.model);
+		const id = JSON.stringify([cell.level, cell.harness, model, cell.effort, cell.seat]);
 		return upsert(rows, id, () => ({
-			size: each.size,
-			harness: review.harness,
+			level: cell.level,
+			harness: cell.harness,
 			model,
-			effort: review.effort,
-			seat: review.seat,
+			effort: cell.effort,
+			seat: cell.seat,
 			reviewed: 0,
 			tally: noCounts(),
 			firstRounds: noFirst(),
+			unique: { pulls: 0, findings: 0 },
+			judged: 0,
+			escaped: 0,
 			spent: noSpend(),
 		}));
 	};
 	for (const each of pulls) {
-		// A session its record names, or that one's sub-agent, is that reviewer's, so a routed and a shadow reviewer
-		// at one effort are told apart.
+		// A session its record names, or that one's sub-agent, is that cell's, so two seats of one model and effort,
+		// or one seat's rounds at two levels, are told apart.
 		const named = (session: SessionRow) => {
-			const at = each.review.findIndex(
-				(review) =>
-					(session.session !== null && review.sessions.includes(session.session)) ||
-					(session.parent !== null && review.sessions.includes(session.parent)),
+			const at = each.cells.findIndex(
+				(cell) =>
+					(session.session !== null && cell.sessions.includes(session.session)) ||
+					(session.parent !== null && cell.sessions.includes(session.parent)),
 			);
 			return at < 0 ? undefined : at;
 		};
 		const reviewing = each.sessions
 			.filter((session) => session.role === "reviewing")
 			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, seat: named(session) })));
-		for (const [i, spent] of share(reviewing, each.review)) {
-			const to = row(each, each.review[i]!).spent;
+		for (const [i, spent] of share(reviewing, each.cells)) {
+			const to = row(each.cells[i]!).spent;
 			to.pulls++;
 			to.split += spent.split;
 			add(to, spent);
 		}
 		if (!latest.has(each)) continue;
-		for (const review of each.review.filter((review) => review.tally !== null)) {
-			const to = row(each, review);
+		for (const cell of each.cells.filter((cell) => cell.tally !== null)) {
+			const to = row(cell);
 			to.reviewed++;
-			count(to, [review.tally!]);
+			count(to, [cell.tally!]);
+			if (cell.unique !== null) {
+				to.unique.pulls++;
+				to.unique.findings += cell.unique;
+			}
+			const escaped = each.escaped[7];
+			if (escaped !== null) to.judged++;
+			if (escaped) to.escaped++;
 		}
 	}
 	return [...rows.values()].sort((a, b) =>
-		order([a.size, a.harness, a.model, a.effort, a.seat], [b.size, b.harness, b.model, b.effort, b.seat]),
+		order([a.level, a.harness, a.model, a.effort, a.seat], [b.level, b.harness, b.model, b.effort, b.seat]),
 	);
 }
 
@@ -2514,17 +2546,20 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		"Local reviewers by PR size:",
+		"Local reviewers by review level, model, and effort:",
 		table(
 			report.reviewers.map((r) => [
 				" ",
-				r.size ?? "-",
+				r.level ?? "-",
 				r.harness,
 				r.model,
 				`${r.effort}${seatText(r.seat)}`,
-				`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; ${per(r.spent, "PR reviewed")}`,
+				`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; fixed ${mean(r.tally.fixed, r.reviewed)} per PR; ${r.unique.pulls ? `unique ${r.unique.findings} over ${r.unique.pulls} shared PRs; ` : ""}${per(r.spent, "PR reviewed")}`,
 			]),
-		),
+		).flatMap((line, index) => {
+			const r = report.reviewers[index]!;
+			return [line, `     7-day escapes ${r.escaped}/${r.judged} (${percent(r.escaped, r.judged)})`];
+		}),
 	);
 	section(
 		"Writer A/B by size, cohort, and arm:",

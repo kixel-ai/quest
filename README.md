@@ -3295,9 +3295,15 @@ and spend on a model no line names, such as a sub-agent on a smaller model,
 to the line that took the most. Spend that fits several lines goes to the
 first line when an implementing session spent it and to the later ones when an
 iterating one did. Local reviewers roll up the same way, by the
-PR's size and each reviewer's harness, model, effort, and seat: PRs
-reviewed, tallies, first rounds, and reviewing cost per PR, where a session
-the record names, or its sub-agent, goes to that reviewer. Spend still left
+review level each posted run names and the harness, model, effort, and seat
+that ran each round, whatever seated it (a fallthrough, an override, or an
+older release): PRs reviewed, tallies, first rounds, fixes per PR, unique
+findings, 7-day escapes, and reviewing cost per PR, where a session the
+record names, or its sub-agent, goes to that reviewer. A unique finding is
+one a later round fixed, raised on a head another seat also reviewed, where
+no other seat on the PR raised one on the same file within 3 lines. Runs
+posted before runs named their level, and `## Review` records, count at no
+level. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose
 sessions no record names, is split evenly among them and reported as `split`.
 Each risk tier's PRs, how many merged,

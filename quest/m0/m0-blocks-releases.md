@@ -2,7 +2,7 @@
 
 ## Goal
 
-kixel-ai/quest's `quest/m0/` holds only real breakage, the `kixel.quest` cutover (`visibility/`), and this quest. The remaining non-cutover epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `telemetry/`, `insight/`, plus [stall detection's sender](/quest/m0/advise-stop-sender.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
+kixel-ai/quest's `quest/m0/` holds only real breakage, the `kixel.quest` cutover (`visibility/`), and this quest. The remaining non-cutover epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `telemetry/`, `insight/`, plus [stall detection's sender](/quest/m0/advise-stop-sender.md), which telemetry's dispute rulings require and so moves with it.
 
 ## Plan
 
@@ -10,7 +10,7 @@ Decided 2026-12-02 (maintainer, `/quest-run` on [kixel-ai/quest#1176](https://gi
 
 Amended 2026-12-06 (maintainer, `/quest-plan` prioritizing the `kixel.quest` cutover): ✅ keep [visibility](/quest/m0/visibility/README.md) and its cutover blockers in `m0` until `kixel.quest` switches to `packages/server` and retires the broken legacy Worker, and move unclaimed `host-metrics/` to `m1` now (rejected: creating a dedicated milestone ahead of `m0`; leaving `host-metrics/` in `m0`; demoting `visibility/` to `m1`).
 
-`quest mv` refuses a quest with a claim branch or open PR, since claims are matched by branch name and a moved quest would read as unclaimed. Move each remaining epic once no quest under it is claimed (`quest unblocked --unclaimed` stderr lists the holds; as of 2026-12-06, kixel-ai/quest#1092 holds `ci/task-cache-remote.md`, kixel-ai/quest#1084, kixel-ai/quest#1189, kixel-ai/quest#1319, and kixel-ai/quest#1320 hold quests in `telemetry/`, and kixel-ai/quest#1512 holds `insight/unindexed-culprits.md`). An m0 quest can't require an m1 one, so move `telemetry/`, `advise-stop-sender.md`, and `review-third-seat.md` together (and check `quest check` after each move for links or plain-text mentions). One PR makes the remaining moves once the claims clear and deletes this quest.
+`quest mv` refuses a quest with a claim branch or open PR, since claims are matched by branch name and a moved quest would read as unclaimed. Move each remaining epic once no quest under it is claimed (`quest unblocked --unclaimed` stderr lists the holds; as of 2026-12-06, kixel-ai/quest#1092 holds `ci/task-cache-remote.md`, kixel-ai/quest#1084, kixel-ai/quest#1189, kixel-ai/quest#1319, and kixel-ai/quest#1320 hold quests in `telemetry/`, and kixel-ai/quest#1512 holds `insight/unindexed-culprits.md`). An m0 quest can't require an m1 one, so move `telemetry/` and `advise-stop-sender.md` together (and check `quest check` after each move for links or plain-text mentions). One PR makes the remaining moves once the claims clear and deletes this quest.
 
 ## Waiting
 
