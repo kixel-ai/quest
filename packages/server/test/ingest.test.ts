@@ -261,7 +261,7 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 		breakages: [],
 	});
 	expect(refused.status).toBe(400);
-	expect(await refused.text()).toContain("carries a breaker verdict");
+	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {

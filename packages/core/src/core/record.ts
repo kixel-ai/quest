@@ -320,7 +320,7 @@ export function parseRecord(value: unknown): SessionRecord {
 			: { breakerSummary: maybe(value.breakerSummary, "breaker summary") }),
 	};
 	if ((record.breakerVerdict ?? null) !== null && record.role !== "breaking")
-		fail(`a ${record.role} session carries a breaker verdict`);
+		fail(`a breaker verdict on role ${record.role}`);
 	if ((record.breakerSummary ?? null) !== null && record.breakerVerdict !== "reproduced")
 		fail("a breaker summary without a reproduced verdict");
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");

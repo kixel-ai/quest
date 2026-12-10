@@ -34,7 +34,7 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - On exit 3 (Codex outage), handle like a reviewer outage (keep draft, record under `## Waiting`).
 - **Telemetry emission & tests:**
   - Emit `"breaking"` session records with `breakerVerdict` and `breakerSummary` (removing them and `records.role=breaking` / `decisions.actor.role=breaking` from `Unsent` / `Unemitted` in `packages/server/test/wire.ts`; no `arm` wire field).
-  - Keep the legacy Worker's upload (`legacy` in `packages/cli/src/send.ts`) free of the breaker fields and `breaking` sessions, which its strict parser refuses.
+  - Keep `breakerSummary` within the README's promise that session records hold no prompt, reply, or transcript text: send it only under transcript-upload consent or as a short structured value, and update the README's record description to match.
   - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal without both takeover and live `security-pass clear`, credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
 
 ## Required

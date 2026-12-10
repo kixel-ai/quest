@@ -1064,15 +1064,17 @@ async function sendTo(
 }
 
 /**
- * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or shell `groupId`,
- * which it refuses, and no call's exit status is sent there.
+ * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, breaker outcome, or
+ * shell `groupId`, which it refuses, and no call's exit status is sent there.
  */
 const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
+	breakerVerdict: _breakerVerdict,
+	breakerSummary: _breakerSummary,
 	shell,
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion"> => ({
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict" | "breakerSummary"> => ({
 	...record,
 	shell:
 		shell?.map(({ groupId: _groupId, calls, ...group }) => ({

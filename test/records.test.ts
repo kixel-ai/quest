@@ -179,7 +179,11 @@ describe("parseRecord", () => {
 			"program names alone",
 		],
 		["a quest that is not a path", record({ quest: "a.md" }), "quest path"],
-		["a breaker verdict on another role", record({ breakerVerdict: "clean" }), "implementing session carries"],
+		[
+			"a breaker verdict on another role",
+			record({ breakerVerdict: "clean" }),
+			"breaker verdict on role implementing",
+		],
 		[
 			"an unknown breaker verdict",
 			record({ role: "breaking", breakerVerdict: "flaky" as never }),
