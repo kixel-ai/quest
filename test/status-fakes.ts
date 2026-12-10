@@ -55,6 +55,8 @@ export function pull(
 					baseRefName: "main",
 					baseRefOid: "b".repeat(40),
 					baseRef: baseTree({ oid: RISK_BLOB }),
+					baseRepository: { id: "R_base" },
+					headRepository: { id: "R_base", nameWithOwner: "example/project" },
 					headRefName: "quest/m0/example",
 					isMergeQueueEnabled: false,
 					labels: { nodes: [] },

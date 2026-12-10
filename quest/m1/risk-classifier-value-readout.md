@@ -27,10 +27,6 @@ What to measure and report:
 
 - Severity and behavior-high risk sample: Wait for roughly 2 to 3 weeks of merged PRs with mature 7-day escape windows after severity attribution, behavior-high `RISK.md` rules, and diff-size escalation land. Check mature PR counts in Kixel Quest (`quest query`).
 
-## Required
-
-- [Caused by lines carry a severity](/quest/m1/caused-by-severity.md) - records realized breakage blast radius beside the culprit's risk tier
-
 ## Related
 
 - [Routing view: quality against cost for every cell](/quest/m0/insight/routing-view.md) - risk-tier escape charts by severity

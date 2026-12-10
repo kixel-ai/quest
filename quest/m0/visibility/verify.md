@@ -19,5 +19,5 @@ Once both waits clear, a PR records what was checked and deletes this quest and 
 
 ## Required
 
-- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - the cutover step verification covers; it requires the webhook cutover and R2 backfill
+- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - the cutover step verification covers; it requires the webhook cutover
 - [Add PR wall-clock waterfall, post-dismissal escape, and rulesVersion delta views](/quest/m0/visibility/lifecycle-and-rules-metrics.md) - brings in the provisioned Grafana dashboards, PR Detail drill-down, and lifecycle/post-dismissal/`rulesVersion` panels before closing `#1264`

@@ -41,7 +41,7 @@ const NAME_LIMIT = 200;
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /** `quest test`'s digest: a hex SHA-256. */
-const DIGEST = /^[0-9a-f]{64}$/;
+export const DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** Where the run that measured a pass's resources ran, as the host holding the pass sees it. */

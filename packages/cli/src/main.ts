@@ -135,6 +135,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
+import { carryReview } from "./review-carry";
 import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -544,13 +545,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
-		.summary("Build the flake outputs quest.toml's [repo] cache lists and publish them to nix.kixel.quest")
+		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
+		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
 		.description(
 			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +
 				"devShells.default or packages.default, for this host's system: a dev shell through nix develop " +
 				"--profile, whose closure holds everything nix develop needs, and anything else through nix build. " +
 				"Then publish every path of their closures that Kixel Quest's Nix cache at https://nix.kixel.quest " +
-				"lacks, holding no storage key and no signing key.\n\n" +
+				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
+				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
+				"job keeps each one rooted until the push ends.\n\n" +
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
@@ -566,15 +570,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
-		.action(() => {
-			pending = cachePush(root(), {
-				env: process.env,
-				stderr: out.stderr,
-				fetch: (url, init) => fetch(url, init),
-				sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
-				now: Date.now,
-				nix: realNix,
-			}).then(
+		.action((paths: string[]) => {
+			pending = cachePush(
+				root(),
+				{
+					env: process.env,
+					stderr: out.stderr,
+					fetch: (url, init) => fetch(url, init),
+					sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
+					now: Date.now,
+					nix: realNix,
+				},
+				paths,
+			).then(
 				() => 0,
 				(error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
@@ -1186,7 +1194,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
-				"stale-body once the body changed since, or missing when no such status names one (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear, except a bot's head in the base repository); risk gives the review's risk " +
+				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear or exempt); risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
@@ -2168,8 +2176,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies (each posted PR's) but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and seat, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by the review level each posted run names (none for older runs and ## Review records), harness, model, and effort that ran each round, whatever seated it, and seat, with their " +
+				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier and the breakage's severity beside it, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token, and QUEST_QUERY_TOKEN or query.json as quest query does. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -2764,6 +2772,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
+				"--carry <reviewed-sha> with --reason carries only a high review: a passing high review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer or classifier and taking none of the flags that run, reset, or settle a round. " +
+				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff set against the base's current risk file, " +
+				"and that review's tier is high, since only high heads are held at landing and nothing ranks above high. " +
+				"It sets the quest review status on HEAD with that review's risk and outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
+				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, a `risk <tier>, <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `risk`, `outcome`, `record`, and `next`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
@@ -2815,10 +2828,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The maintainer's tier for the branch, in place of the reviewed one until its change grows riskier",
 			).choices(TIERS),
 		)
-		.option("--reason <text>", "Why the maintainer overrode the tier, which --override requires")
+		.option(
+			"--reason <text>",
+			"Why the maintainer overrode the tier, which --override requires, or why the edits --carry passes over are trivial",
+		)
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
+		)
+		.option(
+			"--carry <reviewed-sha>",
+			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option("--json", "Print one JSON object")
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
@@ -2828,6 +2848,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				branch?: string;
 				override?: Tier;
 				reason?: string;
+				carry?: string;
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
@@ -2839,6 +2860,69 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				json?: boolean;
 				claudeSession?: string;
 			}) => {
+				if (options.carry !== undefined) {
+					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
+					if (
+						(options.responses ??
+							options.override ??
+							options.harness ??
+							options.model ??
+							options.effort ??
+							options.excludeModel ??
+							options.size ??
+							options.new ??
+							options.accept) !== undefined
+					)
+						throw new UsageError(
+							"--carry runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
+						);
+					const why = options.reason?.replace(/\s+/g, " ").trim();
+					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
+					// A PR's own build never records its own review, so it carries none either.
+					if (runsFromCheckout(root(), out.entry))
+						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
+					pending = carryReview(
+						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
+						{ ...forgeDependencies(), ...claimDependencies() },
+					).then(
+						(carried) => {
+							const { status } = carried;
+							const next =
+								status === undefined
+									? `next done: ${carried.head} carries the ${carried.attested.outcome} review of ${carried.from}`
+									: "superseded" in status
+										? "next stop: a newer quest review of this head governs it; run quest status"
+										: "next stop: the carry counts only once a writer's token sets the quest review status on the pushed head";
+							const unset =
+								status === undefined
+									? ""
+									: "skipped" in status
+										? `; status skipped: ${status.skipped}`
+										: "superseded" in status
+											? `; status superseded: ${status.superseded}`
+											: `; status refused: ${status.refused}`;
+							if (options.json)
+								print(
+									JSON.stringify({
+										carried: { from: carried.from, head: carried.head, reason: why },
+										risk: { tier: carried.attested.tier, riskFile: carried.attested.riskFile },
+										outcome: carried.attested.outcome,
+										record: { url: carried.url, ...(status !== undefined && { status }) },
+										next,
+									}),
+								);
+							else {
+								print(`carried ${carried.from} to ${carried.head}: ${why}`);
+								print(`risk ${carried.attested.tier}, ${carried.attested.outcome}`);
+								print(`record ${carried.url}${unset}`);
+								print(next);
+							}
+							return status === undefined ? 0 : 1;
+						},
+						(error) => reviewFailure(error),
+					);
+					return;
+				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
