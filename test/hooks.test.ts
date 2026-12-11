@@ -163,8 +163,11 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	const path = join(tempDir(), "hooks.json");
 	const agy: Target = { kind: "agy", name: "Antigravity", path, hooks: AGY_HOOKS };
 	const theirs = { "lint-checker": { PostToolUse: [{ matcher: "run_command", hooks: [{ command: "./lint.sh" }] }] } };
+	const handler = { type: "command", command: AGY_HOOK_COMMAND };
 	const installed = {
-		PreToolUse: [{ matcher: AGY_HOOKS[0]!.matcher, hooks: [{ type: "command", command: AGY_HOOK_COMMAND }] }],
+		SessionStart: [handler],
+		PreToolUse: [{ matcher: "run_command|write_file|edit_file|ask_question", hooks: [handler] }],
+		Stop: [handler],
 	};
 	writeFileSync(path, JSON.stringify(theirs));
 	expect(setup(agy, { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
@@ -172,11 +175,9 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	expect(setup(agy)).toEqual([]);
 	// An earlier version's entry is replaced where it stands, and a flat event lists its handlers directly.
 	writeFileSync(path, JSON.stringify({ [AGY_HOOK_NAME]: { Stop: [] }, ...theirs }));
-	expect(setup({ ...agy, hooks: [...AGY_HOOKS, { event: "SessionStart", command: AGY_HOOK_COMMAND }] })).toEqual([
-		`${path}: installed Quest's hooks`,
-	]);
+	expect(setup(agy)).toEqual([`${path}: installed Quest's hooks`]);
 	expect(Object.keys(read(path))).toEqual([AGY_HOOK_NAME, "lint-checker"]);
-	expect(read(path)[AGY_HOOK_NAME].SessionStart).toEqual([{ type: "command", command: AGY_HOOK_COMMAND }]);
+	expect(read(path)[AGY_HOOK_NAME]).toEqual(installed);
 	expect(setup(agy, { remove: true })).toEqual([`${path}: removed Quest's hooks`]);
 	expect(read(path)).toEqual(theirs);
 	expect(setup(agy, { remove: true })).toEqual([]);
@@ -717,7 +718,10 @@ test("Antigravity's PreToolUse lets everything through outside Quest, and denies
 		expect(reason).toContain(why);
 	};
 	failed("{ nope", "JSON");
-	failed(JSON.stringify({ hookEventName: "SessionStart", cwd }), "handles only PreToolUse, not SessionStart");
+	failed(
+		JSON.stringify({ hookEventName: "PostToolUse", cwd }),
+		"handles only SessionStart, PreToolUse, and Stop, not PostToolUse",
+	);
 	failed(JSON.stringify({ hookEventName: "PreToolUse", cwd }), "toolCall.name");
 	// Antigravity before 1.5.4 names no cwd, so no repository can be told apart.
 	failed(JSON.stringify({ toolCall: { name: "run_command", args: {} } }), "upgrade Antigravity to 1.5.4 or later");
@@ -731,6 +735,41 @@ test("Antigravity's PreToolUse lets everything through outside Quest, and denies
 		JSON.stringify({ hookEventName: "PreToolUse", cwd, toolCall: { name: "run_command", args: [] } }),
 		"toolCall.args",
 	);
+});
+
+test("an Antigravity conversation keeps where it started and notes each branch it stops on", () => {
+	const env = { XDG_STATE_HOME: tempDir() };
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
+	init(root);
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "t3code/start"]);
+	const transcript = join(tempDir(), "transcript.jsonl");
+	writeFileSync(transcript, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
+	const event = (hookEventName: string, extra: object = {}) =>
+		agyHook(
+			JSON.stringify({ conversationId: "c1", transcriptPath: transcript, hookEventName, cwd: root, ...extra }),
+			env,
+		);
+	expect(event("SessionStart")).toBe("");
+	expect(readStarted(env, "agy", "c1")).toEqual({
+		origin: "acme/proj",
+		repositories: ["acme/proj"],
+		branch: "t3code/start",
+	});
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	// Signed in nowhere, the stop queues nothing, and says so only where a hook's output is shown.
+	expect(event("Stop", { terminationReason: "NO_TOOL_CALL" })).toBe("");
+	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a"]);
+	// `quest start` notes the claim, whose worktree the conversation's own checkout never switches to.
+	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" }, "quest/m0/b", 1)).toBe(true);
+	expect(noteClaim({ ...env, ANTIGRAVITY_CONVERSATION_ID: "c1", CODEX_THREAD_ID: "x1" }, "quest/m0/c")).toBe(false);
+	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a", "quest/m0/b"]);
+	// Outside Quest nothing is kept; an input naming no conversation fails for Antigravity to log, letting it stop.
+	expect(event("SessionStart", { cwd: checkout(null), conversationId: "c2" })).toBe("");
+	expect(readStarted(env, "agy", "c2")).toBeNull();
+	expect(() => event("Stop", { conversationId: undefined })).toThrow("conversationId and transcriptPath");
 });
 
 test("quest hook --agy prints nothing to let a call through, since Antigravity denies on an empty object", () => {

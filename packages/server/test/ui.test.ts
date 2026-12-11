@@ -12,9 +12,25 @@ import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
+import { BACKFILL_HOST } from "../src/backfill";
+import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+
+/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
+const STREAMS = [
+	"breakage_reports",
+	"ci_runs",
+	"decisions",
+	"host_metrics",
+	"pulls",
+	"quest_trees",
+	"queue_events",
+	"review_runs",
+	"sessions",
+	"app_repositories",
+];
 
 let db: Connection;
 let grafana: Connection;
@@ -93,15 +109,30 @@ afterAll(async () => {
 });
 
 test("every panel's query handles an empty store", async () => {
-	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
+	// The totals are one row each, each daily count chart lists the window's 8 dates (7 days back to today), and stream
+	// freshness lists every stream.
+	const totals = ["pulse", "health", "attribution"];
 	const filled = ["spend", "escapes", "rework", "queue"];
 	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
 		const result = await data(
 			id,
 			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
 		);
-		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
+		const expected = totals.includes(id) ? 1 : filled.includes(id) ? 8 : id === "ingestion" ? STREAMS.length : 0;
+		expect(result.rows.length, id).toBe(expected);
 	});
+	// Only the admitted repositories have arrived, so every other stream reads as empty rather than missing.
+	const streams = (await data("ingestion")).rows.map(({ stream, events, latest_at }) => [
+		stream,
+		events,
+		latest_at !== null,
+	]);
+	expect(streams).toEqual(
+		STREAMS.map((stream) => (stream === "app_repositories" ? [stream, 10, true] : [stream, 0, false])),
+	);
+	expect((await data("health")).rows).toEqual([
+		{ active_hosts: 0, quiet_hosts: 0, empty_streams: STREAMS.length - 1 },
+	]);
 });
 
 test("remote cache events roll up by UTC day and show weighted hit rates and saved time on the caches dashboard", async () => {
@@ -1321,6 +1352,212 @@ test("host uploads, late events and record retries reach the distilled operation
 	).toEqual([
 		{ person: "dev", gate_runs: 3, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
+	]);
+});
+
+test("ingestion health flags quiet hosts and empty streams, attributes decisions by session, and splits spend", async () => {
+	const now = Date.now();
+	const minutes = (n: number) => iso(now - n * 60_000);
+	const before = await data("ingestion", "days=1");
+	await insert(db, "heartbeats", [
+		{ host: "cover-active", at: minutes(10), ended: [] },
+		// Just inside and just past the threshold `/api/health` uses.
+		{ host: "cover-partial", at: minutes(STALE_MINUTES - 5), ended: [] },
+		{ host: "cover-stale", at: minutes(STALE_MINUTES + 5), ended: [] },
+		{ host: "cover-stale", at: minutes(3 * 24 * 60), ended: [] },
+		// Retired: last heard past the 30-day window, so it drops off every view.
+		{ host: "cover-retired", at: minutes(31 * 24 * 60), ended: [] },
+		// The backfill keeps an imported heartbeat's receipt time in `at`; it never reads as a live one.
+		{ host: "cover-silent", at: minutes(10), ended: [], ingested_at: iso(Date.UTC(1926, 0, 1)) },
+		{ host: "cover-imported", at: minutes(10), ended: [], ingested_at: iso(Date.UTC(1926, 0, 1)) },
+	]);
+	await insert(db, "sessions", [
+		session({
+			repository: "health/attrib",
+			session: "cover-1",
+			host: "cover-active",
+			cost: 3,
+			pulls: [5],
+		}),
+		session({
+			repository: "health/attrib",
+			session: "cover-2",
+			host: "cover-partial",
+			cost: 1,
+			complete: false,
+		}),
+		session({
+			repository: "health/attrib",
+			session: "cover-3",
+			host: "cover-silent",
+		}),
+		// The backfill's placeholder names no sender, so it counts as unattributed.
+		session({
+			repository: "health/backfill",
+			session: "cover-4",
+			host: BACKFILL_HOST,
+		}),
+	]);
+	// A row the backfill imported never reads as the stream's latest arrival.
+	await insert(db, "breakage_reports", [
+		{
+			...breakage({ repository: "health/imported", fix_repository: "health/imported" }),
+			ingested_at: iso(Date.UTC(1926, 0, 1)),
+		},
+	]);
+	await insert(db, "review_runs", [reviewRun({ repository: "health/attrib", number: 5, host: "cover-active" })]);
+	await insert(db, "host_metrics", [{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cores: 2 }]);
+	await insert(db, "quota_samples", [
+		{
+			host: "cover-active",
+			person: "dev",
+			resource: "core",
+			at: minutes(5),
+			limit: 5000,
+			used: 1,
+			reset: minutes(0),
+		},
+	]);
+	const decision = (session: string) => ({
+		repository: "health/attrib",
+		harness: "claude",
+		session,
+		surfaced: false,
+		ordinal: 0,
+		at: minutes(5),
+		title: "Pick",
+		role: "implementing",
+		model: "claude-opus-5-5",
+		effort: "high",
+		category: "scope",
+		prompts: 0,
+		waiting: 0,
+		rules_version: "1",
+	});
+	// One decision's session arrived; the other's never did.
+	await insert(db, "decisions", [decision("cover-1"), decision("cover-orphan")]);
+
+	const coverage = (await data("coverage", "days=1")).rows;
+	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
+	expect(
+		covered.map(({ last_heartbeat_at, ...row }): Record<string, unknown> => ({
+			...row,
+			beat: last_heartbeat_at !== null,
+		})),
+	).toEqual([
+		{
+			host: "(unknown)",
+			host_status: "unattributed",
+			beat: false,
+			sessions: 1,
+			reviews: 0,
+			decisions: 1,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-silent",
+			host_status: "no heartbeat",
+			beat: false,
+			sessions: 1,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-stale",
+			host_status: "stale",
+			beat: true,
+			sessions: 0,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-active",
+			host_status: "active",
+			beat: true,
+			sessions: 1,
+			reviews: 1,
+			decisions: 1,
+			host_metrics: 1,
+			quota_samples: 1,
+		},
+		{
+			host: "cover-partial",
+			host_status: "active",
+			beat: true,
+			sessions: 1,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+	]);
+	// The latest heartbeat holds in every window; the windows count only their own.
+	expect(
+		await rows(
+			grafana,
+			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
+			{
+				use_query_cache: "0",
+			},
+		),
+	).toEqual([
+		{ days: 1, heartbeats: 1, host_status: "stale" },
+		{ days: 7, heartbeats: 2, host_status: "stale" },
+		{ days: 30, heartbeats: 2, host_status: "stale" },
+	]);
+	expect(
+		await rows(
+			grafana,
+			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
+			{
+				use_query_cache: "0",
+			},
+		),
+	).toEqual([{ n: 0 }]);
+
+	const counts = (result: typeof before) =>
+		Object.fromEntries(result.rows.map(({ stream, events }) => [stream, events]));
+	const after = await data("ingestion", "days=1");
+	const added = Object.fromEntries(
+		Object.entries(counts(after)).map(([stream, events]) => [
+			stream,
+			Number(events) - Number(counts(before)[stream]),
+		]),
+	);
+	expect(added).toEqual({
+		...Object.fromEntries(STREAMS.map((s) => [s, 0])),
+		sessions: 4,
+		review_runs: 1,
+		decisions: 2,
+		host_metrics: 1,
+	});
+	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
+	const latest = (result: typeof before) =>
+		result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
+	expect(latest(after)).toEqual(latest(before));
+
+	const quiet = coverage.filter(
+		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
+	).length;
+	const active = coverage.filter(({ host_status }) => host_status === "active").length;
+	const empty = after.rows.filter(({ events }) => events === 0).length;
+	expect((await data("health", "days=1")).rows).toEqual([
+		{ active_hosts: active, quiet_hosts: quiet, empty_streams: empty },
+	]);
+
+	// Sessions start a day back, so the 7-day window holds them.
+	expect((await data("attribution", "repo=health%2Fattrib")).rows).toEqual([
+		{
+			attributed_pct: 75,
+			attributed_usd: 3,
+			unclaimed_usd: 1,
+			incomplete_sessions: 1,
+		},
 	]);
 });
 

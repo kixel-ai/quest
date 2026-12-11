@@ -26,6 +26,7 @@ import {
 	HOST_METRICS_LIMITS,
 	REFERENCE_LINE,
 	type TaskResult,
+	type TaskUnit,
 	type TaskVisibility,
 	argvName,
 	parseHostLogEntry,
@@ -179,6 +180,7 @@ async function runIn(
 			base: undefined,
 			os: [nativeOs()],
 			failFast: false,
+			phases: true,
 			query: false,
 			report: undefined,
 			// The cache's own tests turn it on, with a cache directory of their own.
@@ -254,6 +256,84 @@ test.if(posix)("fail-fast stops the running tasks and starts no more", async () 
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit SIGTERM\n");
 	expect(out.stderr).toContain("quest: 1 failed, 1 cancelled, 1 skipped\n");
 });
+
+/** A fast test running `format` after a setup step of its own, and a main one running after another. */
+const phased = (format: string, build: string, tier = "pr") =>
+	[
+		`[tests.format]\ntier = "${tier}"\nphase = "fast"\nrun = ${JSON.stringify(format)}\nnix = false\nafter = ["fmt-setup"]\n`,
+		`[tests.build]\ntier = "${tier}"\nrun = ${JSON.stringify(build)}\nnix = false\nafter = ["build-setup"]\n`,
+		'[setup.fmt-setup]\nrun = "echo fmt-setup"\nnix = false\n',
+		'[setup.build-setup]\nrun = "echo build-setup"\nnix = false\n',
+	].join("");
+
+for (const tier of ["pr", "gate"] as const)
+	test.if(posix)(`a ${tier} run's failing fast phase starts no main-phase task`, async () => {
+		const dir = repository({ "quest.toml": phased("exit 1", "echo never") });
+		const out = await runIn(dir, { tier, all: true });
+		expect(out.code).toBe(1);
+		expect(out.stdout).toBe("fmt-setup   | fmt-setup\n");
+		expect(out.stderr).toContain("quest: build-setup skipped, since format did not pass\n");
+		expect(out.stderr).toContain("quest: build skipped, since format did not pass\n");
+		expect(out.stderr).toContain("quest: 1 passed, 1 failed, 2 skipped\n");
+	});
+
+test.if(posix)("a passing fast phase finishes before any main-phase task starts", async () => {
+	// Without the barrier, build would start alongside format and find no mark.
+	const dir = repository({
+		".gitignore": "done\n",
+		"quest.toml": phased("sleep 0.2; touch done", "test -e done"),
+	});
+	const out = await runIn(dir, { tier: "gate", all: true });
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("quest: 4 passed\n");
+});
+
+for (const tier of ["nightly", "release-gate", "weekly"] as const)
+	test.if(posix)(`a ${tier} run starts its main-phase tasks whatever the fast phase does`, async () => {
+		const dir = repository({ "quest.toml": phased("exit 1", "echo built", tier === "weekly" ? "weekly" : "pr") });
+		const out = await runIn(dir, { tier, all: true });
+		expect(out.code).toBe(1);
+		expect(out.stdout).toContain("build       | built\n");
+		expect(out.stderr).not.toContain("skipped");
+	});
+
+test.if(posix)("--no-phases starts both phases at once, and --fail-fast still stops the main one", async () => {
+	// format fails only once build has started, which waits for nothing; with phases, the run would never end.
+	const dir = repository({
+		".gitignore": "started\n",
+		"quest.toml": phased("while [ ! -e started ]; do sleep 0.01; done; exit 1", "touch started; exec sleep 300"),
+	});
+	const out = await runIn(dir, { tier: "gate", all: true, phases: false, failFast: true });
+	expect(out.code).toBe(1);
+	expect(out.stderr).toContain("quest: format failed");
+	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).not.toContain("skipped");
+});
+
+test.if(posix)(
+	"a fast cache hit starts the main phase at once, and neither phase's digest reads the other's",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"fmt/a": "1",
+			"src/a": "1",
+			"quest.toml":
+				// Declared first, so the scan reaches build before format's hit replays.
+				'[tests.build]\ntier = "pr"\nrun = "echo built"\npaths = ["src/"]\n' +
+				'[tests.format]\ntier = "pr"\nphase = "fast"\nrun = "echo formatted"\npaths = ["fmt/"]\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = () => runIn(dir, { tier: "gate", all: true, cache: true }, env);
+		expect(ran(await go())).toEqual(["build  | built", "format | formatted"]);
+		expect(ran(await go())).toEqual([]);
+		write(dir, { "src/a": "2" });
+		const main = await go();
+		expect(main.code, main.stderr).toBe(0);
+		expect(ran(main)).toEqual(["build  | built"]);
+		write(dir, { "fmt/a": "2" });
+		expect(ran(await go())).toEqual(["format | formatted"]);
+	},
+);
 
 // Under an enclosing gate, whose group owner signals its whole process group, a task's own gate passes on no
 // signal it receives: fail-fast must still reach the command. The real gate, admitted at once.
@@ -2334,7 +2414,7 @@ const jsWorkspaceFiles = (padVersion = "1.0.0") =>
 	);
 
 test.if(posix)(
-	"a JS workspace task runs its missed packages at once, and reruns only the packages a change reaches",
+	"a JS workspace task runs each missed package at once in a run of its own, and reruns only the packages a change reaches",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -2352,15 +2432,20 @@ test.if(posix)(
 
 		const first = await go();
 		expect(first.code, first.stderr).toBe(0);
-		expect(ran(first)).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
-		expect(first.stderr).toContain("quest: test (@s/a, b, c) started\n");
+		const all = [
+			"test | testing @s/a: --filter=@s/a",
+			"test | testing b: --filter=b",
+			"test | testing c: --filter=c",
+		];
+		expect(ran(first)).toEqual(all);
+		for (const unit of ["@s/a", "b", "c"]) expect(first.stderr).toContain(`quest: test (${unit}) started\n`);
 		expect(ran(await go())).toEqual([]);
 
-		// An edit reruns its package and those depending on it, in one run.
+		// An edit reruns its package and those depending on it.
 		write(dir, { "packages/b/src/index.ts": "export const b = 1;\n" });
 		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
 		write(dir, { "packages/a/src/index.ts": "export const a = 2;\n" });
-		expect(ran(await go())).toEqual(["test | testing @s/a c: --filter=@s/a --filter=c"]);
+		expect(ran(await go())).toEqual(["test | testing @s/a: --filter=@s/a", "test | testing c: --filter=c"]);
 		// A cross-tree import, and what it imports in turn, reach the importing package alone.
 		write(dir, { "shared/deep.ts": "export const deep = 2;\n" });
 		expect(ran(await go())).toEqual(["test | testing c: --filter=c"]);
@@ -2377,7 +2462,7 @@ test.if(posix)(
 		write(dir, {
 			"package.json": readFileSync(join(dir, "package.json"), "utf8").replace('"root"', '"renamed"'),
 		});
-		expect(ran(await go())).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
+		expect(ran(await go())).toEqual(all);
 	},
 );
 
@@ -2394,7 +2479,7 @@ test.if(posix)(
 				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "js"\nexclude_units = ["b"]\n',
 		});
 		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
-		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a c"]);
+		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a", "test | c"]);
 		write(dir, { "packages/c/src/index.ts": "export {};\n" });
 		const leaf = await runIn(dir);
 		expect(leaf.stderr).toContain("quest: test selects 1 of 2 packages\n");
@@ -2409,7 +2494,7 @@ test.if(posix)(
 		// The lockfile takes every package, whose digests then tell which changed.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect(ran(await runIn(dir))).toEqual(["test | @s/a c"]);
+		expect(ran(await runIn(dir))).toEqual(["test | @s/a", "test | c"]);
 	},
 );
 
@@ -2496,9 +2581,9 @@ test.if(posix)("a package whose locked packages change while it runs records no 
 		"packages/a/src/index.ts": "",
 		"packages/b/src/index.ts": "",
 		"packages/c/src/index.ts": "",
-		// An install meanwhile, which bumps b's lock package without touching any manifest.
+		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run.
 		"quest.toml":
-			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak"\n',
+			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "[ \\"$QUEST_UNITS\\" != b ] || { sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak; }"\n',
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
 	const out = await runIn(dir, { all: true, cache: true }, env);
@@ -2510,6 +2595,55 @@ test.if(posix)("a package whose locked packages change while it runs records no 
 			.sort(),
 	).toEqual(["@s/a", "c"]);
 });
+
+test.if(posix)(
+	"a failing JS package costs its passing siblings nothing, and a cancelled one records no pass",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/src/index.ts": "",
+			"packages/b/src/index.ts": "",
+			"packages/c/src/index.ts": "",
+			// b fails while broken; under --fail-fast, @s/a is still running when it does.
+			"run.sh": [
+				'echo "testing $QUEST_UNITS"',
+				'if [ "$QUEST_UNITS" = b ] && [ -e broken ]; then touch b-failed; exit 3; fi',
+				'if [ "$QUEST_UNITS" = @s/a ] && [ -e hang ]; then while [ ! -e b-failed ]; do sleep 0.01; done; exec sleep 300; fi',
+				"",
+			].join("\n"),
+			".gitignore": "broken\nhang\nb-failed\n",
+			"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (options: Partial<TestOptions> = {}) => runIn(dir, { all: true, cache: true, ...options }, env);
+		const crates = () =>
+			cachedPasses(env)
+				.map((pass) => pass.crate)
+				.sort();
+
+		write(dir, { broken: "", hang: "" });
+		const stopped = await go({ failFast: true });
+		expect(stopped.code).toBe(1);
+		expect(stopped.stderr).toContain("quest: test:b failed in 0.0s: exit 3\n");
+		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit SIGTERM\n");
+		expect(crates()).not.toContain("@s/a");
+		expect(crates()).not.toContain("b");
+
+		rmSync(join(dir, "hang"));
+		rmSync(join(dir, "b-failed"));
+		const failed = await go();
+		expect(failed.code).toBe(1);
+		expect(crates()).toEqual(["@s/a", "c"]);
+
+		// Only the failed package runs again.
+		rmSync(join(dir, "broken"));
+		const fixed = await go();
+		expect(fixed.code, fixed.stderr).toBe(0);
+		expect(ran(fixed)).toEqual(["test | testing b"]);
+		expect(crates()).toEqual(["@s/a", "b", "c"]);
+	},
+);
 
 test.if(posix)("a nested package's testsuites never pass for the package holding it", async () => {
 	const dir = repository({
@@ -2816,7 +2950,7 @@ test.if(posix)(
 			pub.fetch,
 		);
 		expect(forkOut.code, forkOut.stderr).toBe(0);
-		expect(forkOut.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+		expect(forkOut.stderr).toContain("quest: skipping the Kixel Quest task cache, since it does not serve");
 
 		// The same owner under a protected Actions OIDC token gets HTTP 403 JSON: still a miss, and nothing is uploaded.
 		pub.setLookupStatus(403);
@@ -2831,7 +2965,7 @@ test.if(posix)(
 		);
 		expect(forkOidc.code, forkOidc.stderr).toBe(0);
 		expect(forkOidc.stdout).toContain("ran");
-		expect(forkOidc.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+		expect(forkOidc.stderr).toContain("quest: skipping the Kixel Quest task cache, since it does not serve");
 		expect(pub.calls.slice(forkOidcBefore).map((call) => call.op)).toEqual(["lookup"]);
 
 		// OIDC visibility mismatch (public quest.toml on a private fork) skips remote cleanly without anonymous leakage.
@@ -2847,7 +2981,7 @@ test.if(posix)(
 			pub.fetch,
 		);
 		expect(mismatch.code, mismatch.stderr).toBe(0);
-		expect(mismatch.stderr).toContain("skipping remote task cache");
+		expect(mismatch.stderr).toContain("skipping the Kixel Quest task cache");
 		expect(pub.calls).toHaveLength(mismatchBefore);
 
 		// Private repo without token skips remote lookup cleanly and keeps disk caching working.
@@ -2989,8 +3123,8 @@ task_cache = "public"
 
 [tests.keyed]
 tier = "pr"
-pass = ["QUEST_TASK_CACHE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
-run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; test -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"; echo keyed'
+pass = ["QUEST_TASK_CACHE_TOKEN", "QUEST_TASK_CACHE_URL_TOKEN", "QUEST_TASK_CACHE_URL_WRITE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+run = 'test -z "$QUEST_TASK_CACHE_TOKEN$QUEST_TASK_CACHE_URL_TOKEN$QUEST_TASK_CACHE_URL_WRITE_TOKEN"; test -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"; echo keyed'
 
 [tests.uncached]
 tier = "pr"
@@ -2998,7 +3132,7 @@ nix = false
 run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"'
 `,
 		});
-		const env = { ...producer, ...reader };
+		const env = { ...producer, ...reader, QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
 		// Active remote caching strips OIDC from both keyed and uncached tasks.
 		const active = await runIn(
 			dir,
@@ -3038,6 +3172,263 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 	},
 );
 
+const HOST_CACHE = "http://127.0.0.1:8123";
+
+/**
+ * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with its own
+ * `tasks/pass/` URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
+ */
+function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = false) {
+	const passes = new Map<string, TaskResult>();
+	const calls: { op: string; url: string; auth: string | null; visibility?: string }[] = [];
+	let status: number | null = null;
+	const objectPath = (lookup: { repository: string; os: string; arch: string }, visibility: string, unit: TaskUnit) =>
+		`/tasks-${visibility}/${lookup.repository}/${lookup.os}/${lookup.arch}/${unit.task}/${encodeURIComponent(unitNameSegment(unit.crate ?? "-"))}/${unit.digest}.json`;
+	const prefix = new URL(base).pathname.replace(/\/+$/, "");
+	const origin = new URL(base).origin;
+	const fetch = (async (input: string | URL, init?: RequestInit) => {
+		const url = new URL(String(input));
+		const auth = new Headers(init?.headers).get("authorization");
+		const stored = url.origin === TASK_STORAGE ? url.pathname : url.pathname.slice(`${prefix}/tasks/pass`.length);
+		if (url.origin === origin && url.pathname === `${prefix}/tasks/lookup`) {
+			const asked = parseTaskLookup(JSON.parse(String(init?.body)));
+			calls.push({ op: "lookup", url: url.href, auth, visibility: asked.visibility });
+			if (status !== null) return Response.json({ error: "refused" }, { status });
+			if (auth === null && asked.visibility === "private") return Response.json({}, { status: 401 });
+			const results = asked.units.map((unit) => {
+				const path = objectPath(asked, asked.visibility!, unit);
+				const pass = passes.get(path);
+				if (pass === undefined) return null;
+				return {
+					seconds: pass.seconds,
+					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `${origin}${prefix}/tasks/pass${path}`,
+				};
+			});
+			return Response.json({ results });
+		}
+		if (url.origin === origin && url.pathname === `${prefix}/tasks/upload`) {
+			const sent = parseTaskUpload(JSON.parse(String(init?.body)));
+			calls.push({ op: "upload", url: url.href, auth, visibility: sent.visibility });
+			if (auth !== "Bearer w") return Response.json({ error: "read only" }, { status: 403 });
+			passes.set(
+				objectPath(sent, sent.visibility, { ...sent.result, digest: sent.digest }),
+				structuredClone(sent.result),
+			);
+			return Response.json({ stored: true });
+		}
+		if ((url.origin === origin || (presign && url.origin === TASK_STORAGE)) && passes.has(stored)) {
+			calls.push({ op: "download", url: url.origin, auth });
+			return Response.json(passes.get(stored));
+		}
+		if (url.origin === origin) throw new Error(`unexpected fetch: ${url}`);
+		return inner(input, init);
+	}) as typeof globalThis.fetch;
+	return { fetch, calls, passes, setStatus: (next: number | null) => void (status = next) };
+}
+
+test.if(posix)(
+	"a loopback cache server takes writer uploads, serves its own passes with its token, and read tokens only look up",
+	async () => {
+		const { dir, calls: kixel, fetch: inner } = remoteFixture("private");
+		const server = hostCache(inner);
+		const host = (extra: NodeJS.ProcessEnv) => ({
+			XDG_CACHE_HOME: tempDir(),
+			QUEST_TASK_CACHE_URL: HOST_CACHE,
+			...extra,
+		});
+		const run = (env: NodeJS.ProcessEnv, options: Partial<TestOptions> = {}) =>
+			runIn(dir, { all: true, cache: true, ...options }, env, undefined, undefined, server.fetch);
+		const ops = () => server.calls.map((call) => `${call.op} ${call.auth}`);
+
+		// No token reads nothing private; a read token misses and uploads nothing.
+		expect((await run(host({}))).stdout).toContain("ran");
+		expect(server.calls).toEqual([]);
+		// Nor does a fallback, which never gets a host token, and the skip names it.
+		const skipped = await run(
+			host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_FALLBACK_URL: "https://cache.example" }),
+		);
+		expect(skipped.stderr).toContain(
+			"quest: skipping the fallback task cache at https://cache.example, since this run has no credential to read it with\n",
+		);
+		server.calls.length = 0;
+		expect((await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }))).stdout).toContain("ran");
+		expect(ops()).toEqual(["lookup Bearer r"]);
+		// A write token stays read-only under --no-local-cache.
+		expect((await run(host({ QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" }), { localCache: false })).stdout).toContain(
+			"ran",
+		);
+		expect(ops().slice(1)).toEqual(["lookup Bearer w"]);
+
+		const writer = await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" }));
+		expect(writer.code, writer.stderr).toBe(0);
+		expect(ops().slice(2)).toEqual(["lookup Bearer w", "upload Bearer w"]);
+		expect(server.calls.every((call) => call.visibility === "private")).toBe(true);
+
+		const reader = await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }));
+		expect(reader.code, reader.stderr).toBe(0);
+		expect(reader.stderr).toContain("quest: cached (hit) check\n");
+		expect(server.calls.slice(4)).toEqual([
+			{ op: "lookup", url: `${HOST_CACHE}/tasks/lookup`, auth: "Bearer r", visibility: "private" },
+			{ op: "download", url: HOST_CACHE, auth: "Bearer r" },
+		]);
+		// Kixel Quest never sees a request or a host token.
+		expect(kixel).toEqual([]);
+	},
+);
+
+test.if(posix)(
+	"a primary cache miss falls back read-only, and presigned storage URLs never get the host token",
+	async () => {
+		const { dir, producer, reader, calls: kixel, fetch: inner } = remoteFixture("public");
+		const server = hostCache(inner, "http://[fd7a:115c:a1e0::7]/cache/");
+		const fallback = {
+			QUEST_TASK_CACHE_URL: "http://[fd7a:115c:a1e0::7]/cache/",
+			QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w",
+			QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+			...reader,
+		};
+		const run = (env: NodeJS.ProcessEnv) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...env },
+				undefined,
+				undefined,
+				server.fetch,
+			);
+		// A protected Actions run publishes to Kixel Quest.
+		expect((await run(producer)).code).toBe(0);
+		expect(kixel.map((call) => call.op)).toEqual(["lookup", "upload"]);
+
+		// The host server misses; Kixel Quest's hit replays with its org token and is not copied back.
+		const hit = await run(fallback);
+		expect(hit.code, hit.stderr).toBe(0);
+		expect(hit.stderr).toContain("quest: cached (hit) check\n");
+		expect(server.calls.map((call) => `${call.op} ${call.url} ${call.auth}`)).toEqual([
+			"lookup http://[fd7a:115c:a1e0::7]/cache/tasks/lookup Bearer w",
+		]);
+		expect(kixel.slice(2)).toEqual([
+			{ op: "lookup", auth: "Bearer org-read-token", visibility: "public" },
+			{ op: "download", auth: null },
+		]);
+
+		// Kixel Quest's hits must be its presigned storage objects, never its own origin.
+		const ownUrls = (async (input: string | URL, init?: RequestInit) => {
+			const response = await server.fetch(input, init);
+			if (String(input) !== "https://kixel.quest/tasks/lookup") return response;
+			return new Response(
+				(await response.text()).replaceAll(TASK_STORAGE, "https://kixel.quest/tasks/pass"),
+				response,
+			);
+		}) as typeof globalThis.fetch;
+		await expect(
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...reader },
+				undefined,
+				undefined,
+				ownUrls,
+			),
+		).rejects.toThrow("Kixel Quest task cache returned a download URL outside its task storage");
+
+		// A host server answering with presigned storage URLs gets no token sent to storage.
+		const presigning = hostCache(inner, "http://100.100.1.2:9000", true);
+		const writer = await runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "http://100.100.1.2:9000",
+				QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w",
+			},
+			undefined,
+			undefined,
+			presigning.fetch,
+		);
+		expect(writer.code, writer.stderr).toBe(0);
+		const replay = await runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "http://100.100.1.2:9000",
+				QUEST_TASK_CACHE_URL_TOKEN: "r",
+			},
+			undefined,
+			undefined,
+			presigning.fetch,
+		);
+		expect(replay.stderr).toContain("quest: cached (hit) check\n");
+		expect(presigning.calls.at(-1)).toEqual({ op: "download", url: TASK_STORAGE, auth: null });
+	},
+);
+
+test.if(posix)("cache server URLs refuse plain public HTTP, and configured servers fail loud", async () => {
+	const { dir, fetch: inner } = remoteFixture("public");
+	const server = hostCache(inner, "https://cache.example");
+	const run = (env: NodeJS.ProcessEnv) =>
+		runIn(
+			dir,
+			{ all: true, cache: true },
+			{ XDG_CACHE_HOME: tempDir(), ...env },
+			undefined,
+			undefined,
+			server.fetch,
+		);
+	for (const url of ["http://cache.example", "http://100.128.0.1", "http://[fd7a:115c:a1e1::1]", "http://localhost"])
+		await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
+			"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
+		);
+	await expect(
+		run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
+	).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
+
+	// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
+	expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
+	expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
+	for (const status of [401, 403, 404, 503]) {
+		server.setStatus(status);
+		await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
+			`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
+		);
+	}
+	// A hit outside the server's base path is refused, before its token is sent there.
+	server.setStatus(null);
+	const based = hostCache(inner, "https://cache.example/cache");
+	const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
+	const call = (fetch: typeof globalThis.fetch) =>
+		runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
+	expect((await call(based.fetch)).code).toBe(0);
+	const escaping = (async (input: string | URL, init?: RequestInit) => {
+		const response = await based.fetch(input, init);
+		if (!String(input).endsWith("/tasks/lookup")) return response;
+		return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
+	}) as typeof globalThis.fetch;
+	await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
+	expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
+
+	// So does a fallback's.
+	const failing = (async (input: string | URL, init?: RequestInit) =>
+		new URL(String(input)).origin === "https://kixel.quest"
+			? Response.json({ error: "down" }, { status: 503 })
+			: server.fetch(input, init)) as typeof globalThis.fetch;
+	await expect(
+		runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "https://cache.example",
+				QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+			},
+			undefined,
+			undefined,
+			failing,
+		),
+	).rejects.toThrow("Kixel Quest task cache lookup failed (HTTP 503)");
+});
+
 test.if(posix)(
 	"dev-shell env cache hits across rotating secrets and sessions, merges live credentials and mbx shim, invalidates on drvPath, recovers from corruption, and honors opt-outs",
 	async () => {
@@ -3068,6 +3459,7 @@ test.if(posix)(
 					base: undefined,
 					os: [nativeOs()],
 					failFast: false,
+					phases: true,
 					query: false,
 					report: undefined,
 					cache: true,

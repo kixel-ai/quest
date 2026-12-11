@@ -78,8 +78,10 @@ agents can block on a long wait or build in one call instead of polling. It also
 at to every session, and again after compaction, which would otherwise
 summarize them away, and blocks tool calls that break the rules a program can
 check, such as a `git push` without an explicit refspec, through hooks that
-need `quest` on the `PATH` the agent runs hooks with. Antigravity gets only
-that blocking check, no added rules. Offer it, explaining that
+need `quest` on the `PATH` the agent runs hooks with. Antigravity gets
+that blocking check plus `SessionStart` and `Stop` hooks that keep where each
+conversation started and the branches it reached and queue its session record
+for Kixel Quest, but no added rules. Offer it, explaining that
 it applies in every repository the user opens (the hooks act only in those with
 the `Quests: ` line), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and

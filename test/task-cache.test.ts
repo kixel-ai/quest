@@ -25,7 +25,15 @@ import {
 	treeFiles,
 	unitSelected,
 } from "../packages/cli/src/task-cache";
-import { type ManifestTask, parseTaskLookup, parseTaskUpload, readJunit, splitJunit } from "../packages/core/src/core";
+import { taskCacheHttpAllowed } from "../packages/cli/src/task-cache-remote";
+import {
+	type ManifestTask,
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskUpload,
+	readJunit,
+	splitJunit,
+} from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
 const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({
@@ -35,6 +43,38 @@ const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): 
 });
 
 const posix = process.platform !== "win32";
+
+test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup answers name HTTP(S) URLs", () => {
+	const allowed = (url: string) => taskCacheHttpAllowed(new URL(url));
+	for (const url of [
+		"http://127.0.0.1:8123",
+		"http://[::1]/",
+		"http://100.64.0.1",
+		"http://100.127.255.255:9",
+		"http://[fd7a:115c:a1e0::1]",
+		"http://[fd7a:115c:a1e0:ab12::]",
+	])
+		expect(allowed(url), url).toBe(true);
+	for (const url of [
+		"http://localhost",
+		"http://127.0.0.2",
+		"http://100.63.255.255",
+		"http://100.128.0.1",
+		"http://100.64.0.1.example.com",
+		"http://[fd7a:115c:a1e1::1]",
+		"http://[::ffff:127.0.0.1]",
+		"http://10.0.0.1",
+	])
+		expect(allowed(url), url).toBe(false);
+
+	// The lookup parser takes either scheme; the download step alone decides which URLs a hit may name.
+	const units = [{ task: "t", crate: null, digest: "a".repeat(64) }];
+	const answer = (url: string) => ({ results: [{ seconds: 1, url }] });
+	for (const url of ["https://storage.example/x", "http://127.0.0.1:8123/x"])
+		expect(parseTaskLookupAnswer(answer(url), units).results[0]?.url).toBe(url);
+	for (const url of ["ftp://storage.example/x", "file:///x", "/tasks/pass/x"])
+		expect(() => parseTaskLookupAnswer(answer(url), units), url).toThrow("url");
+});
 
 test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {
 	const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" };
