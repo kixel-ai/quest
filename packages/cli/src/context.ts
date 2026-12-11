@@ -38,7 +38,7 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{
 		name: "pr",
 		description: "Pull request hygiene, review records, and culprit attribution",
-		body: guideSections(["Pull requests"]),
+		body: guideSections(["PR hygiene"]),
 	},
 	{
 		name: "prompting",

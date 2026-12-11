@@ -126,6 +126,11 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	expect(bash("git commit -m 'pkill'; git push origin main")).toEqual([RULES.refspec]);
 	// ANSI-C quoting escapes its quote, so a later command is still read as one.
 	expect(bash("git commit -m $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
+	// Double quotes keep a backslash before a single quote, which the inner script then escapes.
+	expect(bash(`bash -c "echo can\\'t build && git push --force origin a:a"`)).toEqual([DENIED_REWRITE]);
+	// A here-string's escaped quote ends no word early.
+	expect(bash("git commit -F - <<< $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
+	expect(bash('git commit -F - <<< "say \\"hi\\"" && git push origin main')).toEqual([RULES.refspec]);
 	// A continuation inside a quoted script joins its line.
 	expect(bash('bash -c "git push origin \\\nrefs/heads/a:refs/heads/a"')).toEqual([]);
 });

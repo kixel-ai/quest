@@ -1009,7 +1009,7 @@ test("quest context prints the rules for a hookless harness, lists its packs, an
 	expect(list).toContain("pr - Pull request hygiene");
 	expect(list).toContain("rust - Rust crate conventions");
 	expect(run("--root", root, "context", "Rust", "perf").stdout).toBe(contextPacks(["perf", "rust"]));
-	expect(run("--root", root, "context", "pr").stdout).toStartWith("## Pull requests\n");
+	expect(run("--root", root, "context", "pr").stdout).toStartWith("## PR hygiene\n");
 	const missing = run("--root", root, "context", "nope");
 	expect(missing.code).toBe(2);
 	expect(missing.stderr).toContain("no context pack named nope");

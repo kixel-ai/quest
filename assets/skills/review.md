@@ -1,6 +1,6 @@
 ---
 description: Use to adversarially review a PR's committed branch locally and mark it ready. Not for queueing merges or settling open decisions.
-guide: Creation, Execution, Pull requests, Contributors, Summaries, Questions
+guide: Creation, Execution, PR hygiene, Contributors, Summaries, Questions
 ---
 
 Review the PR (argument or current branch) locally and mark it ready. If its body still has unfinished work or open decisions, offer `/quest-iterate` first.

@@ -1,6 +1,6 @@
 ---
 description: Use to claim and implement one ready quest in its own PR. Not for planning quests or iterating on a claimed PR.
-guide: Model, Format, Creation, Execution, Pull requests, Summaries, Questions
+guide: Model, Format, Creation, Execution, PR hygiene, Summaries, Questions
 ---
 
 Implement the named quest in its PR:

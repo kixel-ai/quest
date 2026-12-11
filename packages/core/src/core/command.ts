@@ -206,6 +206,19 @@ function simple(command: string[], runs: (program: string) => boolean): string |
 	return sub !== undefined && VERBS.has(sub) ? `${program} ${sub}` : program;
 }
 
+/** The characters a backslash escapes inside double quotes; before any other, the backslash stays. */
+const DOUBLE_ESCAPED = '$`"\\';
+
+/** The text of the ANSI-C quoted string `$'...'` whose body starts at `from`, and the index past its closing quote. */
+function ansiC(script: string, from: number): [string, number] {
+	let end = from;
+	while (end < script.length && script[end] !== "'") end += script[end] === "\\" ? 2 : 1;
+	const text = script
+		.slice(from, end)
+		.replace(/\\([\\'n])/g, (_, escaped: string) => (escaped === "n" ? "\n" : escaped));
+	return [text, end + 1];
+}
+
 /** A pending here-document's delimiter, and whether `<<-` lets tabs lead it. */
 type Heredoc = { delimiter: string; tabs: boolean };
 
@@ -274,11 +287,21 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 		let text = "";
 		while (i < n && !/[\s;&|()<>`]/.test(script[i]!)) {
 			const c = script[i]!;
-			if (c === "'" || c === '"') {
+			if (c === "$" && script[i + 1] === "'") {
+				const [quoted, next] = ansiC(script, i + 2);
+				text += quoted;
+				i = next;
+			} else if (c === "'") {
 				const close = script.indexOf(c, i + 1);
 				const end = close === -1 ? n : close;
 				text += script.slice(i + 1, end);
 				i = end + 1;
+			} else if (c === '"') {
+				for (i++; i < n && script[i] !== '"'; i++) {
+					if (script[i] === "\\" && i + 1 < n && DOUBLE_ESCAPED.includes(script[i + 1]!)) i++;
+					text += script[i];
+				}
+				i++;
 			} else if (c === "\\") {
 				text += script[i + 1] ?? "";
 				i += 2;
@@ -306,15 +329,9 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 				i += 2;
 			}
 		} else if (c === "$" && script[i + 1] === "'") {
-			// ANSI-C quoting, where a backslash escapes the quote that would otherwise end it.
-			let end = i + 2;
-			while (end < n && script[end] !== "'") end += script[end] === "\\" ? 2 : 1;
-			word =
-				(word ?? "") +
-				script
-					.slice(i + 2, end)
-					.replace(/\\([\\'n])/g, (_, escaped: string) => (escaped === "n" ? "\n" : escaped));
-			i = end + 1;
+			const [text, next] = ansiC(script, i + 2);
+			word = (word ?? "") + text;
+			i = next;
 		} else if (c === "'") {
 			const close = script.indexOf("'", i + 1);
 			const end = close === -1 ? n : close;
@@ -330,7 +347,7 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 				else if (script[i] === "`") substitute(i + 1, backtick(script, i + 1));
 				else if (script[i] === "\\" && script[i + 1] === "\n") i += 2;
 				else {
-					if (script[i] === "\\" && i + 1 < n) i++;
+					if (script[i] === "\\" && i + 1 < n && DOUBLE_ESCAPED.includes(script[i + 1]!)) i++;
 					word += script[i];
 					i++;
 				}
