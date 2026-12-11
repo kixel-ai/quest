@@ -1222,8 +1222,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				// Staging or untracking a file leaves its stamp alone. Git's -t marks untracked paths with "? ".
 				const listed = new Map<string, boolean>();
 				const paths = git(top, ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"]);
-				for (const line of paths.split("\0"))
-					if (line !== "") listed.set(line.slice(2), line.startsWith("? "));
+				for (const line of paths.split("\0")) if (line !== "") listed.set(line.slice(2), line.startsWith("? "));
 				const moved: { file: TreeFile; was: string }[] = [];
 				const files = start.files.map((file) => {
 					if (listed.get(file.path) !== !!file.untracked) return { ...file, oid: CHANGED };
