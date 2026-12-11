@@ -23,6 +23,7 @@ import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 import type { LandingReceipt, Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
+import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
 import { isolated } from "./resolve";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -45,6 +46,20 @@ export function causedByRefusal(pull: ObjectValue): string | null {
 	const body = pull.body;
 	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
 	return refused(body);
+}
+
+/**
+ * Why `entry`'s pinned head may not build on the runner or land through the watcher's own queue, or null when it may,
+ * as {@link contributorClearance} decides.
+ */
+export async function unclearedPick(
+	github: GitHub,
+	repository: Repository,
+	base: string,
+	entry: Pick<Entry, "number" | "approved">,
+): Promise<string | null> {
+	const clearance = await contributorClearance(github, { ...repository, number: entry.number, base }, entry.approved);
+	return clearance.trusted ? null : clearance.uncleared;
 }
 
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
@@ -506,19 +521,22 @@ export async function contexts(
 }
 
 /**
- * The checks of `required` that commit `sha` failed, and those still pending or not yet reported. A queue
- * build's commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
+ * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
  */
 export async function requiredChecks(
 	github: GitHub,
 	repository: Repository,
 	sha: string,
 	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[] }> {
-	return checks((await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks, {
-		checks: required,
-		workflows: [],
+): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
+	const reported = current.some((context) => {
+		const name = classifyCheck(context).check.name;
+		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
+	return { ...checks(current, { checks: required, workflows: [] }), reported };
 }
 
 /**
@@ -584,7 +602,8 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. A link in prose stays, for `quest check` to report. Returns the documents it changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
+ * changed.
  */
 function prune(dir: string, head: string): string[] {
 	const since = git(dir, ["merge-base", "HEAD", head]);
@@ -649,16 +668,20 @@ export function contains(root: string, ancestor: string, head: string): boolean 
 	return tryGit(root, ["merge-base", "--is-ancestor", ancestor, head]).status === 0;
 }
 
-/** A merge whose first parent remains the approved PR head; no PR hooks or config run. */
+/**
+ * A merge whose first parent remains the approved PR head; no PR hooks or config run. `settle`, given the worktree a
+ * conflicted merge left, may resolve every conflict there and return true to commit it anyway.
+ */
 export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
-): { head: string; tree: string } | { reason: "merge_conflict"; detail: string } {
+	settle?: (dir: string) => boolean,
+): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
-		if (result.status !== 0)
+		if (result.status !== 0 && !settle?.(dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(dir, head);
 		const tree = git(dir, ["write-tree"]);
@@ -669,7 +692,7 @@ export function mergeBase(
 			input: message,
 			env: BOT,
 		});
-		return { head: commit, tree };
+		return { head: commit, tree, pruned };
 	});
 }
 

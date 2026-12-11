@@ -40,6 +40,8 @@ export interface Link {
 	span: [number, number];
 	/** Source offsets of the whole link, from its opening `[` to past its end. */
 	range: [number, number];
+	/** Source offsets of the link's text as written, between its brackets. */
+	label: [number, number];
 	/** Whether it sits in a heading's text. */
 	heading: boolean;
 	/** Its rendered text, whitespace collapsed. */
@@ -126,6 +128,11 @@ export interface Doc {
 	 * not it carries a link.
 	 */
 	entries: Entry[];
+	/**
+	 * Every top-level block (or top-level list item) and its rendered text,
+	 * with its enclosing `## ` section, for rules that inspect section prose.
+	 */
+	blocks: { line: number; section: string | null; text: string }[];
 }
 
 /**
@@ -224,9 +231,6 @@ export function questRole(doc: Doc): QuestRole {
 	if (explicit !== undefined) return explicit;
 	return entries(doc, "Audit").length > 0 ? "advice" : "code";
 }
-
-/** The section that sets work aside: nothing under it is offered until the section is deleted. */
-export const PARKED = "Parked";
 
 /** The section holding the date a quest waits for before it can start. */
 export const SCHEDULED = "Scheduled";
@@ -453,6 +457,7 @@ export function parse(path: string, text: string): Doc {
 	const offLevel: Heading[] = [];
 	const links: Link[] = [];
 	const found: Entry[] = [];
+	const blocks: { line: number; section: string | null; text: string }[] = [];
 	let entry: Entry | null = null;
 	let section: string | null = null;
 
@@ -472,6 +477,12 @@ export function parse(path: string, text: string): Doc {
 	const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
 	const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
 	const endOf = (node: Nodes) => node.position?.end.offset ?? text.length;
+	const labelOf = (node: Nodes): [number, number] => {
+		const children = "children" in node ? node.children : [];
+		const first = children.at(0);
+		const last = children.at(-1);
+		return first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1];
+	};
 
 	const addText = (value: string) => {
 		if (heading) {
@@ -505,6 +516,7 @@ export function parse(path: string, text: string): Doc {
 			position,
 			span,
 			range: [offsetOf(node), endOf(node)],
+			label: labelOf(node),
 			heading: heading !== null,
 			text: collapse(rendered(node)),
 		});
@@ -656,9 +668,19 @@ export function parse(path: string, text: string): Doc {
 		if (block && entry && !heading) entry.text += " ";
 	};
 
-	for (const child of tree.children) walk(child, false);
+	for (const child of tree.children) {
+		walk(child, false);
+		if (child.type === "definition" || (child.type === "heading" && child.depth <= 2)) continue;
+		if (child.type === "list") {
+			for (const item of child.children) {
+				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)) });
+			}
+		} else {
+			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)) });
+		}
+	}
 
-	return { path, title, headings, offLevel, links, entries: found };
+	return { path, title, headings, offLevel, links, entries: found, blocks };
 }
 
 /**

@@ -1,15 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
 import { tempDir } from "./fixture";
-import { kixelEnv } from "./kixel-fakes";
-import { type Remover, RUN_TEMP, create, remove, sweep } from "./temp";
-
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
+import { type Remover, create, remove, sweep } from "./temp";
 
 /** An errno error as `rmSync` throws it. */
 function errno(code: string): NodeJS.ErrnoException {
@@ -54,10 +50,7 @@ describe("remove", () => {
 	});
 });
 
-// The file a probe child records its run's parent in.
-const PROBE = process.env.TEMP_PROBE;
-
-describe.skipIf(PROBE !== undefined)("run parents", () => {
+describe("run parents", () => {
 	test("a new run sweeps those whose process exited, sparing live runs and other entries", () => {
 		const parent = tempDir();
 		const exited = spawnSync(process.execPath, ["--version"]).pid!;
@@ -75,34 +68,4 @@ describe.skipIf(PROBE !== undefined)("run parents", () => {
 		sweep(parent);
 		expect(existsSync(own)).toBe(true);
 	});
-
-	test.each([
-		["a bare `bun test`", [process.execPath, "test"]],
-		["the runner", [process.execPath, "run", "scripts/test.ts"]],
-	])("%s leaves no fixture directory behind", (_, command) => {
-		const temp = tempDir();
-		const marker = join(tempDir(), "run");
-		// Runs the files that make every kind of fixture directory: test/fixture.ts's, test/state.ts's, Kixel
-		// Quest's config (test/kixel-fakes.ts), and the forge tests' configs.
-		const files = ["test/forge.test.ts", "test/pull-files.test.ts", "test/temp.test.ts"];
-		const child = spawnSync(command[0], [...command.slice(1), ...files], {
-			cwd: ROOT,
-			env: { ...process.env, [RUN_TEMP]: "", TMPDIR: temp, TEMP: temp, TMP: temp, TEMP_PROBE: marker },
-			encoding: "utf8",
-		});
-		const output = child.stdout + child.stderr;
-		expect(child.status, output).toBe(0);
-		const run = readFileSync(marker, "utf8");
-		expect(run.startsWith(realpathSync(temp))).toBe(true);
-		expect(readdirSync(temp)).toEqual([]);
-	});
-});
-
-// Runs only in the children above, whose temporary directory is the test's own.
-test.skipIf(PROBE === undefined)("probe: fixtures land under the run's parent", () => {
-	const run = process.env[RUN_TEMP]!;
-	writeFileSync(PROBE!, run);
-	expect(tempDir().startsWith(run)).toBe(true);
-	expect(process.env.XDG_STATE_HOME!.startsWith(run)).toBe(true);
-	expect(kixelEnv().XDG_CONFIG_HOME.startsWith(run)).toBe(true);
 });

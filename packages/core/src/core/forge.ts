@@ -4,7 +4,9 @@
 // and neither guesses. Writes go to the forge itself, so they have no wire.
 import { SIZES, storedSize } from "./doc";
 import {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
 	type PostedFinding,
@@ -13,6 +15,7 @@ import {
 	RULINGS,
 	RUN_OUTCOMES,
 	type ReviewRun,
+	type ReviewedRun,
 	SEATS,
 	SETTLED,
 	SEVERITIES,
@@ -123,6 +126,10 @@ export interface StarterHold {
 export const UNRECORDED_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted"] as const;
 export type UnrecordedOutcome = (typeof UNRECORDED_OUTCOMES)[number];
 
+/** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
+export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
+export type SecurityPass = (typeof SECURITY_PASSES)[number];
+
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
@@ -175,6 +182,17 @@ export interface Status {
 	 * status, so only its success write is missing, or null where the forge cannot tell, as GitHub cannot.
 	 */
 	unrecorded: { oid: string; outcome: UnrecordedOutcome; status: string; stored: boolean | null } | null;
+	/**
+	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
+	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names
+	 * one. Null for a PR whose author can push.
+	 */
+	securityPass: SecurityPass | null;
+	/**
+	 * Whether a contributor PR needs no security pass, as a bot's head in the base repository itself; a field of its own
+	 * so a pinned client that predates it drops it and still reads `securityPass`.
+	 */
+	securityPassExempt: boolean;
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -419,6 +437,8 @@ export interface Forge {
 	viewer(): Promise<string>;
 	/** A PR's state, as `quest status` prints it. */
 	status(pull: PullRequest): Promise<Answer<Status>>;
+	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
+	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
 	/** Every open PR in `repository`, from any head repository. */
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
 	/** Every open PR in `repository` with the paths it changes, by number. */
@@ -737,6 +757,10 @@ const statusFields = shape<Status>({
 		),
 		null,
 	),
+	// A server older than this field sends none.
+	securityPass: maybe(nullable(oneOf(SECURITY_PASSES)), null),
+	// A server older than this field sends none, and the client then reads `securityPass` alone.
+	securityPassExempt: maybe(boolean, false),
 	reactions: list(shape<Reaction>({ content: string, actor: string, createdAt: time, url: string })),
 	threads: list(
 		shape<Thread>({
@@ -812,7 +836,8 @@ const postedFinding = shape<PostedFinding>({
 	body: maybe(string),
 });
 
-const reviewRun = shape<ReviewRun>({
+/** A run as the wire lists its fields, which {@link reviewRun} splits into a reviewed or a carried run. */
+const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
@@ -881,7 +906,17 @@ const reviewRun = shape<ReviewRun>({
 	rulesVersion: maybe(name),
 	order: maybe(count),
 	status: maybe(name),
+	carried: maybe(shape<PostedCarry>({ from: sha, reason: string })),
 });
+const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
+	const { carried, ...run } = listedRun(value, at, strict);
+	if (carried === undefined) return run;
+	const { rounds, level, disputes, outcome, ...fields } = run;
+	// A carried run repeats an earlier head's pass, so it holds nothing of a review of its own.
+	if (rounds.length > 0 || level !== undefined || disputes !== undefined || outcome === "findings open")
+		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
+};
 
 const reviewsPage = shape<ReviewsPage>({
 	pulls: list(

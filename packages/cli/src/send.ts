@@ -935,7 +935,7 @@ async function sendTo(
 				emit,
 				since,
 				pins,
-				routing: (harness, session) => readRouting(deps.env, harness, session),
+				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
 				rulesVersion: rulesOf(bySession(group), byId),
 				started,
 			});
@@ -1064,15 +1064,16 @@ async function sendTo(
 }
 
 /**
- * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or shell `groupId`,
- * which it refuses, and no call's exit status is sent there.
+ * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, breaker outcome, or
+ * shell `groupId`, which it refuses, and no call's exit status is sent there.
  */
 const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
+	breakerVerdict: _breakerVerdict,
 	shell,
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion"> => ({
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict"> => ({
 	...record,
 	shell:
 		shell?.map(({ groupId: _groupId, calls, ...group }) => ({

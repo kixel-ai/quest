@@ -1,7 +1,7 @@
-// `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists and publish the store paths Kixel
-// Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
+// `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists, or take the store paths a job built,
+// and publish the store paths Kixel Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
 // The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
-// and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused another 30 days.
+// and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused at least another 23 days.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdtempSync, openAsBlob, realpathSync, rmSync } from "node:fs";
@@ -61,8 +61,8 @@ export interface PushIO {
 export const RESEND_DELAYS = [1000, 5000];
 
 /**
- * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to three B2 calls per path, six at a
- * time and about a second each, so a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path (each
+ * resent up to twice after a B2 `429`, `500`, or `503`), six at a time and about a second each, so without resends a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
  * timeout, where its bound of 1000 took longer.
  */
 const HASH_BATCH = 100;
@@ -427,7 +427,7 @@ async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[])
 	return out;
 }
 
-/** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
+/** Keeps each reused path in nix-public-ci at least another 23 days, and counts how many only a release holds. */
 async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
 	const counts = { refreshed: 0, release: 0 };
 	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
@@ -451,30 +451,47 @@ export function flakeAttribute(entry: string, system: string): string {
 	return [kind, system, ...rest].join(".");
 }
 
-/** Builds and publishes the `[repo] cache` outputs of the repository holding `root`. */
-export async function push(root: string, io: PushIO): Promise<void> {
+/** The flake outputs `[repo] cache` lists in the repository holding `root`, and that repository's top. */
+function manifestOutputs(root: string): { top: string; outputs: string[] } {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const outputs = rootManifest(top)?.repo.cache ?? [];
 	if (outputs.length === 0)
 		throw new Error(
 			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
 		);
+	return { top, outputs };
+}
+
+/** Builds each of `outputs` for this host's system, rooted under `work`, and returns their store paths. */
+async function buildOutputs(io: PushIO, top: string, outputs: string[], work: string): Promise<string[]> {
+	const system = await io.nix.system();
+	const roots: string[] = [];
+	for (const [i, entry] of outputs.entries()) {
+		const attr = flakeAttribute(entry, system);
+		io.stderr(`quest: building ${attr}\n`);
+		// Rooted in the work directory, so a garbage collection while the push runs keeps them.
+		const link = join(work, `root-${i}`);
+		if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
+		else roots.push(...(await io.nix.build(top, attr, link)));
+	}
+	return roots;
+}
+
+/**
+ * Publishes the closures of `paths`, store paths the job built and keeps rooted, or without any, builds and publishes
+ * the `[repo] cache` outputs of the repository holding `root`.
+ */
+export async function push(root: string, io: PushIO, paths: string[] = []): Promise<void> {
+	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
+	if (bad.length > 0)
+		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
+	const manifest = paths.length > 0 ? null : manifestOutputs(root);
 	const token = await Token.open(io);
 	const cache = targetCache(token.claims);
 
 	const work = mkdtempSync(join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"));
 	try {
-		const system = await io.nix.system();
-		const roots: string[] = [];
-		for (const [i, entry] of outputs.entries()) {
-			const attr = flakeAttribute(entry, system);
-			io.stderr(`quest: building ${attr}\n`);
-			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
-			const link = join(work, `root-${i}`);
-			if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
-			else roots.push(...(await io.nix.build(top, attr, link)));
-		}
-
+		const roots = manifest === null ? paths : await buildOutputs(io, manifest.top, manifest.outputs, work);
 		const closure = await io.nix.closure(roots);
 		const missing = await lacking(
 			io,
@@ -499,7 +516,7 @@ export async function push(root: string, io: PushIO): Promise<void> {
 		if (cache === "public-ci" && missing.size < closure.length) {
 			const reused = closure.map((info) => hashOf(info.path)).filter((hash) => !missing.has(hash));
 			const { refreshed, release } = await refresh(io, token, reused);
-			io.stderr(`quest: refreshed ${refreshed} reused paths, ${release} held by a release\n`);
+			io.stderr(`quest: kept ${refreshed} reused paths, ${release} held by a release\n`);
 		}
 		io.stderr(`quest: pushed ${pending.length} paths to ${cache}\n`);
 	} finally {

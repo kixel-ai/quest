@@ -29,7 +29,6 @@ _test pattern *args:
         done
         if "$use_ci_base"; then args=(--base "origin/$GITHUB_BASE_REF" "$@"); fi
     fi
-    # Script-mode Bun puts a Bun-backed node on PATH. The Worker requires Node for Wrangler and Vitest.
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
     # Anything a test or setup step runs as `quest`, such as a nested `quest gate`, must be this checkout's, not the dev shell's pinned one.
     mkdir -p .tmp/shim
@@ -67,10 +66,10 @@ gate *args:
 # Alias for the merge gate.
 alias ci := gate
 
-# Check code, repository tooling, the quest tree, and affected Worker suites.
+# Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-|windows-check)' "$@"
+    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
@@ -113,11 +112,6 @@ _web-fix:
 dev *args:
     {{wrangler}} d1 migrations apply DB --local
     {{wrangler}} dev {{args}}
-
-# Serve the Worker with seeded test data and a fake GitHub.
-[working-directory: "packages/web"]
-preview port="8799":
-    bun scripts/preview.ts {{port}}
 
 # Deploy from the repository root, where the script can verify the commit history.
 deploy:

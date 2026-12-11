@@ -7,96 +7,72 @@ import {
 	TASK_CACHE_EVENTS_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core/core";
-import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
+import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
-import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
+import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
-import { access } from "../src/ui/access";
-import { dashboard, type PanelResult } from "../src/ui/app";
-import { Cache } from "../src/ui/cache";
-import { pages, panels } from "../src/ui/panels";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
+import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
-let clickhouse: TestServer;
 let db: Connection;
+let grafana: Connection;
 let server: ReturnType<typeof Bun.serve>;
-let signer: CryptoKey;
-let token: string;
-let keyReads = 0;
 let eventAt: number | undefined;
-// Tests clear it after writing what a panel should show.
-const cache = new Cache<PanelResult>();
 const cacheToken = "cache-test-token";
-const issuer = "https://test-team.cloudflareaccess.com";
 const HOST_TOKEN = "host-metrics-test-token";
 const SECOND_HOST_TOKEN = "second-host-metrics-test-token";
-const sign = (extra: JWTPayload = {}) =>
-	new SignJWT({
-		iss: issuer,
-		aud: ["dashboard"],
-		sub: "user-id",
-		email: "user@example.com",
-		type: "app",
-		exp: Math.floor(Date.now() / 1000) + 600,
-		...extra,
-	})
-		.setProtectedHeader({ alg: "RS256", kid: "test-key" })
-		.sign(signer);
-const get = (path: string, assertion: string | null = token) =>
-	fetch(new URL(path, server.url), {
-		headers: assertion === null ? {} : { "Cf-Access-Jwt-Assertion": assertion },
-	});
 const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVENTS_PATH) =>
 	fetch(new URL(path, server.url), {
 		method: "POST",
 		headers: { Authorization: `Bearer ${token}` },
 		body: JSON.stringify(body),
 	});
-async function data(id: string, query = "") {
-	const response = await get(`/api/ui/${id}${query}`);
-	expect(response.status, id).toBe(200);
-	const body = (await response.json()) as {
-		columns: string[];
-		chart?: { y: string[]; band?: string[] };
-		rows: unknown[][];
-		truncated: boolean;
-		next: string | null;
-		sql: string;
-		observed: string;
+
+/**
+ * A panel's rows as Grafana's user reads them, with the variables `query` sets in URL form and the dashboards' defaults
+ * for the rest (All, a 7-day window, spend by repository, authenticated lookups). The query cache would serve a read
+ * from before a test's writes, so it is bypassed here; schema.test.ts covers it.
+ */
+async function data(id: QueryId, query = "") {
+	const variables: Record<string, Value> = {
+		days: "7",
+		dimension: "repository",
+		lookups: "authenticated",
+		repo: ALL,
+		host: ALL,
+		milestone: ALL,
+		state: ALL,
+		...Object.fromEntries(new URLSearchParams(query)),
 	};
-	return { ...body, rows: body.rows.map((row) => Object.fromEntries(body.columns.map((name, i) => [name, row[i]]))) };
+	const response = await send(grafana, interpolate(queries[id].sql, variables), {
+		default_format: "JSONCompact",
+		wait_end_of_query: "1",
+		use_query_cache: "0",
+		max_execution_time: "10",
+	});
+	const text = await response.text();
+	expect(response.status, `${id}: ${text}`).toBe(200);
+	const body = JSON.parse(text) as { meta: { name: string }[]; data: unknown[][] };
+	return { rows: body.data.map((row) => Object.fromEntries(body.meta.map(({ name }, i) => [name, row[i]]))) };
 }
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader");
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	// Every repository a test's breakages name, as the App's seed admits them.
 	await admit(
 		db,
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	cache.clear();
-	const pair = await generateKeyPair("RS256");
-	signer = pair.privateKey;
-	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
-	const verify = access("test-team", "dashboard", (async (url) => {
-		expect(String(url)).toBe(issuer + "/cdn-cgi/access/certs");
-		keyReads++;
-		return Response.json({ keys: [jwk] });
-	}) as typeof fetch);
-	token = await sign();
+	grafana = clickhouse.grafana;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
-			access: verify,
-			cache,
-			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
+		...routes({
+			query: { readonly: clickhouse.reader, tokens: [] },
 			ingest: {
 				db,
 				tokens: ingestTokens(
@@ -114,99 +90,21 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
-test("a token Access's keys cannot settle is refused, and an unreachable key set is an outage", async () => {
-	const keys = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
-	const jwks = { keys: await Promise.all(keys.map(async (pair) => exportJWK(pair.publicKey))) };
-	const request = (assertion: string) =>
-		new Request("http://dashboard/", { headers: { "Cf-Access-Jwt-Assertion": assertion } });
-	const unkeyed = await new SignJWT({ iss: issuer, aud: "dashboard", sub: "u", email: "u@example.com", type: "app" })
-		.setProtectedHeader({ alg: "RS256" })
-		.setExpirationTime("10m")
-		.sign(keys[0].privateKey);
-	const both = access("test-team", "dashboard", (async () => Response.json(jwks)) as unknown as typeof fetch);
-	expect(await both(request(unkeyed))).toBe(false);
-	const down = access(
-		"test-team",
-		"dashboard",
-		(async () => new Response("", { status: 503 })) as unknown as typeof fetch,
-	);
-	await expect(down(request(unkeyed))).rejects.toThrow();
-});
-
-test("every page, panel and asset verifies the Access application before serving content", async () => {
-	for (const path of [
-		...Object.keys(pages),
-		...Object.keys(panels).map((id) => "/api/ui/" + id),
-		"/api/ui/benchmarks?read=catalog",
-		"/api/ui/benchmarks?read=points",
-		"/ui/dashboard.js",
-		"/ui/dashboard.css",
-		"/ui/uplot.js",
-		"/ui/uplot.css",
-	]) {
-		expect((await get(path, null)).status, path).toBe(401);
-	}
-	for (const assertion of [
-		"invalid",
-		await sign({ iss: issuer + ".example" }),
-		await sign({ aud: "other" }),
-		await sign({ exp: 1 }),
-		await sign({ nbf: Math.ceil(Date.now() / 1000) + 100 }),
-		await sign({ type: "org" }),
-		await sign({ email: undefined }),
-		await sign({ exp: undefined }),
-	]) {
-		expect((await get("/api/ui/pulse", assertion)).status).toBe(401);
-	}
-	const forged = token.split(".");
-	forged[2] = (forged[2]![0] === "A" ? "B" : "A") + forged[2]!.slice(1);
-	expect((await get("/", forged.join("."))).status).toBe(401);
-	for (const [path, page] of Object.entries(pages)) {
-		const response = await get(path === "/" ? "/?pr=1" : path);
-		expect(response.status).toBe(200);
-		expect(response.headers.get("cache-control")).toContain("no-store");
-		const html = await response.text();
-		expect(html).toContain(`<title>${page.title.replaceAll("&", "&amp;")} · Quest</title>`);
-		expect(html).toContain(">Loading…</div>");
-		for (const id of page.panels) expect(html).toContain(`data-panel="${id}"`);
-	}
-	for (const file of ["dashboard.js", "dashboard.css", "uplot.js", "uplot.css"]) {
-		const response = await get("/ui/" + file);
-		expect(response.status).toBe(200);
-		expect(response.headers.get("cache-control")).toContain("no-store");
-		expect((await response.text()).length).toBeGreaterThan(0);
-	}
-	expect(keyReads).toBe(1);
-	expect((await get("/api/query")).status).toBe(405);
-	expect(
-		(
-			await fetch(new URL("/api/query", server.url), {
-				method: "POST",
-				headers: { "Cf-Access-Jwt-Assertion": token },
-				body: "SELECT 1",
-			})
-		).status,
-	).toBe(401);
-	expect((await get("/api/ui/toString")).status).toBe(404);
-	expect((await get("/api/ui/pulse?days=400")).status).toBe(400);
-	expect((await get("/api/ui/prBenchmark?pr=1%20OR%201")).status).toBe(400);
-});
-
-test("the read-only panel catalogue handles an empty store", async () => {
+test("every panel's query handles an empty store", async () => {
 	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
 	const filled = ["spend", "escapes", "rework", "queue"];
-	for (const id of Object.keys(panels)) {
-		const result = await data(id);
+	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
+		const result = await data(
+			id,
+			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
+		);
 		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
-		expect(result.truncated).toBe(false);
-		expect(Date.now() - Date.parse(result.observed), id).toBeLessThan(60_000);
-	}
+	});
 });
 
-test("remote cache events roll up by UTC day and show weighted hit rates and saved time on /ops", async () => {
+test("remote cache events roll up by UTC day and show weighted hit rates and saved time on the caches dashboard", async () => {
 	const repo = "kixel-ai/quest";
 	const event = {
 		repository: repo,
@@ -247,7 +145,6 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 		eventAt = undefined;
 	}
 	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
-	cache.clear();
 	expect(
 		await rows(
 			db,
@@ -313,10 +210,6 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 		estimated_wall_seconds_saved: 17.5,
 		status: "",
 	});
-	expect((await get("/api/ui/taskCacheTasks?lookups=invalid")).status).toBe(400);
-	const ops = await (await get("/ops" + all)).text();
-	expect(ops).toContain("Estimated wall seconds saved come from the producing runs.");
-	expect(ops).toContain('<option value="all" selected>');
 });
 
 test("anonymous remote cache events attribute proved pairs and share one bucket for unknown misses", async () => {
@@ -365,7 +258,6 @@ test("anonymous remote cache events attribute proved pairs and share one bucket 
 		{ repository, task: "check", requests: 1, lookups: 1, hits: 0, saved_seconds: 0 },
 		{ repository, task: "lint", requests: 2, lookups: 3, hits: 1, saved_seconds: 2 },
 	]);
-	cache.clear();
 	const all = "?lookups=all";
 	const total = { repository: "Unattributed", lookups: 4, hits: 0, hit_pct: 0, estimated_wall_seconds_saved: 0 };
 	expect((await data("taskCacheRepos", all)).rows).toContainEqual(total);
@@ -420,7 +312,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		breakage({ fix_repository: "kixel-ai/other", found: "reviewer", reviewer: "seat", at }),
 		breakage({ culprit: 4, incident: "old", fix: 5, at: iso(now - 45 * DAY) }),
 	]);
-	await insert(db, "review_runs", [reviewRun({})]);
+	const disputes = JSON.stringify([{ finding: 1, seat: "writer", ruling: "refuted" }]);
+	await insert(db, "review_runs", [reviewRun({ disputes })]);
 	await insert(db, "review_rounds", [round({ session: "review", seat: "shadow", findings: 1 })]);
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 1, harness: "codex", session: "review", round: 1, finding: 1, outcome: "fixed" },
@@ -493,7 +386,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "quota_samples", [
 		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
 	]);
-	cache.clear();
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
 	const measured = (await data("prBenchmark", filter + "&pr=1")).rows;
 	expect(measured).toHaveLength(1);
@@ -504,11 +396,19 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		sessions: 2,
 		sessions_without_turns: 2,
 	});
-	const reviews = (await data("prReviews", filter + "&pr=1")).rows;
+	const reviews = (await data("prRounds", filter + "&pr=1")).rows;
 	expect(reviews).toHaveLength(1);
-	expect(reviews[0]).toMatchObject({ number: 1, seat: "shadow", model: "gpt", score: 8, findings: 1 });
+	expect(reviews[0]).toMatchObject({ seat: "shadow", model: "gpt", score: 8, findings: 1 });
 	expect(reviews[0]).not.toHaveProperty("notes");
-	expect((await data("prReviews", filter + "&pr=3")).rows).toEqual([]);
+	expect((await data("prRounds", filter + "&pr=3")).rows).toEqual([]);
+	expect((await data("prReviews", filter)).rows).toEqual([expect.objectContaining({ number: 1, seat: "shadow" })]);
+	expect((await data("prDisputes", filter + "&pr=1")).rows).toEqual([
+		expect.objectContaining({ head: sha(1), tier: "medium", disputes }),
+	]);
+	expect((await data("prDisputes", filter + "&pr=3")).rows).toEqual([]);
+	expect((await data("prSpend", filter + "&pr=1")).rows).toEqual([
+		expect.objectContaining({ total_usd: 6, fix_usd: 2, pr_url: "https://github.com/kixel-ai/quest/pull/1" }),
+	]);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 5,
@@ -516,7 +416,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		open_waiting_items: 2,
 	});
 	expect((await data("milestones", filter)).rows[0]).toMatchObject({ progress_pct: 50 });
-	expect((await data("burndown", filter)).rows[0]).toMatchObject({ open_quests: 1 });
+	// Charts read oldest first, so the latest day is last.
+	expect((await data("burndown", filter)).rows.at(-1)).toMatchObject({ open_quests: 1 });
 	expect((await data("quests", filter + "&state=ready")).rows).toEqual([]);
 	expect((await data("quests", filter + "&milestone=m0&state=claimed")).rows[0]?.quest_url).toContain(quest);
 	expect((await data("claims", filter)).rows[0]?.claim_url).toContain("/pull/3");
@@ -533,7 +434,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
 	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
-	for (const id of ["prCost", "questCost"])
+	for (const id of ["prCost", "questCost"] as const)
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
 	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
 		expect.objectContaining({ escaped_bugs: 1 }),
@@ -551,15 +452,22 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		culprit_url: "https://github.com/kixel-ai/quest/pull/1",
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
-	expect((await data("bugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
+	expect((await data("prBugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
+	// A fixing PR's detail lists the breakage it fixed, across repositories.
+	expect((await data("prBugs", "?repo=kixel-ai%2Fother&pr=2")).rows).toEqual([
+		expect.objectContaining({ culprit_url: "https://github.com/kixel-ai/quest/pull/1" }),
+	]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
 		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
 	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
 	expect((await data("flakes", filter)).rows[0]?.flaky_pct).toBe(50);
-	expect((await data("hosts")).rows[0]).toMatchObject({ cpu_pct: 50, gate_queue_ms_per_run: 200 });
-	expect((await data("quota")).rows[0]?.remaining_pct).toBe(75);
+	expect((await data("hosts", "?host=build")).rows).toEqual([expect.objectContaining({ cpu_pct: 50 })]);
+	expect((await data("hostQueueWaits", "?host=build")).rows).toEqual([
+		expect.objectContaining({ gate_queue_ms_per_run: 200 }),
+	]);
+	expect((await data("quota", "?host=build")).rows).toEqual([expect.objectContaining({ remaining_pct: 75 })]);
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
 
@@ -595,7 +503,6 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
-	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	const prs = (await data("prCost", filter)).rows;
 	const quests = (await data("questCost", filter)).rows;
@@ -670,7 +577,6 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 		breakage({ repository, culprit: 3, fix_repository: repository, fix: 4 }),
 	]);
 	await insert(db, "review_rounds", [round({ repository, number: 1, session: "reviewer" })]);
-	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	const prs = (await data("prCost", filter)).rows;
 	expect(prs.find((r) => r.number === 1)).toMatchObject({
@@ -687,9 +593,8 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 	expect((await data("reviewers", filter)).rows).toEqual([
 		expect.objectContaining({ spend_usd: 3, spend_usd_complete: true }),
 	]);
-	const series = encodeURIComponent(JSON.stringify(["quiet"]));
-	const quiet = await data("breakdown", filter + "&dimension=harness&read=points&series=" + series);
-	expect(quiet.rows.map((row) => row.spend_usd)).toEqual([5, 0, 5]);
+	const quiet = await data("breakdown", filter + "&dimension=harness");
+	expect(quiet.rows.filter((row) => row.series === "quiet").map((row) => row.spend_usd)).toEqual([5, 0, 5]);
 });
 
 test("a reviewer session spanning PRs charges each sub-agent once", async () => {
@@ -706,36 +611,10 @@ test("a reviewer session spanning PRs charges each sub-agent once", async () => 
 		round({ repository, number: 2, session: "spanning" }),
 		round({ repository, number: 2, session: "spanning", round: 2 }),
 	]);
-	cache.clear();
 	const filter = "?repo=" + encodeURIComponent(repository);
 	expect((await data("reviewers", filter)).rows).toEqual([
 		expect.objectContaining({ prs: 2, spend_usd: 13, spend_usd_complete: true }),
 	]);
-});
-
-test("a panel returns its whole result up to a bound, with the whole filtered query available for drill-down", async () => {
-	const repository = "example/paged";
-	const now = Date.now();
-	const tree = snapshot(repository, 1, now, []);
-	await insert(db, "quest_trees", [tree.tree]);
-	await exec(
-		db,
-		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind,
-			state_after_schedule, requires, waits, claimed, claim_url)
-		SELECT '${repository}', ${repositoryId(repository)}, '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
-			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
-			false, NULL
-		FROM numbers(10001)`,
-	);
-	cache.clear();
-	const all = await data("quests", "?repo=example%2Fpaged");
-	expect(all.rows).toHaveLength(10000);
-	expect(all.truncated).toBe(true);
-	expect(all.rows.at(-1)?.quest_url).toContain("09999.md");
-	expect(all.sql).not.toContain("LIMIT");
-	const none = await data("quests", "?repo=example%2Fpaged&state=waiting");
-	expect(none.rows).toEqual([]);
-	expect(none.truncated).toBe(false);
 });
 
 test("milestone panels sort milestones in path order, numbers by value", async () => {
@@ -749,9 +628,8 @@ test("milestone panels sort milestones in path order, numbers by value", async (
 	);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
-	cache.clear();
 	const sorted = ["0.3.0", "0.22.x", "0.23.0", "backlog", "m9", "m10"];
-	for (const id of ["milestones", "quests"])
+	for (const id of ["milestones", "quests"] as const)
 		expect((await data(id, "?repo=example%2Fmilestones")).rows.map((row) => row.milestone)).toEqual(sorted);
 });
 
@@ -761,7 +639,6 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const tree = snapshot(repository, 1, now, [
 		{ path: "quest/m0/branch#1.md" },
 		{ path: "quest/m0/pr.md" },
-		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
 	]);
 	await insert(db, "quest_trees", [tree.tree]);
@@ -848,7 +725,6 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			models: [part("a", 1, false), part("free", 0, true)],
 		}),
 	]);
-	cache.clear();
 	const filter = "?repo=example%2Frules&days=1";
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
@@ -870,8 +746,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		["free", 1, 0, 0],
 		[null, 1, 2, 0],
 	]);
-	const unknown = await data("breakdown", filter + "&dimension=model&read=points&series=%5Bnull%5D");
-	expect(unknown.rows.map((row) => row.spend_usd)).toEqual([2]);
+	expect(models.filter((row) => row.series === null).map((row) => row.spend_usd)).toEqual([2]);
 	expect((await data("breakdown", filter)).rows).toEqual([
 		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 2 }),
 	]);
@@ -880,104 +755,32 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	]);
 });
 
-test("the monthly benchmark range covers every run, including days beyond the per-run row limit", async () => {
+test("the monthly benchmark range rolls up by day while shorter windows keep per-run series", async () => {
 	const repository = "example/month";
 	const latest = new Date(Date.now() - 60_000).toISOString();
 	await exec(
 		db,
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', leftPad(toString(number), 40, '0'), number, 1,
-			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 400)),
-			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
-		FROM numbers(11200)`,
+			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 20)),
+			toString(number % 10), 'latency', 'ms', intDiv(number % 20, 10)
+		FROM numbers(560)`,
 	);
-	cache.clear();
 	const filter = "?repo=example%2Fmonth&days=";
 	const daily = await data("benchmarks", filter + "30");
-	expect(daily.truncated).toBe(false);
 	expect(daily.rows).toHaveLength(28 * 10);
-	expect(daily.chart).toMatchObject({ y: ["median"], band: ["maximum", "minimum"] });
-	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, median: 19.5, maximum: 39 });
+	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 0.5, maximum: 1, change_pct: null });
+	const trend = await data("benchmarkTrend", filter + "30");
+	expect(trend.rows).toHaveLength(28 * 10);
+	for (const row of trend.rows) expect(row).toMatchObject({ value: 0.5 });
 	for (const days of [1, 7]) {
 		const runs = await data("benchmarks", filter + days);
-		expect(runs.chart?.y).toEqual(["value"]);
-		expect(runs.chart?.band).toBeUndefined();
-		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(400);
+		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
-	}
-});
-
-test("chart reads cover the full catalog and window beyond the bounded benchmark table", async () => {
-	const repo = "example/catalog";
-	await exec(
-		db,
-		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
-		SELECT '${repo}', 'main', repeat('0', 40), number, 1,
-			now64(3) - toIntervalDay(intDiv(number, 400)), toString(number % 400), 'latency', 'ms', number % 400
-		FROM numbers(12000)
-		UNION ALL SELECT '${repo}', 'old', repeat('1', 40), 0, 1, now64(3) - INTERVAL 29 DAY, '399', 'latency', 'ms', -1`,
-	);
-	cache.clear();
-	const filter = "?days=30&repo=" + encodeURIComponent(repo);
-	const table = await data("benchmarks", filter);
-	expect(table.rows).toHaveLength(10000);
-	expect(table.truncated).toBe(true);
-	expect(table.rows.some((row) => row.branch === "old")).toBe(false);
-	const groups = new Set<string>();
-	let cursor: string | null = null;
-	do {
-		const page = await data(
-			"benchmarks",
-			filter + "&read=catalog" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""),
-		);
-		for (const row of page.rows) groups.add(JSON.stringify(Object.values(row)));
-		if (!cursor) cache.clear();
-		cursor = page.next;
-	} while (cursor);
-	expect(groups.size).toBe(401);
-	const search = await data("benchmarks", filter + "&read=catalog&search=OLD");
-	expect(search.rows.map((row) => row.branch)).toEqual(["old"]);
-	for (const branch of ["main", "old"]) {
-		const key = JSON.stringify([repo, branch, "", "399", "latency", "ms"]);
-		expect(groups.has(key)).toBe(true);
-		const points = await data("benchmarks", filter + "&read=points&series=" + encodeURIComponent(key));
-		expect(points.rows).toHaveLength(branch === "main" ? 30 : 1);
-		for (const row of points.rows) {
-			const value = branch === "main" ? 399 : -1;
-			expect(row).toMatchObject({ median: value, minimum: value, maximum: value });
-		}
-	}
-});
-
-test("dense per-run chart pages preserve tied timestamps and reject an expired snapshot", async () => {
-	const repo = "example/dense";
-	await exec(
-		db,
-		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
-		SELECT '${repo}', 'main', repeat('0', 40), 9007199254740993 + intDiv(number, 3), number % 3 + 1,
-			now64(3) - INTERVAL 1 HOUR, 'build', 'time', 'ms', number FROM numbers(10003)`,
-	);
-	cache.clear();
-	for (const days of [1, 7]) {
-		const query =
-			"?" +
-			new URLSearchParams({
-				days: String(days),
-				repo,
-				read: "points",
-				series: JSON.stringify([repo, "main", "", "build", "time", "ms"]),
-			});
-		let page = await data("benchmarks", query);
-		expect(page.next).toBeTruthy();
-		const second = query + "&cursor=" + encodeURIComponent(page.next!);
-		const values = page.rows.map((row) => row.value);
-		while (page.next) {
-			page = await data("benchmarks", query + "&cursor=" + encodeURIComponent(page.next));
-			values.push(...page.rows.map((row) => row.value));
-		}
-		expect(values).toEqual(Array.from({ length: 10003 }, (_, i) => i));
-		cache.clear();
-		expect((await get("/api/ui/benchmarks" + second)).status).toBe(409);
+		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
+		const points = await data("benchmarkTrend", filter + days);
+		const keys = points.rows.map((row) => JSON.stringify([row.at, row.benchmark]));
+		expect(new Set(keys).size).toBe(keys.length);
 	}
 });
 
@@ -1021,7 +824,6 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', repeat('0',40), 1, 1, now64(3) + INTERVAL 1 HOUR, 'future', 'time', 'ms', 1`,
 	);
-	cache.clear();
 	const query = "?repo=" + encodeURIComponent(repository);
 	const burndown = await data("burndown", query);
 	// The day's last push sets its count.
@@ -1075,143 +877,15 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 		"quota_samples",
 		hours.map((at, i) => ({ host, at, person: "dev", resource: "core", limit: 100, used: 25 + i * 50, reset: at })),
 	);
-	cache.clear();
-	for (const [id, expected] of Object.entries({
-		hosts: { cpu_pct: 50, memory_pct: 40, gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 },
-		quota: { remaining_pct: 25 },
-	})) {
+	for (const [id, expected] of [
+		["hosts", { cpu_pct: 50, memory_pct: 40 }],
+		["hostQueueWaits", { gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 }],
+		["quota", { remaining_pct: 25 }],
+	] as const) {
 		expect((await data(id, "?days=7")).rows.filter((row) => row.host === host)).toHaveLength(2);
 		expect((await data(id, "?days=30")).rows.filter((row) => row.host === host)).toEqual([
 			expect.objectContaining({ hour: iso(midnight).slice(0, 19).replace("T", " "), ...expected }),
 		]);
-	}
-});
-
-test("panels serve a cached read and its observation time until the cache lets it go", async () => {
-	const query = "?repo=example%2Fstale";
-	const before = await data("escapes", query);
-	const found = (result: typeof before) => result.rows.reduce((sum, row) => sum + Number(row.escaped_bugs), 0);
-	expect(found(before)).toBe(0);
-	await insert(db, "breakage_reports", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
-	expect(await data("escapes", query)).toEqual(before);
-	cache.clear();
-	const after = await data("escapes", query);
-	expect(found(after)).toBe(1);
-	expect(Date.parse(after.observed)).toBeGreaterThanOrEqual(Date.parse(before.observed));
-});
-
-test("concurrent panel reads share one query, an expired read queries again, and a failure is not kept", async () => {
-	let queries = 0;
-	let fail = false;
-	let arrived = () => {};
-	let gate = Promise.resolve();
-	const upstream = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		async fetch() {
-			queries++;
-			arrived();
-			await gate;
-			if (fail) return new Response("Code: 241. DB::Exception: Memory limit exceeded", { status: 500 });
-			return Response.json({ meta: [{ name: "merged_prs" }], data: [[queries]], statistics: { elapsed: 0.001 } });
-		},
-	});
-	let now = 1_000_000;
-	const clickhouse = { url: upstream.url.href, user: "reader", password: "" };
-	const reader = (cache: Cache<PanelResult>) => {
-		const app = dashboard(clickhouse, async () => true, cache);
-		return async (path = "/api/ui/pulse") => {
-			const response = await app.request(path);
-			return { status: response.status, body: response.ok ? await response.json() : null };
-		};
-	};
-	try {
-		// Nothing outlives its read here, so only readers waiting on the same query in flight share it.
-		const uncached = reader(new Cache({ ttl: 0, bytes: 1024 * 1024 }, () => now));
-		let release = () => {};
-		gate = new Promise((resolve) => (release = resolve));
-		const started = new Promise<void>((resolve) => (arrived = resolve));
-		const burst = Promise.all(Array.from({ length: 8 }, () => uncached()));
-		// The query reaches the server only after every reader's synchronous path to the cache has run.
-		await started;
-		release();
-		for (const result of await burst)
-			expect(result).toEqual({
-				status: 200,
-				body: expect.objectContaining({ rows: [[1]], observed: new Date(now).toISOString() }),
-			});
-		expect(queries).toBe(1);
-		expect((await uncached()).body).toMatchObject({ rows: [[2]] });
-
-		const read = reader(new Cache({ ttl: 60_000, bytes: 1024 * 1024 }, () => now));
-		expect((await read()).body).toMatchObject({ rows: [[3]] });
-		now += 59_999;
-		expect((await read()).body).toMatchObject({ rows: [[3]] });
-		now += 1;
-		expect((await read()).body).toMatchObject({ rows: [[4]], observed: new Date(now).toISOString() });
-		// Another filter is another query.
-		expect((await read("/api/ui/pulse?days=1")).body).toMatchObject({ rows: [[5]] });
-		fail = true;
-		now += 60_000;
-		expect((await read()).status).toBe(502);
-		expect((await read()).status).toBe(502);
-		expect(queries).toBe(7);
-		fail = false;
-		expect((await read()).body).toMatchObject({ rows: [[8]] });
-	} finally {
-		await upstream.stop(true);
-	}
-});
-
-test("chart pages read one snapshot and refuse a cursor once it is gone", async () => {
-	let queries = 0;
-	const upstream = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch() {
-			queries++;
-			return Response.json({
-				meta: [{ name: "at" }, { name: "value" }],
-				data: Array.from({ length: 2500 }, (_, i) => ["2026-01-01 00:00:00", queries * 10_000 + i]),
-				statistics: { elapsed: 0.001 },
-			});
-		},
-	});
-	let now = 0;
-	try {
-		const shared = new Cache<PanelResult>({ ttl: 60_000, bytes: 1024 * 1024 }, () => now);
-		const app = dashboard({ url: upstream.url.href, user: "reader", password: "" }, async () => true, shared);
-		const series = encodeURIComponent(JSON.stringify(["r", "main", "", "b", "m", "ms"]));
-		const url = `/api/ui/benchmarks?read=points&series=${series}`;
-		const page = async (cursor?: string) => {
-			const response = await app.request(url + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
-			return {
-				status: response.status,
-				body: (response.ok ? await response.json() : null) as { rows: number[][]; next: string | null },
-			};
-		};
-		const values = [];
-		let cursor: string | undefined;
-		const cursors = [];
-		do {
-			const { body } = await page(cursor);
-			values.push(...body.rows.map((row) => row[1]));
-			cursor = body.next ?? undefined;
-			if (cursor) cursors.push(cursor);
-			// A different reader's fresh read of the same series meanwhile shares the snapshot.
-			await page();
-		} while (cursor);
-		expect(values).toEqual(Array.from({ length: 2500 }, (_, i) => 10_000 + i));
-		expect(queries).toBe(1);
-		now += 60_000;
-		expect((await page(cursors[0])).status).toBe(409);
-		await page();
-		// A new snapshot does not resume an old one's cursor.
-		expect((await page(cursors[0])).status).toBe(409);
-		for (const bad of ["[1, 1000]", '["x", 0]', '["x", 1.5]', "nope"])
-			expect((await page(bad)).status, bad).toBe(400);
-	} finally {
-		await upstream.stop(true);
 	}
 });
 
@@ -1509,9 +1183,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		),
 	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
 
-	cache.clear();
 	const filter = "?host=ops-fixture";
-	expect(await get("/ops" + filter).then((response) => response.text())).toContain("Host saturation");
 	expect((await data("saturation", filter)).rows).toEqual([
 		expect.objectContaining({
 			host: "ops-fixture",
@@ -1650,4 +1322,397 @@ test("host uploads, late events and record retries reach the distilled operation
 		{ person: "dev", gate_runs: 3, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
+});
+
+test("lifecycle, dismissal escape, and Quest build panels aggregate across repositories and filter by one", async () => {
+	const [a, b] = ["panels/a", "panels/b"];
+	await admit(db, a, b);
+	const now = Date.now();
+	const build = "quest 8.0.0";
+	await insert(db, "sessions", [
+		session({
+			repository: a,
+			session: "pa-w",
+			pulls: [1],
+			cost: 2,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+		session({
+			repository: b,
+			session: "pb-w",
+			pulls: [1],
+			cost: 4,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository: a,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 10 * DAY),
+		}),
+		pull({
+			repository: b,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 9 * DAY),
+		}),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: a, fix_repository: a, culprit: 1, fix: 2, found: "check", at: iso(now - 8 * DAY) }),
+	]);
+	await insert(db, "review_rounds", [round({ repository: a, number: 1, session: "pa-r", model: "raiser" })]);
+	const dispute = {
+		roundId: "codex:pa-r:1",
+		finding: 1,
+		path: "src/a.ts",
+		start: null,
+		end: null,
+		title: "Races",
+		body: "Two writers race.",
+		writer: null,
+		peer: { harness: "claude", model: "peer", effort: "high", session: "p", refutation: "A lock holds." },
+		ruling: {
+			harness: "claude",
+			model: "tiebreaker",
+			effort: "high",
+			session: "t",
+			verdict: "dismiss",
+			irreversible: false,
+			reason: "The lock serializes them.",
+		},
+	};
+	await insert(db, "review_runs", [
+		reviewRun({ repository: a, number: 1, rules_version: build, disputes: JSON.stringify([dispute]) }),
+	]);
+
+	const deltas = async (repo: string) =>
+		(await data("rulesDeltas", `repo=${repo}`)).rows
+			.filter((row) => row.rules_version === build)
+			.map(({ merged, merged_7d, escaped_7d, escape_pct, reviewed, spend_per_pr_usd }) => ({
+				merged,
+				merged_7d,
+				escaped_7d,
+				escape_pct,
+				reviewed,
+				spend_per_pr_usd,
+			}));
+	expect(await deltas(ALL)).toEqual([
+		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
+	]);
+	expect(await deltas(b)).toEqual([
+		{ merged: 1, merged_7d: 1, escaped_7d: 0, escape_pct: 0, reviewed: 0, spend_per_pr_usd: 4 },
+	]);
+	expect(
+		(await data("rulesSpend", `repo=${a}`)).rows.map(({ rules_version, prs, per_pr_usd }) => ({
+			rules_version,
+			prs,
+			per_pr_usd,
+		})),
+	).toEqual([{ rules_version: build, prs: 1, per_pr_usd: 2 }]);
+
+	expect(
+		(await data("dismissalEscapes", `repo=${a}`)).rows.map(({ number, seat, raising_model, path, escaped_7d }) => ({
+			number,
+			seat,
+			raising_model,
+			path,
+			escaped_7d,
+		})),
+	).toEqual([{ number: 1, seat: "pick", raising_model: "raiser", path: "src/a.ts", escaped_7d: true }]);
+	expect((await data("dismissalModels", `repo=${a}`)).rows).toEqual([
+		{
+			seat: "pick",
+			peer_model: "peer",
+			tiebreaker_model: "tiebreaker",
+			dismissals: 1,
+			prs: 1,
+			mature_prs: 1,
+			escaped_prs: 1,
+			escape_pct: 100,
+		},
+	]);
+
+	// PR a#1 was claimed a day before it opened and merged a day after; nothing reviewed or queued it.
+	const stages = (await data("lifecycleStages", `repo=${a}&days=30`)).rows;
+	expect(stages.map((row) => row.stage)).toEqual([
+		"claim",
+		"implement",
+		"review",
+		"post-review",
+		"merge queue",
+		"total",
+		"iterating",
+		"decision wait",
+		"person wait",
+		"agent queue wait",
+	]);
+	expect(stages.filter((row) => Number(row.prs) > 0)).toEqual([
+		{ stage: "claim", prs: 1, median_ms: DAY, p90_ms: DAY },
+		// Its session measured no waits, so they count as unobserved, not as zero.
+		{ stage: "total", prs: 1, median_ms: 2 * DAY, p90_ms: 2 * DAY },
+	]);
+	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
+	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
+		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+	]);
+});
+
+test("an upload's unit digests, pass flags, and lookup and finish times reach cache_savings, and NULL without them", async () => {
+	const now = Date.now();
+	const at = now - 60_000;
+	const repository = "example/cache-digests";
+	const digest = "d".repeat(64);
+	const base = {
+		task: "test",
+		crate: null,
+		baselineProvenance: null,
+		seconds: 2,
+		cpuMs: 2000,
+		peakMemBytes: null,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		reportBytes: null,
+	};
+	const upload: HostMetricsUpload = {
+		host: "ops-fixture",
+		at: iso(now),
+		spec: {
+			host: "ops-fixture",
+			os: "linux",
+			arch: "x64",
+			cpuModel: null,
+			physicalCores: null,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: null,
+			isBattery: null,
+		},
+		rollups: [],
+		gateRuns: [],
+		admitWaits: [],
+		cacheSavings: [
+			{
+				kind: "run",
+				at: iso(at),
+				repository,
+				tier: "gate",
+				devShellEvalMs: null,
+				devShellCaptureMs: null,
+				nix: null,
+				units: [
+					{
+						...base,
+						unit: "ran",
+						task: "ran",
+						outcome: "ran",
+						digest,
+						passed: true,
+						lookedUpAt: iso(at + 100),
+						finishedAt: iso(at + 2100),
+					},
+					{
+						...base,
+						unit: "hit",
+						task: "hit",
+						outcome: "hit-local",
+						digest,
+						passed: null,
+						lookedUpAt: iso(at + 100),
+						finishedAt: null,
+					},
+					{ ...base, unit: "legacy", task: "legacy", outcome: "ran" },
+				],
+			},
+		],
+		cacheScrapes: [],
+	};
+	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
+		method: "POST",
+		headers: { authorization: `Bearer ${HOST_TOKEN}` },
+		body: JSON.stringify(upload),
+	});
+	expect(response.status).toBe(200);
+	const ch = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
+	expect(
+		await rows(
+			db,
+			`SELECT task, digest, passed, looked_up_at, finished_at FROM cache_savings FINAL
+			 WHERE repository = '${repository}' ORDER BY task`,
+		),
+	).toEqual([
+		{ task: "hit", digest, passed: null, looked_up_at: ch(at + 100), finished_at: null },
+		{ task: "legacy", digest: null, passed: null, looked_up_at: null, finished_at: null },
+		{ task: "ran", digest, passed: true, looked_up_at: ch(at + 100), finished_at: ch(at + 2100) },
+	]);
+});
+
+test("v_cache_repeats lists each run of a digest another host passed by its lookup, as a reference model does", async () => {
+	const prefix = "repeats/";
+	const t0 = Date.parse("2030-01-01T00:00:00Z");
+	type Row = {
+		host: string;
+		repository: string | null;
+		task: string;
+		crate: string | null;
+		digest: string | null;
+		outcome: "ran" | "hit-local" | "hit-remote" | "skipped-diff";
+		passed: boolean | null;
+		lookedUp: number | null;
+		finished: number | null;
+	};
+	const digest = (c: string) => c.repeat(64);
+	const scenario = `${prefix}explicit`;
+	const row = (r: Partial<Row> & Pick<Row, "host" | "outcome">): Row => ({
+		repository: scenario,
+		task: "test",
+		crate: null,
+		digest: digest("a"),
+		passed: r.outcome === "ran" ? true : null,
+		lookedUp: null,
+		finished: null,
+		...r,
+	});
+	const ran = (host: string, lookedUp: number, finished: number, extra: Partial<Row> = {}) =>
+		row({ host, outcome: "ran", lookedUp, finished, ...extra });
+	const explicit: Row[] = [
+		// h1 passes `a` at 10; h1 again at 20 (same host, no repeat), h2 at 20 (repeat of h1's pass).
+		ran("h1", 0, 10),
+		ran("h1", 20, 30),
+		ran("h2", 20, 30),
+		// h3 looks `a` up at 5, before any pass finished: a cold run, not a repeat, whose pass at 25 is too late for both.
+		ran("h3", 5, 25),
+		// `b`: h1 passes at 10; h2 looks up at 8 and spawns later: the pass was not available at the lookup.
+		ran("h1", 0, 10, { digest: digest("b") }),
+		ran("h2", 8, 40, { digest: digest("b") }),
+		// `c`: h1 and h2 overlap cold; neither is a repeat.
+		ran("h1", 0, 50, { digest: digest("c") }),
+		ran("h2", 1, 51, { digest: digest("c") }),
+		// `e`: h1's hit at 3 is a pass from then; h2 fails at 4.
+		row({ host: "h1", outcome: "hit-remote", digest: digest("e"), lookedUp: 3 }),
+		ran("h2", 4, 9, { digest: digest("e"), passed: false }),
+		// `f`: h1's earlier run failed, so h2's run is not a repeat.
+		ran("h1", 0, 10, { digest: digest("f"), passed: false }),
+		ran("h2", 20, 30, { digest: digest("f") }),
+		// No digest, or no repository, matches nothing.
+		ran("h1", 0, 10, { digest: null }),
+		ran("h2", 20, 30, { digest: null }),
+		ran("h1", 0, 10, { repository: null, digest: digest("9") }),
+		ran("h2", 20, 30, { repository: null, digest: digest("9") }),
+		// `g` passed in another repository does not make this one's run a repeat.
+		ran("h1", 0, 10, { repository: `${prefix}other`, digest: digest("8") }),
+		ran("h2", 20, 30, { digest: digest("8") }),
+	];
+	// Seeded generated rows over small domains so digests, hosts, and times collide often.
+	let seed = 1;
+	const next = (n: number) => {
+		seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+		// The low bits of this generator cycle quickly.
+		return Math.floor(seed / 2 ** 16) % n;
+	};
+	const pick = <T>(values: readonly T[]) => values[next(values.length)]!;
+	const generated: Row[] = Array.from({ length: 400 }, () => {
+		const outcome = pick(["ran", "ran", "ran", "hit-local", "hit-remote", "skipped-diff"] as const);
+		const lookedUp = outcome === "skipped-diff" || next(10) === 0 ? null : next(100);
+		const task = pick(["test", "build"]);
+		return {
+			host: pick(["h1", "h2", "h3"]),
+			repository: pick([`${prefix}a`, `${prefix}b`, null]),
+			task,
+			crate: task === "build" ? pick(["x", "y"]) : null,
+			digest: outcome === "skipped-diff" || next(8) === 0 ? null : digest(pick(["1", "2", "3"])),
+			outcome,
+			passed: outcome === "ran" ? next(4) !== 0 : null,
+			lookedUp,
+			finished: outcome === "ran" ? (lookedUp ?? 0) + next(40) : null,
+		};
+	});
+	const all = [...explicit, ...generated];
+	const ch = (s: number | null) =>
+		s === null
+			? null
+			: iso(t0 + s * 1000)
+					.replace("T", " ")
+					.replace("Z", "");
+	await insert(
+		db,
+		"cache_savings",
+		all.map((r, i) => ({
+			host: r.host,
+			hour: ch(0),
+			cache: "tasks",
+			hits: Number(r.outcome.startsWith("hit")),
+			misses: Number(r.outcome === "ran"),
+			saved_ms: 0,
+			bytes: 0,
+			event_id: `repeat-${i}`,
+			person: `p-${r.host}`,
+			at: ch(0),
+			repository: r.repository,
+			os: "linux",
+			arch: "x64",
+			tier: "pr",
+			task: r.task,
+			crate: r.crate,
+			outcome: r.outcome,
+			cpu_ms: i,
+			elapsed_seconds: i / 10,
+			digest: r.digest,
+			passed: r.passed,
+			looked_up_at: ch(r.lookedUp),
+			finished_at: ch(r.finished),
+		})),
+	);
+	const model = all.flatMap((r, i) => {
+		if (r.outcome !== "ran" || r.lookedUp === null || r.digest === null || r.repository === null) return [];
+		const passes = all
+			.filter(
+				(p) =>
+					p.repository === r.repository &&
+					p.task === r.task &&
+					p.crate === r.crate &&
+					p.digest === r.digest &&
+					p.host !== r.host,
+			)
+			.flatMap((p) => {
+				const available = p.outcome === "ran" ? (p.passed ? p.finished : null) : p.lookedUp;
+				return available !== null && available <= r.lookedUp! ? [{ host: p.host, available }] : [];
+			})
+			.sort((a, b) => a.available - b.available || a.host.localeCompare(b.host));
+		const first = passes[0];
+		if (first === undefined) return [];
+		return [
+			{
+				host: r.host,
+				person: `p-${r.host}`,
+				repository: r.repository,
+				task: r.task,
+				crate: r.crate,
+				digest: r.digest,
+				passed: r.passed,
+				cpu_ms: i,
+				first_host: first.host,
+				first_available_at: ch(first.available),
+			},
+		];
+	});
+	const view = await rows(
+		db,
+		`SELECT host, person, repository, task, crate, digest, passed, cpu_ms, first_host, first_available_at
+		 FROM v_cache_repeats WHERE startsWith(repository, '${prefix}') ORDER BY cpu_ms`,
+	);
+	expect(view).toEqual(model);
+	// The explicit cases: only h2's run after h1's pass of `a`, and h2's failed run after h1's hit of `e`.
+	expect(model.filter((r) => r.repository === scenario).map((r) => [r.cpu_ms, r.first_host, r.passed])).toEqual([
+		[2, "h1", true],
+		[9, "h1", false],
+	]);
+	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });

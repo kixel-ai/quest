@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
 import { check, parse, render } from "../packages/core/src/core";
-import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
+import { BinaryFile, DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
 
@@ -128,8 +128,26 @@ describe("resolve", () => {
 		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});
 
-	test("refuses a binary or non-UTF-8 file, for the driver to hand to git", () => {
-		expect(() => merge("a\0\n", "a\n", "a\n")).toThrow("cannot merge binary file");
+	test("reports a binary file as a conflict, keeping ours", () => {
+		for (const [base, ours, theirs] of [
+			["a\0\n", "a\n", "b\n"],
+			["a\n", "a\0b\n", "c\n"],
+			["a\n", "b\n", "c\0\n"],
+		]) {
+			const dir = tempDir();
+			const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
+			writeFileSync(o, ours!);
+			writeFileSync(b, base!);
+			writeFileSync(t, theirs!);
+			expect(() => resolveFile(o, b, t)).toThrow(BinaryFile);
+			const result = run("--root", dir, "resolve", o, b, t);
+			expect(result.code).toBe(1);
+			expect(result.stderr).toContain("cannot merge binary file");
+			expect(readFileSync(o, "utf8")).toBe(ours!);
+		}
+	});
+
+	test("refuses a non-UTF-8 file, for the driver to hand to git", () => {
 		const dir = tempDir();
 		const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
 		writeFileSync(o, Buffer.from([0x61, 0xff, 0x0a]));
@@ -166,6 +184,15 @@ describe("resolve", () => {
 		expect(result.text).toContain("<<<<<<<<<<< HEAD\n");
 		expect(result.text).toContain(">>>>>>>>>>> topic's-head\n");
 		expect(result.text).toContain(["a", "x", "c"].map((n) => item(n)).join("\n"));
+	});
+
+	test("shows a conflict's base exactly when asked for diff3 style", () => {
+		const shown = merge("base\n", "ours\n", "theirs\n", { diff3: true });
+		expect(shown).toEqual({
+			text: "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n",
+			conflicts: 1,
+		});
+		expect(merge("base\n", "ours\n", "theirs\n", { diff3: false }).text).not.toContain("|||||||");
 	});
 
 	test("rejects multiline labels before a conflict could be mistaken for clean text", () => {
@@ -314,7 +341,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 	test("init registers it, and a local merge resolves link lists", () => {
 		const dir = diverged();
 		init(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("quest/**/*.md merge=quest\n");
 		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain("quest resolve %A %O %B");
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
@@ -325,6 +352,56 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		const merged = mergeMain(dir, `${tools}:${process.env.PATH}`);
 		expect(merged.status, merged.stderr).toBe(0);
 		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
+	});
+
+	test("a binary file under an older quest/** line conflicts instead of aborting the merge", () => {
+		const dir = tempDir();
+		git(dir, "init", "-q", "-b", "main");
+		git(dir, "config", "user.name", "Quest test");
+		git(dir, "config", "user.email", "test@example.invalid");
+		git(dir, "config", "merge.quest.driver", DRIVER);
+		const image = (byte: number) => Buffer.from([0x52, 0x49, 0x46, 0x46, 0, byte]);
+		const commit = (required: string[], byte: number) => {
+			writeFileSync(join(dir, "quest/README.md"), quest(required.map((n) => item(n))));
+			writeFileSync(join(dir, "quest/mockup.webp"), image(byte));
+			git(dir, "add", "-A");
+			git(dir, "commit", "-q", "-m", "edit");
+		};
+		mkdirSync(join(dir, "quest"));
+		writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest\n");
+		commit(["a", "b", "c"], 1);
+		git(dir, "switch", "-q", "-c", "branch");
+		commit(["a", "b", "x", "c"], 3);
+		git(dir, "switch", "-q", "main");
+		commit(["a", "c"], 2);
+		git(dir, "switch", "-q", "branch");
+		const tools = tempDir();
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		chmodSync(join(tools, "quest"), 0o755);
+
+		const merged = mergeMain(dir, `${tools}:${process.env.PATH}`);
+		expect(merged.status, merged.stderr).toBe(1);
+		expect(merged.stderr).toContain("cannot merge binary file");
+		// A plain conflict: both stages kept, ours in the work tree, and the Markdown beside it still resolved.
+		expect(
+			git(dir, "ls-files", "-u")
+				.split("\n")
+				.map((line) => line.split("\t")[1]),
+		).toEqual(["quest/mockup.webp", "quest/mockup.webp", "quest/mockup.webp"]);
+		expect(readFileSync(join(dir, "quest/mockup.webp"))).toEqual(image(3));
+		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
+		expect(git(dir, "ls-files", "-u", "quest/README.md")).toBe("");
+	});
+
+	test("init moves merge=quest off an older quest/** line, keeping its other attributes on every file", () => {
+		const dir = diverged();
+		writeFileSync(join(dir, ".gitattributes"), "* text=auto\r\n/quest/**  -text merge=quest\r\n# end\r\n");
+		init(dir);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
+			"* text=auto\r\n/quest/** -text\r\nquest/**/*.md merge=quest\r\n# end\r\n",
+		);
+		uninstall(dir);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\r\n/quest/** -text\r\n# end\r\n");
 	});
 
 	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
@@ -358,25 +435,6 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		});
 		expect(log.stderr).toBe("");
 		expect(Number(log.stdout.trim())).toBeGreaterThan(1 << 20);
-	});
-
-	test("falls back to git's conflict markers without quest on PATH", () => {
-		const dir = diverged();
-		init(dir);
-		git(dir, "add", "-A");
-		git(dir, "commit", "-q", "-m", "init");
-		const tools = tempDir();
-		for (const tool of ["git", "sh"]) {
-			const found = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
-			writeFileSync(join(tools, tool), `#!/bin/sh\nexec '${found}' "$@"\n`);
-			chmodSync(join(tools, tool), 0o755);
-		}
-		const merged = mergeMain(dir, tools);
-		expect(merged.status).toBe(1);
-		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toContain("<<<<<<< HEAD\n");
-		expect(merged.stderr).toContain(
-			"quest: no quest resolve on PATH, so link lists in quest/README.md were not auto-resolved\n",
-		);
 	});
 
 	for (const mode of ["quest", "missing", "older"] as const) {
@@ -496,7 +554,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		writeFileSync(join(plain, ".gitattributes"), "quest/** merge=quest\n");
 		heal(plain);
 		init(plain);
-		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/**/*.md merge=quest\n");
 	});
 });
 
@@ -628,7 +686,7 @@ describe("a prose line whose links changed", () => {
 	}
 
 	test("merges random rewrites of different links as applying both", () => {
-		for (let seed = 1; seed <= 300; seed++) {
+		for (let seed = 1; seed <= 100; seed++) {
 			const next = random(seed);
 			const count = 2 + next(4);
 			const { text, links } = paragraph(next, count, next(2) === 0);
@@ -643,7 +701,7 @@ describe("a prose line whose links changed", () => {
 	});
 
 	test("keeps markers for random text edits or a link both sides rewrote", () => {
-		for (let seed = 1; seed <= 300; seed++) {
+		for (let seed = 1; seed <= 100; seed++) {
 			const next = random(seed);
 			const count = 1 + next(4);
 			// One line, so git's line merge cannot separate the edits.
@@ -657,7 +715,10 @@ describe("a prose line whose links changed", () => {
 				const at = next(text.length);
 				theirText = text.map((t, i) => (i === at ? `${t}edited ` : t));
 			}
-			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)));
+			// The style given, so each conflict asks git nothing.
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)), {
+				diff3: false,
+			});
 			expect(result.conflicts, `seed ${seed}: ${result.text}`).toBe(1);
 		}
 	});

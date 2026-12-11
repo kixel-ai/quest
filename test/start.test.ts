@@ -1383,8 +1383,8 @@ test("waiting lists a draft's items under its URL, ranked as the quest it carrie
 		expect(await cli("--root", work, "waiting")).toEqual({
 			code: 0,
 			stdout:
-				"0\tblocked\thttps://github.com/example/project/pull/1\tMaintainer: pick a name.\n" +
-				`1\tready\t${ONE}\tmoq-dev/moq: a release.\n`,
+				"0\t0\t0\tblocked\thttps://github.com/example/project/pull/1\tMaintainer: pick a name.\n" +
+				`1\t1\t0\tready\t${ONE}\tmoq-dev/moq: a release.\n`,
 			stderr: "",
 		});
 	} finally {
@@ -1436,6 +1436,7 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 				pr: draft.html_url,
 				dependents: 0,
 				ready: false,
+				gates: { alone: 0, jointly: 0 },
 				waits: [
 					{
 						line: 5,
@@ -1465,6 +1466,8 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 				pr: null,
 				dependents: 1,
 				ready: true,
+				gates: { alone: 1, jointly: 0 },
+				advise: false,
 				waits: [
 					{
 						line: expect.any(Number),
@@ -1486,9 +1489,9 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 		]);
 		const plain = await cli("--root", work, "waiting", "--check");
 		expect(plain.stdout).toBe(
-			`0\tblocked\t${draft.html_url}\tquest-done /quest/m0/epic/gone.md\tMaintainer: retry once one, new, and gone land, after #7 and quest/../../outside.md, not moved or rewritten.\n` +
-				`0\tblocked\t${draft.html_url}\t-\tMaintainer: pick. A (Recommended) B (Recommended)\n` +
-				`1\tready\t${ONE}\tpr-merged example/project#${merged.number}, date-passed 2026-01-01\tmoq-dev/moq: the fix merges, no earlier than 2026-01-01, as of 2099-01-01.\n`,
+			`0\t0\t0\tblocked\t${draft.html_url}\tquest-done /quest/m0/epic/gone.md\tMaintainer: retry once one, new, and gone land, after #7 and quest/../../outside.md, not moved or rewritten.\n` +
+				`0\t0\t0\tblocked\t${draft.html_url}\t-\tMaintainer: pick. A (Recommended) B (Recommended)\n` +
+				`1\t1\t0\tready\t${ONE}\tpr-merged example/project#${merged.number}, date-passed 2026-01-01\tmoq-dev/moq: the fix merges, no earlier than 2026-01-01, as of 2099-01-01.\n`,
 		);
 	} finally {
 		unstubAllEnvs();

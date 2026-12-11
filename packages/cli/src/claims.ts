@@ -3,12 +3,21 @@
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
 import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
-import { type GitHubDependencies, GitHub, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
+import {
+	type GitHubDependencies,
+	GitHub,
+	METADATA_TTL,
+	mergedHolds,
+	object,
+	repositoryPath,
+	string,
+} from "@kixel-ai/quest-core/github/client";
 import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
 import { questBranches } from "@kixel-ai/quest-core/github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
 import { type Snapshot, snapshot } from "./tree";
+import type { Merged } from "./worktree";
 
 export interface ClaimDependencies {
 	/** Called only when the remote is on GitHub, so other forges need no token. */
@@ -16,6 +25,19 @@ export interface ClaimDependencies {
 	/** The forge answering reads of a repository on GitHub, such as its claims and open PRs. */
 	forge(repository: Repository): Promise<Forge>;
 	warn(message: string): void;
+}
+
+/**
+ * Whether the GitHub upstream holding a repository's origin claims merged a PR whose head is or descends from a
+ * commit. Only a commit no local ref reaches asks, so other removals need no token.
+ */
+export function forgeMerged(deps: ClaimDependencies): Merged {
+	return async (repository, commit) => {
+		const origin = readRemote(repository, "origin");
+		if (origin === null) return false; // No forge to ask.
+		const up = await upstream(repository, origin, deps);
+		return up.github !== null && mergedHolds(up.github.client, up.github.repository, commit);
+	};
 }
 
 /** The GitHub repository an upstream's PRs and claims live on. */
@@ -69,9 +91,16 @@ export interface Upstream {
  * stops at the first parent without one; a failed lookup fails rather than
  * stops the walk. An ancestor is reached with the same URL scheme as the
  * remote. Off GitHub, the remote is its own upstream. The head repository is where the
- * remote pushes, which may be a fork even when it fetches from upstream.
+ * remote pushes, which may be a fork even when it fetches from upstream. Repository metadata may be up to
+ * {@link METADATA_TTL} old unless `fresh`, which a caller acting on push permission asks for.
  */
-export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
+export async function upstream(
+	root: string,
+	remote: Remote,
+	deps: ClaimDependencies,
+	{ fresh = false }: { fresh?: boolean } = {},
+): Promise<Upstream> {
+	const ttl = fresh ? undefined : METADATA_TTL;
 	const source = remoteRepository(remote);
 	if (source.repository === null) {
 		return {
@@ -84,15 +113,16 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	}
 
 	const client = new GitHub(deps.github());
-	const self = await repositoryInfo(client, source.repository);
+	const self = await repositoryInfo(client, source.repository, ttl);
 	// Push somewhere other than the fetched repository, such as a fork, and that is the head; a push
 	// URL off GitHub can open no PR, so it falls back to the fetched repository.
 	const pushed = remoteRepository(remote, true).repository;
-	const headInfo = pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed);
+	const headInfo =
+		pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, ttl);
 	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
-	const up = await base(client, self, prefix);
+	const up = await base(client, self, prefix, ttl);
 	let forge: Promise<Forge> | undefined;
 	let writes: ForgeWrites | undefined;
 	const { owner, repo } = up.repository;
@@ -132,35 +162,46 @@ export function defaultBranch(root: string, remote: string): string {
 type Info = Awaited<ReturnType<typeof repositoryInfo>>;
 
 /** `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. */
-async function base(client: GitHub, self: Info, prefix: string): Promise<Info> {
+async function base(client: GitHub, self: Info, prefix: string, ttl: number | undefined): Promise<Info> {
 	let up = self;
 	while (up.parent !== null && (await has(client, up.parent, `${prefix}quest/README.md`)))
-		up = await repositoryInfo(client, up.parent);
+		up = await repositoryInfo(client, up.parent, ttl);
 	return up;
 }
 
 /**
  * The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it,
  * with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself whatever its
- * parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
+ * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. It reads fresh, since a sender
+ * drops records for a name Kixel Quest does not serve.
  */
 export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
 ): Promise<{ repository: Repository; id: number; fixed: boolean }> {
-	const self = await repositoryInfo(client, repository);
-	const up = await base(client, self, prefix);
+	const self = await repositoryInfo(client, repository, undefined);
+	const up = await base(client, self, prefix, undefined);
 	return { repository: up.repository, id: up.id, fixed: self.parent === null };
+}
+
+/** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
+export async function currentRepository(
+	client: GitHub,
+	repository: Repository,
+): Promise<{ repository: Repository; id: number }> {
+	const { repository: named, id } = await repositoryInfo(client, repository, METADATA_TTL);
+	return { repository: named, id };
 }
 
 /**
  * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
- * permission.
+ * permission, served from the cache unasked within `ttl`.
  */
 async function repositoryInfo(
 	client: GitHub,
 	named: Repository,
+	ttl: number | undefined,
 ): Promise<{
 	repository: Repository;
 	id: number;
@@ -170,7 +211,7 @@ async function repositoryInfo(
 	parent: Repository | null;
 	push: boolean | null;
 }> {
-	const info = object(await (await client.request(repositoryPath(named))).json());
+	const info = object(await (await client.request(repositoryPath(named), ttl === undefined ? {} : { ttl })).json());
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	const permissions =
 		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;

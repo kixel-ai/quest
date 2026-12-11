@@ -1,4 +1,4 @@
-// quest cache push: building quest.toml's cache outputs and publishing the paths Kixel Quest's Nix cache lacks
+// quest cache push: building quest.toml's cache outputs, or taking the store paths given, and publishing the paths Kixel Quest's Nix cache lacks
 // through its push exchange, against a fake Kixel Quest and B2 and a fake Nix.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -348,7 +348,7 @@ test("a main push uploads only the missing paths, references first, and refreshe
 	expect(fake.narinfos.get(PATHS.a)?.References).toBe(
 		[PATHS.a, PATHS.b, PATHS.c].map((path) => path.slice(STORE.length + 1)).join(" "),
 	);
-	expect(stderr()).toContain("quest: refreshed 1 reused paths, 1 held by a release\n");
+	expect(stderr()).toContain("quest: kept 1 reused paths, 1 held by a release\n");
 
 	// Pushed again, the closure uploads nothing and refreshes every path.
 	fake.requests = [];
@@ -377,6 +377,26 @@ test("a private push writes only nix-private and names no reused path", async ()
 		"POST /push/upload private 3",
 		...Array(3).fill("POST /push/narinfo private 1"),
 	]);
+});
+
+test("given store paths, a push builds nothing and publishes their closures, quest.toml's cache aside", async () => {
+	const { fake, io, nixLog } = setup({ claims: { repository_visibility: "private" } });
+	// Run outside any Git checkout: store paths need no quest.toml.
+	await push(tempDir(), io, [PATHS.a]);
+	// A's closure is A, B, and C; the shell, which only the manifest names, stays out.
+	expect(nixLog.filter((line) => !line.startsWith("dump"))).toEqual([]);
+	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
+		"POST /push/missing private 3",
+		"POST /push/upload private 3",
+		...Array(3).fill("POST /push/narinfo private 1"),
+	]);
+
+	// Store paths only, refused before any request, without reading quest.toml.
+	const bad = setup({ manifest: '[repo]\nmerge = "main"\n' });
+	await expect(push(bad.dir, bad.io, [PATHS.a, "./result"])).rejects.toThrow(
+		"quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ./result",
+	);
+	expect(bad.fake.requests).toEqual([]);
 });
 
 test("a push fails before building without a token, and with Kixel Quest's reason when it refuses", async () => {

@@ -84,13 +84,14 @@ export const STUB = [
 	.join(" ");
 
 // An opted-in nested Linux gate uses the same stub protocol to recover peak RSS without a memory controller.
+// `Bun.spawn` without `env` passes the environment Bun started with, not `process.env`, so the restore passes it.
 const PEAK_STUB = [
 	"const { keep, command } = JSON.parse(process.env.QUEST_GATE_JOB);",
 	"delete process.env.QUEST_GATE_JOB;",
 	"if (keep === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = keep;",
 	"for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => {});",
 	"let child;",
-	"try { child = Bun.spawn(command, { stdio: ['inherit', 'inherit', 'inherit'] }); }",
+	"try { child = Bun.spawn(command, { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }); }",
 	"catch (error) {",
 	"process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
 	"process.exit(127);",

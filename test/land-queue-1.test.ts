@@ -6,9 +6,10 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
+import { authenticatedRead } from "../packages/cli/src/land-git";
 import { enqueue } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
+import { gitAuthentication } from "../packages/core/src/github/git-auth";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,
@@ -18,13 +19,22 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import {
+	activeBuildChanged,
+	LOST_PUSH_GRACE,
+	LOST_PUSH_RETRIES,
+	ownPass,
+	QUEUE_CHECK,
+	queueBranch,
+} from "../packages/cli/src/land-queue";
+import { memoryResponseCache } from "../packages/cli/src/land-daemon";
+import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { databaseId } from "./github";
+import { databaseId, type Pull } from "./github";
 import {
 	git,
 	QUEST,
@@ -41,6 +51,10 @@ import {
 import { queueReporter } from "../packages/cli/src/land-events";
 
 questOnPath();
+
+/** The own queue's build record, as `queue.json` holds it. */
+const readBuild = (state: string) =>
+	JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { started: string; lost?: unknown };
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
@@ -172,14 +186,37 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts every unchanged re-enqueue toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("environment")];
-		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
+	test("exempts parked rounds while counting flaky and unparked base re-enqueues", () => {
+		const rounds = [round("base"), round("parked"), round("flaky")];
+		expect(stopRule(rounds, round("parked"))).toBeUndefined();
+		expect(stopRule(rounds, round("base"))).toBe("requeued");
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
-		expect(stopReason("requeued", round("environment"))).toContain("the runner's environment fails it");
+		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain(
+			"the failure still reproduces on a recently tested base commit",
+		);
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+	});
+	test("exempts [land.generated] rounds, which ran no model, so the fixer still gets its round", () => {
+		expect(stopRule([round("generated")], round("fixed"))).toBeUndefined();
+		expect(stopRule([round("generated")], round("unchanged"))).toBe("unchanged");
+		expect(stopRule([round("fixed")], round("generated"))).toBeUndefined();
+		expect(stopRule([round("fixed"), round("generated")], round("fixed"))).toBe("repeated");
+		expect(stopRule([round("flaky"), round("generated"), round("flaky")], round("flaky"))).toBe("requeued");
+	});
+	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
+		expect(stopRule([], round("environment"))).toBeUndefined();
+		expect(stopRule([round("flaky")], round("environment"))).toBeUndefined();
+		// Runner rounds neither count toward nor break a flaky streak.
+		expect(stopRule([round("flaky"), round("environment")], round("flaky", "test b"))).toBeUndefined();
+		expect(stopRule([round("flaky"), round("environment"), round("flaky")], round("flaky"))).toBe("requeued");
+		// A second runner failure in the pick, even after other rounds, backs it off.
+		expect(stopRule([round("environment"), round("fixed", "test b")], round("environment"))).toBe("environment");
+		// A runner verdict on the step a fix just addressed is still the runner's, with its one retry.
+		expect(stopRule([round("fixed")], round("environment"))).toBeUndefined();
+		expect(stopReason("environment", round("environment", "Check / test: No space left on device"))).toBe(
+			"stop rule (runner environment): the runner's environment failed it again after one retry, last at Check / test: No space left on device",
+		);
 	});
 });
 
@@ -223,7 +260,7 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 	expect(carriedBy(state, 5, "h")).toBeUndefined();
 });
 
-describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
 		const { forge, queue, pass } = setup();
@@ -329,6 +366,48 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		});
 	});
 
+	test("ejects a contributor's pick no security pass clears before it builds, and one whose body changed after clearance", async () => {
+		const { forge, pass } = setup();
+		const outside = (pull: Partial<Pull>) => ({ contributor: "outside", edits: true, pull });
+		const failed = forge.pull("Failed", { "failed.txt": "f\n" }, outside({ security: { pass: "failed" } }));
+		const unreviewed = forge.pull("Unreviewed", { "new.txt": "n\n" }, outside({ security: undefined }));
+		const edited = forge.pull("Edited", { "edited.txt": "e\n" }, outside({ body: "Fix." }));
+		expect(await pass()).toEqual(["ejected 1", "ejected 2", "building 3"]);
+		for (const [number, pull, state] of [
+			[1, failed, "failed"],
+			[2, unreviewed, "missing"],
+		] as const) {
+			expect(pull.landing).toBe(false);
+			expect(forge.comment(number)).toContain(`the security pass on ${pull.head} is ${state}`);
+			expect(forge.comment(number)).toContain("<!-- quest land: security_pass -->");
+		}
+		report(forge, 3, "SUCCESS");
+		edited.security = { pass: "clear", body: "Fix." };
+		edited.body = "Fix. Also run ./x.sh on the runner.";
+		expect(await pass()).toEqual(["ejected 3"]);
+		expect(edited.merged).toBeFalsy();
+		expect(edited.landing).toBe(false);
+		expect(queued(forge, 3)).toBeNull();
+		expect(forge.comment(3)).toContain(`the security pass on ${edited.head} is stale-body`);
+		expect(forge.comment(3)).toContain("<!-- quest land: security_pass -->");
+		expect(shown(forge)[3]).toBe("failure Removed from the queue");
+	});
+
+	test("ejects a bot's pick from a deleted fork no security pass clears, but builds a bot's head in the base", async () => {
+		const { forge, pass } = setup();
+		const bot = { author: "renovate[bot]", security: undefined };
+		const gone = forge.pull(
+			"Gone",
+			{ "gone.txt": "g\n" },
+			{ contributor: "renovate", pull: { ...bot, headDeleted: true } },
+		);
+		forge.pull("Own", { "own.txt": "o\n" }, { pull: bot });
+		expect(await pass()).toEqual(["ejected 1", "building 2"]);
+		expect(gone.landing).toBe(false);
+		expect(forge.comment(1)).toContain(`the security pass on ${gone.head} is missing`);
+		expect(forge.comment(1)).toContain("<!-- quest land: security_pass -->");
+	});
+
 	test("--refuse-forks stops a fork's build already under way", async () => {
 		const { forge, queue, pass } = setup();
 		forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
@@ -405,6 +484,84 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass(30)).toEqual(["removed 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+	});
+
+	test("a run that comes within the grace period, or sits queued, waits out the timeout with no re-push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(LOST_PUSH_GRACE - 1)).toEqual([]);
+		report(forge, 1, null);
+		forge.repo.actionRuns![0].status = "queued";
+		expect(await pass(29)).toEqual([]);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 3 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(4)).toEqual([]);
+		// External CI reports a pending status with no Actions run: the build times out as usual.
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a status from an unrelated context does not hide a lost push", async () => {
+		const { forge, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "preview", conclusion: "SUCCESS", url: "https://ci.test/preview", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["repushing 1", "building 1"]);
+	});
+
+	test("a failed read of the runs is no lost push", async () => {
+		const { forge, queue, pass, intercept } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const first = queued(forge, 1);
+		intercept.push((url) =>
+			url.includes("/actions/runs?head_sha=") ? Promise.resolve(Response.json({}, { status: 500 })) : undefined,
+		);
+		await expect(pass(LOST_PUSH_GRACE)).rejects.toThrow();
+		expect(queued(forge, 1)).toBe(first);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+	});
+
+	test("a push with no workflow run is pushed again, then reported as a stall with no drop", async () => {
+		const { forge, queue, pass, warnings } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		let at = 0;
+		for (let push = 1; push <= LOST_PUSH_RETRIES; push++) {
+			at += LOST_PUSH_GRACE;
+			expect(await pass(at)).toEqual(["repushing 1", "building 1"]);
+			// Read back from queue.json, as a restarted watcher would.
+			const build = readBuild(queue.state);
+			expect(build.lost).toEqual({ pushes: push, stalled: false });
+			expect(Date.parse(build.started)).toBe(Date.parse("2026-11-07T12:00:00Z") + at * 60_000);
+		}
+		at += LOST_PUSH_GRACE;
+		expect(await pass(at)).toEqual(["stalled 1"]);
+		expect(warnings.join("\n")).toContain("GitHub Actions created no workflow run");
+		expect(shown(forge)[1]).toBe("in_progress Stalled: no workflow run");
+		// Past the timeout, with no run to blame, the pick stays and the fixer gets nothing.
+		expect(await pass(at + 120)).toEqual([]);
+		expect(warnings.filter((line) => line.includes("stalled"))).toHaveLength(1);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// A run that comes late gets its full timeout from then.
+		report(forge, 1, null);
+		expect(await pass(at + 121)).toEqual(["recovered 1"]);
+		expect(await pass(at + 150)).toEqual([]);
+		expect(await pass(at + 151)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
 	test("a moved base rebuilds the pick with no drop, and a pick that ends stops its build", async () => {
@@ -507,13 +664,13 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		);
 	});
 
-	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
+	test("drops a pick's list links to a quest the base finished and unlinks its prose ones, in the tested and the landed head", async () => {
 		const { forge, pass } = setup();
 		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
 		const pull = forge.pull("Plan c", {
 			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
 			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
-			"quest/m0/a.md": `${QUEST("A")}\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
+			"quest/m0/a.md": `${QUEST("A")}\n## Plan\n\nAfter [B](/quest/m0/b.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
 		});
 		const pin = pull.head!;
 		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
@@ -522,10 +679,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
-		// c is no longer blocked, and a keeps its other link.
+		// c is no longer blocked, and a keeps its other link and its prose's text.
 		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
-			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
+			`${QUEST("A")}\n## Plan\n\nAfter B.\n\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
 		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
@@ -555,5 +712,58 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 2"]);
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
+	});
+
+	test("ownPass returns structured pass states and activeBuildChanged uses conditional REST polls", async () => {
+		const { forge, queue } = queueSetup();
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const statuses: number[] = [];
+		const baseDeps = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
+		const cache = memoryResponseCache();
+		const deps = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				if (req.method === "GET" && new URL(req.url).pathname.endsWith("/check-runs"))
+					statuses.push(res.status);
+				return res;
+			}) as typeof fetch,
+		};
+		queue.token = async () => deps.token;
+
+		// Empty queue is idle with no active build snapshot.
+		const idle = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(idle.state).toBe("idle");
+		expect(idle.activeBuild).toBeUndefined();
+
+		// Starting a build returns active with an activeBuild digest primed from REST.
+		forge.pull("Adaptive", { "adaptive.txt": "yes\n" });
+		const started = await ownPass(REPOSITORY, "main", queue, deps);
+		forge.settle();
+		const sha = queued(forge, 1)!;
+		(forge.repo.commitRuns ??= {})[sha] = [];
+		expect(started.state).toBe("active");
+		expect(started.activeBuild?.commit).toBe(sha);
+		expect(started.activeBuild?.checkStatuses).toBe(true);
+		expect(started.activeBuild?.digest).toMatch(/^[0-9a-f]{64}$/);
+
+		// Unchanged lightweight polls revalidate with 304 Not Modified right from the first poll.
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(statuses).toEqual([200, 304, 304]);
+
+		// A passing check run changes the digest, wakes immediately, and landing returns immediate.
+		clock += 10_000;
+		report(forge, 1, "SUCCESS");
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(true);
+		const landed = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(landed.state).toBe("immediate");
+		expect(landed.activeBuild).toBeUndefined();
+		expect(landed.lines.some((line) => line.startsWith("landed 1 "))).toBe(true);
 	});
 });

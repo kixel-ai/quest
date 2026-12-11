@@ -5,11 +5,14 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import {
+	type CacheSavingsSummary,
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostMetricsUpload,
 	type HostRollup,
+	type UnitSaving,
 	classifyCgroup,
+	parseHostLogEntry,
 	parseHostMetrics,
 } from "../packages/core/src/core";
 import {
@@ -184,7 +187,10 @@ function emptyBucket(start: number): Bucket {
 }
 
 /** Roll the given host states, a minute apart from T0, into one hour. */
-function rollHosts(states: Host[], env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir() }): HostRollup {
+function rollHosts(
+	states: Host[],
+	env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() },
+): HostRollup {
 	const root = tempDir();
 	const bucket = emptyBucket(T0);
 	let prev: Sample | null = null;
@@ -345,7 +351,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 	expect(result.cpu.groups!.other!.cpuMs).toBe(0);
 
 	const root = tempDir();
-	const env = { XDG_CACHE_HOME: tempDir() };
+	const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 	writeHost(root, base());
 	const a = readSample(linuxDeps(root, env), T0);
 	const later = base();
@@ -364,7 +370,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 
 test("macOS and Windows report valid rollups with Linux-only fields null", () => {
 	for (const platform of ["darwin", "win32"] as const) {
-		const env = { XDG_CACHE_HOME: tempDir() };
+		const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 		const deps = { ...linuxDeps("/nonexistent", env), platform };
 		const bucket = emptyBucket(T0);
 		const a = readSample(deps, T0);
@@ -527,6 +533,8 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
 	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
@@ -565,6 +573,47 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => delete c.rollups[0].psi)).toThrow("lacks psi");
 });
 
+test("a unit takes a digest, pass flag, and lookup and finish times only under the epic's null and ordering rules", () => {
+	const now = T0 + HOUR;
+	const digest = "a".repeat(64);
+	const ran = {
+		...savings(T0).units[0]!,
+		outcome: "ran",
+		baselineProvenance: null,
+		seconds: 1,
+		cpuMs: 1000,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		digest,
+		passed: false,
+		lookedUpAt: iso(T0 + 10),
+		finishedAt: iso(T0 + 20),
+	};
+	const hit = { ...savings(T0).units[0]!, digest, passed: null, lookedUpAt: iso(T0 + 10), finishedAt: null };
+	const parse = (unit: object) => parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
+	expect(parse(ran).units[0]).toEqual(ran as UnitSaving);
+	expect(parse(hit).units[0]).toEqual(hit as UnitSaving);
+	// Absent fields stay absent, as an upload from a sender that predates them carries none.
+	expect(parse(savings(T0).units[0]!).units[0]).toEqual(savings(T0).units[0] as UnitSaving);
+	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({
+		digest: null,
+		lookedUpAt: null,
+	});
+	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is malformed");
+	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is malformed");
+	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
+	expect(() => parse({ ...hit, outcome: "skipped-diff", passed: false })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: null })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: "yes" })).toThrow("a unit's passed");
+	expect(() => parse({ ...ran, lookedUpAt: iso(T0 - 1) })).toThrow("lookedUpAt is before its run's at");
+	expect(() => parse({ ...ran, finishedAt: iso(T0 + 9) })).toThrow("finishedAt is before its lookedUpAt");
+	expect(() => parse({ ...ran, lookedUpAt: null, finishedAt: iso(T0 - 1) })).toThrow("finishedAt is before");
+	expect(() => parse({ ...hit, finishedAt: iso(T0 + 20) })).toThrow("finishedAt is set though it did not run");
+	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("last week");
+});
+
 test("draining reads only top-level daily logs, skips stale and malformed lines, and resumes at its cursor", () => {
 	const dir = tempDir();
 	const now = T0 + HOUR;
@@ -591,6 +640,24 @@ test("draining reads only top-level daily logs, skips stale and malformed lines,
 	drainLog(dir, cursor, now, more);
 	expect(more.cacheSavings).toHaveLength(1);
 	expect(more.gateRuns).toHaveLength(0);
+});
+
+test("a logged gate run's local working-set peak is checked but never drained into the upload", () => {
+	const dir = tempDir();
+	const now = T0 + HOUR;
+	const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+	write(
+		join(dir, "2026-11-30.jsonl"),
+		line({ ...gateRun(T0), peakWorkingSetBytes: 4096 }) +
+			line({ ...gateRun(T0 + 1), peakWorkingSetBytes: null }) +
+			// An older line, from before the field.
+			line(gateRun(T0 + 2)) +
+			line({ ...gateRun(T0 + 3), peakWorkingSetBytes: -1 }) +
+			line({ ...gateRun(T0 + 4), peakWorkingSetBytes: "4096" }),
+	);
+	const lists = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
+	drainLog(dir, undefined, now, lists);
+	expect(lists.gateRuns).toEqual([gateRun(T0), gateRun(T0 + 1), gateRun(T0 + 2)]);
 });
 
 /** A host opted in to host metrics with an ingest server, whose answers the test scripts. */

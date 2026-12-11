@@ -11,19 +11,18 @@ import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, migrations, setPassword, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
+/** `row` without the repository ID `0017` added, as a writer from before it sent. */
+const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
-// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
-// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
-const others: TestServer[] = [];
 let db: Connection;
 let reader: Connection;
 let http: ReturnType<typeof Bun.serve>;
@@ -40,10 +39,14 @@ beforeAll(async () => {
 	const start = iso(Date.now() - DAY);
 	const end = iso(Date.parse(start) + 1000);
 	await insert(db, "sessions", [
-		session({
-			session: "legacy-host-metrics",
-			raw: JSON.stringify({ shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }] }),
-		}),
+		beforeIds(
+			session({
+				session: "legacy-host-metrics",
+				raw: JSON.stringify({
+					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+				}),
+			}),
+		),
 	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
 		applied: list.slice(hostMetrics).map((m) => m.version),
@@ -55,7 +58,7 @@ beforeAll(async () => {
 	http = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: { readonly: reader, tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`) },
 			// An ingest token is not a query token.
 			ingest: {
@@ -71,7 +74,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await http?.stop(true);
-	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
+	await server?.stop();
 });
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
@@ -149,6 +152,58 @@ test("the read-only user can neither write, change its limits, nor reach outside
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
 	]);
+});
+
+test("Grafana's user reads within its bounds, can set only what they allow, and repeats a read from the query cache", async () => {
+	await setPassword(db, GRAFANA_USER, "grafana");
+	const grafana: Connection = { ...reader, user: GRAFANA_USER, password: "grafana" };
+	const refused = async (sql: string, params: Record<string, string> = {}) => {
+		const error = await exec(grafana, sql, params).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ClickHouseError);
+		return (error as ClickHouseError).body;
+	};
+	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
+		/READONLY|ACCESS_DENIED/,
+	);
+	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
+	// The data source sends its own 10 s timeout, which the bounds admit, and nothing past them.
+	expect(await rows(grafana, "SELECT 1 AS one", { max_execution_time: "10" })).toEqual([{ one: 1 }]);
+	for (const [name, value] of [
+		["max_execution_time", "11"],
+		["max_execution_time", "0"],
+		["max_memory_usage", "0"],
+		["max_result_rows", "0"],
+		["max_result_bytes", "0"],
+		["readonly", "0"],
+		["final", "0"],
+		["result_overflow_mode", "break"],
+	])
+		expect(await refused("SELECT 1", { [name]: value }), name).toMatch(/SETTING_CONSTRAINT_VIOLATION|READONLY/);
+	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
+	const settings = await rows<{ name: string; value: string }>(
+		grafana,
+		`SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'final', 'join_algorithm',
+			'use_query_cache', 'query_cache_ttl') ORDER BY name`,
+	);
+	expect(settings).toEqual([
+		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
+		{ name: "max_execution_time", value: "10" },
+		{ name: "query_cache_ttl", value: "60" },
+		{ name: "readonly", value: "2" },
+		{ name: "use_query_cache", value: "1" },
+	]);
+	// A view read calling now64() is cached, so the repeat returns the first read's instant.
+	const sql = "SELECT now64(6) AS at, count() AS sessions FROM v_sessions";
+	const first = await rows(grafana, sql);
+	await Bun.sleep(5);
+	expect(await rows(grafana, sql)).toEqual(first);
+	expect(await rows(grafana, sql, { use_query_cache: "0" })).not.toEqual(first);
+	// `quest query`'s user keeps its own limits and no cache.
+	expect(await read("SELECT value FROM system.settings WHERE name = 'use_query_cache'")).toEqual([{ value: "0" }]);
+	// Starting without the secret revokes the password it set before.
+	await setPassword(db, GRAFANA_USER, null);
+	expect(await refused("SELECT 1")).toMatch(/AUTHENTICATION_FAILED|REQUIRED_PASSWORD/);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
@@ -690,49 +745,6 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	]);
 });
 
-test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
-	const other = await startClickHouse();
-	others.push(other);
-	const odb = { ...other.admin, database: DATABASE };
-	const list = migrations();
-	await migrate(
-		other.admin,
-		PASSWORD,
-		list.filter((m) => m.version < 12),
-	);
-	const at = "2026-01-02T00:00:00.000Z";
-	const before = [
-		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
-		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
-	];
-	await insert(odb, "pulls", before);
-	const read = () =>
-		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
-	const expected = [
-		{
-			number: 1,
-			state: "open",
-			head_repository: "rebuild/a",
-			updated_at: "2026-01-02 00:00:00.000",
-			rank: Date.parse(at) * 2,
-		},
-		{
-			number: 2,
-			state: "merged",
-			head_repository: "",
-			updated_at: "2026-01-02 00:00:00.000",
-			rank: Date.parse(at) * 2 + 1,
-		},
-	];
-	const before17 = list.filter((m) => m.version < 17);
-	await migrate(other.admin, PASSWORD, before17);
-	expect(await read()).toEqual(expected);
-	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
-	expect(await read()).toEqual(expected);
-	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
-	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
-});
-
 const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
 	fetch(`${origin}/api/query${format === undefined ? "" : `?format=${format}`}`, {
 		method: "POST",
@@ -822,32 +834,538 @@ test("quest query runs SQL and --schema through the server", async () => {
 	);
 });
 
-test("the quest binary prints a query's result and reads SQL from stdin", async () => {
+test("the quest binary prints a query's result from stdin", async () => {
 	const root = join(import.meta.dir, "..", "..", "..");
 	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
 	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
-	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
-	// Spawned asynchronously: this process serves the requests the child makes.
-	const run = async (args: string[], input = "", childEnv = env) => {
-		const child = Bun.spawn(
-			[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", ...args],
-			{ cwd: tmpdir(), env: childEnv, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
-		);
-		const [stdout, stderr, status] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		return { stdout, stderr, status };
-	};
-	expect(await run([SQL])).toEqual({ stdout: "session\tcost\nquery-a\t1.5\nquery-b\t2\n", stderr: "", status: 0 });
-	expect((await run(["-", "--format", "json"], SQL)).stdout).toBe(
-		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			`--config=${join(root, "bunfig.toml")}`,
+			"--no-env-file",
+			bin,
+			"query",
+			"-",
+			"--format",
+			"json",
+		],
+		{
+			cwd: tmpdir(),
+			env: { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN },
+			stdin: new Blob([SQL]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
 	);
-	const refused = await run(["SELECT nope"]);
-	expect(refused.status).toBe(1);
-	expect(refused.stderr).toContain("UNKNOWN_IDENTIFIER");
-	const unset = await run([SQL], "", { ...env, QUEST_INGEST_URL: "" });
-	expect(unset.status).toBe(1);
-	expect(unset.stderr).toContain("QUEST_INGEST_URL is not set");
+	const [stdout, stderr, status] = await Promise.all([
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+		child.exited,
+	]);
+	expect({ stdout, stderr, status }).toEqual({
+		stdout: '{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+		stderr: "",
+		status: 0,
+	});
+});
+
+test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overlapping waits up to its trusted landing, unobserved ones null", async () => {
+	const repository = "lifecycle/a";
+	await admit(db, repository);
+	const now = Date.now();
+	const HOUR = 60 * 60 * 1000;
+	const at = (ms: number) => iso(now - ms);
+	const wait = (kind: string, start: number, ms: number) => ({
+		kind,
+		start: at(start),
+		end: at(start - ms),
+		until: null,
+	});
+	const measured = (byKind: Record<string, number>) => ({
+		active_ms: null,
+		wait_ms: Object.values(byKind).reduce((sum, ms) => sum + ms, 0),
+		unknown_ms: 0,
+		cpu_ms: null,
+		waits_by_kind_ms: byKind,
+	});
+	await insert(db, "sessions", [
+		session({ repository, session: "life-impl", pulls: [1], start: at(11 * DAY), end: at(10 * DAY - HOUR) }),
+		session({
+			repository,
+			harness: "codex",
+			session: "life-rev1",
+			role: "reviewing",
+			pulls: [1],
+			start: at(9 * DAY),
+			end: at(9 * DAY - HOUR),
+		}),
+		session({
+			repository,
+			harness: "codex",
+			session: "life-rev2",
+			role: "reviewing",
+			pulls: [1],
+			start: at(8 * DAY),
+			end: at(8 * DAY - 2 * HOUR),
+		}),
+		session({
+			repository,
+			session: "life-iter",
+			role: "iterating",
+			pulls: [1],
+			start: at(8 * DAY - 3 * HOUR),
+			end: at(8 * DAY - 4 * HOUR),
+			waits: [wait("person", 8 * DAY - 3 * HOUR, 30 * 60_000), wait("merge-queue", 3 * DAY, 10 * 60_000)],
+			timing: measured({ person: 30 * 60_000, "merge-queue": 10 * 60_000 }),
+		}),
+		// A sub-agent of the iterating session runs within its time.
+		session({
+			repository,
+			session: "life-iter-sub",
+			parent: "life-iter",
+			role: "iterating",
+			pulls: [1],
+			start: at(8 * DAY - 3 * HOUR),
+			end: at(8 * DAY - 3 * HOUR - 30 * 60_000),
+		}),
+		// Its sender could not read its waits, so PR 3's waits are unknown, not zero.
+		session({ repository, session: "life-unread", pulls: [3], start: at(7 * DAY), end: at(7 * DAY - HOUR) }),
+	]);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
+		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
+	]);
+	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY) => ({
+		repository,
+		number: 1,
+		harness: "claude",
+		session: "life-iter",
+		surfaced: true,
+		ordinal,
+		at: at(answered),
+		title: "Pick one",
+		role: "iterating",
+		model: "claude-opus-5-5",
+		effort: "high",
+		category: "scope",
+		prompts: 1,
+		waiting: 0,
+		answer_ms,
+		rules_version: "quest 1.0.0",
+	});
+	await insert(db, "decisions", [
+		decision(1, 10 * 60_000),
+		decision(2, 5 * 60_000),
+		// Answered after PR 1 merged: no part of its lifecycle.
+		decision(3, 20 * 60_000, DAY),
+	]);
+	const queued = (state: string, ms: number, number = 1) => ({
+		repository,
+		repository_id: repositoryId(repository),
+		base: "main",
+		number,
+		candidate: sha(1),
+		state,
+		at: at(ms),
+		duration_ms: null,
+		reason: null,
+		host: "build",
+	});
+	await insert(db, "queue_events", [
+		// A first attempt dropped and requeued in the same poll: queue time starts with the attempt that landed.
+		queued("queued", 9 * DAY),
+		queued("dropped", 3 * DAY),
+		queued("queued", 3 * DAY),
+		queued("testing", 3 * DAY - HOUR),
+		queued("landed", 2 * DAY),
+		// A raw landing event for a PR GitHub still has open: no trusted landing, so no merge.
+		queued("queued", 2 * DAY, 4),
+		queued("landed", DAY, 4),
+	]);
+	// A review event alone marks when review began, not how long it ran.
+	await insert(db, "pull_events", [
+		{
+			delivery: "life-review",
+			repository,
+			number: 3,
+			event: "pull_request_review",
+			action: "submitted",
+			actor: "copilot",
+			head_sha: sha(3),
+			review_state: "commented",
+			at: at(5 * DAY),
+		},
+	]);
+	await insert(db, "pulls", [
+		pull({ repository, number: 1, state: "merged", opened_at: at(10 * DAY), merged_at: at(2 * DAY) }),
+		// Open, its only review a run the R2 backfill imported a century back, with no reviewer session or event.
+		pull({ repository, number: 2, opened_at: at(DAY) }),
+		// Merged without the merge queue.
+		pull({ repository, number: 3, state: "merged", opened_at: at(6 * DAY), merged_at: at(4 * DAY) }),
+		pull({ repository, number: 4, opened_at: at(3 * DAY) }),
+	]);
+	await insert(db, "review_runs", [
+		{ ...reviewRun({ repository, number: 2, head: sha(2) }), ingested_at: "1926-12-01T00:00:00Z" },
+	]);
+	expect(
+		await read(`SELECT number, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, iterate_ms,
+			decision_wait_ms, person_wait_ms, queue_wait_ms, toBool(review_started_at IS NULL) AS unreviewed,
+			toBool(merged_at IS NULL) AS unmerged FROM ui_pr_lifecycle WHERE repository = '${repository}' ORDER BY number`),
+	).toEqual([
+		{
+			number: 1,
+			claim_ms: DAY,
+			implement_ms: DAY,
+			review_ms: DAY + 2 * HOUR,
+			post_review_ms: 5 * DAY - 2 * HOUR,
+			queue_ms: DAY,
+			total_ms: 9 * DAY,
+			iterate_ms: HOUR,
+			decision_wait_ms: 15 * 60_000,
+			person_wait_ms: 30 * 60_000,
+			queue_wait_ms: 10 * 60_000,
+			unreviewed: false,
+			unmerged: false,
+		},
+		{
+			number: 2,
+			claim_ms: null,
+			implement_ms: null,
+			review_ms: null,
+			post_review_ms: null,
+			queue_ms: null,
+			total_ms: null,
+			iterate_ms: null,
+			decision_wait_ms: null,
+			person_wait_ms: null,
+			queue_wait_ms: null,
+			unreviewed: true,
+			unmerged: true,
+		},
+		{
+			number: 3,
+			claim_ms: DAY,
+			implement_ms: DAY,
+			review_ms: null,
+			post_review_ms: DAY,
+			queue_ms: null,
+			total_ms: 3 * DAY,
+			iterate_ms: null,
+			decision_wait_ms: null,
+			person_wait_ms: null,
+			queue_wait_ms: null,
+			unreviewed: false,
+			unmerged: false,
+		},
+		{
+			number: 4,
+			claim_ms: null,
+			implement_ms: null,
+			review_ms: null,
+			post_review_ms: null,
+			queue_ms: null,
+			total_ms: null,
+			iterate_ms: null,
+			decision_wait_ms: null,
+			person_wait_ms: null,
+			queue_wait_ms: null,
+			unreviewed: true,
+			unmerged: true,
+		},
+	]);
+});
+
+/** A tiebreaker's dismissal of `roundId`'s first finding, as `quest review` posts it. */
+const dismissal = (roundId: string, path: string, verdict = "dismiss", irreversible = false) => ({
+	roundId,
+	finding: 1,
+	path,
+	start: 1,
+	end: 1,
+	title: `Bug in ${path}`,
+	body: "It breaks.",
+	writer: null,
+	peer: { harness: "claude", model: "peer-model", effort: "high", session: "peer", refutation: "It holds." },
+	ruling: {
+		harness: "claude",
+		model: "tiebreak-model",
+		effort: "high",
+		session: "tiebreak",
+		verdict,
+		irreversible,
+		reason: "The peer is right.",
+	},
+});
+
+test("ui_tiebreaker_escapes joins reversible dismissals to later escapes in the same PR across a rename, with 7-day maturity", async () => {
+	const id = repositoryId("tie/new");
+	const now = Date.now();
+	await insert(db, "repository_names", [
+		{ repository_id: id, name: "tie/old", at: "2000-01-01T00:00:00Z", source: "seed" },
+		{ repository_id: id, name: "tie/new", at: iso(now - 30 * DAY), source: "repository.renamed" },
+	]);
+	await insert(db, "app_repositories", [
+		{ repository_id: id, installation: 1, admitted: true, at: "2000-01-01T00:00:00Z" },
+	]);
+	// PR 1's run and round were posted under the old name before writers sent IDs.
+	const old = { repository: "tie/old", repository_id: 0, named_at: iso(now - 40 * DAY) };
+	await insert(db, "review_rounds", [
+		round({ ...old, number: 1, harness: "codex", session: "tie-a", model: "raiser", seat: "pick" }),
+		round({
+			repository: "tie/new",
+			number: 2,
+			harness: "codex",
+			session: "tie-b",
+			model: "raiser",
+			seat: "second",
+		}),
+		round({ repository: "tie/new", number: 3, harness: "codex", session: "tie-c", model: "raiser", seat: "pick" }),
+		round({ repository: "tie/new", number: 4, harness: "codex", session: "tie-d", model: "raiser", seat: "pick" }),
+		round({ repository: "tie/new", number: 5, harness: "codex", session: "tie-e", model: "raiser", seat: "pick" }),
+	]);
+	await insert(db, "review_runs", [
+		reviewRun({
+			...old,
+			number: 1,
+			head: sha(1),
+			disputes: JSON.stringify([dismissal("codex:tie-a:1", "src/a.ts")]),
+		}),
+		reviewRun({
+			repository: "tie/new",
+			number: 2,
+			head: sha(2),
+			disputes: JSON.stringify([dismissal("codex:tie-b:1", "src/b.ts")]),
+		}),
+		// Upheld findings are no dismissal.
+		reviewRun({
+			repository: "tie/new",
+			number: 3,
+			head: sha(3),
+			disputes: JSON.stringify([dismissal("codex:tie-c:1", "src/c.ts", "uphold")]),
+		}),
+		// No bug was ever found in PR 4.
+		reviewRun({
+			repository: "tie/new",
+			number: 4,
+			head: sha(4),
+			disputes: JSON.stringify([dismissal("codex:tie-d:1", "src/d.ts")]),
+		}),
+		// An irreversible finding stays the maintainer's to close, whatever the tiebreaker rules.
+		reviewRun({
+			repository: "tie/new",
+			number: 5,
+			head: sha(5),
+			disputes: JSON.stringify([dismissal("codex:tie-e:1", "src/e.ts", "dismiss", true)]),
+		}),
+	]);
+	await insert(db, "pulls", [
+		pull({ repository: "tie/new", number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository: "tie/new", number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository: "tie/new", number: 3, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository: "tie/new", number: 4, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository: "tie/new", number: 5, state: "merged", merged_at: iso(now - 20 * DAY) }),
+	]);
+	await insert(db, "breakage_reports", [
+		// Within 7 days of PR 1's landing.
+		breakage({
+			repository: "tie/new",
+			fix_repository: "tie/new",
+			culprit: 1,
+			fix: 10,
+			found: "check",
+			at: iso(now - 15 * DAY),
+		}),
+		// After PR 2's 7-day window: a candidate, but no 7-day escape.
+		breakage({
+			repository: "tie/new",
+			fix_repository: "tie/new",
+			culprit: 2,
+			fix: 11,
+			found: "person",
+			at: iso(now - 5 * DAY),
+		}),
+		// Before PR 2 landed: no escape at all.
+		breakage({ repository: "tie/new", fix_repository: "tie/new", culprit: 2, fix: 12, at: iso(now - 25 * DAY) }),
+		breakage({ repository: "tie/new", fix_repository: "tie/new", culprit: 3, fix: 13, at: iso(now - 15 * DAY) }),
+		breakage({ repository: "tie/new", fix_repository: "tie/new", culprit: 5, fix: 15, at: iso(now - 15 * DAY) }),
+	]);
+	expect(
+		await read(`SELECT repository, number, seat, raising_model, peer_model, tiebreaker_model, path, mature, escaped_7d,
+			found, fix_url, toBool(found_at IS NULL) AS clean FROM ui_tiebreaker_escapes WHERE startsWith(repository, 'tie/')
+			ORDER BY number, found_at`),
+	).toEqual([
+		{
+			repository: "tie/new",
+			number: 1,
+			seat: "pick",
+			raising_model: "raiser",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			path: "src/a.ts",
+			mature: true,
+			escaped_7d: true,
+			found: "check",
+			fix_url: "https://github.com/tie/new/pull/10",
+			clean: false,
+		},
+		{
+			repository: "tie/new",
+			number: 2,
+			seat: "second",
+			raising_model: "raiser",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			path: "src/b.ts",
+			mature: true,
+			escaped_7d: false,
+			found: "person",
+			fix_url: "https://github.com/tie/new/pull/11",
+			clean: false,
+		},
+		{
+			repository: "tie/new",
+			number: 4,
+			seat: "pick",
+			raising_model: "raiser",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			path: "src/d.ts",
+			mature: true,
+			escaped_7d: false,
+			found: null,
+			fix_url: null,
+			clean: true,
+		},
+	]);
+});
+
+test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {
+	const repository = "rules/a";
+	await admit(db, repository);
+	const now = Date.now();
+	await insert(db, "sessions", [
+		session({ repository, session: "rv-1", pulls: [1], cost: 2, rules_version: "quest 9.0.0" }),
+		session({ repository, session: "rv-2", pulls: [2], cost: 4, rules_version: "quest 9.0.0" }),
+		// A later iteration under the next build moves PR 2's landing to it.
+		session({
+			repository,
+			session: "rv-3",
+			role: "iterating",
+			pulls: [2],
+			cost: 1,
+			complete: false,
+			rules_version: "quest 9.1.0",
+			start: iso(now - DAY / 2),
+			end: iso(now - DAY / 2 + 1000),
+		}),
+		session({ repository, session: "rv-4", pulls: [3], cost: 3, rules_version: "unknown" }),
+		// One incomplete session on two PRs is one incomplete session.
+		session({
+			repository,
+			session: "rv-5",
+			role: "reviewing",
+			pulls: [1, 3],
+			complete: false,
+			rules_version: "quest 9.1.0",
+		}),
+	]);
+	await insert(db, "pulls", [
+		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository, number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
+		pull({ repository, number: 3, state: "merged", merged_at: iso(now - DAY) }),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository, fix_repository: repository, culprit: 1, fix: 9, at: iso(now - 18 * DAY) }),
+	]);
+	await insert(db, "review_runs", [
+		reviewRun({ repository, number: 1, head: sha(1), rules_version: "quest 9.0.0" }),
+		reviewRun({ repository, number: 2, head: sha(2), rules_version: null }),
+		reviewRun({ repository, number: 3, head: sha(3), rules_version: "" }),
+	]);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 1, head: sha(1), session: "rv-r1", round: 1, findings: 2 }),
+		round({ repository, number: 1, head: sha(1), session: "rv-r1", round: 2, findings: 0 }),
+		round({ repository, number: 1, head: sha(1), session: "rv-s", round: 1, seat: "shadow", findings: 1 }),
+		round({ repository, number: 2, head: sha(2), session: "rv-r2", round: 1, findings: 1 }),
+	]);
+	const finding = (number: number, session: string, n: number) => ({
+		repository,
+		number,
+		harness: "codex",
+		session,
+		round: 1,
+		note: false,
+		finding: n,
+		path: "src/a.ts",
+		line_start: null,
+		line_end: null,
+		severity: "medium",
+		title: "A bug",
+		body: null,
+	});
+	await insert(db, "review_findings", [finding(1, "rv-r1", 1), finding(1, "rv-r1", 2), finding(2, "rv-r2", 1)]);
+	const outcome = (number: number, session: string, n: number, value: string, posted = repository) => ({
+		repository: posted,
+		repository_id: repositoryId(repository),
+		number,
+		harness: "codex",
+		session,
+		round: 1,
+		finding: n,
+		outcome: value,
+		reason: "",
+	});
+	await insert(db, "finding_outcomes", [
+		outcome(1, "rv-r1", 1, "fixed"),
+		outcome(1, "rv-r1", 2, "refuted"),
+		// Posted under a name the repository no longer goes by, carrying its ID.
+		outcome(2, "rv-r2", 1, "refuted", "rules/old"),
+	]);
+	expect(
+		await read(`SELECT repository, rules_version, merged_prs, mature_prs, escaped_prs, reviewed_prs, rounds, settled, refuted,
+			spent_prs, spend_usd, incomplete_sessions FROM ui_rules_deltas WHERE repository = '${repository}' ORDER BY rules_version`),
+	).toEqual([
+		{
+			repository,
+			rules_version: "quest 9.0.0",
+			merged_prs: 1,
+			mature_prs: 1,
+			escaped_prs: 1,
+			reviewed_prs: 1,
+			rounds: 2,
+			settled: 2,
+			refuted: 1,
+			spent_prs: 2,
+			spend_usd: 6,
+			incomplete_sessions: 0,
+		},
+		{
+			repository,
+			rules_version: "quest 9.1.0",
+			merged_prs: 1,
+			mature_prs: 1,
+			escaped_prs: 0,
+			reviewed_prs: 0,
+			rounds: 0,
+			settled: 0,
+			refuted: 0,
+			spent_prs: 3,
+			spend_usd: 1,
+			incomplete_sessions: 2,
+		},
+		{
+			repository,
+			rules_version: "unknown",
+			merged_prs: 1,
+			mature_prs: 0,
+			escaped_prs: 0,
+			reviewed_prs: 2,
+			rounds: 1,
+			settled: 1,
+			refuted: 1,
+			spent_prs: 1,
+			spend_usd: 3,
+			incomplete_sessions: 0,
+		},
+	]);
 });

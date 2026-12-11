@@ -4,6 +4,7 @@
 
 import { AUDITS } from "@kixel-ai/quest-core/core";
 import running from "../../../assets/audit.md";
+import brainstorm from "../../../assets/audits/brainstorm.md";
 import ci from "../../../assets/audits/ci.md";
 import code from "../../../assets/audits/code.md";
 import cost from "../../../assets/audits/cost.md";
@@ -13,6 +14,7 @@ import instructions from "../../../assets/audits/instructions.md";
 import invariants from "../../../assets/audits/invariants.md";
 
 const DEFINITIONS: Readonly<Record<string, string>> = {
+	brainstorm,
 	ci,
 	code,
 	cost,

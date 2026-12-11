@@ -24,7 +24,6 @@ import {
 	ROLE,
 	QUEST_ROLES,
 	roleOf,
-	PARKED,
 	SCHEDULED,
 	dateOf,
 	isEpic,
@@ -42,6 +41,9 @@ import { comparePaths, join } from "./path";
 import { MAINTAINER, WAITING, readWait } from "./waiting";
 import { issueOwners } from "./issues";
 
+/** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
+export const DANGLING = "link does not resolve";
+
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
  * literally, so a typo turns a blocked quest ready and fails nowhere else: the
@@ -55,7 +57,6 @@ export const HEADINGS = [
 	"Role",
 	"Hosts",
 	"Waiting",
-	"Parked",
 	"Scheduled",
 	"Required",
 	"Closes",
@@ -73,7 +74,6 @@ export const LIST_SECTIONS = [
 	"Role",
 	"Hosts",
 	"Waiting",
-	"Parked",
 	"Scheduled",
 	"Required",
 	"Closes",
@@ -271,22 +271,6 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 		if (message !== null) found.push({ path: doc.path, line: entry.line, message });
 	});
 
-	// A blank item would park the work with no reason; one reason to resume is
-	// what a reader weighs, and a second only splits it. An item opening with a
-	// link would read as a list entry, which `quest rm` and the merge driver
-	// treat as removable and mergeable: a quest the work waits on is `Required`.
-	entries(doc, PARKED).forEach((entry, index) => {
-		const message =
-			entry.text === ""
-				? `'## ${PARKED}' item must say why and when to resume`
-				: entry.target !== null
-					? `'## ${PARKED}' item must not open with a link; list a quest the work waits on under '## Required'`
-					: index > 0
-						? `'## ${PARKED}' holds one item, saying why and when to resume; merge the others into it`
-						: null;
-		if (message !== null) found.push({ path: doc.path, line: entry.line, message });
-	});
-
 	// `quest init` plants a stub for every audit no quest names, so a typo
 	// would plant a second run of the audit it meant.
 	const names = AUDITS.map((audit) => audit.name).join(", ");
@@ -302,13 +286,6 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 
 	// Only the root's list stops `quest init` from planting an audit.
 	for (const heading of doc.headings) {
-		// Parking the root would hold back the whole tree with nothing to show why.
-		if (heading.text === PARKED && doc.path === ROOT)
-			found.push({
-				path: doc.path,
-				line: heading.line,
-				message: `'## ${PARKED}' parks a quest, epic, or milestone, not the whole tree in ${ROOT}`,
-			});
 		if (heading.text === SKIPPED && doc.path !== ROOT)
 			found.push({
 				path: doc.path,
@@ -341,6 +318,18 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 		for (const problem of problems)
 			found.push({ path: doc.path, line: problem.line, message: `'## ${WAITING}' ${problem.message}` });
 	}
+
+	// A quest is settled work to build, never a deferred planning task; branch prefixes like `quest-plan/<slug>` stay allowed.
+	const QUEST_PLAN = /(?:^|[^\w-])quest-plan(?![\w-/])/i;
+	for (const block of doc.blocks) {
+		if ((block.section === "Goal" || block.section === "Waiting") && QUEST_PLAN.test(block.text)) {
+			found.push({
+				path: doc.path,
+				line: block.line,
+				message: `'## ${block.section}' must not reference 'quest-plan'; settle the design now or drop the quest until it is ready to plan`,
+			});
+		}
+	}
 }
 
 function links(found: Finding[], exists: (path: string) => boolean, known: Set<string>, doc: Doc) {
@@ -355,7 +344,7 @@ function links(found: Finding[], exists: (path: string) => boolean, known: Set<s
 		// a sibling worktree) could make a broken link pass.
 		const path = resolve(doc.path, target);
 		if (path === null || !exists(path)) {
-			found.push({ path: doc.path, line: link.line, message: `link does not resolve: ${link.target}` });
+			found.push({ path: doc.path, line: link.line, message: `${DANGLING}: ${link.target}` });
 			continue;
 		}
 

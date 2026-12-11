@@ -1,5 +1,5 @@
 // Compare the installed CLI and build-tool resolutions without installing the
-// workspace. Lock keys use Bun's nested package names, as nix/package.nix does.
+// workspace. Lock keys use Bun's nested package names, as nix/lock.nix does.
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 

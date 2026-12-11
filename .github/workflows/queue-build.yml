@@ -130,7 +130,8 @@ jobs:
   # `Queue build / <job>`, so this job posts `Queue` as a check run, which
   # GitHub attributes to GitHub Actions as main's ruleset requires. It runs even
   # when the build fails or is cancelled, so the group or candidate drops at
-  # once instead of at its queue's timeout.
+  # once instead of at its queue's timeout. It succeeds once it has reported, so
+  # the build's own failing jobs are the only ones `quest land watch` reads.
   report:
     name: Report Queue
     needs: build
@@ -153,4 +154,4 @@ jobs:
           [[ "$RESULT" == success ]] && conclusion=success
           gh api "repos/$REPO/check-runs" -f name=Queue -f head_sha="$SHA" -f status=completed -f conclusion="$conclusion" \
             -f 'output[title]=Queue' -f "output[summary]=The queue build ended $RESULT." --silent
-          [[ "$RESULT" == success ]] || { echo "::error::the queue build ended $RESULT" >&2; exit 1; }
+          [[ "$RESULT" == success ]] || echo "::warning::the queue build ended $RESULT"

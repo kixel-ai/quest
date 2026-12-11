@@ -1,10 +1,10 @@
 // The fake GitHub and local git repositories the `quest land` test files share, standing in for github.com,
 // with real squash and merge commits behind the fake merge API. test/land.test.ts, land-fixer, and land-queue-*
-// are one suite split so `bun test --parallel` runs it on every core.
+// are one suite split so `bun test --parallel` runs its files in separate workers.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beforeEach, expect } from "bun:test";
@@ -34,15 +34,41 @@ export const MERGE: Target = { method: "merge" };
 /**
  * Puts a fake `quest` running this checkout's CLI first on PATH for each test of the calling file, as the merge
  * driver runs `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
- * loads would bind only to the first file importing it in a shared `bun test` process.
+ * loads would bind only to the first file importing it in a shared `bun test` process. On Windows, Git's `sh` runs
+ * the merge driver through the shell script while Bun's spawn finds the `.cmd` beside it.
  */
 export function questOnPath(): void {
 	beforeEach(() => {
 		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		writeFileSync(
+			join(tools, "quest"),
+			`#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
+		);
 		chmodSync(join(tools, "quest"), 0o755);
-		stubEnv("PATH", `${tools}:${process.env.PATH}`);
+		if (process.platform === "win32")
+			writeFileSync(join(tools, "quest.cmd"), `@"${process.execPath}" --config="${bunfig}" "${bin}" %*\r\n`);
+		stubEnv("PATH", `${tools}${delimiter}${process.env.PATH}`);
 	});
+}
+
+/**
+ * A bare repository's refs, read from its files without a git process, since the fake forge reads them before
+ * every API request.
+ */
+function readRefs(repository: string): Map<string, string> {
+	if (existsSync(join(repository, "reftable"))) throw new Error(`${repository} stores refs in a reftable`);
+	const refs = new Map<string, string>();
+	const packed = join(repository, "packed-refs");
+	if (existsSync(packed))
+		for (const line of readFileSync(packed, "utf8").split("\n"))
+			if (/^[0-9a-f]{40} /.test(line)) refs.set(line.slice(41), line.slice(0, 40));
+	// Loose refs are newer than packed ones; a `.lock` file is an update in flight that has not taken effect.
+	for (const entry of readdirSync(join(repository, "refs"), { recursive: true, withFileTypes: true })) {
+		if (!entry.isFile() || entry.name.endsWith(".lock")) continue;
+		const path = join(entry.parentPath, entry.name);
+		refs.set(relative(repository, path).replaceAll("\\", "/"), readFileSync(path, "utf8").trim());
+	}
+	return refs;
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -248,6 +274,8 @@ export class Forge {
 			autoMerge: { enabledAt: `2026-10-26T00:00:0${number}Z`, commitBody: pin(head) },
 			contributor: options.contributor,
 			maintainerCanModify: options.edits,
+			// A contributor's pick reached the queue through `quest merge --land`, which a security pass cleared.
+			...(options.contributor && { security: { pass: "clear" as const } }),
 			...options.pull,
 		};
 		this.repo.pulls.push(pull);
@@ -271,16 +299,7 @@ export class Forge {
 		const read = (holder: string) => {
 			let found = refs.get(holder);
 			if (found === undefined) {
-				found = new Map();
-				const listing = git(
-					join(this.hub, `${holder}.git`),
-					"for-each-ref",
-					"--format=%(refname) %(objectname)",
-				);
-				for (const line of listing.split("\n").filter(Boolean)) {
-					const [ref, sha] = line.split(" ");
-					found.set(ref, sha);
-				}
+				found = readRefs(join(this.hub, `${holder}.git`));
 				refs.set(holder, found);
 			}
 			return found;
@@ -542,6 +561,7 @@ export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FA
 	const id = (forge.repo.actionRuns ?? []).length + 1;
 	(forge.repo.actionRuns ??= []).push({
 		id,
+		workflow_id: 1,
 		name: "Queue",
 		head_branch: queueBranch("main", number),
 		head_sha: sha,
@@ -605,7 +625,7 @@ export function queueSetup(
 	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
 	const pass = async (minutes = 0, fix?: FixContext) => {
-		const forged = await forge.deps({ checks: "write", actions: "write" });
+		const forged = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
 		const deps: GitHubDependencies = {
 			...forged,
 			now: () => now + minutes * 60_000,

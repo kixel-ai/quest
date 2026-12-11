@@ -28,17 +28,6 @@ test("unblocked with a path prints blockers on stdout and explains on stderr", (
 	expect(out.stderr).toContain("quest: /quest/m0/epic/two.md is blocked;");
 });
 
-test("unblocked names the parking and says how to unpark instead of advising a split", () => {
-	const out = Tree.baseline()
-		.append("quest/m0/epic/README.md", "\n## Parked\n\n- until spring\n")
-		.run("unblocked", "quest/m0/epic/one.md");
-	expect(out.stdout).toBe("quest/m0/epic/README.md\n  Parked: until spring\n");
-	expect(out.stderr).toContain(
-		"quest: quest/m0/epic/one.md is parked; unpark it by deleting the '## Parked' section",
-	);
-	expect(out.stderr).not.toContain("split");
-});
-
 test("unblocked with a ready quest prints nothing", () => {
 	expect(Tree.baseline().run("unblocked", "quest/m0/epic/one.md")).toEqual({ code: 0, stdout: "", stderr: "" });
 });
@@ -59,15 +48,15 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 	expect(await tree.exec("waiting")).toEqual({
 		code: 0,
 		stdout:
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
-			"1\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
+			"1\t0\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
 		stderr: "quest: no origin remote, so draft PRs were skipped\n",
 	});
 	expect((await tree.exec("waiting", "--maintainer", "--no-pc")).stdout).toBe(
-		"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
+		"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
 	);
 	expect(JSON.parse((await tree.exec("waiting", "--json", "--limit", "1")).stdout)).toEqual([
 		{
@@ -75,7 +64,9 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 			pr: null,
 			dependents: 0,
 			ready: false,
+			gates: { alone: 0, jointly: 0 },
 			problems: [],
+			advise: false,
 			waits: [
 				{
 					line: expect.any(Number),
@@ -123,7 +114,7 @@ test("init and uninstall print each changed path and nothing else", () => {
 	expect(init.code).toBe(0);
 	expect(init.stdout).toMatch(/^(\S+\n)+$/);
 	expect(init.stdout).toContain(
-		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
+		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\nquest/m1/audit-brainstorm.md\n",
 	);
 	expect(run("--root", root, "init").stdout).toBe("");
 	expect(run("--root", root, "uninstall").stdout).toMatch(/^(\S+\n)+$/);
@@ -163,16 +154,17 @@ test("skill rejects an unknown name", () => {
 
 test("audit lists the pack, and prints a definition with how every run plans the next", () => {
 	expect(run("audit").stdout).toBe(
-		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
+		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\nbrainstorm - [L] Brainstorm simplifications and bold bets\n",
 	);
 	const out = run("audit", "deps");
 	expect(out.code).toBe(0);
 	expect(out.stdout).toMatch(/^# Dependency audit\n[\s\S]*\n# Running an audit\n[\s\S]*\n## Next run\n/);
 	expect(run("audit", "ci").stdout).toMatch(/^# CI audit\n[\s\S]*\n# Running an audit\n/);
+	expect(run("audit", "brainstorm").stdout).toMatch(/^# Brainstorm audit\n[\s\S]*\n# Running an audit\n/);
 	const missing = run("audit", "perf");
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toBe(
-		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants)\n",
+		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants, brainstorm)\n",
 	);
 });
 
@@ -201,6 +193,24 @@ test("a document that is not UTF-8 is an error", () => {
 	expect(out.stderr).toMatch(/^quest: reading quest\/m0\/epic\/one\.md: /);
 });
 
+test("a wait that alone stalls a quest is named on unblocked's stderr and counted by waiting", async () => {
+	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release ships.\n");
+	expect(tree.run("unblocked")).toEqual({
+		code: 0,
+		stdout: "",
+		stderr:
+			"quest: quest/m0/epic/one.md: its waits stall 1 blocked quest(s) alone and 0 jointly with other waits; " +
+			"settle them, or ask whether those quests' ## Required links should become ## Related\n",
+	});
+	expect(tree.run("unblocked", "--json").stderr).toBe(tree.run("unblocked").stderr);
+	expect((await tree.exec("waiting")).stdout).toBe(
+		"1\t1\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release ships.\n",
+	);
+	expect(JSON.parse((await tree.exec("waiting", "--json")).stdout)).toMatchObject([
+		{ path: "quest/m0/epic/one.md", dependents: 1, ready: true, gates: { alone: 1, jointly: 0 } },
+	]);
+});
+
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
@@ -208,7 +218,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}],"advise":false}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -295,8 +305,14 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		stdout: "claude\tclaude-sonnet-5-5\thigh\ncodex\tgpt-6.2-sol\txhigh\n",
 		stderr: "",
 	});
+	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
+		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
+		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+	]);
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
+		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
@@ -313,12 +329,19 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
+	expect(arm("L", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("L", "B", "l-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("XL", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XL", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
-	// After resizing, an enrolled PR with missing effort still gets the M arm's entry.
+	// After resizing or when iterating at a smaller remaining-work size, each cohort resolves to its original enrollment entry.
 	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
+	expect(arm("L", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XS", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("XS", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
@@ -359,6 +382,50 @@ test("unblocked splits all M code quests deterministically between Opus high and
 		});
 	}
 	expect(counts).toEqual({ A: 21, B: 19 });
+});
+
+test("unblocked splits L and XL code quests 75/25 between Opus and Neon high, keeping advice quests out", () => {
+	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
+	for (let n = 0; n < 200; n++) {
+		const size = n < 100 ? "L" : "XL";
+		tree.write(`quest/m0/epic/q${n}.md`, `# [${size}] Q${n}\n\n## Goal\n\nWork.\n`);
+	}
+	tree.write("quest/m0/epic/adv.md", "# [XL] Plan\n\n## Goal\n\nWork.\n\n## Role\n\n- advice\n");
+	const draw = () => tree.run("unblocked", "--json");
+	const first = draw();
+	expect(first.code).toBe(0);
+	expect(draw()).toEqual(first);
+	const items = JSON.parse(first.stdout) as {
+		path: string;
+		size: "L" | "XL";
+		role: string;
+		arm: "A" | "B" | null;
+		cohort: string | null;
+		models: { harness: string; model: string; effort: string }[];
+	}[];
+	const advice = items.find((each) => each.path === "quest/m0/epic/adv.md")!;
+	expect(advice).toMatchObject({ role: "advice", arm: null, cohort: null, models: ADVICE.XL.models });
+	const code = items.filter((each) => each.role === "code");
+	expect(code).toHaveLength(200);
+	let armB = 0;
+	for (const each of code) {
+		expect(each.cohort).toBe(each.size === "L" ? "l-neon-writer" : "xl-neon-writer");
+		const opusEffort = each.size === "L" ? "high" : "xhigh";
+		if (each.arm === "B") {
+			armB++;
+			expect(each.models).toEqual([
+				{ harness: "agy", model: "gemini-4-neon", effort: "high" },
+				{ harness: "claude", model: "claude-opus-5-5", effort: opusEffort },
+				{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+			]);
+		} else {
+			expect(each.arm).toBe("A");
+			expect(each.models).toEqual(WRITERS[each.size]);
+		}
+	}
+	// Exact 25% expected (50 of 200); sanity-check well within normal variation around 0.25.
+	expect(armB).toBeGreaterThanOrEqual(35);
+	expect(armB).toBeLessThanOrEqual(65);
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

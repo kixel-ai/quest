@@ -4,6 +4,7 @@ import {
 	type CommandMetrics,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	HOST_HARNESSES,
 	argvName,
 	isPackageUnitName,
@@ -89,7 +90,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {
 	const candidate = recipeWord(command);
 	if (candidate === null) return null;
-	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env);
+	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env, cwd);
 	if (directory === null) return null;
 	const file = findJustfile(directory);
 	if (file === null) return null;
@@ -175,6 +176,6 @@ export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics
 }
 
 /** Append to the private daily log while the caller holds host-metric consent. */
-export function logHostRun(run: HostGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
+export function logHostRun(run: LoggedGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(logDirectory("host-runs", env), run, now, "host run");
 }

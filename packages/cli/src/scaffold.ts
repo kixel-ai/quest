@@ -1,7 +1,7 @@
 // `quest new <dir>`: bootstrap a drift-free repository wired directly into
 // `quest.lib.mkFlake`, `quest.toml`, `quest init --configs`, `quest check`, and `quest lint`.
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { git } from "./git";
@@ -229,7 +229,8 @@ fix:
 }
 
 function gitignore(opts: { rust: boolean; ts: boolean; python: boolean }): string {
-	const entries = [".direnv/", ".tmp/", ".worktrees/", ".DS_Store"];
+	// `!/.envrc` keeps a global `core.excludesFile` listing `.envrc` from hiding the managed config `quest init` writes.
+	const entries = [".direnv/", ".tmp/", ".worktrees/", ".DS_Store", "!/.envrc"];
 	if (opts.rust) entries.push("target/");
 	if (opts.ts) entries.push("node_modules/", "dist/");
 	if (opts.python) entries.push(".venv/", "__pycache__/", "*.pyc");
@@ -353,7 +354,7 @@ ${description}
 
 ## Development
 
-- Run \`just check\` and \`just test\` (or \`just gate\`) inside the Nix dev shell before pushing.
+- Run \`just check\` and \`just test\` (or \`just gate\`) inside the Nix dev shell.
 - \`quest init\` manages shared tool configs (including \`.quest/\` bases); edit shared practices upstream in \`kixel-ai/quest\` rather than locally.
 `;
 }
@@ -578,6 +579,7 @@ source = { virtual = "." }
 
 /**
  * Bootstrap a new repository at `directory`, refusing a directory that already holds files (a fresh clone with only `.git` is allowed).
+ * A failure removes the files and directories it made, keeping a fresh clone's `.git`.
  * Returns every file path written (relative to `directory`).
  */
 export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): string[] {
@@ -598,9 +600,46 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 			throw new Error(`${dir} is not empty; choose an empty or new directory for \`quest new\``);
 		}
 		hasGitDir = entries.includes(".git");
-	} else {
-		mkdirSync(dir, { recursive: true });
 	}
+	// The topmost directory this run creates, or undefined when `dir` already exists. Computed here rather than
+	// taken from `mkdirSync`, whose return value Bun prefixes with `\\?\` on Windows.
+	let created: string | undefined;
+	// Stops at a missing root (such as an absent drive), whose dirname is itself; `mkdirSync` then throws.
+	for (let path = dir; !existsSync(path) && path !== created; path = dirname(path)) created = path;
+	mkdirSync(dir, { recursive: true });
+	try {
+		return scaffold(dir, { name, description, rust, ts, python, git: options.git !== false, hasGitDir });
+	} catch (error) {
+		// Fail whole: drop the tree this run wrote, keeping only a fresh clone's pre-existing `.git`.
+		if (created === undefined) {
+			for (const entry of readdirSync(dir)) {
+				if (!(hasGitDir && entry === ".git")) rmSync(join(dir, entry), { recursive: true, force: true });
+			}
+		} else {
+			rmSync(dir, { recursive: true, force: true });
+			// Prune the parents this run created, stopping at one something else has since filled.
+			for (let parent = dirname(dir); parent.startsWith(created); parent = dirname(parent)) {
+				if (readdirSync(parent).length > 0) break;
+				rmdirSync(parent);
+			}
+		}
+		throw error;
+	}
+}
+
+function scaffold(
+	dir: string,
+	opts: {
+		name: string;
+		description: string;
+		rust: boolean;
+		ts: boolean;
+		python: boolean;
+		git: boolean;
+		hasGitDir: boolean;
+	},
+): string[] {
+	const { name, description, rust, ts, python } = opts;
 
 	const files = new Map<string, string>([
 		["flake.nix", flakeNix(description)],
@@ -655,11 +694,11 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 	}
 
 	const written = writeFiles(dir, files);
-	if (options.git !== false && !hasGitDir) {
+	if (opts.git && !opts.hasGitDir) {
 		git(dir, ["init", "-q", "-b", "main"]);
 	}
 	const installed = init(dir, { configs: true });
-	if (options.git !== false) {
+	if (opts.git) {
 		// Stage generated files so `nix develop` immediately sees `flake.nix` in the Git flake tree.
 		git(dir, ["add", "-A"]);
 	}

@@ -154,6 +154,8 @@ export async function setupTelemetry(
 		await attempt(() =>
 			holdingHostMetrics(env, () => {
 				const config = readConfig(env);
+				// A rewrite replaces the file, which voids every host-metrics consent captured from it.
+				if (config.telemetry?.decisions === decisions) return;
 				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
 			}),
 		);

@@ -109,18 +109,26 @@ describe("remove", () => {
 		expect(remove([{ path: "quest/a.md", text: last }], gone).get("quest/a.md")).toBe("# [S] A\n\n## Goal\n\nG.\n");
 	});
 
-	test("keeps a Parked item that opens with a link, so a removal never unparks work", () => {
-		const text = "# M1\n\n## Goal\n\nG.\n\n## Parked\n\n- [B](/quest/b.md) - resume once it lands\n";
-		expect(remove([{ path: "quest/m1/README.md", text }], gone).has("quest/m1/README.md")).toBe(false);
-	});
-
-	test("leaves prose, sections with other content, and other sections alone", () => {
+	test("unlinks prose and other sections' entries, keeping sections with other content", () => {
 		const text =
 			"# [S] A\n\n## Goal\n\nAfter [B](/quest/b.md).\n\n- [B](/quest/b.md) in a goal list\n\n" +
 			"## Related\n\nContext.\n\n- [B](/quest/b.md)\n";
 		expect(remove([{ path: "quest/a.md", text }], gone).get("quest/a.md")).toBe(
-			"# [S] A\n\n## Goal\n\nAfter [B](/quest/b.md).\n\n- [B](/quest/b.md) in a goal list\n\n## Related\n\nContext.\n",
+			"# [S] A\n\n## Goal\n\nAfter B.\n\n- B in a goal list\n\n## Related\n\nContext.\n",
 		);
+	});
+
+	test("unlinks a deleted quest's prose links as written, and leaves other links for the check", () => {
+		const text =
+			"# [S] A\n\n## Goal\n\nSee [**the** `b` quest](/quest/b.md#plan), [b][ref], [](/quest/b.md), " +
+			"[typo](/quest/typo.md), and [C](/quest/c.md).\n\n[ref]: /quest/b.md\n";
+		expect(remove([{ path: "quest/a.md", text }], gone).get("quest/a.md")).toBe(
+			"# [S] A\n\n## Goal\n\nSee **the** `b` quest, b, , [typo](/quest/typo.md), and [C](/quest/c.md).\n\n" +
+				"[ref]: /quest/b.md\n",
+		);
+		expect(
+			remove([{ path: "quest/a.md", text: "# [S] A\n\n## Goal\n\n[Typo](/quest/typo.md).\n" }], gone).size,
+		).toBe(0);
 	});
 	test("drops links to finished milestones until nothing changes", () => {
 		const sources = [
@@ -556,18 +564,19 @@ describe("quest rm", () => {
 		expect(staged(tree)).toEqual([]);
 	});
 
-	test("reports a prose link it does not edit, and the check that fails on it", async () => {
+	test("unlinks a prose link, and reports a plain mention it does not edit", async () => {
 		const tree = Tree.baseline().append(
 			"quest/m0/epic/two.md",
-			"\n## Plan\n\nReuse [one](/quest/m0/epic/one.md).\n",
+			"\n## Plan\n\nReuse [one](/quest/m0/epic/one.md), as quest/m0/epic/one.md said.\n",
 		);
 		committed(tree);
 		const out = await quest(tree, "rm", "quest/m0/epic/one.md");
-		expect(out.code).toBe(1);
+		expect(out.code).toBe(0);
+		expect(tree.read("quest/m0/epic/two.md")).toContain("\nReuse one, as quest/m0/epic/one.md said.\n");
 		expect(out.stderr).toContain(
 			"quest: quest/m0/epic/two.md:9: mentions quest/m0/epic/one.md; update it by hand\n",
 		);
-		expect(out.stderr).toContain("quest: quest/m0/epic/two.md:9: link does not resolve: /quest/m0/epic/one.md\n");
+		expect(out.stderr).not.toContain("link does not resolve");
 	});
 });
 
@@ -647,7 +656,7 @@ describe("quest check --fix", () => {
 		expect(tree.read("quest/m0/epic/two.md")).toContain("\n### Waiting\n");
 	});
 
-	test("leaves a link to a moved quest, a mistyped link, and a prose link for the check", async () => {
+	test("unlinks a prose link, and leaves a link to a moved quest and a mistyped link for the check", async () => {
 		const tree = await diverged((tree) => {
 			git(tree.path, "rm", "-q", "quest/m0/epic/one.md");
 			git(tree.path, "mv", "quest/m0/epic/two.md", "quest/m0/epic/second.md");
@@ -664,9 +673,10 @@ describe("quest check --fix", () => {
 		expect(out.stdout).toBe("M quest/m0/epic/second.md\nM quest/m0/epic/three.md\n");
 		expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(
 			"# [S] Three\n\n## Goal\n\nMore.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - similar\n" +
-				"- [Nope](/quest/m0/epic/nope.md)\n\n## Plan\n\nAfter [one](/quest/m0/epic/one.md).\n",
+				"- [Nope](/quest/m0/epic/nope.md)\n\n## Plan\n\nAfter one.\n",
 		);
-		for (const target of ["two.md", "nope.md", "one.md"]) {
+		expect(out.stderr).not.toContain("/quest/m0/epic/one.md");
+		for (const target of ["two.md", "nope.md"]) {
 			expect(out.stderr).toContain(`link does not resolve: /quest/m0/epic/${target}`);
 		}
 	});

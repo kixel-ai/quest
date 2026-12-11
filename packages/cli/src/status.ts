@@ -1,8 +1,15 @@
 // `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
 import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/core";
 
-/** Stable plain lines: a record type, then space-separated fields, with any free text last. */
+/**
+ * Stable plain lines: a record type, then space-separated fields, with any free text last. A line break inside a value,
+ * which GitHub's check names and texts may hold, prints as `\n`, so every record stays one line.
+ */
 export function statusLines(status: Status, shortUrl?: string): string[] {
+	return statusRecords(status, shortUrl).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
+}
+
+function statusRecords(status: Status, shortUrl?: string): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
@@ -24,6 +31,9 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 				? `risk - malformed - ${status.risk.error}`
 				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
 		unrecordedLine(status.unrecorded),
+		...(status.author?.access === "write"
+			? []
+			: [`security-pass ${status.securityPassExempt ? "exempt" : (status.securityPass ?? "missing")}`]),
 		status.autoMerge === null
 			? "auto-merge -"
 			: `auto-merge ${status.autoMerge.method} ${status.autoMerge.enabledBy} ${status.autoMerge.enabledAt} ${dash(status.autoMerge.head)}`,

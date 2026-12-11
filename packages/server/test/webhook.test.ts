@@ -1,7 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
-import { DATABASE, migrate } from "../src/migrate";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
@@ -9,10 +8,9 @@ import { refEvents } from "../src/refs";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId, session, sha } from "./seed";
 
-let server: TestServer;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
@@ -24,9 +22,7 @@ const culpritReads: string[] = [];
 const culpritPulls = new Map<string, Record<string, unknown> | null>();
 let culprits: Lookups;
 beforeAll(async () => {
-	server = await startClickHouse();
-	db = { ...server.admin, database: DATABASE };
-	await migrate(server.admin, "reader");
+	({ db } = await sharedClickHouse());
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	culprits = lookups(db, async (repository, number) => {
 		const key = `${repository}#${number}`;
@@ -43,7 +39,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
 		error: () => new Response(null, { status: 500 }),
-		fetch: routes({
+		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
 			webhook: {
@@ -65,7 +61,6 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await server?.stop();
 });
 
 /** The test's own client, kept apart from the global `fetch` that a test spies on to catch the server's outbound requests. */
@@ -464,67 +459,6 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 	}
 });
 
-test("a named incident's finder and severity follow merge order whichever way its fixes arrive", async () => {
-	// Three fixes of one incident, merged a, b, c: a and b name a finder and severity, c names neither.
-	const fixes = [
-		["org/a", "2026-04-01T00:00:00Z", "found by check; severity low"],
-		["org/b", "2026-04-02T00:00:00Z", "found by reviewer Pullfrog; severity high"],
-		["org/c", "2026-04-03T00:00:00Z", ""],
-	] as const;
-	const orders = [
-		[0, 1, 2],
-		[2, 1, 0],
-	];
-	let id = 0;
-	for (const [n, order] of orders.entries()) {
-		const incident = `merge-order-${order.join("")}`;
-		// Each order's fixes get their own numbers, since a payload no newer than the stored one is ignored.
-		const number = 10 + n;
-		for (const index of order) {
-			const [repository, merged, said] = fixes[index]!;
-			const bytes = Buffer.from(
-				JSON.stringify({
-					action: "closed",
-					pull_request: {
-						...fix,
-						number,
-						head: {
-							ref: "fix",
-							sha: sha(number),
-							repo: { id: repositoryId(repository), full_name: repository },
-						},
-						body: `## Caused by\n- other/lib#3 - wrong (${said === "" ? "" : `${said}; `}incident ${incident})`,
-						state: "closed",
-						created_at: merged,
-						updated_at: merged,
-						merged_at: merged,
-						closed_at: merged,
-					},
-					repository: { id: repositoryId(repository), full_name: repository },
-					sender: { login: "actor" },
-				}),
-			);
-			expect((await deliver("pull_request", bytes, `merge-order-${++id}`)).status).toBe(204);
-		}
-		expect(
-			await rows(
-				db,
-				`SELECT fix_repository, found, finder_reviewer, severity, toString(found_at) AS at FROM v_escaped_bugs
-				WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
-				{ param_incident: incident },
-			),
-		).toEqual([
-			{
-				fix_repository: "org/c",
-				found: "reviewer",
-				finder_reviewer: "Pullfrog",
-				severity: "high",
-				at: "2026-04-01 00:00:00.000",
-			},
-		]);
-	}
-});
-
 test("an incident reads the same whether its fixes arrive by webhook or import, in any order, before or after it", async () => {
 	const T = Date.parse("2026-06-01T00:00:00Z");
 	const at = (ms: number) => new Date(ms).toISOString();
@@ -855,7 +789,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {
 	const calls: string[] = [];
 	const attempt = (guid: string, id: number, status: string) => ({ guid, id, status, delivered_at: old });
-	await redeliver(async (path, method) => {
+	const sweep = await redeliver(async (path, method) => {
 		calls.push(method + " " + path);
 		if (method === "POST") return new Response(null, { status: 202 });
 		if (path === "page2") return Response.json([attempt("recovered", 2, "Failed"), attempt("broken", 1, "Failed")]);
@@ -868,4 +802,5 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 		"GET page2",
 		"POST /app/hook/deliveries/4/attempts",
 	]);
+	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
 });

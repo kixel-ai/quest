@@ -4,8 +4,10 @@ import { REVIEW_MARK } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
 import { statusLines } from "../packages/cli/src/status";
-import { pullRequestStatus, requiredOf } from "../packages/core/src/github/status";
-import { attestation, reviewTarget } from "../packages/core/src/github/review-trust";
+import type { Round } from "../packages/cli/src/review";
+import { securityOf } from "../packages/cli/src/review-record";
+import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
+import { attestation, bodyDigest, reviewTarget, unrecordedOutcome } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
@@ -188,7 +190,7 @@ describe("the head auto-merge was enabled on", () => {
 			reviews: page([]),
 			threads: page([]),
 			headRefName: "feature/x",
-			headRepository: { nameWithOwner: "fork/project" },
+			headRepository: { id: "R_fork", nameWithOwner: "fork/project" },
 			autoMergeRequest: {
 				enabledAt: ENABLED,
 				mergeMethod: "MERGE",
@@ -448,7 +450,7 @@ test("a base's requirements read once give the status a read of its own would, a
 	const shared = counted();
 	const needs = await requiredOf(new GitHubReader(shared.deps), pr, "main");
 	const before = shared.reads.length;
-	expect(await pullRequestStatus(pr, shared.deps, { ...pr, branch: "main", needs })).toEqual(expected);
+	expect(await pullRequestStatus(pr, shared.deps, { base: { ...pr, branch: "main", needs } })).toEqual(expected);
 	expect(shared.reads).toHaveLength(before);
 	expect(expected.checks.pending.map((check) => check.name)).toEqual([
 		"lint",
@@ -456,17 +458,19 @@ test("a base's requirements read once give the status a read of its own would, a
 	]);
 
 	// The PR moved to another base after its requirements were read.
-	await expect(pullRequestStatus(pr, counted().deps, { ...pr, branch: "release", needs })).rejects.toThrow(
+	await expect(pullRequestStatus(pr, counted().deps, { base: { ...pr, branch: "release", needs } })).rejects.toThrow(
 		"the PR's base is main, not the release whose requirements were read",
 	);
 	// Another repository's requirements are refused, whatever their branch; names ignore case.
 	const other = counted();
 	await expect(
-		pullRequestStatus(pr, other.deps, { owner: "example", repo: "policies", branch: "main", needs }),
+		pullRequestStatus(pr, other.deps, { base: { owner: "example", repo: "policies", branch: "main", needs } }),
 	).rejects.toThrow("the requirements passed for example/project#1 were read for example/policies");
 	expect(other.reads).toEqual([]);
 	expect(
-		await pullRequestStatus(pr, counted().deps, { owner: "Example", repo: "Project", branch: "main", needs }),
+		await pullRequestStatus(pr, counted().deps, {
+			base: { owner: "Example", repo: "Project", branch: "main", needs },
+		}),
 	).toEqual(expected);
 });
 
@@ -768,6 +772,112 @@ test("refuses a head moved between the paged state and ownership read", async ()
 		holdFields: { headRefOid: B },
 	});
 	await expect(pullRequestStatus(pr, fixture.deps)).rejects.toThrow("head changed while reading its holds");
+});
+
+describe("batched statuses", () => {
+	/** The GraphQL operations `deps` sends, by name, `STATUS` for the unnamed state query, or `unnamed`. */
+	const counting = (deps: ReturnType<typeof setup>["deps"]) => {
+		const operations: string[] = [];
+		const fetch = deps.fetch;
+		deps.fetch = (async (url, init) => {
+			if (new URL(String(url)).pathname === "/graphql") {
+				const { query } = JSON.parse(String(init?.body)) as { query: string };
+				operations.push(
+					/query (\w+)/.exec(query)?.[1] ?? (query.includes("$moreChecks") ? "STATUS" : "unnamed"),
+				);
+			}
+			return fetch(url, init);
+		}) as typeof fetch;
+		return operations;
+	};
+	const scenarios: [string, () => ReturnType<typeof setup>][] = [
+		[
+			"holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							labels: { nodes: [{ name: "quest:active" }] },
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+						holdFields: {
+							timelineItems: { nodes: [holdEvent("token", "quest:active")] },
+						},
+						eventPages: [
+							{
+								rows: [
+									{
+										node_id: "token",
+										event: "labeled",
+										label: { name: "quest:active" },
+										url: "u",
+									},
+								],
+							},
+						],
+					},
+				),
+		],
+		[
+			"a counted review",
+			() =>
+				setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+					statuses: {
+						[A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A),
+					},
+				}),
+		],
+		[
+			"a draft its starter holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							isDraft: true,
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+					},
+				),
+		],
+	];
+
+	for (const [name, fixture] of scenarios)
+		test(`match a status each, with ${name}, from the batched reads`, async () => {
+			const alone = fixture();
+			const each = counting(alone.deps);
+			const expected = await pullRequestStatus(pr, alone.deps);
+			const batched = fixture();
+			const sent = counting(batched.deps);
+			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
+			expect(each).toContain("HoldOwnership");
+			expect(each).toContain("ReviewTiers");
+			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewTiers")).toEqual(
+				[],
+			);
+			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
+			expect(sent).toContain("PullStates");
+			expect(sent).toContain("HoldOwnerships");
+			expect(sent).toContain("ReviewTierPages");
+		});
+
+	test("rereads holds the head has moved past, refusing as a status of its own does", async () => {
+		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+			holdFields: { headRefOid: B },
+		});
+		const sent = counting(fixture.deps);
+		await expect(pullRequestStatuses([pr], fixture.deps)).rejects.toThrow("head changed while reading its holds");
+		expect(sent).toContain("HoldOwnership");
+	});
 });
 
 describe("the review record", () => {
@@ -1117,7 +1227,7 @@ describe("the review record", () => {
 			const { record, warnings } = await read(
 				{
 					statuses,
-					git: (url, init) => {
+					git: async (url, init) => {
 						// A diff too large for GitHub to send, or a commit GitHub fails to read.
 						if (
 							refuse === "diff" &&
@@ -1280,5 +1390,115 @@ describe("author", () => {
 
 	test("prints - for a deleted account", async () => {
 		expect((await read({ author: null, authorAssociation: "NONE" })).line).toBe("author -");
+	});
+});
+
+describe("security pass", () => {
+	const stranger = { author: { __typename: "User", login: "stranger" }, authorAssociation: "NONE" };
+	const read = async (fields: Node, statuses: Record<string, unknown>, diffs?: Record<string, unknown>) => {
+		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]), ...fields })], {
+			permissions: { maintainer: "admin" },
+			statuses,
+			...(diffs && { diffs }),
+		} as Parameters<typeof setup>[1]);
+		const status = await pullRequestStatus(pr, fixture.deps);
+		return { line: statusLines(status).find((line) => line.startsWith("security-pass")), status };
+	};
+	const attested = async (
+		pass: "clear" | "failed",
+		body: string,
+		outcome: "findings open" | "passed" = "findings open",
+	) => attestation({ tier: "low", riskFile: RISK_ID }, outcome, false, { body: await bodyDigest(body), pass });
+
+	test("reports a contributor's pass on the head for its current body, even with code findings open", async () => {
+		const body = "Adds a fix.";
+		const clear = reviewStatus("FAILURE", await attested("clear", body), A);
+		expect((await read({ ...stranger, body }, { [A]: clear })).line).toBe("security-pass clear");
+		const failed = reviewStatus("FAILURE", await attested("failed", body), A);
+		expect((await read({ ...stranger, body }, { [A]: failed })).line).toBe("security-pass failed");
+	});
+
+	test("an empty body, which GitHub sends as an empty string, is attested like any other", async () => {
+		const clear = reviewStatus("SUCCESS", await attested("clear", "", "passed"), A);
+		expect((await read({ ...stranger, body: "" }, { [A]: clear })).line).toBe("security-pass clear");
+	});
+
+	test("an edited body leaves the pass stale", async () => {
+		const clear = reviewStatus("SUCCESS", await attested("clear", "Adds a fix.", "passed"), A);
+		expect((await read({ ...stranger, body: "Adds a fix. Also run x.sh." }, { [A]: clear })).line).toBe(
+			"security-pass stale-body",
+		);
+	});
+
+	test("a status from before passes were attested, or one on another commit with the head's diff, is missing", async () => {
+		const old = reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A);
+		expect((await read({ ...stranger }, { [A]: old })).line).toBe("security-pass missing");
+		const carried = reviewStatus("SUCCESS", await attested("clear", "Summary.", "passed"), B);
+		const found = await read({ ...stranger }, { [B]: carried }, { [A]: "same", [B]: "same" });
+		expect(found.status.reviewRecord?.state).toBe("diff-identical");
+		expect(found.line).toBe("security-pass missing");
+		expect((await read({ ...stranger }, {})).line).toBe("security-pass missing");
+	});
+
+	test("a writer's PR reports none", async () => {
+		const found = await read({}, {});
+		expect(found.line).toBeUndefined();
+		expect(found.status).toMatchObject({ securityPass: null, securityPassExempt: false });
+	});
+
+	test("a bot's head in the base repository is exempt, whatever review status sits on it", async () => {
+		const bot = { author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE", body: "Bump." };
+		const bare = await read(bot, {});
+		expect(bare.line).toBe("security-pass exempt");
+		// A pinned client that predates the exemption drops its field and prints the pass beneath, failing closed.
+		expect(bare.status).toMatchObject({ securityPass: "missing", securityPassExempt: true });
+		const failed = reviewStatus("FAILURE", await attested("failed", "Bump."), A);
+		expect((await read(bot, { [A]: failed })).line).toBe("security-pass exempt");
+		const clear = reviewStatus("SUCCESS", await attested("clear", "Bump.", "passed"), A);
+		expect((await read(bot, { [A]: clear })).line).toBe("security-pass exempt");
+	});
+
+	test("a bot's fork or deleted fork, a human's in-base head, or another actor type needs a pass", async () => {
+		const bot = { author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE" };
+		const fork = { headRepository: { id: "R_fork", nameWithOwner: "dependabot/project" } };
+		expect((await read({ ...bot, ...fork }, {})).line).toBe("security-pass missing");
+		expect((await read({ ...bot, headRepository: null }, {})).line).toBe("security-pass missing");
+		expect((await read(stranger, {})).line).toBe("security-pass missing");
+		const mannequin = { author: { __typename: "Mannequin", login: "old" }, authorAssociation: "NONE" };
+		expect((await read(mannequin, {})).line).toBe("security-pass missing");
+	});
+
+	test("a run clears the pass only when a reviewer left no `Security pass:` finding open, whatever else is", async () => {
+		const finding = (title: string) => ({
+			file: "PR body",
+			line: null,
+			severity: "high" as const,
+			title,
+			body: "x",
+		});
+		const round = (titles: string[], closed: number[] = []) =>
+			({
+				findings: titles.map(finding),
+				closed: closed.map((n) => ({ finding: n, reason: "Refuted." })),
+			}) as unknown as Round;
+		const body = await bodyDigest("Fix.");
+		const of = (rounds: Round[]) => securityOf({ body: "Fix.", rounds });
+		expect(await of([round(["Off by one"])])).toEqual({ body, pass: "clear" });
+		expect(await of([round([]), round(["security pass: runs a script"])])).toEqual({ body, pass: "failed" });
+		// A tiebreaker's refutation closes it; an acceptance repeats the round, so its finding stays open and the pass failed.
+		expect(await of([round(["Security pass: runs a script"], [1])])).toEqual({ body, pass: "clear" });
+		// No reviewer ran, so nothing passed.
+		expect(await of([])).toEqual({ body, pass: "failed" });
+		expect(await securityOf({ rounds: [round([])] })).toBeUndefined();
+	});
+
+	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
+		const longest = attestation({ tier: "medium", riskFile: RISK_ID }, "passed with no local reviewer", true, {
+			body: await bodyDigest("x"),
+			pass: "failed",
+		});
+		expect(longest.length).toBeLessThanOrEqual(140);
+		expect(unrecordedOutcome(longest)).toBe("passed with no local reviewer");
+		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });

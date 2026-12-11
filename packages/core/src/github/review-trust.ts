@@ -8,12 +8,15 @@ import {
 	RISK_FILE,
 	type Repository,
 	type ReviewRecord,
+	type SecurityPass,
 	type Tier,
 	highReason,
 	riskFileId,
 } from "../core";
+import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history } from "./history";
+import { pullAuthor } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -24,16 +27,47 @@ export const REVIEW_CONTEXT = "quest review";
  */
 export type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
 
+/** A contributor PR's security pass as its review status attests it: the PR body the pass read, and its verdict. */
+export interface Security {
+	/** The {@link bodyDigest} of the PR body the review read. */
+	body: string;
+	/** `clear` when the run left no `Security pass:` finding open, accepted or not. */
+	pass: "clear" | "failed";
+}
+
+/** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
+export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
+
 /**
- * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
+ * The status description `quest review` sets: the head's risk, the base's risk file it was set against, a contributor
+ * PR's security pass or the reviewed commit a `quest review --carry` carries the pass of, and its outcome. At most 124
+ * characters, within GitHub's 140.
  */
 export function attestation(
 	risk: Pick<RecordedRisk, "tier" | "riskFile">,
 	outcome: Outcome,
 	unrecorded = false,
+	bound?: Security | { carried: string },
 ): string {
 	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}${suffix}`;
+	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
+	const from =
+		bound !== undefined && "carried" in bound && outcome !== "findings open"
+			? `, carried from ${bound.carried.slice(0, 12)}`
+			: "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}${pass}: ${outcome}${from}${suffix}`;
+}
+
+/**
+ * The digest a review status binds a contributor's PR body by: the first 128 bits of its UTF-8 SHA-256, as 22
+ * unpadded base64url characters, so a contributor who writes both bodies cannot find two that collide.
+ */
+export async function bodyDigest(body: string): Promise<string> {
+	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+	return btoa(String.fromCharCode(...hash.subarray(0, 16)))
+		.replaceAll("+", "-")
+		.replaceAll("/", "_")
+		.replace(/=+$/, "");
 }
 
 /**
@@ -46,12 +80,12 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 
 const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
-	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from ([0-9a-f]{12}))?(, unrecorded)?|findings open)$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
 	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+	return match?.[7] === undefined ? null : (match[5] as Exclude<Outcome, "findings open">);
 }
 
 /** Repository permissions that can push. */
@@ -60,15 +94,16 @@ const WRITE = ["admin", "maintain", "write"];
 /** The most files GitHub's compare API lists. */
 const FILE_LIMIT = 300;
 
+/** A page of a PR's commits, each with its `quest review` status. */
+const TIERS_PAGE = `pageInfo { hasPreviousPage startCursor }
+			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
+				id state description targetUrl createdAt creator { __typename login }
+			} } } }`;
+
 /** The `quest review` statuses on a PR's commits, a page at a time from the newest page. */
 const TIERS_QUERY = `query ReviewTiers($owner: String!, $repo: String!, $number: Int!, $before: String) {
 	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-		commits(last: 100, before: $before) {
-			pageInfo { hasPreviousPage startCursor }
-			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
-				id state description targetUrl createdAt creator { __typename login }
-			} } } }
-		}
+		commits(last: 100, before: $before) { ${TIERS_PAGE} }
 	} }
 }`;
 
@@ -79,6 +114,15 @@ export interface ReviewStatus {
 }
 
 /**
+ * A deterministic regeneration the land watcher proved itself, which carries a review of the commit it regenerated:
+ * `quest check --fix` it replayed byte for byte on `parent`, the head's only parent, or a `[land.generated]` pass whose
+ * tree it validated and whose commit it wrote, on `parents`: the PR head it regenerated, then the base it merged, if
+ * any. `earlier` lists, nearest first, the PR heads that head itself regenerated in turn, as the watcher's records show.
+ */
+export type Regeneration =
+	{ kind: "check-fix"; parent: string } | { kind: "generated"; parents: string[]; earlier: string[] };
+
+/**
  * Why `sha`, the head of `pr` about to land, must wait for a new `quest review` round, or null when it may land.
  * The newest `quest review` status a writer set on a commit of the PR whose diff is the head's, or that the head only
  * cleanly merged the base since, decides it: the head lands whatever its tier when that status passed, classified
@@ -87,26 +131,121 @@ export interface ReviewStatus {
  * change to the base's risk file since, waits for a new one. Otherwise it waits when it is high: when
  * a `quest review` status on any of the PR's commits rates it high, or when its diff from its merge base with the base
  * touches a path the base's risk file holds high.
+ *
+ * `regenerated` names a regeneration the caller proved: a head no status of its own diff covers is then covered by the
+ * regenerated commit's passing review, when GitHub names exactly the regeneration's parents as the head's. A
+ * `quest check --fix` replay may make the head high, so only a high review carries across it; a `[land.generated]`
+ * pass changes only files the base's own command derives from the reviewed tree and the merged base, so any passing
+ * tier carries, even where the regenerated files are high, and so does one of each earlier head the pass's chain
+ * regenerated, the nearest one any review rated deciding. Only the caller's own proof establishes a regeneration, so
+ * no status, whoever set it, ever stands in for it, and a review of the head's own diff, passing or not, always
+ * outranks it.
  */
 export async function unreviewedHigh(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	sha: string,
+	regenerated?: Regeneration,
 ): Promise<string | null> {
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
-	// `skipped` also says why reading the head's merges of the base failed, when it did.
-	const { counted, skipped } = await countedReview(github, pr, head, statuses, {
-		report: false,
-		merged: false,
-	});
 	const riskFile = riskFileId(risk?.blob ?? null);
-	const uncovered = uncoveredBy(pr, head, statuses, counted, skipped, riskFile);
-	if (uncovered === null) return null;
+	const own = await coverage(github, pr, head, statuses, riskFile);
+	if (own.uncovered === null) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
-	return `${sha} is high, since ${high}, and ${uncovered}`;
+	let carried = "";
+	if (regenerated !== undefined) {
+		const expected = (regenerated.kind === "check-fix" ? [regenerated.parent] : regenerated.parents).map((parent) =>
+			parent.toLowerCase(),
+		);
+		const parent = expected[0]!;
+		const parents = await commitParents(github, pr, head);
+		if (own.counted !== null) carried = `; a review of its own diff outranks its regeneration of ${parent}`;
+		else if (parents.join(" ") !== expected.join(" "))
+			carried =
+				regenerated.kind === "check-fix"
+					? `; ${parent} is not its only parent, so its regeneration carries nothing`
+					: `; its parents are not ${expected.join(" then ")}, so its [land.generated] regeneration carries nothing`;
+		else {
+			// Along a chain of regenerations the nearest head any review rated decides, else the first head's coverage.
+			let link = parent;
+			let before = await coverage(github, pr, link, statuses, riskFile);
+			for (const earlier of regenerated.kind === "generated" ? regenerated.earlier : []) {
+				if (before.counted !== null) break;
+				const next = await coverage(github, pr, earlier, statuses, riskFile);
+				if (next.counted !== null) [link, before] = [earlier, next];
+			}
+			const tier = before.counted?.attested.tier;
+			if (before.uncovered === null && (regenerated.kind === "generated" || tier === "high")) return null;
+			carried = `; it regenerates ${link}, but ${before.uncovered === null ? `${link}'s review is ${tier}, not high` : `for that commit ${before.uncovered}`}`;
+		}
+	}
+	return `${sha} is high, since ${high}, and ${own.uncovered}${carried}`;
+}
+
+/**
+ * The review that counts for `head`, and why it leaves `head` uncovered against the base's risk file `riskFile`, or null
+ * when it covers it.
+ */
+async function coverage(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	riskFile: string,
+): Promise<{ counted: Counted | null; uncovered: string | null }> {
+	// `skipped` also says why reading the head's merges of the base failed, when it did.
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
+	return { counted, uncovered: uncoveredBy(pr, head, statuses, counted, skipped, riskFile) };
+}
+
+/** The parents of commit `sha`, lowercase, as GitHub lists them. */
+async function commitParents(github: GitHubReader, pr: PullRequest, sha: string): Promise<string[]> {
+	const commit = object(await (await github.request(`${repositoryPath(pr)}/git/commits/${sha}`)).json());
+	return array(commit.parents).map((parent) => string(parent.sha).toLowerCase());
+}
+
+/**
+ * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to the head, or why it
+ * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
+ * against the base's current risk file. `commits` are those after `from` up to the head (`git rev-list <from>..<head>`).
+ * A `quest review` status that did not pass refuses the carry when it is on one of them or set after the pass, since that
+ * round's findings may hold for the head: a descendant's failed round can land before `from`'s slower pass.
+ */
+export async function carriedReview(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	from: string,
+	commits: string[],
+): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
+	const sha = from.toLowerCase();
+	const since = new Set(commits.map((commit) => commit.toLowerCase()));
+	const risk = await baseRisk(github, pr);
+	const statuses = await reviewStatuses(github, pr);
+	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
+	const uncovered = uncoveredBy(pr, sha, statuses, counted, skipped, riskFileId(risk?.blob ?? null));
+	if (uncovered !== null) return { refused: `no passing review of ${sha} carries: ${uncovered}` };
+	const set = Date.parse(string(counted!.status.createdAt));
+	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
+	const failed = statuses.find(
+		({ oid, status }) =>
+			(since.has(oid) || Date.parse(string(status.createdAt)) > set) &&
+			status.state !== "SUCCESS" &&
+			unrecordedOutcome(status.description) === null,
+	);
+	if (failed !== undefined) {
+		const which = since.has(failed.oid) ? `after ${sha}` : `set after ${sha}'s pass`;
+		return {
+			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
+		};
+	}
+	const { attested } = counted!;
+	const { outcome } = attested;
+	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
+	if (outcome === "findings open") return { refused: `${sha}'s review has findings open` };
+	return { attested: { ...attested, outcome } };
 }
 
 /**
@@ -288,19 +427,45 @@ export async function countedReview(
  * The `quest review` statuses on `pr`'s commits, the most recently set first, since a checkout may review an older
  * commit after a newer one; GitHub lists at most 250 commits, so three pages.
  */
-export async function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+export function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+	return statusesFrom(github, pr);
+}
+
+/**
+ * {@link reviewStatuses} of each of `pulls`, in order, their newest pages batched as {@link eachPull} reads them; only
+ * a PR past 100 commits reads its older pages alone.
+ */
+export async function reviewStatusesOf(github: GitHubReader, pulls: PullRequest[]): Promise<ReviewStatus[][]> {
+	const newest = await eachPull(github, pulls, {
+		operation: "ReviewTierPages",
+		select: () => `{ commits(last: 100) { ${TIERS_PAGE} } }`,
+	});
+	const found: ReviewStatus[][] = [];
+	for (const [index, pull] of newest.entries())
+		found.push(await statusesFrom(github, pulls[index]!, object(pull.commits)));
+	return found;
+}
+
+/** {@link reviewStatuses}, from `newest`, the newest page of `pr`'s commits, when the caller already read it. */
+async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: ObjectValue): Promise<ReviewStatus[]> {
 	const found: ReviewStatus[] = [];
-	for (let before: string | null = null, more = true; more;) {
-		const data = await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before });
-		const commits = object(object(object(data.repository).pullRequest).commits);
+	for (let commits = newest, before: string | null = null; ; commits = undefined) {
+		commits ??= object(
+			object(
+				object(
+					(await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before }))
+						.repository,
+				).pullRequest,
+			).commits,
+		);
 		for (const node of array(commits.nodes).reverse()) {
 			const commit = object(node.commit);
 			const status = commit.status == null ? null : object(commit.status).context;
 			if (status != null) found.push({ oid: string(commit.oid).toLowerCase(), status: object(status) });
 		}
 		const page = object(commits.pageInfo);
-		more = page.hasPreviousPage === true;
-		before = more ? string(page.startCursor) : null;
+		if (page.hasPreviousPage !== true) break;
+		before = string(page.startCursor);
 	}
 	const set = (each: ReviewStatus) => Date.parse(string(each.status.createdAt));
 	return found.sort((a, b) => set(b) - set(a));
@@ -383,12 +548,16 @@ async function pathHigh(
 	);
 }
 
-/** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */
+/**
+ * What a `quest review` status attests: the head's risk, the run's outcome, whether its record is still unconfirmed,
+ * and a contributor PR's security pass, absent from a writer's PR's status and from one set before statuses named it.
+ */
 export interface Attested {
 	tier: Tier;
 	riskFile: string;
 	outcome: Outcome;
 	unrecorded: boolean;
+	security?: Security;
 }
 
 /**
@@ -466,7 +635,67 @@ async function boundStatus(
 	return {
 		tier: attested[1] as Tier,
 		riskFile: attested[2] ?? riskFileId(null),
-		outcome: (attested[3] ?? "findings open") as Outcome,
-		unrecorded: attested[4] !== undefined,
+		outcome: (attested[5] ?? "findings open") as Outcome,
+		unrecorded: attested[7] !== undefined,
+		...(attested[3] !== undefined && {
+			security: { body: attested[3], pass: attested[4] as Security["pass"] },
+		}),
+	};
+}
+
+/**
+ * A contributor PR's security pass on `head` with PR body `body`: only a writer's `quest review` status on the head
+ * itself counts, never one on another commit with its diff, since every new head needs a pass of its own. It is
+ * `stale-body` once the body differs from the one the pass read, and `missing` when no such status names a pass.
+ */
+export async function securityPass(counted: Counted | null, body: string): Promise<SecurityPass> {
+	const security = counted?.state === "current" ? counted.attested.security : undefined;
+	if (security === undefined) return "missing";
+	return security.body === (await bodyDigest(body)) ? security.pass : "stale-body";
+}
+
+/**
+ * Whether a contributor's head needs no security pass: a bot's head in the base repository itself, since only an
+ * installed App can push there, so it is its installer's, unlike a bot's fork or deleted fork.
+ */
+export function passExempt(author: { bot: boolean; inBase: boolean }): boolean {
+	return author.bot && author.inBase;
+}
+
+/**
+ * Whether `head`, the head of `pr`, may run on a maintainer's host or land: always when its author, as GitHub shows them
+ * now, can push to the base or is {@link passExempt}; otherwise only once a security pass clears the
+ * head and the PR body GitHub holds now, which `body` names so a caller can refuse a later edit. `uncleared` says why it
+ * may not, or is null. Read live, since an indexed copy may lag a body edit or a fork's deletion.
+ */
+export async function contributorClearance(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+): Promise<{ trusted: true } | { trusted: false; login: string; body: string; uncleared: string | null }> {
+	const author = await pullAuthor(github, pr, pr.number);
+	if (author.writer || passExempt(author)) return { trusted: true };
+	const sha = head.toLowerCase();
+	const { counted, skipped } = await countedReview(github, pr, sha, await reviewStatuses(github, pr), {
+		report: false,
+		merged: false,
+	});
+	const pass = await securityPass(counted, author.body);
+	const why =
+		pass === "clear"
+			? null
+			: pass === "failed"
+				? `its ${REVIEW_CONTEXT} status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made`
+				: pass === "stale-body"
+					? "its PR body changed since the security pass read it"
+					: `no ${REVIEW_CONTEXT} status on ${sha} itself attests a security pass${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}`;
+	return {
+		trusted: false,
+		login: author.login,
+		body: author.body,
+		uncleared:
+			why === null
+				? null
+				: `${author.login} cannot push to ${pr.owner}/${pr.repo}, and the security pass on ${sha} is ${pass}: ${why}`,
 	};
 }

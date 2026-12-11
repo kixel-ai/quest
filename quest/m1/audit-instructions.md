@@ -12,10 +12,8 @@ Run the `instructions` audit: `quest audit instructions` prints what it checks, 
 - `assets/CONTEXT.md` stays within the 10,000 characters Claude Code shows of a hook's context.
 - The model tables in `packages/cli/src/models.ts` belong to the [model check](/quest/m1/model-check.md).
 - Evidence from a `/quest-run` session on 2026-11-26, for this audit to weigh:
-  - The guide's Prompting rule wants a skill's description to open with when it should and should not run. Of the eight installed skills in `assets/skills/` (`grill` is internal), six don't say when to run; only `quest-afk` and `quest-plan` have a "Use when" clause, and none says when not to run. `quest-import`, `quest-start`, and `quest-merge` are the thinnest.
-  - Five sub-agents re-ran `quest context` after SubagentStart had injected it (`packages/cli/src/hooks.ts`, `claimSessionPacks` in `packages/cli/src/context.ts`). Likely causes: `assets/CONTEXT.md`'s "run `quest context <pack...>` directly for any pack", and briefs or `AGENTS.md` files saying "run `quest context` before any work" without the planted line's "unless this session already holds its rules". The audit picks the fix.
-- Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the read-only follow-up rule in this audit. Bring the exact wording of the `assets/CONTEXT.md` clauses “file the rest as follow-up issues” and “File follow-ups as GitHub issues” to the maintainer when the audit runs. Verify the agreed wording through `quest context` for both an inspect-only request and PR or planning work, preserving the existing filing destinations and exceptions (rejected: Close and rely on request precedence). [Read-only scope](https://github.com/kixel-ai/quest/issues/1231)
-- In the loop guidance in `assets/skills/run.md`, replace “queued PRs that unblock quests” with “queued PRs that unblock quests or add quests eligible for this run”. Verify a queued plan for an eligible quest keeps a run alive and a plan outside its scope does not. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
+  - Five sub-agents re-ran `quest context` after SubagentStart had injected it (`packages/cli/src/hooks.ts`, `claimSessionPacks` in `packages/cli/src/context.ts`). Check whether briefs or `AGENTS.md` files still say "run `quest context` before any work" without the planted line's "unless this session already holds its rules" (the older `assets/CONTEXT.md` phrase was already simplified in `assets/CONTEXT.md:4`).
+- After the first run opens its PR, ask the maintainer whether to announce the instructions audit in a post (only if most of the run's edits are kept) or leave it in `README.md`'s audit list (folded 2026-12-10 from deleted `quest/m1/try-instructions-audit.md`).
 
 ## Audit
 
@@ -25,6 +23,6 @@ Run the `instructions` audit: `quest audit instructions` prints what it checks, 
 
 - [m0](/quest/m0/README.md) - the audit runs after it
 
-## Closes
+## Related
 
-- [#1231](https://github.com/kixel-ai/quest/issues/1231)
+- [Clarify read-only follow-up scope and run-loop queued-plan wording](/quest/m1/instructions-followup-rules.md) - extracted concrete fixes (`#1231`, `#1238`) so they do not wait for `m0` to empty

@@ -13,9 +13,8 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ISSUER, verifier } from "../src/oidc";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
 const TOKEN = "laptop-token";
@@ -29,7 +28,6 @@ const NOW = Date.parse("2030-03-04T12:30:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 const sha = (n: number) => String(n).padStart(40, "0");
 
-let clickhouse: TestServer;
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let origin: string;
@@ -37,9 +35,8 @@ let key: CryptoKeyPair;
 let jwksReads = 0;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader-secret");
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -55,14 +52,9 @@ beforeAll(async () => {
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: {
-				readonly: {
-					url: clickhouse.admin.url,
-					user: READONLY_USER,
-					password: "reader-secret",
-					database: DATABASE,
-				},
+				readonly: clickhouse.reader,
 				tokens: tokenDigests(digest(QUERY_TOKEN)),
 			},
 			ingest: {
@@ -80,7 +72,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 const post = (path: string, body: unknown, token: string | null = TOKEN) =>
@@ -183,6 +174,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		arm: "A",
 		cohort: "m-writer-effort",
 		rules_version: "v0.37.0",
+		breaker_verdict: null,
 		input_tokens: 11,
 		cache_write_tokens: 22,
 		cache_read_tokens: 33,
@@ -231,6 +223,35 @@ test("records land as sessions and breakages under the token's host, and a retry
 	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([
 		{ size: null, model: null, arm: null },
 	]);
+});
+
+test("a breaking session lands with its outcome, read back through v_priced_sessions", async () => {
+	await admit(db, "kixel-ai/quest");
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [
+			record({ session: "b1", role: "breaking", breakerVerdict: "reproduced" }),
+			record({ session: "b2", role: "breaking", breakerVerdict: "clean" }),
+			record({ session: "b3", role: "breaking" }),
+		],
+		breakages: [],
+	});
+	expect(
+		await select(
+			"SELECT session, role, breaker_verdict FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
+		),
+	).toEqual([
+		{ session: "b1", role: "breaking", breaker_verdict: "reproduced" },
+		{ session: "b2", role: "breaking", breaker_verdict: "clean" },
+		{ session: "b3", role: "breaking", breaker_verdict: null },
+	]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "b4", breakerVerdict: "clean" })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
@@ -569,6 +590,31 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 	).toEqual([]);
 });
 
+test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 10,
+		head: sha(11),
+		base: { ref: "main", sha: sha(1) },
+		risk: {
+			tier: "high",
+			reason: `carried from ${sha(10)}`,
+			classified: "high",
+			classifier: null,
+			riskFile: "none",
+		},
+		outcome: "passed",
+		rounds: [],
+		rulesVersion: "quest 2.0.0",
+		carried: { from: sha(10), reason: "fix a typo" },
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
+	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
+	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
+});
+
 test("decisions, quota, heartbeats, and queue events land", async () => {
 	const decision = {
 		repository: "kixel-ai/quest",
@@ -597,6 +643,21 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
 		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
 	]);
+	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
+	expect(
+		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),
+	).toEqual({ rows: { decisions: 1 } });
+	const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const ruling = {
+		roundId: "claude:s1:2",
+		finding: 1,
+		reviewer: seat,
+		writer: seat,
+		ruledBy: "level",
+		sidedWith: "writer",
+	};
+	const disputed = { ...decision, index: 2, category: "review-dispute", disputes: [ruling] };
+	expect((await post(INGEST.decisions.path, { decisions: [disputed] })).status).toBe(400);
 
 	const at = NOW / 1000 - 60;
 	const quota = {

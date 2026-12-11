@@ -482,7 +482,7 @@ const TOOLS = (
 
 /**
  * A clone whose origin's main holds instructions and review rules, checked out
- * on a branch that edits its own AGENTS.md and a file in `src/`.
+ * on a branch that edits a file in `src/`.
  */
 export function setup(
 	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
@@ -511,7 +511,6 @@ export function setup(
 	git(repo, "remote", "add", "origin", origin);
 	git(repo, "push", "-q", "origin", "main");
 	git(repo, "checkout", "-qb", "feature");
-	write(repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	write(repo, "src/lib.ts", "export const x = 2;\n");
 	git(repo, "commit", "-qam", "change");
 
@@ -606,7 +605,7 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out Round 2+ cross-checks. */
+/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out cross-checks. */
 export const at = (calls: Call[], effort: string) =>
 	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 

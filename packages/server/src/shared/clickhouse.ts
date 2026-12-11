@@ -70,8 +70,10 @@ export async function insert(
 	if (!/^[a-z_][a-z0-9_]*$/.test(table)) throw new Error(`not a table name: ${table}`);
 	const body = values.map((value) => JSON.stringify(value)).join("\n");
 	// ISO 8601 instants need best-effort parsing. Even buffered writes must be visible when the insert returns.
+	// A field the table lacks fails the insert, so a mapper/table mismatch cannot store a partial row.
 	await exec(connection, `INSERT INTO ${table} FORMAT JSONEachRow\n${body}`, {
 		date_time_input_format: "best_effort",
+		input_format_skip_unknown_fields: "0",
 		async_insert: buffered ? "1" : "0",
 		wait_for_async_insert: "1",
 	});

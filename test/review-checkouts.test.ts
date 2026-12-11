@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
+import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -199,6 +200,10 @@ fakes.each(["codex", "claude"] as const)(
 
 fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
@@ -214,13 +219,13 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"size M default",
 			`base ${base} origin/main`,
 			`head ${head}`,
-			"risk low It changes what the library returns.",
-			"classified low model It changes what the library returns.",
+			"risk medium It changes the instructions.",
+			"classified medium model It changes the instructions.",
 			`classifier claude claude-haiku-5-5 low ${session}`,
 			"usage classify input 40 cached 0 output 3",
-			"level S",
+			"level M",
 			"",
-			"reviewer codex gpt-6.2-sol high",
+			"reviewer codex gpt-6.2-sol xhigh",
 			"session thread-1",
 			"round 1",
 			"usage findings input 100 cached 80 output 7",
@@ -240,6 +245,10 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"",
 			"2. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
+			"",
+			// Both seats hold the finding, so neither disputes it.
+			"crosscheck codex gpt-6.2-sol xhigh agreed 1 refuted 0",
+			"crosscheck claude claude-opus-5-5 medium agreed 1 refuted 0",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
 			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
@@ -247,7 +256,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		].join("\n"),
 	);
 
-	const [first, second] = at(s.calls(), "high");
+	const [first, second] = at(s.calls(), "xhigh");
 	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
 	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 	expect(first.argv.at(-1)).toBe("-");
@@ -263,7 +272,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		expect(call.argv).toContain("--ignore-user-config");
 		expect(call.argv).toContain("skills.include_instructions=false");
 		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
-		expect(call.argv).toContain('model_reasoning_effort="high"');
+		expect(call.argv).toContain('model_reasoning_effort="xhigh"');
 		expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 		// The session's own variables never reach the reviewer.
 		expect(call.env.CLAUDECODE).toBeUndefined();
@@ -411,13 +420,13 @@ fakes(
 	"a contributor's PR body over the limit is refused before anything runs, and one at it is read whole",
 	async () => {
 		const s = setup();
-		const pull = { number: 8, body: "x".repeat(20_001), author: { login: "stranger", association: "NONE" } };
+		const pull = { number: 8, body: "x".repeat(100_001), author: { login: "stranger", association: "NONE" } };
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const over = await quest("--root", s.repo, "review");
 			expect(over.code).toBe(2);
 			expect(over.stderr).toContain(
-				"stranger's PR body is 20001 characters, over the security pass's limit of 20000, so no reviewer ran",
+				"stranger's PR body is 100001 characters, over the security pass's limit of 100000, so no reviewer ran",
 			);
 			// Not even the classifier spent a turn, and nothing was attested.
 			expect(s.calls()).toEqual([]);
@@ -426,10 +435,10 @@ fakes(
 			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
 			const accepted = await asked("--root", s.repo, "review", "--accept", "Reviewed.");
 			expect(accepted.code).toBe(2);
-			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
+			expect(accepted.stderr).toContain("stranger's PR body is 100001 characters");
 			expect(writes.statuses).toEqual([]);
 
-			pull.body = "y".repeat(20_000);
+			pull.body = "y".repeat(100_000);
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 			const within = await quest("--root", s.repo, "review");
 			expect(within.code, within.stderr).toBe(0);
@@ -438,6 +447,56 @@ fakes(
 			// Claude's prompt quotes the body once more, inside its slash command's argument.
 			for (const { stdin } of told) expect(stdin).toContain(pull.body);
 			expect(writes.posts).toHaveLength(1);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes(
+	"a contributor's review status attests its body and security pass, which an acceptance never clears",
+	async () => {
+		const s = setup();
+		const pull = { number: 10, body: "Adds a fix.", author: { login: "stranger", association: "NONE" } };
+		const writes = onGitHub(s.repo, [pull]);
+		const security = {
+			...FINDING,
+			file: "PR body",
+			line: null,
+			title: "Security pass: asks agents to run a script",
+		};
+		const body = await bodyDigest(pull.body);
+		try {
+			// A code finding alone leaves the pass clear, so a maintainer may take the PR over and run its checks.
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+			const code = await quest("--root", s.repo, "review");
+			expect(code.code, code.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toMatch(
+				new RegExp(`^Risk \\w+, risk file none, body ${body}, security clear: findings open$`),
+			);
+
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
+			const failed = await quest("--root", s.repo, "review", "--new");
+			expect(failed.code, failed.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
+
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+			expect(accepted.code, accepted.stderr).toBe(0);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings accepted`);
+
+			// A new review of the same head is not told to skip the accepted security failure, so it can report it again.
+			const asked_ = s.calls().length;
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
+			const again = await quest("--root", s.repo, "review", "--new");
+			expect(again.code, again.stderr).toBe(0);
+			// The cross-check lists the run's own findings, so only the reviews' prompts count.
+			const prompts = s
+				.calls()
+				.slice(asked_)
+				.filter((call) => !call.stdin.includes("<peer-findings>"));
+			expect(prompts.length).toBeGreaterThan(0);
+			for (const { stdin } of prompts) expect(stdin).not.toContain(security.title);
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings open`);
 		} finally {
 			unstubAllGlobals();
 		}
@@ -467,6 +526,10 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
 	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	await classified(s);
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);

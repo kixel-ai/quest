@@ -1,4 +1,4 @@
-# [M] Repair failed cold Nix cache publishes
+# [S] Verify cold Nix cache publishes after the B2 retry repair
 
 ## Goal
 
@@ -20,7 +20,11 @@ Checked 2026-12-07 (/quest-run): the logging fix was not deployed until now. `ki
 
 The first codes came from [47927601909](https://github.com/kixel-ai/rust2/actions/runs/47927601909), which passed once the client resent the failed batches. Its two logged errors were `nix-public-ci answered 500 (InternalError: incident id …) to GET nar/…` on `/push/missing` and `nix-public-ci answered 524 to copying nar/… onto itself` on `/push/refresh`.
 
-Remaining: read B2's codes from the next failing cold publish, choose the repair, then verify an uncached private publish and substitution.
+Checked 2026-12-08 (maintainer, /quest-run): Workers Logs from `kixel-quest-cache` version `aa55b11b` for `kixel-ai/rust2` runs [47989006066](https://github.com/kixel-ai/rust2/actions/runs/47989006066) and [47989967602](https://github.com/kixel-ai/rust2/actions/runs/47989967602) (04:44-05:02 UTC) show B2-side bursts of `503 ServiceUnavailable` and `500 InternalError (incident id …)` answering the Worker's narinfo and NAR `GET`s during `POST /push/missing`, also hitting `kixel-ai/quest` and `moq-dev/moq.pro`, with no `429` or `403`. One failed `GET` fails the whole request, and the client's two whole-batch resends land in the same burst.
+
+Repaired in [#1701](https://github.com/kixel-ai/quest/pull/1701): every B2 call a `/push/*` request makes goes through `retrying` (`packages/cache/src/b2.ts`), which resends a `429`, `500`, or `503` up to 3 tries in all with jittered exponential backoff from about 250 ms, then returns B2's last answer, which fails the request naming B2's code as before. A `524` self-copy ([#1626](https://github.com/kixel-ai/quest/issues/1626)) and Nix substitution reads bypass this policy. `packages/cache/test/cache.test.ts` covers recovery within the tries, failure after the last, and both exclusions.
+
+Remaining: verify an uncached private publish and its substitution against `kixel-quest-cache` version `f4b7ebc8` or later, and check Workers Logs and failed `Publish Nix cache` runs over the week after its 2026-12-10 release for `Nix cache push failed` entries during B2 bursts—explicitly recording the count of any post-2026-12-10 `/push/refresh` `524` errors in the PR (and in [cache-refresh-524.md](/quest/m1/cache-refresh-524.md)) before Workers Logs' ~7-day retention drops the start of the window. If bursts still outlast the retries (375 to 1125 ms of waits plus three round-trips) and fail runs, reopen the rejected lower `/push/missing` fan-out or longer backoff as a maintainer decision.
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
@@ -28,9 +32,13 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first a
 
 Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without retries and keep this quest open; choose the repair from B2's error codes once they appear in Workers Logs. (Rejected: add Worker retries for B2 `429`/`5xx` now; delete the quest.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1409#issuecomment-7439894514)
 
-## Waiting
+Decided 2026-12-08 (maintainer, /quest-run): ✅ retry B2 `429`/`500`/`503` per call inside the Worker (about 3 tries, short exponential backoff with jitter, then fail loudly), superseding the 2026-12-05 deferral of Worker retries (rejected: retries plus lower `/push/missing` fan-out; lower fan-out only).
 
-- Maintainer (action): read the next failed `kixel-ai/rust2` `Publish Nix cache` run's codes from Workers Logs, record them, then choose the repair. Find the run with `gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`, then read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs. Since `aa55b11b`, push failures read `label: message`, and a read's `429` or `5xx` reads `… answered <status>`. Both carry B2's `(Code: Message)` wherever B2 sent one.
+Decided 2026-12-10 (maintainer, /quest-run): agent took the wait; released `kixel-quest-cache` from `main` at [39c55b5a](https://github.com/kixel-ai/quest/commit/39c55b5a5221115f526dc44d750ea9c9b87ba92f), which carries [#1701](https://github.com/kixel-ai/quest/pull/1701), as version `f4b7ebc8-5047-472f-a67d-56fda9da4259` (tagged `39c55b5a5221`, 100% at 16:45 UTC) through `wrangler versions upload` and `wrangler versions deploy`, which skip the route sync that `cloudflare-admin-token` cannot do. Before the release, the package's tests passed on that commit, `wrangler.jsonc` was unchanged since `aa55b11b`, and `wrangler secret list` held its 38 required secrets. Afterwards, `curl -sI https://nix.kixel.quest/nix-cache-info` answers 200 with `X-Cache-Worker-Version: f4b7ebc8-…`, and the routes answered as after the previous release: a narinfo miss 404, `/private/nix-cache-info` and unauthenticated `/push/missing` 401, `/tasks/lookup` 400, and `/mbx/credentials` 401. Workers Logs stay enabled and persisted.
+
+## Scheduled
+
+- 2026-12-17 - one week after the 2026-12-10 `f4b7ebc8` cache Worker release
 
 ## Closes
 
@@ -38,4 +46,6 @@ Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without re
 
 ## Related
 
-- [Nix cache migration](/quest/m1/nix-cache.md) - tracks the hostname transfer.
+- [Nix cache migration](/quest/m2/nix-cache.md) - tracks the hostname transfer.
+- [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - coordinates live per-account private publish and substitution verification
+- [#1626](https://github.com/kixel-ai/quest/issues/1626) - the `524` self-copy timeout on `/push/refresh`, tracked separately.

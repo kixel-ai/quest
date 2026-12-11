@@ -20,6 +20,7 @@ import { dirname, join, resolve } from "node:path";
 
 import {
 	ATTRIBUTES_LINE,
+	LEGACY_ATTRIBUTES_LINE,
 	type Checkout,
 	type Kind,
 	REFERENCE_MARKER,
@@ -196,7 +197,8 @@ export function uninstall(root: string): string[] {
 	for (const path of ["AGENTS.md", "CLAUDE.md"]) {
 		if (removeLine(root, path, REFERENCE_MARKER)) changes.push(path);
 	}
-	if (removeLine(root, ".gitattributes", ATTRIBUTES_LINE)) changes.push(".gitattributes");
+	const legacy = removeLine(root, ".gitattributes", LEGACY_ATTRIBUTES_LINE);
+	if (removeLine(root, ".gitattributes", ATTRIBUTES_LINE) || legacy) changes.push(".gitattributes");
 	unregister(root);
 	return changes;
 }

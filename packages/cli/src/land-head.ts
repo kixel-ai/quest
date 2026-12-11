@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { save } from "./land-daemon";
 import { carriedBy } from "./land-fixer";
-import { gitAuthentication } from "./land-git";
+import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { GitHub, type GitHubDependencies, object, type ObjectValue, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
@@ -22,6 +22,7 @@ import {
 	resolveQueue,
 	SETTLE_RETRIES,
 	tryGit,
+	unclearedPick,
 	type Entry,
 	type Plan,
 	type Target,
@@ -232,7 +233,13 @@ export async function finishFallback(
 			return null;
 		}
 		const pull = await readPull(github, queued.id);
-		if (!openPick(pull, entry.enabledAt) || isHeld(pull) || causedByRefusal(pull) !== null) {
+		// A contributor's body may have changed during the restart, which the ordinary pass ejects it for.
+		if (
+			!openPick(pull, entry.enabledAt) ||
+			isHeld(pull) ||
+			causedByRefusal(pull) !== null ||
+			(await unclearedPick(github, { owner: owner!, repo: repo! }, plan.base.ref, entry)) !== null
+		) {
 			// The ordinary queue pass handles the current pick, holds, and ejections.
 			unlinkSync(path);
 			return null;

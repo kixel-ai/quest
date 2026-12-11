@@ -47,13 +47,16 @@ const buckets: Record<string, string> = {
 let keys: CryptoKeyPair;
 let outbound: string[];
 let copied: string[];
-let objects: Map<string, { body: string; seconds?: string }>;
+/** Stored objects; `modified` is the upload time B2 reports, `NOW` when unset and no `Last-Modified` when null. */
+let objects: Map<string, { body: string; seconds?: string; modified?: number | null }>;
 let tagRules: string[];
 let minting: Record<string, unknown>[];
 let cacheEvents: unknown[];
 let cacheEventResponse: Response | Promise<Response>;
-/** One-shot B2 failures, keyed by `METHOD /bucket/key`: the next such request gets this answer instead. */
-let faults: Map<string, Response>;
+/** Queued B2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, until none is left. */
+let faults: Map<string, Response[]>;
+/** The waits the Worker slept, in milliseconds, which return at once. */
+let waits: number[];
 
 async function token(claims: Record<string, unknown> = {}): Promise<string> {
 	const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -95,17 +98,28 @@ async function storage(request: Request, url: URL): Promise<Response> {
 	const authorization = request.headers.get("Authorization") ?? "";
 	const credential = url.searchParams.get("X-Amz-Credential") ?? /Credential=([^,]+)/.exec(authorization)?.[1];
 	if (id === undefined || !credential?.startsWith(`${id}_`)) return new Response(null, { status: 403 });
-	const fault = faults.get(`${request.method} ${url.pathname}`);
-	if (fault !== undefined) {
-		faults.delete(`${request.method} ${url.pathname}`);
-		return fault;
+	// A fault keyed with a Range answers only that ranged read.
+	for (const key of [
+		`${request.method} ${url.pathname} ${request.headers.get("Range")}`,
+		`${request.method} ${url.pathname}`,
+	]) {
+		const fault = faults.get(key)?.shift();
+		if (fault !== undefined) {
+			if (faults.get(key)?.length === 0) faults.delete(key);
+			return fault;
+		}
 	}
 	if (request.method === "PUT") {
 		expect(credential).toContain("_WRITE/");
 		const source = request.headers.get("x-amz-copy-source");
 		if (source !== null) {
 			expect(source).toBe(url.pathname);
-			expect(objects.has(source)).toBe(true);
+			const stored = objects.get(source);
+			if (stored === undefined) {
+				return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+			}
+			// B2 stores a copy as a new upload.
+			stored.modified = NOW;
 			copied.push(source);
 			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
 		}
@@ -121,19 +135,24 @@ async function storage(request: Request, url: URL): Promise<Response> {
 	}
 	const found = objects.get(url.pathname);
 	if (found === undefined) return new Response(null, { status: 404 });
-	const range = /^bytes=0-(\d+)$/.exec(request.headers.get("Range") ?? "");
+	const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("Range") ?? "");
 	if (range) {
-		const end = Math.min(Number(range[1]), found.body.length - 1);
-		return new Response(found.body.slice(0, end + 1), {
+		const start = Number(range[1]);
+		const end = Math.min(range[2] === "" ? Number.POSITIVE_INFINITY : Number(range[2]), found.body.length - 1);
+		return new Response(found.body.slice(start, end + 1), {
 			status: 206,
-			headers: { "Content-Range": `bytes 0-${end}/${found.body.length}`, ETag: '"etag"' },
+			headers: {
+				"Content-Range": `bytes ${start}-${end}/${found.body.length}`,
+				ETag: '"etag"',
+				...(found.modified === null ? {} : { "Last-Modified": new Date(found.modified ?? NOW).toUTCString() }),
+			},
 		});
 	}
 	return new Response(request.method === "HEAD" ? null : found.body, {
 		headers: {
 			"Content-Length": String(found.body.length),
 			ETag: '"etag"',
-			"Last-Modified": new Date(NOW).toUTCString(),
+			...(found.modified === null ? {} : { "Last-Modified": new Date(found.modified ?? NOW).toUTCString() }),
 			"x-amz-checksum-sha256": CHECKSUM,
 			"x-amz-version-id": "version",
 			...(found.seconds === undefined ? {} : { "x-amz-meta-seconds": found.seconds }),
@@ -158,6 +177,10 @@ beforeEach(() => {
 	cacheEvents = [];
 	cacheEventResponse = new Response(null, { status: 204 });
 	faults = new Map();
+	waits = [];
+	vi.spyOn(scheduler, "wait").mockImplementation(async (ms: number) => {
+		waits.push(ms);
+	});
 	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 	vi.spyOn(caches, "default", "get").mockReturnValue({
 		match: async () => undefined,
@@ -252,7 +275,7 @@ test("Nix private objects require a static credential and are never served publi
 	// An unavailable bucket's log line names B2's reason.
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const xml = "<Error><Code>ServiceUnavailable</Code><Message>slow down</Message></Error>";
-	faults.set(`GET /nix-public-ci/${NARINFO}`, new Response(xml, { status: 503 }));
+	faults.set(`GET /nix-public-ci/${NARINFO}`, [new Response(xml, { status: 503 })]);
 	await route(`${NIX}/${NARINFO}`);
 	expect(errors.mock.calls.map((call) => call[0])).toContain(
 		`Nix cache read unavailable: nix-public-ci/${NARINFO} answered 503 (ServiceUnavailable: slow down)`,
@@ -296,7 +319,147 @@ test("Nix private reads search only the token's accounts, in fixed order before 
 	expect(outbound.every((request) => request.includes(B2))).toBe(true);
 });
 
-test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both objects", async () => {
+/** A NAR body that breaks after its first `bytes` characters, as a reset B2 stream does. */
+function breaking(body: string, bytes: number): ReadableStream<Uint8Array> {
+	let pulls = 0;
+	return new ReadableStream({
+		pull(controller) {
+			if (pulls++ === 0) controller.enqueue(new TextEncoder().encode(body.slice(0, bytes)));
+			else controller.error(new Error("stream reset"));
+		},
+	});
+}
+
+test("Nix answers single byte ranges of a cold B2 read with 206 or 416, and the whole object otherwise", async () => {
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	const kept: Response[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async () => undefined,
+		put: async (_: Request, response: Response) => void kept.push(response),
+	} as unknown as Cache);
+	const get = (headers: Record<string, string>) => route(`${NIX}/${NAR}`, { headers });
+
+	for (const [header, start, end] of [
+		["bytes=2-4", 2, 4],
+		["bytes=4-", 4, 8],
+		["bytes=-3", 6, 8],
+		["bytes=-100", 0, 8],
+		["bytes=3-100", 3, 8],
+		["bytes=0-", 0, 8],
+	] as const) {
+		const res = await get({ Range: header });
+		expect(res.status).toBe(206);
+		expect(res.headers.get("Content-Range")).toBe(`bytes ${start}-${end}/${NAR_BODY.length}`);
+		expect(res.headers.get("Content-Length")).toBe(String(end - start + 1));
+		expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+		expect(res.headers.get("ETag")).toBe('"etag"');
+		expect(await res.text()).toBe(NAR_BODY.slice(start, end + 1));
+	}
+	// The edge keeps only the whole object, never a slice.
+	expect(kept.map((response) => response.status)).toEqual(Array(6).fill(200));
+	for (const response of kept) {
+		expect(response.headers.get("ETag")).toBe('"etag"');
+		expect(await response.text()).toBe(NAR_BODY);
+	}
+
+	for (const header of ["bytes=9-", "bytes=-0", "bytes=100-200"]) {
+		const res = await get({ Range: header });
+		expect(res.status, header).toBe(416);
+		expect(res.headers.get("Content-Range")).toBe(`bytes */${NAR_BODY.length}`);
+	}
+	// Malformed, multi-range, and other-version If-Range requests get the whole object.
+	for (const headers of <Record<string, string>[]>[
+		{ Range: "bytes=0-1,3-4" },
+		{ Range: "bytes=5-2" },
+		{ Range: "items=0-1" },
+		{ Range: "bytes=-" },
+		{ Range: "bytes=2-4", "If-Range": '"other"' },
+	]) {
+		const res = await get(headers);
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+		expect(await res.text()).toBe(NAR_BODY);
+	}
+	expect((await get({ Range: "bytes=2-4", "If-Range": '"etag"' })).status).toBe(206);
+	const head = await route(`${NIX}/${NAR}`, { method: "HEAD", headers: { Range: "bytes=2-4" } });
+	expect(head.status).toBe(200);
+	expect(head.headers.get("ETag")).toBe('"etag"');
+	expect(head.headers.get("Accept-Ranges")).toBe("bytes");
+});
+
+test("Nix resumes a broken ranged read from where it broke, up to the range's end", async () => {
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const ranged = (start: number, end: number, body: ReadableStream<Uint8Array>) =>
+		new Response(body, {
+			status: 206,
+			headers: { "Content-Range": `bytes ${start}-${end}/${NAR_BODY.length}`, ETag: '"etag"' },
+		});
+	faults.set(`GET /nix-public-ci/${NAR} bytes=2-6`, [ranged(2, 6, breaking(NAR_BODY.slice(2, 7), 2))]);
+	faults.set(`GET /nix-public-ci/${NAR} bytes=4-6`, [ranged(4, 6, breaking(NAR_BODY.slice(4, 7), 1))]);
+	const res = await route(`${NIX}/${NAR}`, { headers: { Range: "bytes=2-6" } });
+	expect(res.status).toBe(206);
+	expect(await res.text()).toBe(NAR_BODY.slice(2, 7));
+	expect(faults.size).toBe(0);
+});
+
+test("Nix serves ranges of an authorized private read without touching the edge", async () => {
+	objects.set(`/nix-private-moq-dev/${NAR}`, { body: "private NAR" });
+	const put = vi.fn();
+	vi.spyOn(caches, "default", "get").mockReturnValue({ match: async () => undefined, put } as unknown as Cache);
+	const read = (credential: string) =>
+		route(`${NIX}/private/${NAR}`, { headers: { Authorization: `Bearer ${credential}`, Range: "bytes=8-" } });
+	expect((await read("runner")).status).toBe(401);
+	const res = await read("moq-reader");
+	expect(res.status).toBe(206);
+	expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+	expect(res.headers.get("Content-Range")).toBe("bytes 8-10/11");
+	expect(await res.text()).toBe("NAR");
+	expect(put).not.toHaveBeenCalled();
+});
+
+test("Nix slices warm edge hits and refills entries kept without an ETag", async () => {
+	// The Workers runtime's own Cache API, so its Range slicing is exercised rather than modeled.
+	vi.spyOn(caches, "default", "get").mockRestore();
+	const key = `nar/1${"3".repeat(51)}.nar.zst`;
+	const body = "0123456789";
+	objects.set(`/nix-public-ci/${key}`, { body });
+	const edge = new Request(`${NIX}/${key}`);
+	// An entry kept before the cache sent ETags is read from B2 again.
+	await caches.default.put(
+		edge,
+		new Response("stale", {
+			headers: { "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": "5" },
+		}),
+	);
+	const first = await route(`${NIX}/${key}`, { headers: { Range: "bytes=1-3" } });
+	expect(await first.text()).toBe("123");
+	expect(outbound).toContain(`GET ${B2}/nix-public-ci/${key}`);
+	const refilled = await caches.default.match(edge);
+	expect(refilled?.headers.get("ETag")).toBe('"etag"');
+	expect(await refilled?.text()).toBe(body);
+
+	outbound.length = 0;
+	const hit = await route(`${NIX}/${key}`, { headers: { Range: "bytes=-4" } });
+	expect(hit.status).toBe(206);
+	expect(hit.headers.get("Content-Range")).toBe("bytes 6-9/10");
+	expect(hit.headers.get("Content-Length")).toBe("4");
+	expect(hit.headers.get("ETag")).toBe('"etag"');
+	expect(hit.headers.get("Accept-Ranges")).toBe("bytes");
+	expect(await hit.text()).toBe("6789");
+	const whole = await route(`${NIX}/${key}`);
+	expect(whole.status).toBe(200);
+	expect(whole.headers.get("Accept-Ranges")).toBe("bytes");
+	expect(await whole.text()).toBe(body);
+	const past = await route(`${NIX}/${key}`, { headers: { Range: "bytes=10-" } });
+	expect(past.status).toBe(416);
+	expect(past.headers.get("Content-Range")).toBe("bytes */10");
+	expect(outbound).toEqual([]);
+	// The ranged answers never replaced the whole object.
+	expect(await (await caches.default.match(edge))?.text()).toBe(body);
+});
+
+test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-uploaded pair as is on refresh", async () => {
 	const upload = { cache: "public-ci", nars: [NAR] };
 	const push = `${NIX}/push`;
 	expect((await post(`${push}/upload`, upload, await token({ repository_owner_id: "999" }))).status).toBe(403);
@@ -315,8 +478,54 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both 
 		200,
 	);
 	expect(objects.get(`/nix-public-ci/${NARINFO}`)?.body).toContain("Sig: nix.test-1:");
-	expect((await post(`${push}/refresh`, { hashes: [HASH] }, await token())).status).toBe(200);
-	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
+	const refreshed = await post(`${push}/refresh`, { hashes: [HASH] }, await token());
+	expect(await refreshed.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
+	// Both were just uploaded, so the lifecycle already keeps them.
+	expect(copied).toEqual([]);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test.each([
+	["a 7-day-old pair whose NAR came first", NOW - 7 * DAY, NOW - 7 * DAY + 5000, []],
+	["a stale NAR", NOW - 7 * DAY - 1, NOW - DAY, [NAR, NARINFO]],
+	["a stale narinfo", NOW - DAY, NOW - 7 * DAY - 1, [NAR, NARINFO]],
+	["a NAR with no upload time", null, NOW, [NAR, NARINFO]],
+	["a narinfo with no upload time", NOW, null, [NAR, NARINFO]],
+] as const)(
+	"Nix refresh of %s copies the NAR, then the narinfo, only when either is over 7 days old",
+	async (_, nar, info, copies) => {
+		objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY, modified: nar });
+		objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: info });
+		const res = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token());
+		expect(await res.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
+		expect(copied).toEqual(copies.map((key) => `/nix-public-ci/${key}`));
+		for (const key of copies) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
+	},
+);
+
+test("Nix refresh answers release-only paths and names paths whose CI NAR or narinfo is gone", async () => {
+	const other = `${"1".repeat(32)}`;
+	const gone = `${"2".repeat(32)}`;
+	const push = `${NIX}/push/refresh`;
+	objects.set(`/nix-public-release/${other}.narinfo`, { body: "release narinfo" });
+	// A stale narinfo whose NAR the lifecycle already dropped.
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
+	const res = await post(push, { hashes: [HASH, other, gone] }, await token());
+	expect(res.status).toBe(409);
+	expect(await res.json()).toEqual({
+		error: "The cache no longer holds these paths; push them anew.",
+		missing: [HASH, gone],
+	});
+	expect(copied).toEqual([]);
+	// A fresh narinfo whose NAR is gone, which the probe finds before any copy.
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	const fresh = await post(push, { hashes: [HASH] }, await token());
+	expect(await fresh.json()).toMatchObject({ missing: [HASH] });
+	expect(copied).toEqual([]);
+
+	const release = await post(push, { hashes: [other] }, await token());
+	expect(await release.json()).toEqual({ hashes: { [other]: "release" } });
 });
 
 test.each([
@@ -378,16 +587,19 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	const bucket = "/nix-private-moq-dev";
 	objects.set(`${bucket}/${NAR}`, { body: NAR_BODY });
 	// A HEAD's 403 says nothing more; the ranged GET after it shows the object is there.
-	faults.set(`HEAD ${bucket}/${NAR}`, new Response(null, { status: 403 }));
+	faults.set(`HEAD ${bucket}/${NAR}`, [new Response(null, { status: 403 })]);
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain(
 		`nix-private-moq-dev answered 403 to HEAD ${NAR}, then 206 (bytes 0-0/${NAR_BODY.length}) to a ranged GET`,
 	);
 	expect(objects.has(`${bucket}/${NARINFO}`)).toBe(false);
 
-	// One narinfo stored and the other refused: sending the same batch again stores both, the first unchanged.
+	// One narinfo stored and the other refused through every try: sending the same batch again stores both, the first unchanged.
 	const xml = "<Error><Code>InternalError</Code><Message>retry</Message></Error>";
-	faults.set(`PUT ${bucket}/${"1".repeat(32)}.narinfo`, new Response(xml, { status: 500 }));
+	faults.set(
+		`PUT ${bucket}/${"1".repeat(32)}.narinfo`,
+		[1, 2, 3].map(() => new Response(xml, { status: 500 })),
+	);
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain("answered 500 (InternalError: retry) to PUT");
 	const first = objects.get(`${bucket}/${NARINFO}`)?.body;
@@ -396,6 +608,57 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(200);
 	expect(objects.get(`${bucket}/${NARINFO}`)?.body).toBe(first);
 	expect(objects.get(`${bucket}/${"1".repeat(32)}.narinfo`)?.body).toContain("Sig: nix.test-moq-dev-1:");
+});
+
+test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail naming B2's code after the last", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const xml = (code: string) => `<Error><Code>${code}</Code><Message>incident id 1</Message></Error>`;
+	const fail = (key: string, ...statuses: number[]) =>
+		faults.set(
+			key,
+			statuses.map(
+				(status) => new Response(xml(status === 503 ? "ServiceUnavailable" : "InternalError"), { status }),
+			),
+		);
+	const missing = async (hashes: string[]) =>
+		post(`${NIX}/push/missing`, { cache: "public-ci", hashes }, await token());
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+
+	// Recovering within the tries: the narinfo read on the second, the NAR read on the third.
+	fail(`GET /nix-public-ci/${NARINFO}`, 503);
+	fail(`GET /nix-public-ci/${NAR}`, 429, 500);
+	const recovered = await missing([HASH]);
+	expect(recovered.status).toBe(200);
+	expect(await recovered.json()).toEqual({ missing: [] });
+	expect(faults.size).toBe(0);
+	// Jittered around 250 ms, doubling for the NAR's second resend.
+	expect(waits).toHaveLength(3);
+	for (const ms of waits) expect(ms).toBeGreaterThanOrEqual(125);
+	expect(Math.max(...waits)).toBeGreaterThanOrEqual(250);
+	expect(Math.max(...waits)).toBeLessThan(750);
+
+	// Failing every try fails the request, naming B2's code, and sends no fourth.
+	waits = [];
+	fail(`GET /nix-public-ci/${NARINFO}`, 500, 503, 500, 200);
+	expect((await missing([HASH])).status).toBe(500);
+	expect(waits).toHaveLength(2);
+	expect(faults.get(`GET /nix-public-ci/${NARINFO}`)).toHaveLength(1);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(
+		`nix-public-ci answered 500 (InternalError: incident id 1) to GET ${NARINFO}`,
+	);
+	faults.clear();
+
+	// Neither a copy's 524 nor a read outside a push is resent.
+	waits = [];
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
+	faults.set(`PUT /nix-public-ci/${NAR}`, [new Response(null, { status: 524 })]);
+	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token())).status).toBe(500);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 524 to copying ${NAR} onto itself`);
+	fail(`GET /nix-public-release/${NARINFO}`, 503);
+	await route(`${NIX}/${NARINFO}`);
+	expect(faults.size).toBe(0);
+	expect(waits).toEqual([]);
 });
 
 test.each([
@@ -527,7 +790,7 @@ test("failed lookups emit nothing and an ingest failure leaves the answer intact
 	expect((await post(lookup, { ...query, units: [] })).status).toBe(400);
 	expect((await post(lookup, { ...query, visibility: "private" })).status).toBe(404);
 	expect((await post(lookup, query, "unknown-token")).status).toBe(401);
-	faults.set(`HEAD /tasks-public/${taskKey}`, new Response(null, { status: 503 }));
+	faults.set(`HEAD /tasks-public/${taskKey}`, [new Response(null, { status: 503 })]);
 	expect((await post(lookup, query)).status).toBe(503);
 	expect(cacheEvents).toEqual([]);
 

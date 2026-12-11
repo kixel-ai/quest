@@ -70,13 +70,24 @@ export interface ResolveOptions {
 	oursLabel?: string;
 	baseLabel?: string;
 	theirsLabel?: string;
+	/** Whether conflicts show the base too; read from git's `merge.conflictStyle` when unset. */
+	diff3?: boolean;
+}
+
+/** A merge input git would treat as binary, which `quest resolve` reports as a conflict, keeping ours. */
+export class BinaryFile extends Error {
+	constructor(readonly path: string) {
+		super(`cannot merge binary file ${path}`);
+	}
 }
 
 /**
  * Merge `theirs` into `ours` from their common `base`, as `git merge-file`
  * does, writing the result to `ours`. Returns how many conflicts remain.
- * Refuses, as git does, a file that looks binary, and one that is not UTF-8,
- * so the driver falls back to git's own merge rather than rewrite its bytes.
+ * Throws `BinaryFile`, leaving `ours` as it was, when any version looks binary,
+ * since `git merge-file` refuses binaries with a status git takes for a crashed
+ * driver, aborting the whole merge. Refuses a file that is not UTF-8, so the
+ * driver falls back to git's own merge rather than rewrite its bytes.
  */
 export function resolveFile(ours: string, base: string, theirs: string, options: ResolveOptions = {}): number {
 	const markerSize = options.markerSize ?? MARKER_SIZE;
@@ -89,10 +100,11 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	};
 	if (Object.values(labels).some((label) => /[\r\n]/.test(label)))
 		throw new Error("conflict labels must be single lines");
-	const [o, b, t] = [ours, base, theirs].map((file) => {
-		const bytes = readFileSync(file);
-		// Git's own test for a binary file: a NUL in its first 8000 bytes.
-		if (bytes.subarray(0, 8000).includes(0)) throw new Error(`cannot merge binary file ${file}`);
+	const files = [ours, base, theirs].map((file) => ({ file, bytes: readFileSync(file) }));
+	// Git's own test for a binary file: a NUL in its first 8000 bytes.
+	const binary = files.find(({ bytes }) => bytes.subarray(0, 8000).includes(0));
+	if (binary !== undefined) throw new BinaryFile(binary.file);
+	const [o, b, t] = files.map(({ file, bytes }) => {
 		try {
 			return UTF8.decode(bytes);
 		} catch {
@@ -101,8 +113,11 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	});
 
 	const resolved = resolveConflicts(ours, o, b, t);
-	writeFileSync(ours, render(resolved, markerSize, diff3(), labels));
-	return resolved.filter((chunk) => !Array.isArray(chunk)).length;
+	const conflicts = resolved.filter((chunk) => !Array.isArray(chunk)).length;
+	// The style only renders conflicts, so a clean merge asks git nothing.
+	const style = conflicts === 0 ? false : (options.diff3 ?? diff3());
+	writeFileSync(ours, render(resolved, markerSize, style, labels));
+	return conflicts;
 }
 
 /** Strict, and keeping a byte order mark, so the text written back is the bytes read. */

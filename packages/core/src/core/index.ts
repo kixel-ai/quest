@@ -69,6 +69,8 @@ export {
 	heldHigh,
 	highHits,
 	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	matches,
 	PLANS,
 	parseRiskFile,
@@ -87,8 +89,12 @@ export {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
+	type LandGenerated,
+	isGenerated,
 	type ManifestTask,
+	TASK_PHASES,
 	TASK_TIERS,
+	type TaskPhase,
 	type TaskPick,
 	type TaskTier,
 	parseQuestManifest,
@@ -99,15 +105,17 @@ export {
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
-export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
-export { type Finding, ROOT, check, formatFinding } from "./rules";
+export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
+export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
 	type Draft,
+	type Gate,
 	type RankedQuest,
 	type WaitingCheck,
 	type WaitingQuest,
+	gating,
 	ranking,
 	unblocked,
 	waiting,
@@ -148,6 +156,7 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
+	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -196,6 +205,8 @@ export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeW
 export {
 	ARMS,
 	type Arm,
+	BREAKER_VERDICTS,
+	type BreakerVerdict,
 	type EndedSession,
 	type GatedRun,
 	type Heartbeat,
@@ -229,7 +240,9 @@ export {
 	parseDecisions,
 } from "./decisions";
 export {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,
@@ -240,6 +253,7 @@ export {
 	RUN_OUTCOMES,
 	type RulingVerdict,
 	type ReviewRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type WorkerReviewUpload,
 	type RunOutcome,
@@ -279,6 +293,7 @@ export {
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,
 } from "./task-cache";
@@ -303,6 +318,7 @@ export {
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostPressure,
@@ -354,6 +370,8 @@ export {
 	type Review,
 	type ReviewRecord,
 	type ReviewsPage,
+	SECURITY_PASSES,
+	type SecurityPass,
 	type Signal,
 	type StarterHold,
 	type Status,

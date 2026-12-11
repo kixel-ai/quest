@@ -7,12 +7,38 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Connection } from "../src/shared/clickhouse";
+import { onProcessEnd } from "../../../test/teardown";
+import { type Connection, exec } from "../src/shared/clickhouse";
+import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
 
 /** A running server, and how to stop it. */
 export interface TestServer {
 	admin: Omit<Connection, "database">;
+	/** Run a setup step, naming it and the server's latest log on stderr if it outlasts {@link SLOW}. */
+	phase<T>(name: string, work: () => Promise<T>): Promise<T>;
 	stop(): Promise<void>;
+}
+
+/** How long a setup step runs before it is reported, well within the suites' 60s hook timeout. */
+const SLOW = 20_000;
+
+/** Run `work`, reporting on stderr once it outlasts {@link SLOW} and again when it ends, so a hook timeout names its step. */
+async function phase<T>(name: string, log: () => string, work: () => Promise<T>): Promise<T> {
+	const started = performance.now();
+	let reported = false;
+	const timer = setTimeout(() => {
+		reported = true;
+		console.error(
+			`ClickHouse setup: ${name} still running after ${SLOW / 1000}s; the server's log ends:\n${log().slice(-4_000)}`,
+		);
+	}, SLOW);
+	try {
+		return await work();
+	} finally {
+		clearTimeout(timer);
+		if (reported)
+			console.error(`ClickHouse setup: ${name} ended after ${Math.round(performance.now() - started)}ms`);
+	}
 }
 
 /** A port nothing listens on now. */
@@ -55,13 +81,16 @@ export async function startClickHouse(): Promise<TestServer> {
 	// The admin user the server's migrations run as: DDL and access management, from loopback only. Its profile skips
 	// the fsync after each table's metadata write, which a throwaway server never needs: the suites' setup makes
 	// thousands, and in a disk-backed temp directory on a busy shared filesystem each waits on the journal, long enough
-	// to run a file's setup past its hook timeout.
+	// to run a file's setup past its hook timeout. It also runs each query on one thread: by
+	// default a query fans out to every core, which on these tiny tables only contends, and the migrations alone then
+	// spent 40s of CPU (39s of wall time on one free core) where one thread spends 3s.
 	writeFileSync(
 		join(dir, "users.yaml"),
 		[
 			"profiles:",
 			"  default:",
 			"    fsync_metadata: 0",
+			"    max_threads: 1",
 			"users:",
 			"  default:",
 			'    password: ""',
@@ -91,26 +120,35 @@ export async function startClickHouse(): Promise<TestServer> {
 			resolve();
 		}),
 	);
-	await new Promise<void>((resolve, reject) => {
-		let log = "";
-		child.once("error", (error) => {
-			remove();
-			reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
-		});
-		// On close, once the streams are read, so the error carries the whole log.
-		child.once("close", (code) => reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)));
-		// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
-		const read = (chunk: Buffer) => {
-			log += chunk.toString();
-			if (log.includes("Ready for connections")) resolve();
-			if (log.length > 1_000_000) log = log.slice(-100_000);
-		};
-		child.stderr.on("data", read);
-		child.stdout.on("data", read);
-	});
+	let log = "";
+	const tail = () => log;
+	await phase(
+		"start",
+		tail,
+		() =>
+			new Promise<void>((resolve, reject) => {
+				child.once("error", (error) => {
+					remove();
+					reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
+				});
+				// On close, once the streams are read, so the error carries the whole log.
+				child.once("close", (code) =>
+					reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)),
+				);
+				// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
+				const read = (chunk: Buffer) => {
+					log += chunk.toString();
+					if (log.includes("Ready for connections")) resolve();
+					if (log.length > 1_000_000) log = log.slice(-100_000);
+				};
+				child.stderr.on("data", read);
+				child.stdout.on("data", read);
+			}),
+	);
 	let stopped: Promise<void> | undefined;
 	return {
 		admin: { url: `http://127.0.0.1:${port}`, user: "default", password: "" },
+		phase: (name, work) => phase(name, tail, work),
 		stop: () =>
 			(stopped ??= (async () => {
 				// A throwaway server needs no graceful shutdown, which waits out idle keep-alive connections.
@@ -118,4 +156,65 @@ export async function startClickHouse(): Promise<TestServer> {
 				await exited;
 			})()),
 	};
+}
+
+/** Connections to the process-wide migrated ClickHouse server shared by non-DDL-mutating test files. */
+export interface SharedClickHouse {
+	admin: Omit<Connection, "database">;
+	db: Connection;
+	reader: Connection;
+	grafana: Connection;
+}
+
+const SHARED_READER_PASSWORD = "reader-secret";
+const SHARED_GRAFANA_PASSWORD = "grafana";
+
+let shared: { server: TestServer; connections: SharedClickHouse } | undefined;
+
+/**
+ * Return the process-wide migrated ClickHouse server, starting and migrating it once and truncating every table
+ * plus the query cache between test files. Stopped when the test process finishes its last file.
+ */
+export async function sharedClickHouse(): Promise<SharedClickHouse> {
+	if (!shared) {
+		const server = await startClickHouse();
+		try {
+			const db: Connection = { ...server.admin, database: DATABASE };
+			await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
+			await setPassword(db, GRAFANA_USER, SHARED_GRAFANA_PASSWORD);
+			const connections: SharedClickHouse = {
+				admin: server.admin,
+				db,
+				reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
+				grafana: { ...db, user: GRAFANA_USER, password: SHARED_GRAFANA_PASSWORD },
+			};
+			shared = { server, connections };
+			onProcessEnd(async () => {
+				const current = shared;
+				shared = undefined;
+				await current?.server.stop();
+			});
+			return connections;
+		} catch (error) {
+			await server.stop();
+			throw error;
+		}
+	}
+	await exec(shared.connections.db, `TRUNCATE ALL TABLES FROM ${DATABASE}`);
+	await exec(shared.connections.db, "SYSTEM DROP QUERY CACHE");
+	return shared.connections;
+}
+
+/** Run `work` over `items` with at most `limit` in flight at once, keeping ClickHouse under its 10s query cap on loaded hosts. */
+export async function concurrent<T>(
+	items: readonly T[],
+	limit: number,
+	work: (item: T) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, async () => {
+			while (next < items.length) await work(items[next++]!);
+		}),
+	);
 }

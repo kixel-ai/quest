@@ -15,15 +15,25 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
 import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../packages/cli/src/worktree";
+import {
+	IDLE_MS,
+	WORKSPACE,
+	Worktrees,
+	canonical,
+	derivedDefaults,
+	diskUsage,
+	processDirectories,
+	worktreePath,
+} from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
+import { agentHeld } from "../packages/cli/src/agent";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -31,6 +41,18 @@ const source = dirname(dirname(fileURLToPath(import.meta.url)));
 const roots: string[] = [];
 function git(root: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+/**
+ * `git submodule <args>`, run on Windows as the builtin its shell script ends in, as `Worktrees.create` does, since
+ * the script's MSYS forks cost as much as whole Git commands there.
+ */
+function submodule(root: string, ...args: string[]): string {
+	const windows = process.platform === "win32";
+	return execFileSync("git", ["-C", root, windows ? "submodule--helper" : "submodule", ...args], {
+		encoding: "utf8",
+		env: windows ? { ...process.env, GIT_PROTOCOL_FROM_USER: "0" } : process.env,
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
 }
 /** A repository whose main holds one file and ignores scratch, at `path`. */
 const repository: (path: string) => string = template((dir) => {
@@ -68,7 +90,8 @@ function fixture(scopes?: Scopes) {
 	roots.push(root);
 	const repo = repository(join(root, "repo"));
 	const home = join(root, "state");
-	const worktrees = new Worktrees(home, scopes);
+	// No other process works in a fixture's checkouts, whatever runs on the host.
+	const worktrees = new Worktrees(home, scopes, { processes: () => new Set() });
 	return { root, repo, home, worktrees };
 }
 /** A process that has exited, identified so it can never match a live one. */
@@ -327,7 +350,8 @@ describe("worktrees", () => {
 		live.delete("orphan.scope");
 		// A clean submodule whose commits its remote has does not prevent removal.
 		const sub = repository(join(root, "sub"));
-		git(record.path, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub, "sub");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		submodule(record.path, "add", "--quiet", sub, "sub");
 		git(record.path, "commit", "-m", "submodule");
 		git(record.path, "update-ref", "refs/remotes/origin/work", "HEAD");
 		await worktrees.remove(record.id);
@@ -338,9 +362,9 @@ describe("worktrees", () => {
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
-		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
+		submodule(sub, "add", "--quiet", inner, "nested/inner");
 		git(sub, "commit", "-am", "nested submodule");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const record = await worktrees.create(repo, "nested", 10_000_000, "HEAD", ["sub/nested/inner/cache"]);
 		const nested = join(record.path, "sub", "nested", "inner");
@@ -418,7 +442,7 @@ describe("worktrees", () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const module = join(repo, "sub");
 		// A Git hook or `git submodule foreach` running the session exports these for the submodule.
@@ -449,7 +473,7 @@ describe("worktrees", () => {
 		writeFileSync(join(sub, "blob"), randomBytes(1 << 20));
 		git(sub, "add", "blob");
 		git(sub, "commit", "-q", "-m", "blob");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		expect(derivedDefaults(repo).reserve).toBeGreaterThan(2 << 20);
 		const record = await worktrees.create(repo, "stores", 1);
@@ -479,7 +503,7 @@ describe("worktrees", () => {
 		const pin = git(sub, "rev-parse", "HEAD");
 		git(sub, "tag", "-a", "published", "-m", "remote tag", pin);
 		git(sub, "reset", "--hard", "HEAD~1");
-		for (const name of ["pinned", "tagged"]) git(repo, "submodule", "add", "--quiet", sub, name);
+		for (const name of ["pinned", "tagged"]) submodule(repo, "add", "--quiet", sub, name);
 		git(join(repo, "pinned"), "checkout", "--detach", pin);
 		git(repo, "commit", "-am", "modules");
 		const record = await worktrees.create(repo, "published", 10_000_000);
@@ -496,8 +520,8 @@ describe("worktrees", () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
-		git(repo, "submodule", "add", "--quiet", sub, "first");
-		git(repo, "submodule", "add", "--quiet", sub, "second");
+		submodule(repo, "add", "--quiet", sub, "first");
+		submodule(repo, "add", "--quiet", sub, "second");
 		git(repo, "config", "-f", ".gitmodules", "submodule.second.url", join(root, "missing"));
 		git(repo, "config", "submodule.second.url", join(root, "missing"));
 		git(repo, "commit", "-am", "submodules");
@@ -514,13 +538,13 @@ describe("worktrees", () => {
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
-		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
+		submodule(sub, "add", "--quiet", inner, "nested/inner");
 		git(sub, "commit", "-am", "nested submodule");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const record = await worktrees.create(repo, "nested", 10_000_000);
 		// Populate explicitly too, so the removal protection can be tested independently of creation.
-		git(record.path, "submodule", "update", "--init", "--recursive");
+		submodule(record.path, "update", "--init", "--recursive");
 		const nested = join(record.path, "sub", "nested", "inner");
 		writeFileSync(join(nested, "file"), "local work");
 		await expect(worktrees.remove(record.id)).rejects.toThrow("modified or untracked");
@@ -551,7 +575,7 @@ describe("worktrees", () => {
 		git(nested, "checkout", "--detach", "HEAD~1");
 		await expect(worktrees.remove(record.id)).rejects.toThrow(local);
 		// Deinitializing does not make the repository's local refs disposable.
-		git(record.path, "submodule", "deinit", "--all");
+		submodule(record.path, "deinit", "--all");
 		writeFileSync(join(record.path, "sub", "untracked"), "kept after deinit");
 		await expect(worktrees.remove(record.id)).rejects.toThrow("uninitialized submodule contains files");
 		expect(readFileSync(join(record.path, "sub", "untracked"), "utf8")).toBe("kept after deinit");
@@ -1254,16 +1278,61 @@ describe("Claude Code hooks", () => {
 		rmSync(lock, { recursive: true });
 		expect((await created)!.trim()).toBe(join(canonical(repo), ".worktrees", "agent-wait"));
 	});
-	it("keeps names unique per repository, and asks for the ID where several share one", async () => {
-		const { root, repo, worktrees } = fixture();
+	it("keeps names unique per repository, and accepts the ID or path where several share one", async () => {
+		const { root, repo, home, worktrees } = fixture();
 		const other = repository(join(root, "other"));
 		const first = await worktrees.create(repo, "feature", 1_000_000);
 		const second = await worktrees.create(other, "feature", 1_000_000);
 		await expect(worktrees.create(repo, "feature", 1_000_000)).rejects.toThrow("already exists in this repository");
-		expect(() => worktrees.release("feature")).toThrow("give the ID instead");
-		expect(worktrees.release(second.id).phase).toBe("released");
-		await worktrees.remove(first.id);
+		expect(() => worktrees.release("feature")).toThrow("give the ID or path instead");
+		expect(() => worktrees.release("")).toThrow("unknown worktree");
+		expect(worktrees.release(second.path).phase).toBe("released");
+		expect(worktrees.restore(relative(process.cwd(), second.path)).phase).toBe("active");
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, repo)).toBe(first.path);
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, null)).toBeNull();
+		expect(worktreePath(second.path, { QUEST_WORKTREE_HOME: home }, null)).toBe(second.path);
+		await worktrees.remove(first.path);
+		expect(existsSync(first.path)).toBe(false);
 		expect(worktrees.release("feature").id).toBe(second.id);
+		// Dropping a record by path still works after the directory is gone.
+		git(other, "worktree", "unlock", second.path);
+		git(other, "worktree", "remove", second.path);
+		await worktrees.remove(second.path);
+		expect(worktrees.status().records).toEqual([]);
+	});
+	it("normalizes declared scratch paths and preserves the entire .tmp subtree when kept", async () => {
+		const { repo, worktrees } = fixture();
+		writeFileSync(join(repo, ".gitignore"), "cache/\n.tmp/\n.worktrees/\n");
+		git(repo, "commit", "-qam", "ignore tmp");
+		const record = await worktrees.create(repo, "tmp-sub", 1_000_000, "HEAD", [
+			"./cache/",
+			"./.tmp",
+			".tmp/reports/",
+		]);
+		expect(record.scratch).toEqual(["cache", ".tmp", ".tmp/reports"]);
+		mkdirSync(join(record.path, "cache"), { recursive: true });
+		writeFileSync(join(record.path, "cache", "a"), "drop");
+		mkdirSync(join(record.path, ".tmp", "reports"), { recursive: true });
+		writeFileSync(join(record.path, ".tmp", "reports", "out.md"), "keep");
+		worktrees.release(record.id, [WORKSPACE]);
+		expect(existsSync(join(record.path, "cache"))).toBe(false);
+		expect(readFileSync(join(record.path, ".tmp", "reports", "out.md"), "utf8")).toBe("keep");
+		await worktrees.remove(record.id);
+		expect(existsSync(record.path)).toBe(false);
+	});
+	it("waits out a busy registry lock when starting a supervised run", async () => {
+		const { repo, home, worktrees } = fixture(stubScopes({}));
+		const record = await worktrees.create(repo, "busy-run", 1_000_000);
+		const lock = join(home, "lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
+		let settled = false;
+		const running = worktrees.run(record.id, ["true"]);
+		void running.finally(() => (settled = true));
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(settled).toBe(false);
+		rmSync(lock, { recursive: true });
+		expect(await running).toEqual({ code: 0, failure: undefined });
 	});
 	it("reads the event on stdin and exits 1, never 2, on failure", async () => {
 		const { repo, home } = fixture();
@@ -1299,4 +1368,198 @@ describe("Claude Code hooks", () => {
 			).status,
 		).toBe(1);
 	});
+});
+
+describe("pruning", () => {
+	/** A fixture whose registry asks `merged` and whose repository's origin default branch is its main. */
+	function pruning(options: ConstructorParameters<typeof Worktrees>[2] = {}) {
+		const { root, repo, home } = fixture();
+		git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+		git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+		return {
+			root,
+			repo,
+			home,
+			worktrees: new Worktrees(home, undefined, { processes: () => new Set(), ...options }),
+		};
+	}
+	it("removes checkouts released an hour ago before creating, keeping session-held, in-use, dirty, mid-operation, unmerged, and active ones", async () => {
+		const squashed: string[] = [];
+		let clock = 1_000_000_000_000;
+		const used = new Set<string>();
+		// An unrelated directory nothing can resolve, as macOS reports another app's container, changes nothing.
+		const cwds = new Set(["/nonexistent/Library/Containers/other.app/Data"]);
+		const { repo, worktrees } = pruning({
+			merged: async (_, commit) => squashed.includes(commit),
+			inUse: (path) => used.has(path),
+			processes: () => cwds,
+			now: () => clock,
+		});
+		const merged = await worktrees.create(repo, "merged", 1_000_000);
+		git(merged.path, "commit", "--allow-empty", "-m", "squash-merged, its branch deleted");
+		squashed.push(git(merged.path, "rev-parse", "HEAD"));
+		const unmerged = await worktrees.create(repo, "unmerged", 1_000_000);
+		git(unmerged.path, "commit", "--allow-empty", "-m", "closed unmerged");
+		const dirty = await worktrees.create(repo, "dirty", 1_000_000);
+		writeFileSync(join(dirty.path, "untracked"), "work");
+		const bisecting = await worktrees.create(repo, "bisecting", 1_000_000);
+		git(bisecting.path, "bisect", "start");
+		const session = await worktrees.create(repo, "session", 1_000_000);
+		worktrees.attach(session.id, "live");
+		const active = await worktrees.create(repo, "active", 1_000_000);
+		const agent = await worktrees.create(repo, "agent", 1_000_000);
+		used.add(canonical(agent.path));
+		const busy = await worktrees.create(repo, "busy", 1_000_000);
+		cwds.add(join(canonical(busy.path), "sub"));
+		for (const record of [merged, unmerged, dirty, bisecting, session, agent, busy]) worktrees.release(record.id);
+		// A subagent's parent reads its kept workspace right after the release.
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		clock += IDLE_MS;
+
+		const pruned = await worktrees.prune();
+		expect(pruned.removed).toEqual([merged.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([unmerged.path, dirty.path, bisecting.path]);
+		expect(pruned.kept[0].reason).toContain("no merged change holds");
+		expect(pruned.kept[1].reason).toContain("untracked");
+		expect(pruned.kept[2].reason).toBe("an operation is in progress: BISECT_LOG");
+		for (const record of [unmerged, dirty, bisecting, session, active, agent, busy])
+			expect(existsSync(record.path)).toBe(true);
+		expect(existsSync(merged.path)).toBe(false);
+
+		// An ended session's released checkout goes once its last session ends.
+		await worktrees.detach("live", true);
+		clock += IDLE_MS;
+		expect((await worktrees.prune()).removed).toEqual([session.path]);
+		expect(existsSync(active.path)).toBe(true);
+	});
+	it("prunes on creation only when free space could not admit the reserve otherwise", async () => {
+		const gib = 2 ** 30;
+		let clock = 1_000_000_000_000;
+		let free = 100 * gib;
+		const { repo, worktrees } = pruning({ space: () => ({ free, total: 100 * gib }), now: () => clock });
+		const idle = await worktrees.create(repo, "idle", 1_000_000);
+		worktrees.release(idle.id);
+		clock += IDLE_MS;
+		await worktrees.create(repo, "roomy", 1_000_000);
+		expect(existsSync(idle.path)).toBe(true);
+		// Short of space, creation prunes first and still refuses, naming what pruning removed.
+		free = 5 * gib;
+		await expect(worktrees.create(repo, "short", 1 * gib)).rejects.toThrow(
+			`${5 * gib} bytes free after pruning 1 idle checkouts`,
+		);
+		expect(existsSync(idle.path)).toBe(false);
+	});
+	it("keeps pruning when a released checkout's directory was deleted by hand", async () => {
+		let clock = 1_000_000_000_000;
+		const { repo, worktrees } = pruning({ inUse: (path) => agentHeld(path), now: () => clock });
+		const gone = await worktrees.create(repo, "gone", 1_000_000);
+		const other = await worktrees.create(repo, "other", 1_000_000);
+		worktrees.release(gone.id);
+		worktrees.release(other.id);
+		rmSync(gone.path, { recursive: true, force: true });
+		clock += IDLE_MS;
+		const pruned = await worktrees.prune();
+		expect(pruned.removed).toEqual([other.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([gone.path]);
+	});
+	it("keeps every checkout, and refuses --all, where the host cannot tell which processes use one", async () => {
+		const gib = 2 ** 30;
+		let clock = 1_000_000_000_000;
+		let free = 100 * gib;
+		const { root, repo, worktrees } = pruning({
+			merged: async () => true,
+			processes: () => undefined,
+			space: () => ({ free, total: 100 * gib }),
+			now: () => clock,
+		});
+		const idle = await worktrees.create(repo, "idle", 1_000_000);
+		worktrees.release(idle.id);
+		const landed = join(root, "landed");
+		git(repo, "worktree", "add", "-q", "--detach", landed, "HEAD");
+		clock += IDLE_MS;
+
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		// Short of space, creation prunes nothing and refuses.
+		free = 5 * gib;
+		await expect(worktrees.create(repo, "short", 1 * gib)).rejects.toThrow(
+			`${5 * gib} bytes free after pruning 0 idle checkouts`,
+		);
+		await expect(worktrees.prune({ repository: repo })).rejects.toThrow(
+			`cannot tell which processes use a checkout on ${process.platform}`,
+		);
+		expect(existsSync(idle.path)).toBe(true);
+		expect(existsSync(landed)).toBe(true);
+	});
+	it("refuses a reserve that would leave less than the floor free, naming what pruning reclaimed", async () => {
+		const gib = 2 ** 30;
+		const { repo, worktrees } = pruning({
+			space: () => ({ free: 10 * gib, total: 100 * gib }),
+		});
+		await expect(worktrees.create(repo, "large", 6 * gib)).rejects.toThrow(
+			`insufficient free space for the reserve: ${10 * gib} bytes free after pruning 0 idle checkouts reclaimed 0 bytes, but the reserve of ${6 * gib} bytes needs ${5 * gib} more kept free`,
+		);
+		expect(worktrees.status().records).toEqual([]);
+		expect((await worktrees.create(repo, "small", 4 * gib)).phase).toBe("active");
+	});
+	it("removes other tools' finished worktrees only with --all", async () => {
+		const used = new Set<string>();
+		const cwds = new Set<string>();
+		const { root, repo, worktrees } = pruning({ inUse: (path) => used.has(path), processes: () => cwds });
+		const add = (name: string, ...flags: string[]) => {
+			const path = join(root, name);
+			git(repo, "worktree", "add", "-q", "--detach", ...flags, path, "HEAD");
+			return canonical(path);
+		};
+		const landed = add("landed");
+		const ahead = add("ahead");
+		git(ahead, "commit", "--allow-empty", "-m", "unmerged");
+		const locked = add("locked", "--lock", "--reason", "another tool");
+		const dirty = add("dirty");
+		writeFileSync(join(dirty, "file"), "changed\n");
+		// A ref private to the worktree is its only hold on that commit.
+		const bisected = add("bisected");
+		git(bisected, "commit", "--allow-empty", "-m", "only a private ref holds this");
+		git(bisected, "update-ref", "refs/worktree/kept", "HEAD");
+		git(bisected, "checkout", "-q", "--detach", "HEAD~1");
+		// A queued turn holds a landed checkout before any process works in it.
+		const queued = add("queued");
+		used.add(queued);
+		const busy = add("busy");
+		cwds.add(busy);
+		const owned = await worktrees.create(repo, "owned", 1_000_000);
+
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		const pruned = await worktrees.prune({ repository: repo });
+		expect(pruned.removed).toEqual([landed]);
+		expect(Object.fromEntries(pruned.kept.map(({ path, reason }) => [path, reason]))).toEqual({
+			[ahead]: expect.stringContaining("neither the remote's default branch nor a merged change"),
+			[locked]: "locked by its owner: another tool",
+			[dirty]: expect.stringContaining("modified or untracked files"),
+			[bisected]: expect.stringContaining("neither the remote's default branch nor a merged change"),
+			[queued]: "another tool still uses it",
+			[busy]: `a process works in ${busy}`,
+		});
+		for (const path of [ahead, locked, dirty, bisected, queued, busy, owned.path])
+			expect(existsSync(path)).toBe(true);
+		expect(existsSync(landed)).toBe(false);
+	});
+	it.if(process.platform === "linux" || process.platform === "darwin")(
+		"probes this user's processes for their resolved working directories",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "quest-worktree-test-"));
+			roots.push(root);
+			mkdirSync(join(root, "target"));
+			symlinkSync(join(root, "target"), join(root, "link"));
+			const child = spawn(process.execPath, ["-e", "console.log('ready'); setInterval(() => {}, 1e6)"], {
+				cwd: join(root, "link"),
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			try {
+				await new Promise((resolve) => child.stdout.once("data", resolve));
+				expect(processDirectories()).toContain(realpathSync(join(root, "target")));
+			} finally {
+				child.kill();
+			}
+		},
+	);
 });

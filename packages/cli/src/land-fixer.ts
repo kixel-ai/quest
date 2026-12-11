@@ -34,7 +34,7 @@ export class ReviewRefusal extends FixerRefusal {}
 /**
  * The failure log a handback quotes: the lines the fixer cited, else the tail of the gate's failing
  * output, so a fixer that failed for its own reasons still shows why the gate dropped the PR. Its
- * own output's tail follows in `outputSection`; the whole stays in its job log on the host.
+ * own output's tail precedes it in `outputSection`; the whole stays in its job log on the host.
  */
 export function handbackLog(log: string, lines?: [number, number]): string {
 	if (!lines) return readLog(log, "tail").trimEnd().split("\n").slice(-100).join("\n");
@@ -118,9 +118,9 @@ export interface Process {
 /**
  * How a round ended: a fixer commit (`fixed`), a clean base merge with no fixer edit (`merged`), no new
  * commit for a failure the fixer found no cause of outside the PR (`unchanged`), an unchanged re-enqueue
- * for the cause it named (`flaky`, `base`, or `environment`), or a handback.
+ * for the cause it named (`flaky`, `base`, or `environment`), a parked base failure, or a handback.
  */
-export type Outcome = "fixed" | "merged" | "unchanged" | Cause | "handback";
+export type Outcome = "fixed" | "merged" | "generated" | "unchanged" | Cause | "parked" | "handback";
 
 /** One failure a pick was blamed for, and what came of it. */
 export interface Round {
@@ -207,13 +207,13 @@ export function saveRound(state: string, number: number, record: History, round:
 /**
  * Why a pick stops being fixed while each round still changes something: a round with no new commit
  * for a failure with no cause outside the PR (`unchanged`), the failure a fix addressed recurring right
- * after it (`repeated`), or `REQUEUE_LIMIT` unchanged re-enqueues in a row, whatever their causes
- * (`requeued`).
+ * after it (`repeated`), `REQUEUE_LIMIT` flaky or base re-enqueues in a row (`requeued`), or the
+ * runner's environment failing the pick a second time (`environment`).
  */
-export type StopRule = "unchanged" | "repeated" | "requeued";
+export type StopRule = "unchanged" | "repeated" | "requeued" | "environment";
 /**
- * The unchanged re-enqueues in a row that hand a PR back, so a real nondeterministic bug in it, or a
- * base or runner that keeps failing it, reaches a person.
+ * The unchanged flaky or base re-enqueues in a row that hand a PR back, so a real nondeterministic bug
+ * in it, or a base that keeps failing it, reaches a person.
  */
 export const REQUEUE_LIMIT = 3;
 const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly string[]).includes(outcome);
@@ -221,11 +221,18 @@ const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly stri
 /**
  * The stop rule `round` fires after `rounds`, the pick's earlier rounds, if any. A re-enqueue resets
  * neither of the other rules: the failure a fix addressed recurring after flaky rounds is still a
- * repeat. A fixer's own handback needs no rule.
+ * repeat. A runner's environment gets one retry per pick, in case a healthy runner takes the build,
+ * and spends none of the requeue budget. Parked rounds neither fire nor reset a stop rule, nor do
+ * `[land.generated]` passes, which ran no model, so a failure one left still gets the fixer's round.
  */
-export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
-	if (round.outcome === "handback") return undefined;
+export function stopRule(all: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
+	const inert = (outcome: Outcome) => outcome === "parked" || outcome === "generated";
+	if (round.outcome === "handback" || inert(round.outcome)) return undefined;
+	const rounds = all.filter((item) => !inert(item.outcome));
 	if (round.outcome === "unchanged") return "unchanged";
+	// The runner's verdict stands even on a step a fix just addressed: a broken cache fails that step too.
+	if (round.outcome === "environment")
+		return rounds.some((item) => item.outcome === "environment") ? "environment" : undefined;
 	const last = rounds.filter((item) => !requeue(item.outcome)).at(-1);
 	if (
 		(last?.outcome === "fixed" || last?.outcome === "merged") &&
@@ -233,8 +240,9 @@ export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failur
 	)
 		return "repeated";
 	if (!requeue(round.outcome)) return undefined;
+	const counted = rounds.filter((item) => item.outcome !== "environment");
 	let streak = 1;
-	for (let index = rounds.length - 1; index >= 0 && requeue(rounds[index].outcome); index--) streak++;
+	for (let index = counted.length - 1; index >= 0 && requeue(counted[index].outcome); index--) streak++;
 	return streak >= REQUEUE_LIMIT ? "requeued" : undefined;
 }
 
@@ -251,11 +259,11 @@ export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failu
 		case "requeued":
 			return `stop rule (requeue limit): the failure was requeued unchanged ${REQUEUE_LIMIT} times in a row, last ${
 				round.outcome === "base"
-					? "because the base fails it too; the base may need a fix"
-					: round.outcome === "environment"
-						? "because the runner's environment fails it; the runner may need a fix"
-						: "judged flaky; it may be a real nondeterministic bug"
+					? "because the failure still reproduces on a recently tested base commit"
+					: "judged flaky; it may be a real nondeterministic bug"
 			}`;
+		case "environment":
+			return `stop rule (runner environment): the runner's environment failed it again after one retry, last at ${round.failure}`;
 	}
 }
 
@@ -396,6 +404,12 @@ export async function launch(
 	child.unref();
 }
 
+/** Whether the daemon restarted since it launched `job`: a restart stops its whole unit, fixers included, unless the host keeps them running. */
+export function daemonRestarted(job: Process): boolean {
+	const daemon = identity(process.pid);
+	return Boolean(job.daemon && daemon && job.daemon !== daemon);
+}
+
 /** Whether the fixer process ended, recording its error or, on a clean exit, reading its result with `read`. */
 export function settle(
 	path: string,
@@ -404,9 +418,7 @@ export function settle(
 	timeout: number,
 	read: () => void,
 ): boolean {
-	// A restart stops the daemon's whole unit, fixers included, unless the host keeps them running.
-	const daemon = identity(process.pid);
-	const restarted = job.daemon && daemon && job.daemon !== daemon ? "; the daemon restarted while it ran" : "";
+	const restarted = daemonRestarted(job) ? "; the daemon restarted while it ran" : "";
 	if (existsSync(`${path}.exit`)) {
 		const code = readFileSync(`${path}.exit`, "utf8");
 		if (job.terminating === undefined && code === "0")
@@ -414,7 +426,7 @@ export function settle(
 				read();
 			} catch (error) {
 				// The wrapper succeeded, so its output is the agent's transcript, not the cause.
-				job.error = `invalid fixer result: ${String(error)}; run /quest-iterate`;
+				job.error = `invalid fixer result: ${String(error)}`;
 			}
 		else {
 			const cause = exited(code);
@@ -425,10 +437,10 @@ export function settle(
 					: undefined;
 			job.error =
 				job.terminating !== undefined
-					? "fixer timed out; run /quest-iterate"
+					? "fixer timed out"
 					: job.wrapperError
 						? `fixer ${cause}: ${job.wrapperError}`
-						: `fixer ${cause}${restarted}; run /quest-iterate`;
+						: `fixer ${cause}${restarted}`;
 			job.output = outputTail(path);
 		}
 	} else if (deps.now() > deadline(path, job, deps.now(), timeout)) {
@@ -448,13 +460,13 @@ export function settle(
 				process.kill(-job.pid, "SIGKILL");
 			} catch {}
 		}
-		job.error = "fixer timed out; run /quest-iterate to diagnose and retry";
+		job.error = "fixer timed out";
 		job.output = outputTail(path);
 	}
 	// Without a launch identity (an unreadable /proc), only its exit status or the timeout can end the job.
 	else if (!job.identity || (job.pid && identity(job.pid) === job.identity)) return false;
 	else {
-		job.error = `fixer stopped without recording an exit status${restarted}; run /quest-iterate`;
+		job.error = `fixer stopped without recording an exit status${restarted}`;
 		job.output = outputTail(path);
 	}
 	save(path, job);
@@ -486,11 +498,12 @@ export function wrapperError(path: string): string | undefined {
 
 /**
  * The handback section quoting a failed fixer's `output`, so a crash before the agent started, such as
- * a launcher refusing the upload, names its cause on the PR. Empty when it does not fit in `room`.
+ * a launcher refusing the upload, names its cause on the PR, or saying it printed nothing.
  */
-export function outputSection(output: string, room: number): string {
-	const section = `\n\nThe fixer's output ended with:\n\n<pre>${excerpt(redactTokens(output))}</pre>`;
-	return section.length <= room ? section : "";
+export function outputSection(output: string): string {
+	return output
+		? `\n\nThe fixer's output ended with:\n\n<pre>${excerpt(redactTokens(output))}</pre>`
+		: "\n\nThe fixer printed nothing before it stopped.";
 }
 
 /** The build and CI paths a fixer never edits unread. A high head's every path waits for a review at its requeue instead. */
@@ -556,7 +569,7 @@ export function validateFix(root: string, entry: Pick<Entry, "head">, head: stri
  * `git merge-tree --write-tree --name-only -z`'s output: the merged tree, the conflicted files, and the first path a
  * conflict message names when none of its paths is a conflicted file.
  */
-function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
+export function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
 	const fields = output.split("\0");
 	const tree = fields[0];
 	if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid protected merge tree");
