@@ -159,9 +159,10 @@ after = ["cache-types"]
 run = "bun --no-env-file tsc -p packages/cache"
 
 # The member packages' own suites, each package's `test` script, cached per package against the files and locked
-# packages it reads: a change runs the packages it reaches, and those the cache misses run at once. The packages
-# without a suite of their own, and the Worker, whose suites run after its generated assets, stay out. Bun's test
-# preload, which bunfig.toml names, is no source's import.
+# packages it reads: a change runs the packages it reaches, and each the cache misses runs at once in a run of its own,
+# so a failing package costs the passing ones nothing on the next run. The packages without a suite of their own, and
+# the Worker, whose suites run after its generated assets, stay out. Bun's test preload, which bunfig.toml names, is no
+# source's import.
 [tests.test-packages]
 tier = "gate"
 workspace = "js"

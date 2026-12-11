@@ -17,6 +17,5 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker rulings
 
 ## Required
 
-- [Eliminate quest gate per-invocation subprocess overhead](/quest/m0/ci/gate-overhead.md) - must land first so residual gate overhead is measured accurately
 - [Eliminate quest test hashing, parsing, and worktree env-cache overhead](/quest/m0/ci/test-engine-overhead.md) - must land first so residual test-engine overhead is measured accurately
 - [Replace quest gate heuristics with a finish-first slot pool](/quest/m1/gate-slot-pool.md) - must land first so slot-pool handoff latency is measured accurately
