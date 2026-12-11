@@ -20,6 +20,5 @@ Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ keep slimmed `
 
 ## Required
 
-- [Make the lost-record agent test await its fake instead of the wall clock](/quest/m0/agent-late-thread-race.md) - avoids colliding with the ready PR touching `test/agent.test.ts`
 - [Replace quest gate heuristics with a finish-first slot pool](/quest/m1/gate-slot-pool.md) - lands the active slot-pool PR before moving `admission.ts` to `quest gate admit`
 - [Count delegated and native Antigravity sessions via token-max](/quest/m1/agy-delegated-spend.md) - lands the active `agy` spend PR before removing `agent.ts` direct-launcher dedup

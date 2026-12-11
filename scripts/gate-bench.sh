@@ -4,6 +4,13 @@
 #   scripts/gate-bench.sh overhead [runs]
 #       Admission cost: `quest gate true` with the gate bypassed, and admission
 #       alone against a fresh ledger, so no earlier run counts as recent.
+#   scripts/gate-bench.sh parallel [gates] [rounds]
+#       Startup and teardown CPU: <gates> concurrent `quest gate -- true` callers,
+#       and as a baseline the same callers bypassing the gate, <rounds> times.
+#       Prints each round's wall and user + system CPU seconds of the whole
+#       process tree, so the gate's own cost is gated less bypassed. Gated
+#       callers take priority, which skips waits for CPU load, so other work
+#       on the host does not add admission polling to the measure.
 #   scripts/gate-bench.sh gated|ungated <suites> [cpus]
 #       Start <suites> unit test suites at once, each in its own detached
 #       worktree of HEAD, through the gate or bypassing it. `cpus` is a taskset
@@ -30,7 +37,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-    echo "usage: $0 overhead [runs] | $0 gated|ungated <suites> [cpus]" >&2
+    echo "usage: $0 overhead [runs] | $0 parallel [gates] [rounds] | $0 gated|ungated <suites> [cpus]" >&2
     exit 2
 }
 
@@ -62,6 +69,23 @@ overhead() {
             console.log(Math.round(performance.now() - start));
         }')
     echo "runs=$runs $(stats bypass_ms "${bypass[@]}")$(stats admit_ms "${admit[@]}")"
+}
+
+parallel() {
+    local gates=${1:-20} rounds=${2:-3} mode round i flag
+    cd "$root"
+    for ((round = 0; round < rounds; round++)); do
+        for mode in bypassed gated; do
+            [[ $mode == gated ]] && flag=QUEST_GATE_PRIORITY=1 || flag=QUEST_GATE_ADMITTED=1
+            TIMEFORMAT="round=$round mode=$mode gates=$gates wall_s=%R cpu_s=%U+%S"
+            time {
+                for ((i = 0; i < gates; i++)); do
+                    env "$flag" bun packages/cli/src/bin.ts gate -- true &
+                done
+                wait
+            }
+        done
+    done
 }
 
 contend() {
@@ -125,6 +149,7 @@ contend() {
 
 case ${1:-} in
     overhead) overhead "${@:2}" ;;
+    parallel) parallel "${@:2}" ;;
     gated | ungated) contend "$@" ;;
     *) usage ;;
 esac

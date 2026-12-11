@@ -72,7 +72,17 @@ import {
 } from "./agent";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
-import { type ClaimDependencies, forgeMerged, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import {
+	type ClaimDependencies,
+	forgeMerged,
+	held,
+	currentRepository,
+	openDrafts,
+	reach,
+	target,
+	upstream,
+	upstreamRefs,
+} from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
@@ -85,7 +95,7 @@ import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
-import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
@@ -393,6 +403,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"failure is a miss. A failed task skips the tasks after it, and " +
 				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
 				"malformed.\n\n" +
+				'A pr or gate run finishes the tests that set phase = "fast", such as format, lint, and type checks, ' +
+				"and the setup steps they run after, before it starts any other task, and skips the rest once one " +
+				"of them fails; --no-phases starts them all at once, as nightly, release-gate, and weekly runs " +
+				"always do. A fast test may run after setup steps and other fast tests only, and the phases add " +
+				"nothing to any digest.\n\n" +
 				'A task with workspace = "cargo" has a unit per crate of the Cargo workspace at the repository root, ' +
 				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
@@ -412,10 +427,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
 				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
-				"sources those import, and the bun.lock packages its closure resolves to. Misses run at once with " +
-				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
-				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
-				"testsuites whose file lies in its directory.\n\n" +
+				"sources those import, and the bun.lock packages its closure resolves to. Each miss runs at once in a " +
+				"run of its own, with QUEST_UNITS naming it and QUEST_BUN_FILTERS holding its --filter=<package>, " +
+				"such as bun run --elide-lines=0 $QUEST_BUN_FILTERS test, so each package that exits 0 records its " +
+				"pass whatever its siblings do. A task declaring a junit report runs its misses in one run instead, " +
+				"which caches none of them when it fails; the report, written from the repository root, gives each " +
+				"package the testsuites whose file lies in its directory.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
 				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
@@ -471,6 +488,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			[],
 		)
 		.option("--fail-fast", "Stop every running task once one fails")
+		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
 		.option("--query", "Print the picked tasks as JSON instead of running them")
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
@@ -484,6 +502,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
+				phases: boolean;
 				query?: boolean;
 				report?: string;
 				cache: boolean;
@@ -499,6 +518,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
+						phases: options.phases,
 						query: options.query ?? false,
 						report: options.report,
 						cache: options.cache,
@@ -2139,18 +2159,27 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`the visibility server ${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}. Fails when Kixel ` +
 				"Quest records no writer for the PR or its writers ran no running arm; the coordinator then runs the " +
 				"first entry of quest models <size> that can run. Prints harness, model, effort, arm, and cohort, " +
-				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object.",
+				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object. Looks the PR's " +
+				"repository up on GitHub first, so sessions recorded under a former name count. " +
+				FORGE_WRITES.trim(),
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
 		.option("--json", "Print one JSON object")
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			const work = readPullWriters(pull, { env: process.env, fetch }).then((writers) => {
-				if (writers === null)
-					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-				return iterateEntry(writers);
-			});
+			const work = currentRepository(new GitHub(claimDependencies().github()), pull)
+				.then(({ repository, id }) =>
+					readPullWriters(
+						{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
+						{ env: process.env, fetch },
+					),
+				)
+				.then((writers) => {
+					if (writers === null)
+						throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+					return iterateEntry(writers);
+				});
 			settle(work, (entry) => {
 				if (options.json) print(JSON.stringify(entry));
 				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));

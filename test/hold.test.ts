@@ -102,7 +102,7 @@ class FakePull {
 	/** The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. */
 	statuses: Record<string, ObjectValue> = {};
 	/** A real repository's commits, trees, blobs, and comparisons other than the head's with the base. */
-	git?: (url: URL, init?: RequestInit) => Response | undefined;
+	git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
 	private clock = Date.parse("2026-10-21T12:00:00Z");
 
 	/** Add a label as GitHub does: re-adding one already on the PR records no event. */
@@ -129,7 +129,7 @@ class FakePull {
 		};
 	}
 
-	private handle(url: URL, init: RequestInit): Response {
+	private async handle(url: URL, init: RequestInit): Promise<Response> {
 		const method = init.method ?? "GET";
 		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
 		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
@@ -173,7 +173,7 @@ class FakePull {
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
 			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
 		const compared = /^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(url.pathname);
-		const routed = compared?.[1] === this.head ? undefined : this.git?.(url, init);
+		const routed = compared?.[1] === this.head ? undefined : await this.git?.(url, init);
 		if (routed) return routed;
 		// Without a repository, every commit is an ordinary one, merging nothing.
 		const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(url.pathname);
@@ -1635,7 +1635,7 @@ describe("merge --land of a high head", () => {
 	test("says why when reading the head's merges of the base failed", async () => {
 		const pull = new FakePull();
 		review(pull, OLD, "high");
-		pull.git = (url) =>
+		pull.git = async (url) =>
 			url.pathname.includes("/git/commits/")
 				? Response.json({ message: "Not Found" }, { status: 404 })
 				: undefined;

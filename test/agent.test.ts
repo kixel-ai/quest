@@ -13,7 +13,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { delimiter, join } from "node:path";
 import { beforeEach, expect, test, vi } from "bun:test";
 
@@ -139,9 +139,13 @@ fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ argv, stdin, env, cwd: 
 const event = (value) => console.log(JSON.stringify(value));
 const resume = argv[1] === "resume";
 if (process.env.FAKE_MODE === "late-thread") {
-	// Announce the thread only after a while, then keep running.
-	setTimeout(() => event({ type: "thread.started", thread_id: "thread-late" }), 500);
+	// Logged: tell the test, then announce the thread only once it answers, and keep running (see \`sleeping\`).
 	setInterval(() => {}, 1000);
+	const ready = require("node:net").connect(Number(process.env.FAKE_READY), "127.0.0.1");
+	ready.once("data", () => {
+		event({ type: "thread.started", thread_id: "thread-late" });
+		ready.end();
+	});
 	return;
 }
 event({ type: "thread.started", thread_id: resume ? argv[argv.length - 2] : "thread-1" });
@@ -335,17 +339,13 @@ async function managed() {
 /**
  * Set FAKE_MODE to a mode whose fake agent CLI runs until stopped, returning a promise that resolves once it has
  * logged its call (and in `retried-429`, its retry) and handles SIGTERM, by which point its launch has claimed its
- * record. The fake connects back to say so, since a wall-clock poll on a child's startup fails on a loaded host.
+ * record. The fake connects back to say so, since a wall-clock poll on a child's startup fails on a loaded host;
+ * `late-thread` announces its thread only once the test writes to the resolved socket.
  */
-async function sleeping(mode: "sleep" | "retried-429" = "sleep"): Promise<{ ready: Promise<void> }> {
+async function sleeping(mode: "sleep" | "retried-429" | "late-thread" = "sleep"): Promise<{ ready: Promise<Socket> }> {
 	const server = createServer();
 	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
-	const ready = new Promise<void>((resolve) =>
-		server.once("connection", (socket) => {
-			socket.destroy();
-			resolve();
-		}),
-	);
+	const ready = new Promise<Socket>((resolve) => server.once("connection", resolve));
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
 		server.listen(0, "127.0.0.1", resolve);
@@ -1030,11 +1030,12 @@ test("a launch refuses while stop --all is ending the spawn", async () => {
 
 posix("an agent whose record is lost is killed rather than left running untracked", async () => {
 	const s = await managed();
-	stubEnv("FAKE_MODE", "late-thread");
+	const { ready } = await sleeping("late-thread");
 	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	const fake = await ready;
 	// The state disappears before the agent announces its thread.
 	rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), { recursive: true, force: true });
+	fake.write("go");
 	const result = await running;
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("the turn's record was deleted");

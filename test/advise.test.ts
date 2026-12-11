@@ -312,7 +312,11 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	await review(
 		{ root: s.repo, size: "L", fresh: true },
-		{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/proj", number: 7 }) },
+		{
+			env: process.env,
+			queue: () => {},
+			identify: async () => ({ repository: "acme/proj", repositoryId: 1, number: 7 }),
+		},
 	);
 	stubEnv("FAKE_RISK", undefined);
 	stubEnv("FAKE_REPLY", undefined);

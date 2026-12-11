@@ -24,4 +24,3 @@ Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ delete both `q
 ## Required
 
 - [Count delegated and native Antigravity sessions via token-max](/quest/m1/agy-delegated-spend.md) - finishes the `agy` `token-max` parsing contract before extracting the shared session collector
-- [Read posted reviews and writers across repository renames](/quest/m0/telemetry/posted-review-renames.md) - lands active PR work on `posted-reviews.ts` and `writers.ts` before trimming `usage.ts`

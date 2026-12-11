@@ -1917,6 +1917,7 @@ shell_env_cache = true            # set false if a custom shellHook reads untrac
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
+phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1957,6 +1958,7 @@ inputs = ["schema/"]              # a change here reaches only those tests
 ```sh
 quest test                                 # this host's pr tests the branch affects
 quest test --tier gate --fail-fast         # the merge gate
+quest test --tier gate --no-phases         # start main-phase tests without waiting for fast ones
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
@@ -2026,7 +2028,17 @@ shell runs with that directory back in front of the shell's tools, so mbx's
 Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
-`--fail-fast` stops them too. A task that passes must write each `junit` and
+`--fail-fast` stops them too.
+
+A `pr` or `gate` run runs in two phases: the tests that set `phase = "fast"`,
+such as format, lint, and type checks, and the setup steps they run after,
+finish before any other task starts, and once one of them fails, the run starts
+no other task. So a typo fails a run in seconds instead of beside minutes of
+builds it would throw away. A fast test runs `after` only setup steps and other
+fast tests. The phases only order tasks: neither adds to any digest, so a cached
+fast pass starts the rest at once. `--no-phases` starts every task together, as
+`nightly`, `release-gate`, and `weekly` runs always do, so a format failure never
+costs a nightly or release its other signal. A task that passes must write each `junit` and
 `metrics` file it declares; a file left from an earlier run is deleted before
 the task starts, and two tasks may declare the same file, compared without
 case, only when one runs after the other. `quest.toml` must be a regular file,
@@ -2251,17 +2263,23 @@ touches, and the packages that depend on them through any kind of dependency,
 by name or through a `workspace:` path under an alias;
 a package's own `bench/` reaches that package alone. A change to the root
 `bun.lock` takes every package, whose digests then tell which ones changed, as
-does a change that takes every crate above. The packages that miss run at once,
-in one run of the task, with `QUEST_UNITS` naming them and `QUEST_BUN_FILTERS`
-holding a `--filter=<package>` for each, such as `bun run --elide-lines=0
-$QUEST_BUN_FILTERS test`, which runs each package's `test` script. The
-command, or a wrapper script reading either variable, must test exactly those
-packages; Bun skips a filtered package without the script, so leave such
-packages out with `exclude_units`. A run's `junit` report, written from the
-repository root as `bun test --reporter=junit` and Vitest write it, gives each
-package the testsuites whose file lies in its directory, which `--report`
-copies to `<dir>/<task>/<package>/junit.xml`, a scoped name's `@` escaped as
-`%40`; a testsuite outside the run's packages fails them all.
+does a change that takes every crate above. Each package that misses runs at
+once in a run of the task of its own, with `QUEST_UNITS` naming it and
+`QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
+--elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
+script, so a package that exits 0 records its pass whatever its siblings do,
+and only the failed ones run again. The runs start together, so a package's
+script must not need a workspace dependency's script to have run first, as a
+cached or diff-skipped dependency never runs either. The command, or a wrapper script reading
+either variable, must test exactly that package; Bun skips a filtered package
+without the script, so leave such packages out with `exclude_units`. A task
+that declares a `junit` report, which concurrent runs would write over, runs
+its misses in one run instead, naming them all, and a failed run records none
+of their passes. That report, written from the repository root as `bun test
+--reporter=junit` and Vitest write it, gives each package the testsuites whose
+file lies in its directory, which `--report` copies to
+`<dir>/<task>/<package>/junit.xml`, a scoped name's `@` escaped as `%40`; a
+testsuite outside the run's packages fails them all.
 
 Each package's digest reads:
 
@@ -2670,7 +2688,9 @@ that still runs tries that arm's entry first, even after the PR is resized,
 and `quest writer` prints it, followed by the arm and cohort, which the
 coordinator passes to the iterate's `quest records route`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
-`/api/query` (see `quest query`):
+`/api/query` (see `quest query`), by the repository's GitHub ID, which it looks
+up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
+sessions recorded under a former name count:
 
 ```console
 $ quest writer 1234 XS
