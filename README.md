@@ -2194,8 +2194,9 @@ A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
 filed under the old contents: the run `lstat`s each file Git listed as it
 started, before Git compared or hashed it, and once a batch finishes, checks
-that each one the digest read is unchanged and that no untracked file appeared
-that it reads, rather than hashing the tree again. A repository with
+that each one the digest read is unchanged, hashing again only those whose
+`lstat` moved, and that no file it reads was added since, staged or not, rather
+than hashing the tree again. A repository with
 submodules hashes the tree again, since a submodule's commit can move with
 nothing it `lstat`s changing. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
