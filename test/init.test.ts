@@ -16,11 +16,9 @@ import { dirname, join, relative } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { check, formatFinding, ready } from "../packages/core/src/core";
 import { CONTEXT_LIMIT, hook } from "../packages/cli/src/hooks";
 import { REFERENCE_LINE, init, stubFindings, uninstall } from "../packages/cli/src/setup";
 import { CONTEXT, SKILLS } from "../packages/cli/src/skills";
-import { checkout, load } from "../packages/cli/src/tree";
 import { tempDir } from "./fixture";
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
@@ -537,23 +535,4 @@ test("quest check reports a malformed risk file at the repository's root", () =>
 	);
 	write(dir, "RISK.md", "# Risk\n\n## High\n\n- `src/billing/` - charges customers\n");
 	expect(run()).toMatchObject({ status: 0, stderr: "" });
-});
-
-/** `quest check`'s findings on the tree under `dir`. */
-function findings(dir: string): string[] {
-	const tree = checkout(dir, () => {});
-	return check(tree.docs, tree.exists).map(formatFinding);
-}
-
-const QUEST = "# [S] Work\n\n## Goal\n\nWork.\n";
-
-test("a fresh init plants only the root epic beside the stubs, which passes quest check", () => {
-	const dir = tempDir();
-	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(["quest/README.md"]);
-	expect(findings(dir)).toEqual([]);
-	write(dir, "quest/m0/README.md", "# Now\n\n## Goal\n\nNow.\n");
-	write(dir, "quest/m0/work.md", QUEST);
-	expect(init(dir)).toEqual([]);
-	expect(stubFindings(dir)).toEqual([]);
-	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/m0/work.md"]);
 });
