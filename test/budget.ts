@@ -28,8 +28,11 @@ if (process.platform === "linux") {
 	beforeEach(() => {
 		start = spent();
 	});
+	// QUEST_TEST_CPU=1 prints each test's CPU, to measure a test against the budget.
+	const report = process.env.QUEST_TEST_CPU === "1";
 	afterEach(() => {
 		const used = spent() - start;
+		if (report) process.stderr.write(`cpu ${used} ms\n`);
 		if (used > CPU_BUDGET_MS) throw new Error(`test spent ${used} ms of CPU, over its ${CPU_BUDGET_MS} ms budget`);
 	});
 }
