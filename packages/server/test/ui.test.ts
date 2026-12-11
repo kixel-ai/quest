@@ -1181,7 +1181,7 @@ test("host uploads, late events and record retries reach the distilled operation
 						session: sessionId,
 						exit: 0,
 						waitReason: "queue",
-						waited: { load: 0, memory: 200, queue: 500 },
+						waited: { load: 0, memory: 200, queue: 300 },
 					},
 					{
 						...manual,
@@ -1216,7 +1216,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		),
 	).toEqual([
 		{ wait_reason: "load", wait_ms: 500, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
-		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 500 },
+		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 300 },
 		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 	]);
 	expect(

@@ -159,7 +159,7 @@ export interface HostRollup {
 export const WAIT_REASONS = ["load", "memory", "queue"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
-/** Whole milliseconds a gate run waited for admission, by the reason that held it. */
+/** Whole milliseconds a gate run waited for admission, each counted toward exactly one reason. */
 export type GateWaited = Record<WaitReason, number>;
 
 export const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
@@ -226,7 +226,7 @@ export type HostGateRun = {
 	admitted: string | null;
 	end: string;
 	waitReason: WaitReason | null;
-	/** Its wait split by reason; older senders omit it. */
+	/** Its wait split by reason, summing to `admitted ?? end` less `start`; omitted, never null, where unknown. */
 	waited?: GateWaited;
 	exit: number;
 	cancelled: boolean;
