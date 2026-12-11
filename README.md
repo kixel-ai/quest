@@ -3859,7 +3859,8 @@ numbered apart from the asked ones in the order it posted them, read from its ow
 post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
 forge tool's pull request create or update, and it carries the entries of its inline body or of the tool calls that
 wrote its body file. An entry the session was given before it wrote it, in a tool's output or a prompt, is carried,
-not introduced, as is one rewording an entry it was given or wrote before (sharing 60% of its words, or beginning it),
+not introduced, as is one rewording an entry it was given or wrote before (sharing 60% of its words or its first
+eight, or beginning it),
 so an entry counts once, for the session that first posted it, however many sessions rewrite the body, and one
 removed later still counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
 names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the

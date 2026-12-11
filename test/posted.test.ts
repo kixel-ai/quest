@@ -97,6 +97,14 @@ describe("postedEntries", () => {
 				}),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+				// Rewriting all but its opening words still rewords it.
+				call("Edit", {
+					file_path: "/w/.tmp/pr.md",
+					old_string: "- Agent: kept the old flag for one more release",
+					new_string:
+						"- Agent: kept the old flag for one more release, since downstream pins it until their migration lands",
+				}),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
 		).toEqual([
 			[7, ["kept the old flag for one release"]],

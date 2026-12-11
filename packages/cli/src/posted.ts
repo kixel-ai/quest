@@ -2,8 +2,8 @@
 // tool call's input is text the session wrote, and every tool output or prompt is text it was given. A post is a
 // `gh pr` or `quest pr` create or edit, a `gh api` pulls write, or a forge tool's pull request create or update; it
 // carries the entries of its inline body, or of the calls that wrote its body file, that the session was not given
-// before writing them. So an entry a session carries from a body it read counts for whoever first posted it, wherever
-// that ran, with no body history or time window to read.
+// before writing them, nor rewords. So an entry a session carries from a body it read counts for whoever first posted
+// it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
 import { section } from "@kixel-ai/quest-core/core";
@@ -68,21 +68,21 @@ interface Post {
  * before it was given it, or another it rewords, and wrote none it rewords before.
  */
 function claim(steps: Step[], repository: string): Posted[] {
-	const seen: Seen[] = [];
+	const known: Seen[] = [];
 	const wrote = new Map<string, Call>();
 	const claimed = new Set<string>();
 	const posts: { post: Post; entries: string[] }[] = [];
 	for (const step of steps) {
 		if (step.kind === "given") {
-			for (const entry of agentItems(unescape(step.text))) seen.push({ entry, words: words(entry) });
+			for (const entry of agentItems(unescape(step.text))) known.push(seen(entry));
 			continue;
 		}
 		const { call } = step;
-		for (const entry of new Set(call.text.flatMap((text) => [...agentItems(text), ...quotedItems(text)]))) {
-			const own = { entry, words: words(entry) };
-			if (seen.some((other) => rewords(own, other))) continue;
-			wrote.set(entry, call);
-			seen.push(own);
+		for (const entry of new Set(call.text.flatMap((text) => [...writtenItems(text), ...quotedItems(text)]))) {
+			const own = seen(entry);
+			const reworded = known.some((other) => rewords(own, other));
+			known.push(own);
+			if (!reworded) wrote.set(entry, call);
 		}
 		const post = postOf(call, repository);
 		if (post === null) continue;
@@ -108,23 +108,29 @@ const mentions = (call: Call, file: string) => call.text.some((text) => text.inc
 /** The share of two entries' distinct words they must share for one to reword the other rather than decide anew. */
 const REWORDED = 0.6;
 
-const words = (entry: string) => new Set(entry.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
+/** The leading words two entries share for one to reword the other, as one rewriting a later sentence does. */
+const LEADING = 8;
 
-/** An entry the session saw, and its words. */
+/** An entry the session saw, and its words in order. */
 interface Seen {
 	entry: string;
-	words: Set<string>;
+	words: string[];
 }
 
+const seen = (entry: string): Seen => ({ entry, words: entry.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [] });
+
 /**
- * Whether entry `a` rewords `b`: they share {@link REWORDED} of their words, by Jaccard index, or `a` begins `b`, as a
- * script's search for the entry it replaces does.
+ * Whether entry `a` rewords `b`: they share {@link REWORDED} of their distinct words, by Jaccard index, or their first
+ * {@link LEADING} words, or the shorter's words begin the longer's, as a script's search for the entry it replaces does.
  */
 function rewords(a: Seen, b: Seen): boolean {
-	if (b.entry.startsWith(a.entry)) return true;
+	const lead = Math.min(LEADING, a.words.length, b.words.length);
+	if (lead > 0 && a.words.slice(0, lead).every((word, i) => word === b.words[i])) return true;
+	const mine = new Set(a.words);
+	const theirs = new Set(b.words);
 	let shared = 0;
-	for (const word of a.words) if (b.words.has(word)) shared++;
-	return shared >= REWORDED * (a.words.size + b.words.size - shared);
+	for (const word of mine) if (theirs.has(word)) shared++;
+	return shared >= REWORDED * (mine.size + theirs.size - shared);
 }
 
 /** The forge tools that create or update a pull request, whose body argument is the post's body. */
@@ -141,7 +147,7 @@ function postOf(call: Call, repository: string): Post | null {
 		return { call, file: null, number: call.forge.number, create: forge[1] === "create" };
 	}
 	// A Codex `exec` script calls forge tools as functions, with an object of their arguments.
-	const scripted = call.script === null ? null : /\bpull_request_(create|update)\s*\(\s*\{(.*)/s.exec(call.script);
+	const scripted = call.script === null ? null : /pull_request_(create|update)\s*\(\s*\{(.*)/s.exec(call.script);
 	if (scripted) {
 		const args = scripted[2]!;
 		const repo = /\brepository\s*:\s*["'`]([\w.-]+\/[\w.-]+)/.exec(args)?.[1];
@@ -230,12 +236,23 @@ export function agentItems(text: string): string[] {
  * The `Agent:` list items in `text`'s one-line quoted string literals, decoded, as a script that edits a body writes
  * them, such as `s.replace(old, "- Agent: new\\n- Agent: next")`.
  */
-export function quotedItems(text: string): string[] {
+function quotedItems(text: string): string[] {
 	const literals = text.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g);
-	return [...new Set([...literals].flatMap((match) => agentItems(unescape(match[1] ?? match[2]!))))];
+	return [...new Set([...literals].flatMap((match) => writtenItems(unescape(match[1] ?? match[2]!))))];
 }
 
-/** `text` with JSON and JavaScript string escapes decoded, as `gh --json` prints a body and a Codex `exec` script quotes its commands. */
+/** The `Agent:` list items `text` writes, an `apply_patch` envelope's in its `+` lines, whose marks would hide them. */
+function writtenItems(text: string): string[] {
+	if (!text.includes("*** Begin Patch")) return agentItems(text);
+	return agentItems(
+		text
+			.split("\n")
+			.flatMap((l) => (l.startsWith("+") ? [l.slice(1)] : []))
+			.join("\n"),
+	);
+}
+
+/** `text` with JSON and JavaScript string escapes decoded, as `gh --json` prints a body and a script quotes its strings. */
 function unescape(text: string): string {
 	if (!text.includes("\\")) return text;
 	return text.replace(/\\(u[0-9a-fA-F]{4}|[nrt"'`\\/])/g, (_, c: string) =>
@@ -251,19 +268,11 @@ function unescape(text: string): string {
 	);
 }
 
-/**
- * The text a tool input writes: every string in it, and an `apply_patch` envelope's `+` lines apart, whose marks
- * would hide the list items they add. A `script`, as Codex's `exec` input is, has its string literals decoded.
- */
-function inputText(input: unknown, script = false): string[] {
-	if (typeof input === "string") {
-		const text = script ? unescape(input) : input;
-		if (!text.includes("*** Begin Patch")) return [text];
-		const added = text.split("\n").flatMap((l) => (l.startsWith("+") ? [l.slice(1)] : []));
-		return [text, added.join("\n")];
-	}
-	if (Array.isArray(input)) return input.flatMap((each) => inputText(each));
-	return typeof input === "object" && input !== null ? Object.values(input).flatMap((each) => inputText(each)) : [];
+/** Every string in a tool input, as the text it writes. */
+function inputText(input: unknown): string[] {
+	if (typeof input === "string") return [input];
+	if (Array.isArray(input)) return input.flatMap(inputText);
+	return typeof input === "object" && input !== null ? Object.values(input).flatMap(inputText) : [];
 }
 
 /** The text of a tool output or message content: a string, or the text of its parts. */
@@ -393,7 +402,7 @@ function codexSteps(path: string): Step[] {
 					// Arguments that are not JSON are read as the text they are.
 				}
 			}
-			const text = inputText(input, item.type === "custom_tool_call");
+			const text = inputText(input);
 			if (forked !== null && !(at >= forked + FORK_COPY)) {
 				given(steps, text.join("\n"));
 				return;
