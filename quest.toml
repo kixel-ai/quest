@@ -17,6 +17,7 @@ cache = ["devShells.default"]
 # Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
 tier = "gate"
+phase = "fast"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 inputs = ["package.json", "bun.lock"]
 # Prettier ignores the Worker, which Biome checks separately. Shell and Nix files still use shfmt and nixfmt.
@@ -35,6 +36,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tests.tsc]
 tier = "gate"
+phase = "fast"
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc"
@@ -42,6 +44,7 @@ run = "bun run tsc"
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
 tier = "gate"
+phase = "fast"
 paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/server"
@@ -49,12 +52,14 @@ run = "bun run tsc -p packages/server"
 # The Worker-safe readers, held to narrower types than the root project's.
 [tests.tsc-core]
 tier = "gate"
+phase = "fast"
 paths = ["packages/core/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/core"
 
 [tests.tsc-github]
 tier = "gate"
+phase = "fast"
 paths = ["packages/core/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/github"
@@ -63,6 +68,7 @@ run = "bun run tsc -p packages/core/src/github"
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
 [tests.quest-check]
 tier = "gate"
+phase = "fast"
 run = """
 bun run --silent quest check
 bun run --silent quest --root examples/export check
@@ -70,12 +76,14 @@ bun run --silent quest --root examples/export check
 
 [tests.quest-check-mise]
 tier = "gate"
+phase = "fast"
 paths = ["packages/cli/", "flake.nix", "flake.lock", "mise.toml", "mise.lock"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run --silent quest mise --check"
 
 [tests.actionlint]
 tier = "gate"
+phase = "fast"
 paths = [".github/"]
 run = """
 actionlint
@@ -84,6 +92,7 @@ zizmor --offline .github
 
 [tests.shellcheck]
 tier = "gate"
+phase = "fast"
 paths = ["scripts/*.sh", ".github/actions/*/*.sh"]
 run = "shellcheck scripts/*.sh .github/actions/*/*.sh"
 
@@ -153,6 +162,7 @@ run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js typ
 
 [tests.tsc-cache]
 tier = "gate"
+phase = "fast"
 paths = ["packages/cache/", "packages/core/"]
 inputs = ["package.json", "bun.lock"]
 after = ["cache-types"]
