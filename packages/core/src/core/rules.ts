@@ -48,32 +48,14 @@ export const DANGLING = "link does not resolve";
  * literally, so a typo turns a blocked quest ready and fails nowhere else: the
  * closed vocabulary is what catches it.
  */
-export const HEADINGS = [
-	"Goal",
-	"Plan",
-	"Role",
-	"Hosts",
-	"Waiting",
-	"Scheduled",
-	"Required",
-	"Closes",
-	"Related",
-];
+export const HEADINGS = ["Goal", "Plan", "Role", "Hosts", "Waiting", "Scheduled", "Required", "Closes", "Related"];
 
 /**
  * Sections whose whole content is a list. A heading left standing after its
  * last entry was removed is a bug: an empty `Required` blocks its quest
  * forever.
  */
-export const LIST_SECTIONS = [
-	"Role",
-	"Hosts",
-	"Waiting",
-	"Scheduled",
-	"Required",
-	"Closes",
-	"Related",
-];
+export const LIST_SECTIONS = ["Role", "Hosts", "Waiting", "Scheduled", "Required", "Closes", "Related"];
 
 /** List sections whose entries link the quests and issues the quest depends on or relates to. */
 export const LINK_LISTS = ["Required", "Related", "Closes"];
