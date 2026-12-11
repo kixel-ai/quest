@@ -216,7 +216,7 @@ function coAuthors(root: string, base: string, head: string, author: Author): st
 	// One log: each commit's author on an `a` line and its co-author trailers on `t` lines, authors first.
 	const lines = git(root, [
 		"log",
-		"--format=a%an <%ae>%nt%(trailers:key=Co-authored-by,valueonly,separator=%x0At)",
+		"--format=a%an <%ae>%nt%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x0At)",
 		"--no-merges",
 		`${base}..${head}`,
 	]).split("\n");

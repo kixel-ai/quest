@@ -662,11 +662,14 @@ export class MergeWorktree {
 		return { tree: git(this.dir, ["write-tree"]), pruned };
 	}
 
-	/** Remove the worktree; later calls do nothing. */
+	/**
+	 * Remove the worktree; later calls do nothing. A failure is left for the next setup's cleanup rather than thrown
+	 * over the error that may be unwinding.
+	 */
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
-		git(this.root, ["worktree", "remove", "--force", this.dir]);
+		tryGit(this.root, ["worktree", "remove", "--force", this.dir]);
 	}
 }
 
