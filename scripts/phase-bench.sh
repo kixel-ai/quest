@@ -38,8 +38,11 @@ export PATH="$work/.tmp/shim:$PATH"
 # Alternating trials, each mode once per round, so a drift in the host's load reaches every mode alike.
 trials=${TRIALS:-5}
 modes=("phases" "--no-phases" "phases --fail-fast" "--no-phases --fail-fast")
-results="$work/.tmp/results"
-: >"$results"
+# Kept past the worktree, so each run's per-task times explain its numbers.
+logs="$root/.tmp/phase-bench-logs"
+rm -rf "$logs"
+mkdir -p "$logs"
+results="$logs/results.tsv"
 TIMEFORMAT='%R %U %S'
 for ((trial = 1; trial <= trials; trial++)); do
     for mode in "${modes[@]}"; do
@@ -47,11 +50,11 @@ for ((trial = 1; trial <= trials; trial++)); do
         [[ $mode == --no-phases* ]] && flags+=(--no-phases)
         [[ $mode == *--fail-fast ]] && flags+=(--fail-fast)
         status=0
-        { time quest test --tier gate --all --no-cache ${flags[@]+"${flags[@]}"} >/dev/null 2>"$work/.tmp/run.log" || status=$?; } 2>"$work/.tmp/time"
+        { time quest test --tier gate --all --no-cache ${flags[@]+"${flags[@]}"} >/dev/null 2>"$logs/$trial $mode.log" || status=$?; } 2>"$work/.tmp/time"
         read -r wall user sys <"$work/.tmp/time"
         # The misformatted file must fail every run: a passing one measured something else.
         if ((status == 0)); then
-            echo "quest test passed in mode $mode; see $work/.tmp/run.log" >&2
+            echo "quest test passed in mode $mode; see $logs/$trial $mode.log" >&2
             exit 1
         fi
         printf '%s\t%s\t%s\n' "$mode" "$wall" "$(awk -v u="$user" -v s="$sys" 'BEGIN { print u + s }')" | tee -a "$results" >&2
