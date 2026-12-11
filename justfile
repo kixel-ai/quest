@@ -80,8 +80,9 @@ test *args:
 # plants, with the real Codex and Claude Code CLIs, and Antigravity's for
 # `quest advise`. Uses each CLI's login
 # and spends its usage; run it after upgrading any of them. Arguments go to
-# `bun test`, such as `-t codex`.
-review-sandbox *args:
+# `bun test`, such as `-t codex`. Installs first, since it runs `bun test`
+# directly, without the setup steps `just test` runs.
+review-sandbox *args: install
     QUEST_LIVE=1 bun run test {{args}}
 
 # Apply formatters without changing program behavior.
