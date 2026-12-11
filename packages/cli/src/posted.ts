@@ -311,7 +311,7 @@ function ghPost(args: string[], simple: SimpleCommand, before: SimpleCommand[]):
 	if (inline === undefined && read === undefined) return null;
 	const target = command === "edit" ? editTarget(firstPositional(rest)) : null;
 	return {
-		file: read === undefined ? catFile(inline!, before.at(-1)) : bodyFile(read, simple, before),
+		file: read === undefined ? catFile(inline!, before) : bodyFile(read, simple, before),
 		number: target?.number ?? null,
 		repository: target?.repository ?? values(rest, ["-R", "--repo"], { attached: ["-R"] }).at(-1) ?? null,
 		create: command === "create",
@@ -319,13 +319,19 @@ function ghPost(args: string[], simple: SimpleCommand, before: SimpleCommand[]):
 }
 
 /**
- * The file a `--body "$(cat FILE)"` word reads, or null for a body given inline. The tokenizer leaves the
- * substitution as a lone NUL and lists its `cat` just before the command holding it.
+ * The file a `--body "$(cat FILE)"` word reads, or null for a body given inline. The tokenizer leaves each substitution
+ * as a lone NUL and lists its commands just before the command holding it, so the trailing nested commands of `before`
+ * are the command's own substitutions. It reads FILE only when exactly one of them is a `cat FILE`, since it cannot
+ * tell which substitution a word held, as in `--body "$(cat FILE)" --title "$(git log …)"`.
  */
-function catFile(word: string, previous: SimpleCommand | undefined): string | null {
-	if (word !== "\0" || previous === undefined || !previous.nested || previous.stdin !== undefined) return null;
-	const [name, ...files] = previous.argv;
-	return name === "cat" && files.length === 1 ? files[0]! : null;
+function catFile(word: string, before: SimpleCommand[]): string | null {
+	if (word !== "\0") return null;
+	let start = before.length;
+	while (start > 0 && before[start - 1]!.nested) start--;
+	const cats = before
+		.slice(start)
+		.filter((command) => command.argv[0] === "cat" && command.argv.length === 2 && command.stdin === undefined);
+	return cats.length === 1 ? cats[0]!.argv[1]! : null;
 }
 
 /**
