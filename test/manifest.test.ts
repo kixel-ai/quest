@@ -64,6 +64,7 @@ nix = false
 		name: "lint",
 		kind: "test",
 		tier: "pr",
+		phase: "main",
 		run: "just lint",
 		after: [],
 		paths: null,
@@ -165,7 +166,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 		),
 	).toEqual([
 		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
-		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
+		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
 		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
@@ -793,4 +794,43 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	]);
 	expect(problems("[land]\nother = 1\n")).toEqual(["quest.toml: [land]: unknown key `other`"]);
 	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
+});
+
+test("a test's phase is main unless it sets fast, and a fast test runs after only fast tests and setup steps", () => {
+	const parsed = manifest(`
+[tests.format]
+tier = "pr"
+run = "x"
+phase = "fast"
+after = ["types"]
+
+[tests.lint]
+tier = "gate"
+run = "x"
+phase = "fast"
+after = ["format"]
+
+[tests.build]
+tier = "gate"
+run = "x"
+after = ["lint"]
+
+[setup.types]
+run = "x"
+`);
+	expect(parsed.tasks.map(({ name, phase }) => ({ name, phase }))).toEqual([
+		{ name: "format", phase: "fast" },
+		{ name: "lint", phase: "fast" },
+		{ name: "build", phase: "main" },
+		{ name: "types", phase: null },
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nphase = "slow"\n')).toEqual([
+		"quest.toml: [tests.a] phase: expected one of fast, main",
+	]);
+	expect(problems('[setup.a]\nrun = "x"\nphase = "fast"\n')).toEqual(["quest.toml: [setup.a]: unknown key `phase`"]);
+	expect(
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n',
+		),
+	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
 });
