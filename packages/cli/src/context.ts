@@ -87,6 +87,8 @@ export function contextPacks(names: readonly string[]): string {
 
 /** The primary language packs whose manifests the checkout at `root` holds at its root, joined, or "" for none. */
 export function languageContext(root: string): string {
-	const found = CONTEXT_PACKS.filter((pack) => pack.manifests?.some((file) => statSync(join(root, file), { throwIfNoEntry: false })?.isFile()));
+	const found = CONTEXT_PACKS.filter((pack) =>
+		pack.manifests?.some((file) => statSync(join(root, file), { throwIfNoEntry: false })?.isFile()),
+	);
 	return found.length === 0 ? "" : contextPacks(found.map((pack) => pack.name));
 }
