@@ -1632,9 +1632,10 @@ On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
 wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so they never reach the limit of twice the CPUs: on a saturated
-host, only recent admissions and the queue hold the next command back, and
-memory bounds how many run.
+waits for them, so the load adds the runnable tasks beyond the CPU count,
+`/proc/stat`'s `procs_running` at that reading: a saturated host with a run
+queue as long as its CPUs reaches the limit of twice the CPUs and holds the
+next command back.
 Gates share their samples beside the admissions ledger, and each running gate
 that a systemd scope owns samples every 5 seconds, so a command arriving while
 one runs measures at once;
@@ -1651,8 +1652,11 @@ bounded too, and fails on an answer it cannot read. Load and memory count
 work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
-Both measures lag new work, so each command admitted in the last 15 seconds counts
-as one more unit of load and, while it runs, takes its reservation from
+Both measures lag new work, so each command admitted recently counts
+as one more unit of load: in the last 15 seconds on Linux, whose busy CPUs show
+a new command within a sample, and in the last minute elsewhere, as the 1-minute
+load average lags that long (on Windows, with no load average, admissions alone
+measure the load). While it runs, each one also takes its reservation from
 available memory for a minute, as a build's setup can outlast that window: one budget, or what its recorded peaks call for (see
 below). A command that ended takes nothing, since available memory already
 shows what it freed. While the
@@ -1743,7 +1747,7 @@ Each admission records the gate's process ID and, except on Windows, when the
 gate started, and counts as running until that process exits; a reused process
 ID counts as running only on Windows, where it makes a command wait for the
 load again. A place in the queue records the same, except that on Windows the
-waiting gate refreshes it, and it frees 15 seconds after the last refresh, so a
+waiting gate refreshes it, and it frees a minute after the last refresh, so a
 reused process ID cannot hold the queue. The gate holds no lock while the
 command runs, and it owns the
 command's descendants. Once the command exits, any descendant still running is

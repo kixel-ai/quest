@@ -25,6 +25,7 @@ function host(load = false) {
 	const notices: string[] = [];
 	const ledger = (directory: string): Host => ({
 		...fileHost(directory, () => state.now),
+		recent: RECENT_MS,
 		load: () => state.load,
 		memory: () => state.memory,
 		running: (admission) => admission.pid !== undefined && !state.dead.has(admission.pid),

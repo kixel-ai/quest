@@ -86,12 +86,17 @@ export interface Ledger {
 export interface Host {
 	/**
 	 * The host's CPU load in CPUs, or undefined until it can be measured: on Linux the CPUs busy
-	 * lately (see `busyCpus`), which each call also samples for every gate on the host, elsewhere
-	 * the 1-minute load average.
+	 * lately plus the runnable tasks waiting for one (see `cpuLoad`), which each call also samples
+	 * for every gate on the host, elsewhere the 1-minute load average.
 	 */
 	load(): number | undefined;
 	/**
-	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `busyCpus`), which caps the sum
+	 * How long, in milliseconds, an admission counts as one more unit of load: about as long as `load` takes to
+	 * reflect a new command (see RECENT_MS and LOADAVG_RECENT_MS).
+	 */
+	recent: number;
+	/**
+	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `cpuLoad`), which caps the sum
 	 * of the running commands' own peaks; undefined where the host keeps no such history, which leaves it uncapped.
 	 */
 	peak(): number | undefined;
@@ -147,10 +152,18 @@ export interface Waited {
 export const SETTLE_MS = 5000;
 
 /**
- * How long an admission counts against the host's headroom: about long enough for busy CPUs and available memory
- * to reflect a new command's start. Its full peak takes longer to show; PEAK_MS guards that once it runs.
+ * How long an admission counts against the host's headroom where the load is Linux's busy CPUs and run queue: about
+ * long enough for those and available memory to reflect a new command's start. Its full peak takes longer to show;
+ * PEAK_MS guards that once it runs.
  */
 export const RECENT_MS = 15_000;
+
+/**
+ * How long an admission counts against the host's headroom where the load is the 1-minute load average, which takes
+ * about this long to reflect a new command. Windows reports no load average, so there admissions alone measure it,
+ * and they count this long too.
+ */
+export const LOADAVG_RECENT_MS = 60_000;
 
 /**
  * How long a running command, and on Linux the host, count at their busiest, so a lull between phases frees nothing,
@@ -332,15 +345,18 @@ interface CpuSample {
  * which this call adds to: user, nice, system, IRQ, and steal time count, idle and I/O wait do not, so tasks blocked
  * on disk leave their CPUs free. Undefined while no sample is at least CPU_SAMPLE_MS old.
  *
- * Busy CPUs top out at the CPU count however much more work is runnable, so under the load limit of
- * twice the CPUs (see `hostLimits`) only recent admissions and the queue hold back a saturated host.
+ * Busy CPUs top out at the CPU count however much more work is runnable, so the load now also counts the runnable
+ * tasks beyond the CPU count, from `stat`'s `procs_running` at this reading, which wait for a CPU: a saturated host
+ * with a long run queue reads over the load limit of twice its CPUs (see `hostLimits`). The peak counts busy CPUs
+ * only, as it caps what the running commands kept busy (see `busiest`).
  */
-export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
+export function cpuLoad(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
 	// user nice system idle iowait irq softirq steal; guest time is already in user and nice.
 	const fields = /^cpu +(\d+(?: +\d+){7})/m.exec(stat)?.[1]?.split(/ +/).map(Number);
 	const cpus = stat.match(/^cpu\d+ /gm)?.length ?? 0;
-	if (fields === undefined || cpus === 0)
+	const runnable = Number(/^procs_running (\d+)$/m.exec(stat)?.[1]);
+	if (fields === undefined || cpus === 0 || !Number.isInteger(runnable))
 		throw new Error(`gate cannot read Linux CPU time from ${join(proc, "stat")}`);
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
 	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
@@ -360,7 +376,7 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
 	const peak = samples
 		.filter((sample) => sample.at > now - PEAK_MS)
 		.reduce((most, sample) => Math.max(most, busy(sample) ?? 0), latest);
-	return { now: latest, peak };
+	return { now: latest + Math.max(0, runnable - cpus), peak };
 }
 
 /**
@@ -455,7 +471,7 @@ export function accountHome(): string | null {
 /**
  * The Linux PID namespace this process runs in, such as a sandbox's own, or undefined elsewhere.
  * A gate only sees the process IDs of its namespace, so it cannot tell whether a gate in another
- * one still runs, and would drop that gate's admission RECENT_MS after it was admitted.
+ * one still runs, and would drop that gate's admission its recent window after it was admitted.
  */
 export function pidNamespace(): string | undefined {
 	if (process.platform !== "linux") return undefined;
@@ -580,7 +596,7 @@ function remove(file: string) {
 	}
 }
 
-/** The file in the ledger's directory holding the host's recent CPU samples (see `busyCpus`). */
+/** The file in the ledger's directory holding the host's recent CPU samples (see `cpuLoad`). */
 const CPU_FILE = "cpu";
 
 /**
@@ -622,11 +638,13 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			}
 		}
 	};
+	const recent = process.platform === "linux" ? RECENT_MS : LOADAVG_RECENT_MS;
 	return {
+		recent,
 		load: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
+			process.platform === "linux" ? cpuLoad("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
 		peak: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
+			process.platform === "linux" ? cpuLoad("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
 		// macOS counts reclaimable cache as used, so only its load is gated.
 		memory: () =>
 			process.platform === "darwin"
@@ -670,7 +688,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			for (const name of readdirSync(directory)) {
 				const file = join(directory, name);
 				try {
-					if (/^\d+$/.test(name) ? Number(name) < newest.version : statSync(file).mtimeMs < now() - RECENT_MS)
+					if (/^\d+$/.test(name) ? Number(name) < newest.version : statSync(file).mtimeMs < now() - recent)
 						remove(file);
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -694,7 +712,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 
 /**
  * The memory a caller is admitted against while the `running` admissions hold the host, those admitted within
- * PEAK_MS not yet fully reflected in it, as a build's setup can take longer than RECENT_MS. `memory` is the host's available memory less what each
+ * PEAK_MS not yet fully reflected in it, as a build's setup can take longer than the recent window. `memory` is the host's available memory less what each
  * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
  * available memory already reflects. `reserved` is what those running admissions take from it
  * on top: each one's reservation (see `reserveOf`), or for a measured one, what the larger of that
@@ -734,11 +752,11 @@ function snapshot(host: Host) {
 	const now = host.now();
 	const live = ledger.admissions.filter((admission) => host.running(admission));
 	const queued = live.filter(
-		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - RECENT_MS),
+		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - host.recent),
 	);
 	const admissions = ledger.admissions.filter((admission) => !admission.queued);
 	const running = admissions.filter((admission) => live.includes(admission));
-	const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+	const recent = admissions.filter((admission) => admission.at > now - host.recent);
 	return { queued, running, recent };
 }
 
@@ -810,7 +828,7 @@ export interface AdmitOptions {
 /**
  * Wait until the host has room for a command, then record its admission. The
  * load and available memory lag new work, so each admission from the last
- * RECENT_MS counts as one more unit of load, and each one from the last PEAK_MS
+ * `host.recent` counts as one more unit of load, and each one from the last PEAK_MS
  * still running as its reservation taken from available memory:
  *
  * 1. While load and memory have room even counting those, admit at once.
@@ -845,7 +863,7 @@ export interface AdmitOptions {
  * while the host has room for them all. Only the head of the queue waits out the spacing. A place
  * lasts until its caller is admitted, cancelled, or its gate ends; one whose
  * gate's start time is unknown, as on Windows, could pass for a reused process
- * ID, so its caller refreshes it, and it frees RECENT_MS after the last refresh.
+ * ID, so its caller refreshes it, and it frees `host.recent` after the last refresh.
  * A `priority` caller goes ahead of the queue and waits only for memory, never
  * for load, whether or not another gated command runs. Its admissions still
  * count against every other caller's headroom, so it goes first while the host
@@ -883,16 +901,16 @@ export async function admit(
 			admission.queued
 				? // A place whose gate cannot be told from a reused process ID lasts only while refreshed.
 					admission.id === place ||
-					(live.has(admission) && (admission.start !== undefined || admission.at > now - RECENT_MS))
-				: // A running admission stays in the ledger past RECENT_MS, so later callers still see its slot.
-					admission.at > now - RECENT_MS || live.has(admission),
+					(live.has(admission) && (admission.start !== undefined || admission.at > now - host.recent))
+				: // A running admission stays in the ledger past its recent window, so later callers still see its slot.
+					admission.at > now - host.recent || live.has(admission),
 		);
 		const admissions = kept.filter((admission) => !admission.queued);
 		const running = new Set(admissions.filter((admission) => live.has(admission)));
-		const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+		const recent = admissions.filter((admission) => admission.at > now - host.recent);
 		if (kept.some((admission) => admission.at > now)) {
-			// Date those now, so they still count and space admissions but expire RECENT_MS after
-			// the step. A forward step can only expire admissions up to RECENT_MS early.
+			// Date those now, so they still count and space admissions but expire `host.recent` after
+			// the step. A forward step can only expire admissions up to that early.
 			host.publish(
 				ledger,
 				kept.map((admission) => ({ ...admission, at: Math.min(admission.at, now) })),
@@ -901,7 +919,7 @@ export async function admit(
 		}
 		const position = kept.findIndex((admission) => admission.id === place);
 		const mine = kept[position];
-		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - RECENT_MS / 2))) {
+		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - host.recent / 2))) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const entry = { id: place, at: now, ...self, queued: true };
 			host.publish(
