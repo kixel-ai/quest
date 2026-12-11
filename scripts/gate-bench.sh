@@ -72,20 +72,18 @@ overhead() {
 }
 
 parallel() {
-    local gates=${1:-20} rounds=${2:-3} mode round i
+    local gates=${1:-20} rounds=${2:-3} mode round i flag
     cd "$root"
     for ((round = 0; round < rounds; round++)); do
         for mode in bypassed gated; do
-            (
-                if [[ $mode == gated ]]; then export QUEST_GATE_PRIORITY=1; else export QUEST_GATE_ADMITTED=1; fi
-                TIMEFORMAT="round=$round mode=$mode gates=$gates wall_s=%R cpu_s=%U+%S"
-                time {
-                    for ((i = 0; i < gates; i++)); do
-                        bun packages/cli/src/bin.ts gate -- true &
-                    done
-                    wait
-                }
-            )
+            [[ $mode == gated ]] && flag=QUEST_GATE_PRIORITY=1 || flag=QUEST_GATE_ADMITTED=1
+            TIMEFORMAT="round=$round mode=$mode gates=$gates wall_s=%R cpu_s=%U+%S"
+            time {
+                for ((i = 0; i < gates; i++)); do
+                    env "$flag" bun packages/cli/src/bin.ts gate -- true &
+                done
+                wait
+            }
         done
     done
 }

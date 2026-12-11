@@ -41,15 +41,7 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import {
-	cgroupMetrics,
-	cgroupUsage,
-	measuredRun,
-	questScope,
-	startTime,
-	subgroup,
-	systemdScopes,
-} from "./supervise";
+import { cgroupMetrics, cgroupUsage, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
 
@@ -483,7 +475,8 @@ function passwdHome(uid: number, offset: number): string | null {
 			if (code === ERANGE && size < 1 << 20) continue;
 			// libuv, behind Bun's `userInfo()`, reads a missing entry as ENOENT, as some NSS modules report it.
 			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
-			if (code !== 0) throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
+			if (code !== 0)
+				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
 			return new CString(read.ptr(ptr(entry), offset)).toString();
 		}
 	} finally {

@@ -1279,13 +1279,16 @@ test("every caller on this host shares one ledger, whatever its environment or s
 });
 
 // Windows reads the account's profile directory, with no `$HOME` to prefer.
-test.skipIf(process.platform === "win32")("the account's home ignores an overridden HOME, as older gates read it", () => {
-	stubEnv("HOME", tempDir());
-	const home = accountHome();
-	expect(home).not.toBe(process.env.HOME);
-	// Older Quests looked the account up in a child without `$HOME`, so both name the same ledger.
-	expect(home).toBe(spawnedHome());
-});
+test.skipIf(process.platform === "win32")(
+	"the account's home ignores an overridden HOME, as older gates read it",
+	() => {
+		stubEnv("HOME", tempDir());
+		const home = accountHome();
+		expect(home).not.toBe(process.env.HOME);
+		// Older Quests looked the account up in a child without `$HOME`, so both name the same ledger.
+		expect(home).toBe(spawnedHome());
+	},
+);
 
 // An account missing from the user database has a UID, which Windows lacks.
 test.skipIf(process.platform === "win32")("an account without a home shares a private directory by UID", () => {
