@@ -18,6 +18,7 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
 	records: "breakerVerdict";
+	reviews: "closed";
 	decisions: "outcome" | "disputes";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };

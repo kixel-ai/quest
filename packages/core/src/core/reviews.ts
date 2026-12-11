@@ -72,6 +72,8 @@ export interface PostedRuling extends PostedModel {
 	verdict: RulingVerdict;
 	/** Whether the finding, if real, is a loss nothing undoes, which only the maintainer may dismiss. */
 	irreversible: boolean;
+	/** Whether the ruling closed the finding as refuted. A dismissal can be advisory. */
+	closed?: boolean;
 	reason: string;
 }
 
@@ -254,7 +256,11 @@ function postedDispute(value: unknown): PostedDispute {
 	if (value.ruling !== null) {
 		const r = value.ruling;
 		if (!isObject(r)) return fail("a dispute's ruling");
-		exact(r, ["harness", "model", "effort", "session", "verdict", "irreversible", "reason"], "a dispute's ruling");
+		exact(
+			r,
+			["harness", "model", "effort", "session", "verdict", "irreversible", "closed", "reason"],
+			"a dispute's ruling",
+		);
 		ruling = {
 			...postedModel(r, "a dispute's ruling"),
 			session: text(r.session, "a dispute's ruling session"),
@@ -262,6 +268,7 @@ function postedDispute(value: unknown): PostedDispute {
 			irreversible: flag(r.irreversible, "a dispute's ruling irreversibility"),
 			reason: text(r.reason, "a dispute's ruling reason"),
 		};
+		if (r.closed !== undefined) ruling.closed = flag(r.closed, "a dispute's ruling closure");
 	}
 	if (writer === null && peer === null) fail("a dispute names no refutation");
 	// The tiebreaker rules only on what a peer's cross-check refuted.

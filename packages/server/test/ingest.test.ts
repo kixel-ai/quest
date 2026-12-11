@@ -500,6 +500,7 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			session: "tiebreak",
 			verdict: "dismiss",
 			irreversible: false,
+			closed: true,
 			reason: "The lock at src/b.ts:1 serializes them.",
 		},
 	};
