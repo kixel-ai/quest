@@ -1,7 +1,9 @@
 # Coverage-indexed Test Impact Analysis spike
 
-Can a per-test coverage index cut `moq-dev/moq`'s test CPU by more than 80% while keeping more than 99% defect recall, as [Roll out coverage-indexed Test Impact Analysis in quest test](/quest/m1/tia/rollout.md) requires?
+Can a per-test coverage index cut `moq-dev/moq`'s test CPU by more than 80% while keeping more than 99% defect recall, the bar for rolling out coverage-indexed Test Impact Analysis in `quest test`?
 Measured 2026-12-10 to 2026-12-11 for the `tia` epic's spike.
+
+**Decision (maintainer, 2026-12-11):** [drop](https://github.com/kixel-ai/quest/pull/1806#issuecomment-7630163292) the TIA rollout and the `tia` epic. Sound selection saved 0.9% of test CPU over 236 PRs against the >80% bar, though recall held at 306 of 306 mutants (rejected: a local-only rollout, which saves the same ~1% for ~3,400 CPU-s of indexing per base; a re-spike with a symbol-reference index, which needs compiler-level tooling to beat the unsound 80.6% ceiling while staying sound).
 
 **Result:** it can't. Recall holds: 0 misses in 306 mutation defects. Savings do not: sound selection saves **0.9%** of test CPU over 236 historical PRs, against moq's existing affected-crate selection. Even this prototype with no fallback at all, unsound because it ignores every change coverage cannot see, saves only 80.6%, at the bar's edge.
 
