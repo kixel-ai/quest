@@ -1,15 +1,6 @@
 // Credentials belong only to trusted Git subprocesses, never repository configuration or child trees.
+import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { type RemoteRead, tryGit } from "./land";
-
-export function gitAuthentication(token: string): Record<string, string> {
-	return {
-		GIT_CONFIG_COUNT: "2",
-		GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-		GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
-		GIT_CONFIG_KEY_1: "credential.helper",
-		GIT_CONFIG_VALUE_1: "",
-	};
-}
 
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
 export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {

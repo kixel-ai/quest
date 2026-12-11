@@ -11,6 +11,7 @@ import type {
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
+	TranscriptUpload,
 	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
@@ -88,6 +89,7 @@ export function session(
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
 		rules_version: r.rulesVersion,
+		breaker_verdict: r.breakerVerdict ?? null,
 		models: r.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,
@@ -404,6 +406,32 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 			reason: e.reason,
 			host: sender.host,
 		})),
+	};
+}
+
+/** A transcript chunk's lines, one row each, keyed by the line's byte offset so a resent line replaces its row. */
+export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
+	const key = {
+		repository_id: u64(upload.repositoryId, "the repository ID"),
+		harness: upload.harness,
+		session: upload.session,
+		file: upload.file,
+	};
+	let offset = upload.offset;
+	return {
+		transcripts: upload.text
+			.slice(0, -1)
+			.split("\n")
+			.map((line) => {
+				const row = {
+					...key,
+					byte_offset: u64(offset, "a line's offset"),
+					line,
+					host: sender.host,
+				};
+				offset += Buffer.byteLength(line) + 1;
+				return row;
+			}),
 	};
 }
 

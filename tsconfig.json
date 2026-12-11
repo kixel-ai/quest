@@ -16,6 +16,7 @@
 	"include": [
 		"packages/cli/src",
 		"packages/core/src",
+		"packages/protocol/test",
 		"test",
 		"scripts/test.ts",
 		"scripts/release-lock.ts",

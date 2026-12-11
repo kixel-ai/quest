@@ -47,9 +47,9 @@ _test pattern *args:
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected test.
     picked=$(quest test --tier "$tier" --query ${args[@]+"${args[@]}"})
-    # These two checks need the Nix evaluator even when the contributor supplies the shell tools.
+    # This check needs the Nix evaluator even when the contributor supplies the shell tools.
     skip='^$'
-    if ((${#extra[@]})); then skip='^(package|quest-check-mise)$'; fi
+    if ((${#extra[@]})); then skip='^package$'; fi
     # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
     # no tier, are left to the tests that run after them.
     names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
@@ -66,10 +66,10 @@ gate *args:
 # Alias for the merge gate.
 alias ci := gate
 
-# Check code, repository tooling, the quest tree, and affected Worker suites.
+# Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|web-|test-web-|windows-check)' "$@"
+    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
@@ -112,11 +112,6 @@ _web-fix:
 dev *args:
     {{wrangler}} d1 migrations apply DB --local
     {{wrangler}} dev {{args}}
-
-# Serve the Worker with seeded test data and a fake GitHub.
-[working-directory: "packages/web"]
-preview port="8799":
-    bun scripts/preview.ts {{port}}
 
 # Deploy from the repository root, where the script can verify the commit history.
 deploy:

@@ -4,7 +4,8 @@
 import {
 	type FindingOutcome,
 	REVIEW_MARK,
-	type ReviewRun,
+	type CarriedRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
 	type SeatRole,
@@ -18,10 +19,12 @@ import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import {
+	type Attested,
 	REVIEW_CONTEXT,
 	type Security,
 	attestation,
 	bodyDigest,
+	carriedReview,
 	reviewTarget,
 	securityFinding,
 } from "@kixel-ai/quest-core/github/review-trust";
@@ -34,6 +37,7 @@ import { type ForgeDependencies, KixelQuest } from "./forge";
 import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
+	type IdentifiedPull,
 	type PostedOn,
 	type PostingCheck,
 	type PullModels,
@@ -305,6 +309,8 @@ async function openPull(
 			fork: boolean;
 			/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
 			canPush: boolean | null;
+			/** GitHub on the person's token, for the land gate's own reads. */
+			reader: GitHub;
 			/** The PR's body as it is now. */
 			body(): Promise<string>;
 			/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
@@ -402,6 +408,7 @@ async function openPull(
 		base,
 		fork,
 		canPush: fork ? github.headPush : github.push,
+		reader: github.client,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
 		body: async () =>
@@ -493,9 +500,11 @@ export async function pullOn(
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<PostedOn | null> {
+): Promise<IdentifiedPull | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+	return "skipped" in pull
+		? null
+		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
 /**
@@ -555,26 +564,26 @@ export async function requirePosting(
 ): Promise<PostingCheck | null> {
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) {
+		if (pull.canPush !== false) requireToken(url, deps.env);
+		return null;
+	}
+	const at = { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 	if (pull.canPush === false) {
-		if ("skipped" in pull) return null;
 		const token = tokenFor(url, deps.env);
-		if (token === null) return { repository: pull.repository, number: pull.number, localOnly: true };
+		if (token === null) return { ...at, localOnly: true };
 		const [owner, repo] = pull.repository.split("/") as [string, string];
 		try {
 			const served = await new KixelQuest(url, token, deps).serves(
 				{ owner, repo },
 				deps.now() + OPTIONAL_PROBE_MS,
 			);
-			return served
-				? { repository: pull.repository, number: pull.number }
-				: { repository: pull.repository, number: pull.number, localOnly: true };
+			return served ? at : { ...at, localOnly: true };
 		} catch {
-			return { repository: pull.repository, number: pull.number, localOnly: true };
+			return { ...at, localOnly: true };
 		}
 	}
-	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
-	if ("skipped" in pull) return null;
-	const at = { repository: pull.repository, number: pull.number };
+	const token = !pull.fork ? requireToken(url, deps.env) : null;
 	if (token === null) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
@@ -754,6 +763,116 @@ export async function recordRounds(
 	return status === null ? sent : { ...sent, status };
 }
 
+/** What `quest review --carry` read from the checkout: the head and the reviewed head it carries. */
+export interface Carry {
+	baseRef: string;
+	branch: string;
+	head: string;
+	/** The reviewed head whose pass carries, an ancestor of `head`. */
+	from: string;
+	/** The commits after `from` up to and including `head`. */
+	commits: string[];
+	mergeBase: string;
+	reason: string;
+}
+
+/** A recorded carry: the PR's URL, the pass it carried, and why no status was set, if none was. */
+export type CarryRecord = { url: string; attested: Attested; status?: Unattested | Superseded };
+
+/**
+ * Carry the passing high review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a
+ * writer, on the PR of an author who can push, from a pass the land gate itself counts. Sets the `quest review` status
+ * on the head naming the carried commit, failing and unrecorded until the carry's run is stored on Kixel Quest, then
+ * success, as {@link recordRounds} does. Any refusal throws.
+ */
+export async function recordCarry(
+	root: string,
+	carry: Carry,
+	deps: ClaimDependencies &
+		Omit<ForgeDependencies, "warn"> & {
+			/** Reads what the reviewed head's status attests, as the land gate does. */
+			trust?: typeof carriedReview;
+		},
+): Promise<CarryRecord> {
+	const url = kixelUrl(deps.env);
+	const pull = await openPull(root, carry.baseRef, carry.branch, deps);
+	if ("skipped" in pull) throw new Error(`--carry records on the branch's open PR, but there is ${pull.skipped}`);
+	// A fork's own PR is gated by the fork's own writers, which a carry from upstream's reviews cannot speak for.
+	if (pull.fork) throw new Error(`--carry records only on a PR into ${pull.repository} itself, not a fork's own PR`);
+	if (pull.canPush !== true)
+		throw new Error(
+			`--carry needs a token that can push to ${pull.repository}, since only a writer's status counts`,
+		);
+	const author = await pull.author();
+	// A contributor's head needs a security pass of its own every time, which a carry would skip.
+	if (!author.writer)
+		throw new Error(
+			`${author.login} cannot push to ${pull.repository}, so each of their heads needs its own review with a security pass`,
+		);
+	const token = requireToken(url, deps.env);
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const kixel = new KixelQuest(url, token, deps);
+	if (!(await kixel.serves({ owner, repo })))
+		throw new Error(`${url} does not serve ${pull.repository}, so it would store no carry of its review`);
+	const trusted = await (deps.trust ?? carriedReview)(
+		pull.reader,
+		{ owner, repo, number: pull.number, base: pull.base },
+		carry.from,
+		carry.commits,
+	);
+	if ("refused" in trusted) throw new Error(trusted.refused);
+	const { attested } = trusted;
+	// Only a high head is held at landing, so a high pass is the only one worth carrying, and no edit can raise its tier.
+	if (attested.tier !== "high")
+		throw new Error(
+			`${carry.from}'s reviewed tier is ${attested.tier}, not high, and only high heads are held at landing; skip the round for trivial edits per /quest-review step 3, or run a normal round`,
+		);
+	const outcome = attested.outcome;
+	const risk = { tier: attested.tier, riskFile: attested.riskFile };
+	const failed = await pull.attest({
+		head: carry.head,
+		from: carry.mergeBase,
+		state: "failure",
+		description: attestation(risk, outcome, true, { carried: carry.from }),
+	});
+	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
+	const run: CarriedRun = {
+		repository: pull.repository,
+		number: pull.number,
+		head: carry.head,
+		base: { ref: pull.base, sha: carry.mergeBase },
+		risk: {
+			tier: attested.tier,
+			reason: `carried from ${carry.from}`,
+			classified: attested.tier,
+			classifier: null,
+			riskFile: attested.riskFile,
+		},
+		outcome,
+		rounds: [],
+		rulesVersion: version,
+		status: failed.node,
+		carried: { from: carry.from, reason: carry.reason },
+	};
+	const ingest = ingestTarget(deps.env);
+	const superseded = async () => newerReview(carry.head, await pull.newest(carry.head, carry.mergeBase), failed.id);
+	const sending = await sendReviews(
+		ingest ? ingest.url + "/ingest" : url,
+		ingest?.token ?? token,
+		deps,
+		{ repositoryId: pull.repositoryId, runs: [run], outcomes: [] },
+		superseded,
+	);
+	if (sending !== null) throw new Error(`${sending.superseded}, so the carry is not sent`);
+	const passed = await attestPass(pull, {
+		head: carry.head,
+		from: carry.mergeBase,
+		failure: failed.id,
+		description: attestation(risk, outcome, false, { carried: carry.from }),
+	});
+	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
+}
+
 /**
  * A contributor PR's security pass as a run left it, bound to the PR body it read; none for a writer's PR. It is clear
  * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
@@ -864,7 +983,7 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 export function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
-): ReviewRun {
+): ReviewedRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;
 	return {
@@ -884,6 +1003,7 @@ export function reviewRun(
 		},
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
+		level: reviewed.level,
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

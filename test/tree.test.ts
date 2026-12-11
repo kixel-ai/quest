@@ -10,7 +10,7 @@ import { basename } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { collect } from "../packages/cli/src/tree";
-import { EPIC_README, M0_README, ONE, TWO, Tree } from "./fixture";
+import { ONE, TWO, Tree } from "./fixture";
 
 const tree = Tree.baseline;
 
@@ -653,79 +653,33 @@ describe("scheduled", () => {
 	});
 });
 
-describe("parked", () => {
-	const parked = "\n## Parked\n\n- until the mesh ships - kept for the demo\n";
-
-	test("a parked quest is blocked until the section is deleted, and work requiring it names the quest", () => {
-		const t = tree().append("quest/m0/epic/one.md", parked);
-		t.accepts();
-		expect(t.ready()).toEqual([]);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual(["Parked: until the mesh ships - kept for the demo"]);
-		expect(t.blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
-		t.write("quest/m0/epic/one.md", ONE);
-		expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual([]);
+describe("quest-plan ban and removed Parked section", () => {
+	test("Parked is rejected as an unknown heading", () => {
+		tree().append("quest/m0/epic/one.md", "\n## Parked\n\n- until the mesh ships\n").rejects("unknown '## Parked'");
 	});
 
-	test("a parked epic or milestone holds back every quest under it", () => {
-		for (const [readme, body] of [
-			["quest/m0/epic/README.md", EPIC_README],
-			["quest/m0/README.md", M0_README],
-		]) {
-			const t = tree().append(readme, parked);
-			t.accepts();
-			expect(t.ready()).toEqual([]);
-			expect(t.blockers("quest/m0/epic/one.md")).toEqual([
-				readme,
-				"  Parked: until the mesh ships - kept for the demo",
-			]);
-			t.write(readme, body);
-			expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
-		}
-	});
-
-	test("parking is listed before a date, on the quest and on an epic above it", () => {
-		const t = tree()
-			.append("quest/m0/epic/one.md", `${parked}\n## Scheduled\n\n- 2027-01-15\n`)
-			.append("quest/m0/epic/README.md", `\n## Scheduled\n\n- 2027-01-01\n${parked}`);
-		t.accepts();
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual([
-			"Parked: until the mesh ships - kept for the demo",
-			"Scheduled: 2027-01-15",
-			"quest/m0/epic/README.md",
-			"  Parked: until the mesh ships - kept for the demo",
-			"  Scheduled: 2027-01-01",
-		]);
-	});
-
-	test("a second item is rejected", () => {
+	test("rejects quest-plan in ## Goal (including subheadings and split formatting) and ## Waiting", () => {
+		const goal = tree().write(
+			"quest/m0/epic/one.md",
+			"# [S] One\n\n## Goal\n\n### Run `/quest-plan` after beta\n\nDefer to **quest**-plan.\n",
+		);
+		goal.rejects("quest/m0/epic/one.md:5: '## Goal' must not reference 'quest-plan'");
+		goal.rejects("quest/m0/epic/one.md:7: '## Goal' must not reference 'quest-plan'");
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- until spring\n- until summer\n")
-			.rejects("quest/m0/epic/one.md:10: '## Parked' holds one item");
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Waiting\n\n- moq-dev/moq: upstream feature.\n  Advance it with `$quest-plan` in moq-dev/moq.\n",
+			)
+			.rejects("quest/m0/epic/one.md:9: '## Waiting' must not reference 'quest-plan'");
 	});
 
-	test("a blank item is rejected", () => {
+	test("allows quest-plan provenance in ## Plan, branch names, and hyphenated compounds", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n-\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must say why and when to resume");
-	});
-
-	test("an item opening with a link is rejected", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- [Two](/quest/m0/epic/two.md) - resume once it lands\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must not open with a link");
-	});
-
-	test("the root is not parked", () => {
-		tree()
-			.append("quest/README.md", "\n## Parked\n\n- until spring\n")
-			.rejects("'## Parked' parks a quest, epic, or milestone");
-	});
-
-	test("an empty section is rejected and parks nothing", () => {
-		const t = tree().append("quest/m0/epic/one.md", "\n## Parked\n");
-		t.rejects("'## Parked' is empty");
-		expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
+			.write(
+				"quest/m0/epic/one.md",
+				"# [S] One\n\n## Goal\n\nShip the quest-planning helper.\n\n## Plan\n\nDecided 2026-12-01 (maintainer, `/quest-plan`): build it.\n\n## Waiting\n\n- Maintainer: merge the `quest-plan/foo` PR.\n",
+			)
+			.accepts();
 	});
 });
 
@@ -809,44 +763,12 @@ describe("Required links to a later milestone", () => {
 	});
 });
 
-describe("audits", () => {
-	const audit = (...names: string[]) => `\n## Audit\n\n${names.map((name) => `- ${name}\n`).join("")}`;
-	const skipped = (...items: string[]) => `\n## Skipped audits\n\n${items.map((item) => `- ${item}\n`).join("")}`;
-
-	test("a quest names one shipped audit, and the root skips others", () => {
+describe("removed audit headings", () => {
+	test("## Audit and ## Skipped audits are unknown headings", () => {
+		tree().append("quest/m0/epic/one.md", "\n## Audit\n\n- deps\n").rejects("one.md:7: unknown '## Audit'");
 		tree()
-			.append("quest/m0/epic/one.md", audit("deps"))
-			.append("quest/README.md", skipped("code - nothing to audit yet"))
-			.accepts();
-	});
-
-	test("an audit quest does not ship is rejected in either section", () => {
-		tree()
-			.append("quest/m0/epic/one.md", audit("dep"))
-			.rejects(
-				"one.md:9: '## Audit' item must be the name of an audit quest ships (deps, code, cost, ci, docs, instructions, invariants, brainstorm)",
-			);
-		tree()
-			.append("quest/README.md", skipped("perf - not shipped"))
-			.rejects("quest/README.md:9: '## Skipped audits' item must open with the name of an audit quest ships");
-	});
-
-	test("--no-stubs accepts an audit name this build does not ship, keeping the structure rules", () => {
-		const t = tree()
-			.append("quest/m0/epic/one.md", audit("perf"))
-			.append("quest/README.md", skipped("lint - not ours"));
-		expect(t.run("check", "--no-stubs").code).toBe(0);
-		t.append("quest/m0/epic/two.md", audit("perf", "lint"));
-		expect(t.run("check", "--no-stubs").stderr).toContain("'## Audit' names one audit");
-	});
-
-	test("an Audit section names one audit", () => {
-		tree().append("quest/m0/epic/one.md", audit("deps", "code")).rejects("'## Audit' names one audit");
-		tree().append("quest/m0/epic/one.md", "\n## Audit\n").rejects("'## Audit' is empty");
-	});
-
-	test("only the root README skips audits", () => {
-		tree().append("quest/m0/README.md", skipped("deps")).rejects("'## Skipped audits' belongs in quest/README.md");
+			.append("quest/README.md", "\n## Skipped audits\n\n- deps\n")
+			.rejects("quest/README.md:7: unknown '## Skipped audits'");
 	});
 });
 
@@ -855,7 +777,7 @@ describe("roles", () => {
 
 	test("a quest names code or advice, optionally with a reason", () => {
 		tree()
-			.append("quest/m0/epic/one.md", role("advice - recurring audit"))
+			.append("quest/m0/epic/one.md", role("advice - planning readout"))
 			.append("quest/m0/epic/two.md", role("code"))
 			.accepts();
 	});

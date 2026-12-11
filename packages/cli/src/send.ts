@@ -34,18 +34,19 @@ import {
 	parseHeartbeat,
 	parseUpload,
 } from "@kixel-ai/quest-core/core";
-import { type Untracked, untrackedSession } from "./advise";
+import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
 	type BodyVersion,
-	askedDecisions,
 	bodyHistory,
 	firstSent,
 	pruneFirstSent,
-	unsent,
 	sessionAnswers,
+	sessionDecisions,
+	sessionPosts,
+	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
 import { destination } from "./claims";
@@ -53,6 +54,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
+import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
@@ -114,7 +116,7 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/** The tokens of a session token-max cannot read, as an agy advisor's, which the sender prices itself. */
+	/** The tokens an agy session reported, which the sender prices itself only where token-max lists no transcript for it. */
 	untracked?: Untracked;
 	/**
 	 * On a resend, the instant, epoch ms, its earlier upload read PRs from, so the resend reads at least as far back and
@@ -147,11 +149,20 @@ function once(env: NodeJS.ProcessEnv, key: string, notice: string): string | nul
 	return notice;
 }
 
-/** The first instant a transcript records, epoch ms, or null when it records none. */
-function transcriptStart(path: string): number | null {
+/** The field each harness's transcript lines stamp their instant in. */
+const STAMPS: Record<string, RegExp> = {
+	claude: /"timestamp"\s*:\s*"([^"]+)"/,
+	codex: /"timestamp"\s*:\s*"([^"]+)"/,
+	agy: /"created_at"\s*:\s*"([^"]+)"/,
+};
+
+/** The first instant a `harness` transcript records, epoch ms, or null when it records none. */
+function transcriptStart(harness: string, path: string): number | null {
+	const stamp = STAMPS[harness];
+	if (stamp === undefined) throw new Error(`quest cannot read a ${harness} transcript`);
 	let found: number | null = null;
 	eachLine(path, (line) => {
-		const at = /"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1];
+		const at = stamp.exec(line)?.[1];
 		const ms = at === undefined ? NaN : Date.parse(at);
 		if (Number.isNaN(ms)) return true;
 		found = ms;
@@ -237,7 +248,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
-		const first = transcriptStart(stopped.transcript);
+		const first = transcriptStart(stopped.harness, stopped.transcript);
 		if (first === null) throw new Error(`${stopped.transcript} records no instant, so its session cannot be read`);
 		start = first;
 	}
@@ -832,18 +843,19 @@ async function sendTo(
 			const pulls: Pull[] = await updatedPulls(client, repository, from);
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
-			// Sessions token-max cannot read, built from the tokens their queue entries carry.
+			// Sessions token-max does not list, built from the tokens their queue entries carry.
 			// Sorted by start, then session, since the queue's files are named at random and list in no set order.
-			const untracked = [...bySession(group).values()]
-				.flatMap((pending) =>
+			const untracked = unlisted(
+				[...bySession(group).values()].flatMap((pending) =>
 					pending.untracked
 						? [untrackedSession({ ...pending, cwd: pending.root, untracked: pending.untracked })]
 						: [],
-				)
-				.sort((a, b) => {
-					const [x, y] = [`${a.harness}\0${a.id}`, `${b.harness}\0${b.id}`];
-					return a.start - b.start || (x < y ? -1 : x > y ? 1 : 0);
-				});
+				),
+				kept,
+			).sort((a, b) => {
+				const [x, y] = [`${a.harness}\0${a.id}`, `${b.harness}\0${b.id}`];
+				return a.start - b.start || (x < y ? -1 : x > y ? 1 : 0);
+			});
 			for (const s of untracked) byId.set(`${s.harness}\0${s.id}`, s);
 			for (const q of group) {
 				const session = byId.get(`${q.pending.harness}\0${q.pending.session}`);
@@ -1064,15 +1076,16 @@ async function sendTo(
 }
 
 /**
- * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or shell `groupId`,
- * which it refuses, and no call's exit status is sent there.
+ * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, breaker outcome, or
+ * shell `groupId`, which it refuses, and no call's exit status is sent there.
  */
 const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
+	breakerVerdict: _breakerVerdict,
 	shell,
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion"> => ({
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict"> => ({
 	...record,
 	shell:
 		shell?.map(({ groupId: _groupId, calls, ...group }) => ({
@@ -1333,10 +1346,10 @@ interface GroupDecisions {
 }
 
 /**
- * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
- * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
- * reported separately, so it never holds back its records. No question's words or option labels leave
- * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
+ * The decisions the sessions of `records` made, asked and unasked, each with what it was first sent with, and its
+ * PR's body as it stood then, read from GitHub. A session whose transcript quest cannot read for them is sent without
+ * them and reported separately, so it never holds back its records. No question's words, option labels, or entry text
+ * leave this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const { env, repository, records, pulls, notes, started, known } = read;
@@ -1344,12 +1357,13 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
 		try {
-			const answers = sessionAnswers(session, name);
-			if (!answers?.length) continue;
-			sessions.push({ session, record, answers });
+			const answers = sessionAnswers(session, name) ?? [];
+			const posts = sessionPosts(session, name) ?? [];
+			if (answers.length + posts.length === 0) continue;
+			sessions.push({ session, record, answers, posts });
 		} catch (error) {
 			notes.push(
 				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
@@ -1359,7 +1373,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	if (sessions.length === 0) return [];
 	const build = (history: Map<number, BodyVersion[]>) =>
 		sessions.map((each) =>
-			askedDecisions({
+			sessionDecisions({
 				repository: name,
 				...each,
 				pulls,
@@ -1584,14 +1598,23 @@ function rulesOf(stops: Map<string, Pending>, byId: Map<string, Session>): (sess
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, and a later untracked snapshot outlasts an earlier one, whichever is read last.
+ * round before that PR opened, a later untracked snapshot outlasts an earlier one, and one carrying untracked tokens
+ * outlasts one carrying none, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		sessions.set(name, (recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) ? kept! : pending);
+		// An agent's stop carrying the tokens it reported outlasts its harness's own stop of the same session, which
+		// carries none, so the fallback survives where token-max lists no transcript.
+		const untrackedOnly = kept?.untracked !== undefined && pending.untracked === undefined;
+		sessions.set(
+			name,
+			(recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) || untrackedOnly
+				? kept!
+				: pending,
+		);
 	}
 	return sessions;
 }

@@ -6,7 +6,6 @@ import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/githu
 import { programEnvironment } from "./program";
 import {
 	GitHub,
-	GitHubDeadline,
 	type GitHubDependencies,
 	object,
 	type ObjectValue,
@@ -14,6 +13,7 @@ import {
 	array,
 	currentChecks,
 	requirements,
+	type Requirements,
 	string,
 	repositoryPath,
 } from "@kixel-ai/quest-core/github/client";
@@ -224,58 +224,30 @@ function unheld(rule: ObjectValue, method: LandMethod): string | null {
 	return settings.length > 0 ? `${type} (${settings.join(", ")})` : null;
 }
 
-/**
- * The classic branch protection settings the gate upholds although its merge bypasses them, and
- * how. Classic settings that the gate cannot enforce remain a refusal.
- */
-export const UPHELD_CLASSIC: Record<string, string> = {
-	required_status_checks:
-		"each required check must pass on each PR's head, from the app it names, and the gate builds each PR on the current base",
-	required_pull_request_reviews: "each PR's review decision must not block it",
-	required_conversation_resolution: "each PR's review threads must be resolved",
-	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
-	block_creations: "the gate never creates the base",
-	allow_force_pushes: "it only loosens the base",
-	allow_deletions: "it only loosens the base",
-	allow_fork_syncing: "it only loosens a locked base",
-};
-
-/** The settings of a base's classic protection that the gate, landing with `method`, does not uphold. */
-function unheldClassic(protection: ObjectValue, method: LandMethod): string[] {
-	return Object.entries(protection).flatMap(([setting, value]) => {
-		if (setting === "url") return [];
-		// A setting is on unless it says it is off; one without `enabled`, such as `restrictions`, is on when present.
-		if (value == null || object(value).enabled === false) return [];
-		if (!(setting in UPHELD_CLASSIC)) return [setting];
-		if (setting === "required_linear_history" && method === "merge") return [`${setting} (with merge commits)`];
-		// As for rulesets, the review decision does not cover approval of the last push.
-		return setting === "required_pull_request_reviews" && object(value).require_last_push_approval === true
-			? [`${setting} (require_last_push_approval)`]
-			: [];
-	});
-}
+/** The ruleset rule types that refuse a direct push, which the queue's fast-forward of the base must bypass. */
+const BLOCKS_PUSH = ["pull_request", "required_status_checks", "workflows"];
 
 /**
- * The base's classic protection, or null when it has none. Reading it needs administration read,
- * and an unreadable protection is never taken as none.
+ * Refuse a base the queue's fast-forward cannot land on: classic protection, which no App bypasses, and a ruleset
+ * refusing a direct push that the App cannot bypass. `exempt` skips the rules altogether, which fast-forwards as well.
  */
-async function classicProtection(github: GitHub, repository: Repository, ref: string): Promise<ObjectValue | null> {
-	const path = `${repositoryPath(repository)}/branches/${encodeURIComponent(ref)}/protection`;
-	const unreadable = (why: string) =>
-		new Error(
-			`cannot read ${repository.owner}/${repository.repo}'s classic branch protection on ${ref}, which needs administration read (a GitHub App's "Administration: read", or a token with admin rights): ${why}`,
+async function fastForwards(github: GitHub, repository: Repository, ref: string, needs: Requirements): Promise<void> {
+	const name = `${repository.owner}/${repository.repo}`;
+	if (needs.classic)
+		throw new Error(
+			`${name}'s ${ref} has classic branch protection, which the queue's fast-forward of ${ref} cannot bypass; move it to a ruleset the App can bypass`,
 		);
-	let response: Response;
-	try {
-		response = await github.request(path, { allow: [404] });
-	} catch (error) {
-		if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
-		throw unreadable(error.message);
+	const rulesets = new Set(
+		needs.rules.filter((rule) => BLOCKS_PUSH.includes(string(rule.type))).map((rule) => Number(rule.ruleset_id)),
+	);
+	for (const id of rulesets) {
+		const ruleset = object(await (await github.request(`${repositoryPath(repository)}/rulesets/${id}`)).json());
+		const bypass = ruleset.current_user_can_bypass;
+		if (bypass !== "always" && bypass !== "exempt")
+			throw new Error(
+				`${name}'s ${ref} has ruleset ${String(ruleset.name)}, which the App cannot bypass (current_user_can_bypass ${String(bypass)}), so the queue cannot fast-forward ${ref}`,
+			);
 	}
-	const body = object(await response.json());
-	if (response.status === 200) return body;
-	if (body.message === "Branch not protected") return null;
-	throw unreadable(`GitHub HTTP 404; ${String(body.message)}`);
 }
 
 /** A page of a PR's review threads, by its node ID. */
@@ -310,8 +282,6 @@ function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carri
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
 export interface QueueOptions {
-	/** Whether a head that moved since its pick is still the pick's, as the gate's own base merge is. */
-	acceptHead?: (entry: Entry) => boolean;
 	/** What PR `number`'s `head` carries from a pick the land fixer replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
 }
@@ -321,7 +291,8 @@ export interface QueueOptions {
  * was enabled. A PR is queued while its auto-merge commit body pins its current
  * head; one whose required checks are still running, or that still needs a
  * required approval, waits, and the rest of the auto-merging PRs are ejected
- * with a reason.
+ * with a reason. A base the own queue's fast-forward cannot land on, or whose
+ * rules it does not uphold, is refused.
  */
 export async function resolveQueue(
 	repository: Repository,
@@ -329,7 +300,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { acceptHead, carried } = options;
+	const { carried } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -362,23 +333,13 @@ export async function resolveQueue(
 			`${name}'s ${ref} requires workflows from repositories the gate cannot read, so no job can satisfy them: ${unreadable.join(", ")}`,
 		);
 	}
-	// Classic protection's required checks are already among `needs.checks`.
-	const classic = needs.classic ? await classicProtection(github, repository, ref) : null;
-	const unmodeled = classic === null ? [] : unheldClassic(classic, target.method);
-	if (unmodeled.length > 0) {
-		throw new Error(
-			`${name}'s ${ref} has classic branch protection settings the gate does not uphold, and its merge bypasses them: ${unmodeled.join(", ")}. It upholds only ${Object.keys(UPHELD_CLASSIC).join(", ")}`,
-		);
-	}
-	const resolution =
-		(classic?.required_conversation_resolution != null &&
-			object(classic.required_conversation_resolution).enabled === true) ||
-		needs.rules.some(
-			(rule) =>
-				rule.type === "pull_request" &&
-				rule.parameters != null &&
-				object(rule.parameters).required_review_thread_resolution === true,
-		);
+	await fastForwards(github, repository, ref, needs);
+	const resolution = needs.rules.some(
+		(rule) =>
+			rule.type === "pull_request" &&
+			rule.parameters != null &&
+			object(rule.parameters).required_review_thread_resolution === true,
+	);
 	const required: Needs = {
 		checks: needs.checks.filter((check) => check.name !== LAND_CHECK),
 		workflows: needs.workflows,
@@ -446,7 +407,7 @@ export async function resolveQueue(
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
 			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
-		} else if (approved !== head && !acceptHead?.(entry)) {
+		} else if (approved !== head) {
 			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
 		} else if (node.reviewDecision === "CHANGES_REQUESTED") {
 			eject("changes_requested", "a reviewer requested changes");
@@ -668,16 +629,20 @@ export function contains(root: string, ancestor: string, head: string): boolean 
 	return tryGit(root, ["merge-base", "--is-ancestor", ancestor, head]).status === 0;
 }
 
-/** A merge whose first parent remains the approved PR head; no PR hooks or config run. */
+/**
+ * A merge whose first parent remains the approved PR head; no PR hooks or config run. `settle`, given the worktree a
+ * conflicted merge left, may resolve every conflict there and return true to commit it anyway.
+ */
 export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
+	settle?: (dir: string) => boolean,
 ): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
-		if (result.status !== 0)
+		if (result.status !== 0 && !settle?.(dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(dir, head);
 		const tree = git(dir, ["write-tree"]);

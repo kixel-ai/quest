@@ -1,5 +1,5 @@
 import { SIZES, type Size, storedSize } from "./doc";
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes

@@ -2,6 +2,7 @@
 // runs used, and waiting callers start in rank order while the running commands' charges and theirs fit the host's
 // CPUs and memory, once available memory shows room. Proven short and light commands backfill what the head of the
 // queue cannot use. The gate then owns the command's descendants until they stop, and holds nothing else while it runs.
+import { CString, dlopen, FFIType, ptr, read } from "bun:ffi";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -202,9 +203,13 @@ interface LinuxMemoryOptions {
 	show?: (uid: number) => string;
 }
 
-/** Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's caps. */
+/**
+ * Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's
+ * caps. They are the unit's configuration, not its state, so a process asks once however often its admission polls.
+ */
 function showSlice(uid: number): string {
 	if (uid !== process.getuid?.()) throw new Error(`gate can only ask systemd for its own user's ${BACKGROUND_SLICE}`);
+	if (shownSlice !== undefined) return shownSlice;
 	const show = spawnSync("systemctl", ["--user", "show", BACKGROUND_SLICE, "-p", "MemoryMax,MemoryHigh"], {
 		encoding: "utf8",
 	});
@@ -212,8 +217,10 @@ function showSlice(uid: number): string {
 		throw new Error(
 			`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`,
 		);
-	return show.stdout;
+	return (shownSlice = show.stdout);
 }
+
+let shownSlice: string | undefined;
 
 /** The smaller of `systemctl show`'s `MemoryMax` and `MemoryHigh` in bytes, or Infinity when both are unset. */
 function sliceCap(shown: string): number {
@@ -295,9 +302,9 @@ export function linuxMemory({
 		const slice = slicePath(uid);
 		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
 		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
-		// unread. Nothing runs in it then, so its cap is all its headroom. Once it exists its
-		// files answer, sparing every later poll the spawn. A walk from a slice that does not
-		// exist still reads its ancestors' limits.
+		// unread (see `showSlice`). Nothing runs in it then, so its cap is all its headroom. Once
+		// it exists its files answer. A walk from a slice that does not exist still reads its
+		// ancestors' limits.
 		if (!bound(resolve(cgroups), slice)) {
 			const cap = sliceCap(show(uid));
 			total = Math.min(total, cap);
@@ -368,10 +375,52 @@ function readDarwinMemory(): number {
 /**
  * The account's home directory from the user database, not `$HOME`, which
  * callers may override; null for an account missing from it. Bun's `userInfo()`
- * prefers `$HOME`, so a child without one looks the account up.
+ * prefers `$HOME`, so this asks libc's `getpwuid_r`, which also reaches macOS
+ * Directory Services and Linux NSS accounts, as `userInfo()` without `$HOME` does.
  */
 export function accountHome(): string | null {
 	if (process.platform === "win32") return userInfo().homedir;
+	const offset = PW_DIR[process.platform as keyof typeof PW_DIR];
+	return offset === undefined ? spawnedHome() : passwdHome(process.getuid!(), offset);
+}
+
+/** Where `struct passwd` keeps `pw_dir` on 64-bit hosts: macOS adds `pw_change` and `pw_class` before it. */
+const PW_DIR = { darwin: 48, linux: 32 } as const;
+/** The libc each platform loads: an absolute macOS path, since dyld may resolve a bare leaf name from the cwd, which can be an untrusted worktree. */
+export const LIBC = { darwin: "/usr/lib/libSystem.B.dylib", linux: "libc.so.6" } as const;
+const ENOENT = 2;
+const ERANGE = 34;
+
+function passwdHome(uid: number, offset: number): string | null {
+	const libc = dlopen(LIBC[process.platform as keyof typeof LIBC], {
+		getpwuid_r: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+	});
+	try {
+		// Larger than either platform's `struct passwd`.
+		const entry = new Uint8Array(128);
+		const found = new BigUint64Array(1);
+		for (let size = 4096; ; size *= 2) {
+			const strings = new Uint8Array(size);
+			const code = libc.symbols.getpwuid_r(uid, ptr(entry), ptr(strings), size, ptr(found));
+			if (code === ERANGE && size < 1 << 20) continue;
+			// libuv, behind Bun's `userInfo()`, reads a missing entry as ENOENT, as some NSS modules report it.
+			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
+			if (code !== 0)
+				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
+			return passwdDir(entry, offset);
+		}
+	} finally {
+		libc.close();
+	}
+}
+
+/** The `pw_dir` of a filled `struct passwd`; null when empty, since an empty home would make the ledger path cwd-relative. */
+export function passwdDir(entry: Uint8Array, offset: number): string | null {
+	return new CString(read.ptr(ptr(entry), offset)).toString() || null;
+}
+
+/** The account's home as `userInfo()` reads it in a child without `$HOME`, where libc's layout is unknown. */
+export function spawnedHome(): string | null {
 	const script = `try {
 		process.stdout.write(require("node:os").userInfo().homedir);
 	} catch (error) {
@@ -1320,6 +1369,8 @@ interface Observed {
 	/** What its admission waited on. */
 	waited?: Waited;
 	resources?: Partial<CommandMetrics>;
+	/** The most working set a sample of the command's scope saw, where its owner sampled one. */
+	workingSet?: number | null;
 }
 
 /** Run from the CLI. A cancelled command reports its cancellation. */
@@ -1407,6 +1458,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 									exit: status,
 									cancelled: cancel.signal.aborted,
 									...commandMetrics(resources),
+									peakWorkingSetBytes: observed.workingSet ?? null,
 								},
 								now,
 								process.env,
@@ -1513,6 +1565,7 @@ async function gated(
 		// The next caller starts now, not once this gate has logged the run and exited.
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		if ("cpu" in run) observed.cpu = run.cpu();
+		if ("peak" in run) observed.workingSet = run.peak();
 	}
 	const failed = await held;
 	// A run that succeeded, or took at least LIGHT_MS however it ended, shows what the command uses; a short failure or

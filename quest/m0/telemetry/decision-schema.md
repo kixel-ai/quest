@@ -4,7 +4,7 @@
 
 `DecisionRecord` drops what nothing produces: `outcome` with `DECISION_OUTCOMES`, and `disputes`, `DisputeOutcome`, `DISPUTE_RULERS`, and the `review-dispute` category, so `POST /ingest/decisions` refuses them on new posts, while the legacy Worker replay and the one-time R2 backfill still read historical posts carrying them.
 
-Non-goals: sending unasked decisions ([unasked decision telemetry](/quest/m0/telemetry/unasked-decisions.md)); reading dispute rulings ([dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md)).
+Non-goals: reading dispute rulings ([dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md)).
 
 ## Plan
 
@@ -16,9 +16,9 @@ Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-a
 
 Decided 2026-12-08 (maintainer, [#1319](https://github.com/kixel-ai/quest/pull/1319#issuecomment-7538009818)): ✅ split expand/contract (rejected: accepting 400s from un-upgraded hosts; a permanent strip of legacy empties). The expand steps landed: `#1088` keys decisions by `surfaced` and parses posts with or without `outcome` and `disputes`; `#1319` stops `quest` sending them and the server writing `decisions.disputes`. Production keys asked and unasked decisions of one session and index apart (checked 2026-12-08 on #1319). This quest is the contract step:
 
-- Make `parseDecisions` strict, dropping the fields, types, and category above, so ingest answers 400 to a post carrying any of them; remove `decisions: "outcome" | "disputes"` from `Unsent` in `packages/server/test/wire.ts`.
-- Keep the legacy Worker reading historical posts through a decoder in `packages/web` that strips and validates the legacy fields over the strict parser, deleted with the Worker ([retire-cf-worker](/quest/m0/visibility/retire-cf-worker.md)). Drop the retired D1 table/column migration in `packages/web/src/decision-records.ts`.
-- Keep the [R2 backfill](/quest/m0/visibility/r2-backfill.md) stripping historical `outcome: null` and `disputes: []`, which already refuses non-empty ones (the backfill for `outcome`, the row mapper for `disputes`).
+- Make `parseDecisions` strict, dropping the fields, types, and category above, so ingest answers 400 to a post carrying any of them; remove `decisions: "outcome" | "disputes"` from `Unsent` AND remove `decisions` entries (`decisions.outcome=...`, `decisions.disputes.*`, `decisions.category=review-dispute`) from `Unemitted` in `packages/server/test/wire.ts`, and remove the dead `if (d.disputes?.length)` branch in `packages/server/src/rows.ts:320`.
+- If `packages/web` is still present when this runs (before [retire-cf-worker](/quest/m0/visibility/retire-cf-worker.md) deletes it), keep the legacy Worker reading historical posts through a thin decoder in `packages/web` that strips and validates the legacy fields over the strict parser (skip if `packages/web` is already retired).
+- Keep the R2 backfill (`packages/server/src/backfill.ts`) stripping historical `outcome: null` and `disputes: []`, refusing non-empty ones directly in the backfill decoder once `rows.ts:320` is removed.
 - Drop the ClickHouse `decisions.disputes` column with a new migration under the next free number (applied migrations never change).
 
 Tests: ingest refuses `outcome`, `disputes`, and `review-dispute` with 400; the legacy Worker replay and R2 backfill still read historical posts carrying the empty fields; non-empty ones stay refused.

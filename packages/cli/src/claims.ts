@@ -7,13 +7,12 @@ import {
 	type GitHubDependencies,
 	GitHub,
 	METADATA_TTL,
-	mergedHolds,
 	object,
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
-import { questBranches } from "@kixel-ai/quest-core/github/claims";
+import { mergedHolds, questBranches } from "@kixel-ai/quest-core/github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
 import { type Snapshot, snapshot } from "./tree";
@@ -183,6 +182,15 @@ export async function destination(
 	const self = await repositoryInfo(client, repository, undefined);
 	const up = await base(client, self, prefix, undefined);
 	return { repository: up.repository, id: up.id, fixed: self.parent === null };
+}
+
+/** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
+export async function currentRepository(
+	client: GitHub,
+	repository: Repository,
+): Promise<{ repository: Repository; id: number }> {
+	const { repository: named, id } = await repositoryInfo(client, repository, METADATA_TTL);
+	return { repository: named, id };
 }
 
 /**

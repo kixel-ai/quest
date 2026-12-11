@@ -28,15 +28,11 @@ Sender:
 - Recheck consent before each chunk, inside the lock the opt-out's purge takes, as host metrics does, so no chunk leaves after an opt-out returns.
 - Transcripts never hold back records. A server without the endpoint (404) leaves them pending, said once, and a later pass uploads them once it has one. A failure that may pass leaves the chunk pending for a later pass; a refused body drops that chunk with a note; a repository the server does not admit drops its sessions' pending uploads with a note; a refused token stops as its record's refusal does.
 - Keep the sender and its setup question apart from the legacy `transcripts.ts` and `login.ts`, so the Worker retirement deletes the signed-in path without touching this one.
-- Move the endpoint from `Unposted` to `PAYLOADS` in `packages/server/test/wire.ts`, since this is the PR whose sender starts posting.
+- Move the endpoint from `Unposted` into `CANONICAL` (and `ENUMS` if any new enum applies) in `packages/server/test/wire.ts`, since this is the PR whose sender starts posting.
 
 Update `README.md` and `quest setup --help`, which say transcripts stay local under ingest.
 
 Tests, against a local ingest server and ClickHouse with synthetic transcripts: after an opt-in, a new session's rows in offset order equal its files byte for byte, and appending lines posts only those; a session started before the opt-in, a host that never opted in, and one whose origin changed post nothing to either origin; an opt-out between chunks sends no further chunk and leaves the local files; against a server without the endpoint the records are stored and the transcripts arrive once it gains one.
-
-## Required
-
-- [Transcript ingest endpoint](/quest/m1/transcript-ingest-server.md) - the endpoint, upload type, and table this posts to
 
 ## Closes
 

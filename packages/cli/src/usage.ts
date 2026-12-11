@@ -27,6 +27,7 @@ import {
 	type SeatRole,
 	type Routing,
 	type SessionRecord,
+	type Severity,
 	sessionTiming,
 	type Size,
 	SIZES,
@@ -36,14 +37,14 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { keptSessions, savedAdvice, untrackedSession } from "./advise";
+import { keptSessions, savedAdvice, unlisted, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
 	type DecisionRow,
-	askedDecisions,
+	sessionDecisions,
 	bodyHistory,
 	decisionRows,
 	firstSent,
@@ -56,7 +57,7 @@ import { repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { git } from "./git";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
-import { MERGER } from "./land-watch-fix";
+import { ranModel } from "./land-fix";
 import { githubRepository, requireRemote } from "./github";
 import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "@kixel-ai/quest-core/github/client";
 import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/github/online-review";
@@ -76,7 +77,7 @@ import { stateDirectory } from "./send";
 import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
-import { type PostedReview, type PostedReviews, readPostedReviews } from "./posted-reviews";
+import { type PostedReview, type PostedReviews, type ReviewCell, readPostedReviews } from "./posted-reviews";
 import type { QueryDependencies } from "./query";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
@@ -219,9 +220,13 @@ interface AccuracyRow {
 	fixes: number;
 }
 
-/** One local reviewer seat over the PRs reported, by the PR's size, since review efforts follow it. */
+/**
+ * One local reviewer seat over the PRs reported, by the level it reviewed at and the model and effort that ran it,
+ * whatever seated it: the ladder, a fallthrough, an override, or an older release.
+ */
 interface ReviewerRow {
-	size: Size | null;
+	/** Null for rounds a run named no level for, as an older release's or a PR body's record. */
+	level: Size | null;
 	harness: string;
 	model: string;
 	effort: string;
@@ -231,6 +236,11 @@ interface ReviewerRow {
 	reviewed: number;
 	tally: Omit<Counts, "first">;
 	firstRounds: FirstRounds;
+	/** PRs on which another seat reviewed one of its heads, and its fixed findings there that no other seat raised. */
+	unique: { pulls: number; findings: number };
+	/** Of its reviewed PRs, the merged ones old enough to judge their 7-day escape, and how many escaped. */
+	judged: number;
+	escaped: number;
 	/** Its reviewing sessions' spend, so `spent.cost / spent.pulls` is its cost per PR reviewed. */
 	spent: Spend;
 }
@@ -484,7 +494,20 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	return parseSessions(result.stdout);
 }
 
-/** The Claude Code and Codex sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
+/**
+ * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. Any harness filter
+ * passed to token-max must take its names from here, so it never drops one quest counts.
+ */
+export const TOKEN_MAX_HARNESSES: ReadonlyMap<string, string> = new Map([
+	["claude", "claude"],
+	["codex", "codex"],
+	["antigravity", "agy"],
+]);
+
+/**
+ * The Claude Code, Codex, and Antigravity sessions `token-max sessions` printed, one JSON object per line, failing on
+ * any field it lacks.
+ */
 export function parseSessions(text: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
@@ -505,8 +528,8 @@ export function parseSessions(text: string): Session[] {
 		.flatMap((line) => {
 			const row = JSON.parse(line) as Record<string, unknown> | null;
 			if (row === null || typeof row !== "object") return fail("a JSON object");
-			// Quest reads only Claude Code and Codex transcripts, and saved advice brings the agy sessions in itself.
-			if (!["claude", "codex"].includes(word(row.harness, "a harness"))) return [];
+			const harness = TOKEN_MAX_HARNESSES.get(word(row.harness, "a harness"));
+			if (harness === undefined) return [];
 			const repositories = row.repositories;
 			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
 			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
@@ -517,7 +540,7 @@ export function parseSessions(text: string): Session[] {
 			return [
 				{
 					host: optional(row.host, "a host"),
-					harness: word(row.harness, "a harness"),
+					harness,
 					id: optional(row.session, "a session ID"),
 					parent: optional(row.parent, "a parent"),
 					review: flag(row.review, "a review mark"),
@@ -747,6 +770,7 @@ async function fixBreakages(
 				incident: cause.incident,
 				found: cause.found,
 				reviewer: cause.reviewer,
+				severity: cause.severity,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -1605,7 +1629,7 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
 	if (each.state === "merged") row.merged++;
 	if (each.handedBack) row.handedBack++;
 	row.fixes += each.fixedBy.length;
-	row.landFixes += each.landFixes.filter((by) => by !== MERGER).length;
+	row.landFixes += each.landFixes.filter(ranModel).length;
 	// The shadow's findings measure an effort step, not the writer, so they stay out of the writer's row.
 	const counted = latest.has(each)
 		? each.review.filter((review) => review.tally !== null && review.seat !== "shadow")
@@ -1696,53 +1720,78 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 	);
 }
 
-function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
+/** Each PR's posted cells, else its body record's seats at no level, with no unique count. */
+const cellsOf = (each: PullRow, posted: PostedReviews): ReviewCell[] =>
+	posted.get(each.number)?.cells ??
+	each.review.map(({ harness, model, effort, seat, sessions, tally }) => ({
+		level: null,
+		harness,
+		model,
+		effort,
+		seat,
+		sessions,
+		tally,
+		unique: null,
+	}));
+
+function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 	const rows = new Map<string, ReviewerRow>();
 	const latest = tallied(pulls, () => true);
-	const row = (each: PullRow, review: ReviewSummary) => {
-		const model = canonicalModel(review.model);
-		const id = JSON.stringify([each.size, review.harness, model, review.effort, review.seat]);
+	const row = (cell: ReviewCell) => {
+		const model = canonicalModel(cell.model);
+		const id = JSON.stringify([cell.level, cell.harness, model, cell.effort, cell.seat]);
 		return upsert(rows, id, () => ({
-			size: each.size,
-			harness: review.harness,
+			level: cell.level,
+			harness: cell.harness,
 			model,
-			effort: review.effort,
-			seat: review.seat,
+			effort: cell.effort,
+			seat: cell.seat,
 			reviewed: 0,
 			tally: noCounts(),
 			firstRounds: noFirst(),
+			unique: { pulls: 0, findings: 0 },
+			judged: 0,
+			escaped: 0,
 			spent: noSpend(),
 		}));
 	};
 	for (const each of pulls) {
-		// A session its record names, or that one's sub-agent, is that reviewer's, so a routed and a shadow reviewer
-		// at one effort are told apart.
+		const cells = cellsOf(each, posted);
+		// A session its record names, or that one's sub-agent, is that cell's, so two seats of one model and effort,
+		// or one seat's rounds at two levels, are told apart.
 		const named = (session: SessionRow) => {
-			const at = each.review.findIndex(
-				(review) =>
-					(session.session !== null && review.sessions.includes(session.session)) ||
-					(session.parent !== null && review.sessions.includes(session.parent)),
+			const at = cells.findIndex(
+				(cell) =>
+					(session.session !== null && cell.sessions.includes(session.session)) ||
+					(session.parent !== null && cell.sessions.includes(session.parent)),
 			);
 			return at < 0 ? undefined : at;
 		};
 		const reviewing = each.sessions
 			.filter((session) => session.role === "reviewing")
 			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, seat: named(session) })));
-		for (const [i, spent] of share(reviewing, each.review)) {
-			const to = row(each, each.review[i]!).spent;
+		for (const [i, spent] of share(reviewing, cells)) {
+			const to = row(cells[i]!).spent;
 			to.pulls++;
 			to.split += spent.split;
 			add(to, spent);
 		}
 		if (!latest.has(each)) continue;
-		for (const review of each.review.filter((review) => review.tally !== null)) {
-			const to = row(each, review);
+		for (const cell of cells.filter((cell) => cell.tally !== null)) {
+			const to = row(cell);
 			to.reviewed++;
-			count(to, [review.tally!]);
+			count(to, [cell.tally!]);
+			if (cell.unique !== null) {
+				to.unique.pulls++;
+				to.unique.findings += cell.unique;
+			}
+			const escaped = each.escaped[7];
+			if (escaped !== null) to.judged++;
+			if (escaped) to.escaped++;
 		}
 	}
 	return [...rows.values()].sort((a, b) =>
-		order([a.size, a.harness, a.model, a.effort, a.seat], [b.size, b.harness, b.model, b.effort, b.seat]),
+		order([a.level, a.harness, a.model, a.effort, a.seat], [b.level, b.harness, b.model, b.effort, b.seat]),
 	);
 }
 
@@ -2109,9 +2158,11 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
 		asked.map((each) =>
-			askedDecisions({
+			sessionDecisions({
 				repository: key(repository),
 				...each,
+				// Unasked decisions reach only the store, whose views roll them up.
+				posts: [],
 				pulls,
 				history,
 				start: startOf(each.session, started),
@@ -2156,7 +2207,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	);
 	// The window's PRs and the culprits its merged fixes name, which the breakage report reads beyond it.
 	const posted = await readPostedReviews(
-		repository,
+		{ ...repository, id: up.github.repositoryId },
 		[
 			...all.map((pull) => pull.number),
 			...attribution.filter((fix) => fix.state === "merged").flatMap((fix) => causes(fix.body, repository)),
@@ -2181,7 +2232,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
 		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
-		// pin their branch, and each brings the untracked sessions token-max cannot read.
+		// pin their branch, and each brings its untracked agy session where token-max lists none.
 		const origin = key(up.github.head);
 		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
@@ -2200,7 +2251,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				}),
 			);
 		}
-		const sessions = [...kept, ...advised.sessions, ...agyAgentSessions];
+		const sessions = [...kept, ...unlisted([...advised.sessions, ...agyAgentSessions], kept)];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),
@@ -2309,7 +2360,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		pulls: rows,
 		spend: spendRows(rows),
 		accuracy: accuracyRows(rows),
-		reviewers: reviewerRows(rows),
+		reviewers: reviewerRows(rows, posted),
 		arms: await armRows(
 			rows,
 			byNumber,
@@ -2370,13 +2421,15 @@ const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 /** A reviewer's seat as its line names it, the pick unnamed. */
 const seatText = (role: SeatRole) => (role === "pick" ? "" : `, ${role}`);
 
-/** A breakage as `quest usage` reports it, with the named reviewer or null. */
-export type Breakage = BreakageRecord & { reviewer: string | null };
+/** A breakage as `quest usage` reports it, with the named reviewer and severity or null. */
+export type Breakage = BreakageRecord & { reviewer: string | null; severity: Severity | null };
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
+	// The severity sits beside the tier, so a reader compares the blast radius predicted at review with the one that resulted.
 	const made = [
-		c.tier ?? "no tier",
+		`tier ${c.tier ?? "unrecorded"}`,
+		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
 		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
 		c.reviewers.length ? `reviewed by ${c.reviewers.map(seat).join(", ")}` : "no local review",
@@ -2514,17 +2567,20 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		"Local reviewers by PR size:",
+		"Local reviewers by review level, model, and effort:",
 		table(
 			report.reviewers.map((r) => [
 				" ",
-				r.size ?? "-",
+				r.level ?? "-",
 				r.harness,
 				r.model,
 				`${r.effort}${seatText(r.seat)}`,
-				`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; ${per(r.spent, "PR reviewed")}`,
+				`${r.reviewed} reviewed: rounds ${mean(r.tally.rounds, r.reviewed)}, ${findingsText({ ...r.tally, first: null })}, ${firsts(r.firstRounds)}; fixed ${mean(r.tally.fixed, r.reviewed)} per PR; ${r.unique.pulls ? `unique ${r.unique.findings} over ${r.unique.pulls} shared PRs; ` : ""}${per(r.spent, "PR reviewed")}`,
 			]),
-		),
+		).flatMap((line, index) => {
+			const r = report.reviewers[index]!;
+			return [line, `     7-day escapes ${r.escaped}/${r.judged} (${percent(r.escaped, r.judged)})`];
+		}),
 	);
 	section(
 		"Writer A/B by size, cohort, and arm:",

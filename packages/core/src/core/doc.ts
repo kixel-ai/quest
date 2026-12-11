@@ -128,6 +128,11 @@ export interface Doc {
 	 * not it carries a link.
 	 */
 	entries: Entry[];
+	/**
+	 * Every top-level block (or top-level list item) and its rendered text,
+	 * with its enclosing `## ` section, for rules that inspect section prose.
+	 */
+	blocks: { line: number; section: string | null; text: string }[];
 }
 
 /**
@@ -207,7 +212,7 @@ export function hosts(doc: Doc): Host[] {
 /** The section naming the model role a quest uses. */
 export const ROLE = "Role";
 
-/** The model roles a quest's `## Role` section may name (`code` is default; `## Audit` quests default to `advice`). */
+/** The model roles a quest's `## Role` section may name (`code` is default). */
 export const QUEST_ROLES = ["code", "advice"] as const;
 export type QuestRole = (typeof QUEST_ROLES)[number];
 
@@ -218,17 +223,13 @@ export function roleOf(entry: Entry): QuestRole | null {
 	return QUEST_ROLES.find((r) => r === role) ?? null;
 }
 
-/** The model role a quest uses: its explicit `## Role` entry, else `advice` when it names a `## Audit`, else `code`. */
+/** The model role a quest uses: its explicit `## Role` entry, else `code`. */
 export function questRole(doc: Doc): QuestRole {
 	const explicit = entries(doc, ROLE)
 		.map(roleOf)
 		.find((r): r is QuestRole => r !== null);
-	if (explicit !== undefined) return explicit;
-	return entries(doc, "Audit").length > 0 ? "advice" : "code";
+	return explicit ?? "code";
 }
-
-/** The section that sets work aside: nothing under it is offered until the section is deleted. */
-export const PARKED = "Parked";
 
 /** The section holding the date a quest waits for before it can start. */
 export const SCHEDULED = "Scheduled";
@@ -455,6 +456,7 @@ export function parse(path: string, text: string): Doc {
 	const offLevel: Heading[] = [];
 	const links: Link[] = [];
 	const found: Entry[] = [];
+	const blocks: { line: number; section: string | null; text: string }[] = [];
 	let entry: Entry | null = null;
 	let section: string | null = null;
 
@@ -665,9 +667,19 @@ export function parse(path: string, text: string): Doc {
 		if (block && entry && !heading) entry.text += " ";
 	};
 
-	for (const child of tree.children) walk(child, false);
+	for (const child of tree.children) {
+		walk(child, false);
+		if (child.type === "definition" || (child.type === "heading" && child.depth <= 2)) continue;
+		if (child.type === "list") {
+			for (const item of child.children) {
+				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)) });
+			}
+		} else {
+			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)) });
+		}
+	}
 
-	return { path, title, headings, offLevel, links, entries: found };
+	return { path, title, headings, offLevel, links, entries: found, blocks };
 }
 
 /**

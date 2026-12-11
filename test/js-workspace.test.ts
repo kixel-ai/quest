@@ -33,6 +33,47 @@ const lock = {
 
 test("bun.lock reads with Bun's trailing commas, and commas inside strings stay", () => {
 	expect(parseBunLock('{ "a": [1, "x,]", { "b": "}," },], }\n')).toEqual({ a: [1, "x,]", { b: "}," }] });
+	expect(() => parseBunLock('{ "a": 1,, }')).toThrow();
+});
+
+test("bun.lock reads as JSON whatever trailing commas, spacing, and escapes Bun writes", () => {
+	// A seeded generator, so a failure reproduces.
+	let seed = 1;
+	const next = (below: number) => {
+		seed = (seed * 48271) % 2147483647;
+		return seed % below;
+	};
+	const strings = ["", "a,b", "}],", '\\"', "\\", "line\nbreak", "tab\t", "ü"];
+	const value = (depth: number): unknown => {
+		const kind = next(depth > 3 ? 3 : 5);
+		if (kind === 0) return strings[next(strings.length)];
+		if (kind === 1) return next(1000) - 500;
+		if (kind === 2) return [null, true, false][next(3)];
+		if (kind === 3) return Array.from({ length: next(4) }, () => value(depth + 1));
+		return Object.fromEntries(
+			Array.from({ length: next(4) }, (_, at) => [`${strings[next(strings.length)]}${at}`, value(depth + 1)]),
+		);
+	};
+	const space = () => [" ", "\n", "\t ", "\r\n  ", ""][next(5)]!;
+	/** `item` as Bun may write it: JSON with any spacing between tokens, and a comma after some last items. */
+	const write = (item: unknown): string => {
+		const trailing = () => (next(2) === 0 ? `,${space()}` : "");
+		if (Array.isArray(item))
+			return item.length === 0
+				? `[${space()}]`
+				: `[${space()}${item.map(write).join(`,${space()}`)}${trailing()}]`;
+		if (item !== null && typeof item === "object") {
+			const entries = Object.entries(item).map(
+				([key, each]) => `${JSON.stringify(key)}${space()}:${space()}${write(each)}`,
+			);
+			return entries.length === 0 ? `{${space()}}` : `{${space()}${entries.join(`,${space()}`)}${trailing()}}`;
+		}
+		return JSON.stringify(item);
+	};
+	for (let round = 0; round < 500; round++) {
+		const item = value(0);
+		expect(parseBunLock(write(item))).toEqual(item);
+	}
 });
 
 test("each package's closure holds its workspace dependencies, less their dev-dependencies, and their lock packages", () => {

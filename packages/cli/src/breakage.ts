@@ -7,6 +7,7 @@ import {
 	recordedRisk,
 	type Repository,
 	type Seat,
+	type Severity,
 	type Size,
 	SIZES,
 } from "@kixel-ai/quest-core/core";
@@ -15,12 +16,17 @@ import type { PostedReview } from "./posted-reviews";
 import { parseReview } from "./review-record";
 import type { Pull } from "./usage";
 
-/** One culprit a `## Caused by` section names, and who or what found the breakage and its incident, when its line says. */
+/**
+ * One culprit a `## Caused by` section names, and who or what found the breakage, how far it reached, and its incident,
+ * when its line says.
+ */
 export interface Cause {
 	number: number;
 	found: Finder | null;
 	/** The reviewer a `reviewer` finder names, or null. */
 	reviewer: string | null;
+	/** How far the regression reached, by `RISK.md`'s blast-radius tiers, or null when the line does not say. */
+	severity: Severity | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;
 }
@@ -34,13 +40,14 @@ export interface Line extends Cause {
 /** Each culprit in the body's shared Caused by parse that belongs to this repository. */
 export function causeLines(body: string, repository: Repository): Line[] {
 	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
-	return causedBy(body).flatMap(({ repository, culprit, found, reviewer, incident, replaces }) =>
+	return causedBy(body).flatMap(({ repository, culprit, found, reviewer, severity, incident, replaces }) =>
 		repository === name
 			? [
 					{
 						number: culprit,
 						found,
 						reviewer,
+						severity,
 						incident,
 						replaces: replaces?.repository === name ? replaces.number : null,
 					},
@@ -55,9 +62,9 @@ export function causeLines(body: string, repository: Repository): Line[] {
  */
 export function culprits(body: string, repository: Repository): Cause[] {
 	const found = new Map<string, Cause>();
-	for (const { number, found: by, reviewer, incident } of causeLines(body, repository)) {
+	for (const { number, found: by, reviewer, severity, incident } of causeLines(body, repository)) {
 		const id = JSON.stringify([number, incident]);
-		if (!found.has(id)) found.set(id, { number, found: by, reviewer, incident });
+		if (!found.has(id)) found.set(id, { number, found: by, reviewer, severity, incident });
 	}
 	// A line naming an incident records its culprit's breakage, so the culprit's line naming none would count it twice.
 	const named = new Set([...found.values()].filter((c) => c.incident !== null).map((c) => c.number));

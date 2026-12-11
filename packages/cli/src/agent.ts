@@ -95,7 +95,7 @@ export interface Routed {
 	cohort: string | null;
 }
 
-/** Token counts one turn reported, for a CLI whose transcripts token-max cannot read, as `agy`'s. */
+/** Token counts one `agy` turn reported, counted only where token-max lists no transcript for its session. */
 export interface TurnUsage {
 	/** Every input token, cached ones included. */
 	input: number;

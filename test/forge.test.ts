@@ -296,7 +296,13 @@ function claimsGitHub(): GitHubReadDependencies {
 		...extra,
 	});
 	const open = [pull(1, "quest/m0/one"), pull(2, "quest/m0/two"), pull(3, "feature", { draft: false, body: null })];
-	const merged = [pull(4, "quest/m0/done", { head: { ref: "quest/m0/done", sha: "d".repeat(40) }, merged_at: "x" })];
+	const merged = [
+		pull(4, "quest/m0/done", {
+			head: { ref: "quest/m0/done", sha: "d".repeat(40) },
+			merged_at: "x",
+			merge_commit_sha: "e".repeat(40),
+		}),
+	];
 	return {
 		readToken: "test-token",
 		quota: "fail",
@@ -751,6 +757,12 @@ describe("wire", () => {
 				value: { ...attested, unrecorded: { ...waiting, outcome: "findings open" } },
 			}),
 		).toThrow("answer.value.unrecorded.outcome");
+		// A server before the exemption sends none, so the client reads `securityPass` alone.
+		expect(read.securityPassExempt).toBe(false);
+		expect(
+			parseForgeAnswer("status", { ...older, value: { ...attested, securityPassExempt: true } }).value
+				.securityPassExempt,
+		).toBe(true);
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(

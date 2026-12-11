@@ -1,5 +1,5 @@
 // Compare the installed CLI and build-tool resolutions without installing the
-// workspace. Lock keys use Bun's nested package names, as nix/package.nix does.
+// workspace. Lock keys use Bun's nested package names, as nix/lock.nix does.
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 
@@ -39,7 +39,7 @@ function snapshot(rev: string): Map<string, Lock["packages"][string]> | null {
 		throw new Error(`cannot read bun.lock at ${rev}: ${shown.stderr}`);
 	}
 	const { workspaces, packages } = Bun.JSONC.parse(shown.stdout) as Lock;
-	const roots = ["", "packages/cli", "packages/core"];
+	const roots = ["", "packages/cli", "packages/core", "packages/protocol"];
 	const keys = new Set<string>();
 	for (const path of roots) {
 		const workspace = workspaces[path];

@@ -12,9 +12,14 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// `quest review --carry` posts `carried` once this server has deployed.
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
-type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
+// `quest break` posts its sessions' outcome once this server has deployed.
+// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+type Unsent = {
+	records: "breakerVerdict";
+	decisions: "outcome" | "disputes";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
+};
 
 /**
  * The enum values, as `path=value` (a dotted path from the body, array elements unnamed), that an endpoint's body type
@@ -24,17 +29,25 @@ type Unsent = { reviews: "carried"; decisions: "outcome" | "disputes" };
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
+	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
 	// The parser refuses a note above low severity.
 	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
-	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
+	decisions:
+		| `decisions.outcome=${string}`
+		| `decisions.disputes.${string}`
+		| "decisions.category=review-dispute"
+		| "decisions.actor.role=breaking";
+	// quest test logs no weekly run's cache savings until a server that accepts the tier is live (issue 1772).
+	"host-metrics": "cacheSavings.tier=weekly";
 };
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = never;
+type Unposted = "transcripts";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -348,6 +361,32 @@ export const CANONICAL = {
 			],
 			outcomes: [],
 		},
+		// Its own body, so the outcome variants, which reach every run in the first, never open a carried run's findings.
+		{
+			repositoryId: REPOSITORY_ID,
+			runs: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(4),
+					base: { ref: "main", sha: sha(2) },
+					risk: {
+						tier: "medium",
+						reason: `carried from ${sha(1)}`,
+						classified: "low",
+						classifier: { ...seat, session: "c1" },
+						riskFile: "0123456789ab",
+					},
+					outcome: "findings accepted",
+					rounds: [],
+					carried: { from: sha(1), reason: "a typo" },
+					rulesVersion: "v0.37.0",
+					order: 43,
+					status: "SC_kwDOB",
+				},
+			],
+			outcomes: [],
+		},
 	],
 	decisions: [
 		{
@@ -648,6 +687,7 @@ export const CANONICAL = {
 			],
 		},
 	],
+	transcripts: [],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -754,6 +794,7 @@ const ENUMS = {
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
+	transcripts: {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

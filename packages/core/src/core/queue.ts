@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A merge-queue post, `POST /ingest/queue`: the candidate state changes the `quest land` daemon saw since its last post.
 

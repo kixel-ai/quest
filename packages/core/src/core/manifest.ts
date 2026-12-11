@@ -5,6 +5,7 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./risk";
+import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -21,7 +22,7 @@ export const CARGO_SHARED = [
 /** Files at a JS workspace's root that every package installs or tests with, besides its lockfile. */
 export const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
 
-/** Each workspace kind's root files whose effect on each unit only its resolved closure, in its digest, tells. */
+/** Each workspace kind's root manifests or lockfiles that can affect dependency resolution. */
 export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.lock"] } as const;
 
 /** Each workspace kind's root files that every unit reads whole. */
@@ -36,14 +37,23 @@ export const WORKSPACES = ["cargo", "js"] as const;
 export type WorkspaceKind = (typeof WORKSPACES)[number];
 
 /**
- * The tiers a test runs in: each PR push, the merge gate, nightly, and the gate before a release. A run of a tier also
- * runs every tier before it.
+ * The tiers a test runs in: each PR push, the merge gate, nightly, the gate before a release, and weekly. A run of a
+ * tier also runs every tier before it, except that weekly stands alone: a weekly run runs only weekly tests, and no
+ * other tier's run includes them.
  */
-export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate"] as const;
+export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate", "weekly"] as const;
 export type TaskTier = (typeof TASK_TIERS)[number];
+
+/**
+ * When a test starts within a `pr` or `gate` run: every selected `fast` test, such as a format, lint, or type check,
+ * and the setup steps it runs after, finish before any `main` task starts, and a failing `fast` test skips them all.
+ */
+export const TASK_PHASES = ["fast", "main"] as const;
+export type TaskPhase = (typeof TASK_PHASES)[number];
 
 /** Whether a run of tier `run` includes a test of tier `task`. */
 function includes(run: TaskTier, task: TaskTier): boolean {
+	if (run === "weekly" || task === "weekly") return run === task;
 	return TASK_TIERS.indexOf(task) <= TASK_TIERS.indexOf(run);
 }
 
@@ -54,7 +64,31 @@ export interface Manifest {
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
 	fmt: ManifestFmt | null;
+	/** The `[land]` table: how `quest land watch` treats the base's PRs. */
+	land: ManifestLand;
 }
+
+/** The manifest's `[land]` table. */
+export interface ManifestLand {
+	/** The `[land.generated]` table, or null. */
+	generated: LandGenerated | null;
+}
+
+/**
+ * `[land.generated]`: files a command regenerates from the rest of the tree, such as Nix hashes from lockfiles, which
+ * `quest land watch` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
+ * stale. Only the base's copy counts, never a PR's.
+ */
+export interface LandGenerated {
+	/** The generated files and directories, each a path from the repository root that also covers what it holds. */
+	paths: string[];
+	/** The command, as argv, run from the repository root of the merged tree. */
+	command: string[];
+}
+
+/** Whether `path` is one of `generated`'s paths or lies under one. */
+export const isGenerated = (generated: Pick<LandGenerated, "paths">, path: string): boolean =>
+	generated.paths.some((item) => path === item || path.startsWith(`${item}/`));
 
 /** The `[fmt]` table: the formatter `quest fmt` runs instead of treefmt. */
 export interface ManifestFmt {
@@ -72,10 +106,15 @@ export interface ManifestFmt {
 export interface ManifestRepo {
 	/** The branch PRs merge into, whose `origin` tip a run diffs against by default; `main` unless set. */
 	merge: string;
-	/** The branch release PRs merge into, or null for a repository without one. */
-	release: string | null;
+	/** The branch `main` promotes into and releases publish from; `stable` unless set. */
+	stable: string;
 	/** The flake outputs `quest cache push` publishes. */
 	cache: string[];
+	/**
+	 * Whether this repository opts into Kixel Quest's remote task cache, and which bucket (`public` or `private`)
+	 * holds its passes, or null to keep `quest test` on disk only.
+	 */
+	taskCache: TaskVisibility | null;
 	/**
 	 * Path patterns whose change selects every task and whose files every task's digest reads; a change to the
 	 * manifest itself always selects every task.
@@ -86,6 +125,11 @@ export interface ManifestRepo {
 	 * one, as to those two, selects every Nix task, while its digest names the shell by its derivation, not their bytes.
 	 */
 	shell: string[];
+	/**
+	 * Whether `quest test` caches the sanitized non-secret dev-shell environment delta on disk keyed by its derivation.
+	 * Set false when a custom `shellHook` reads mutable untracked files outside the derivation.
+	 */
+	shellEnvCache: boolean;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -93,13 +137,15 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
 
 /**
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
- * prerequisite that runs only when a picked test runs after it, or `--only` names it.
+ * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
 export interface ManifestTask {
 	name: string;
 	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
 	tier: TaskTier | null;
+	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
+	phase: TaskPhase | null;
 	/** The Bash script the task runs from the repository root. */
 	run: string;
 	/** The tasks that must pass first, which a run of this one also runs. */
@@ -121,8 +167,9 @@ export interface ManifestTask {
 	/**
 	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
 	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
-	 * every cache miss run at once through `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`; or null
-	 * for a task that runs as one unit.
+	 * Cargo's misses run at once through `QUEST_UNITS` and `QUEST_CARGO_PACKAGES`, and each JS miss in a run of its own
+	 * through `QUEST_UNITS` and `QUEST_BUN_FILTERS` (all at once when it declares a report); or null for a task that runs
+	 * as one unit.
 	 */
 	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
@@ -130,9 +177,15 @@ export interface ManifestTask {
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
-	 * nightly tier, and never a setup step's or a task's without Nix, whose host toolchain nothing pins.
+	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a task's without Nix, whose host toolchain
+	 * nothing pins.
 	 */
 	cache: boolean;
+	/**
+	 * Whether a release-gate run includes the test, so its failure holds a release: every test before the weekly tier
+	 * unless a nightly test sets `release_gate = false` to give signal only; never a weekly test or a setup step.
+	 */
+	releaseGate: boolean;
 	/** Variables set for the task. */
 	environment: Record<string, string>;
 	/**
@@ -157,7 +210,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell"];
+const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -174,8 +227,9 @@ const SETUP_KEYS = [
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "paths", "cache"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
+const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
 const TABLE = { test: "tests", setup: "setup" } as const;
 
@@ -252,8 +306,8 @@ class Reader {
 
 /**
  * Parse and validate a `quest.toml`: its TOML, every key and value, and that each `after` entry names a declared
- * test of the same tier or an earlier one, or a setup step (the only kind a setup step may name), that runs on every
- * OS this one does, without a cycle.
+ * test a run of this one's tier includes, or a setup step (the only kind a setup step may name), that runs on every
+ * OS this one does, without a cycle, and that no release-gating test runs after a `release_gate = false` one.
  */
 export function parseQuestManifest(text: string): ParsedManifest {
 	let root: Table;
@@ -265,15 +319,10 @@ export function parseQuestManifest(text: string): ParsedManifest {
 		return { ok: false, problems: [`${MANIFEST_FILE}:${error.line}:${error.column}: ${message}`] };
 	}
 	const read = new Reader();
-	// Named apart from other unknown keys, so a manifest written for `quest run` says where its tables went.
-	if (root.tasks !== undefined)
-		read.problem(
-			"top level",
-			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
-		);
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "tasks"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
+	const land = readLand(read, root.land ?? Object.create(null));
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
@@ -295,31 +344,52 @@ export function parseQuestManifest(text: string): ParsedManifest {
 					`${header(task)} cache`,
 					"nothing pins the toolchain of a task without Nix, so its result cannot be reused",
 				);
+			else if (task.cache && task.tier === "weekly")
+				read.problem(
+					`${header(task)} cache`,
+					"a weekly test must run again on the same code, so its result cannot be reused",
+				);
 			// A result reused for a task others run after would leave them without the files it writes.
 			else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
 		}
 	}
 	for (const task of settle) task.cache &&= !tasks.some((other) => other.after.includes(task.name));
 	checkAfter(read, tasks);
+	checkReleaseGate(read, tasks);
 	checkReports(read, tasks);
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
-		: { ok: true, manifest: { repo, tasks, fmt } };
+		: { ok: true, manifest: { repo, tasks, fmt, land } };
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {
-	const repo: ManifestRepo = { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] };
+	const repo: ManifestRepo = {
+		merge: "main",
+		stable: "stable",
+		cache: [],
+		taskCache: null,
+		invalidateAll: [],
+		shell: [],
+		shellEnvCache: true,
+	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
 		return repo;
 	}
 	read.keys("[repo]", table, REPO_KEYS);
 	if (table.merge !== undefined) repo.merge = read.string("[repo] merge", table.merge) ?? repo.merge;
-	if (table.release !== undefined) repo.release = read.string("[repo] release", table.release) ?? null;
+	if (table.stable !== undefined) repo.stable = read.string("[repo] stable", table.stable) ?? repo.stable;
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
+	if (table.task_cache !== undefined) {
+		const value = TASK_VISIBILITIES.find((each) => each === table.task_cache);
+		if (value !== undefined) repo.taskCache = value;
+		else read.problem("[repo] task_cache", 'expected "public" or "private"');
+	}
 	if (table.invalidate_all !== undefined)
 		repo.invalidateAll = read.patterns("[repo] invalidate_all", table.invalidate_all);
 	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);
+	if (table.shell_env_cache !== undefined)
+		repo.shellEnvCache = read.boolean("[repo] shell_env_cache", table.shell_env_cache) ?? repo.shellEnvCache;
 	return repo;
 }
 
@@ -362,6 +432,53 @@ function readCommand(
 	return { run: run ?? "", nix, os: HOST.filter((host) => os.includes(host)), environment };
 }
 
+function readLand(read: Reader, table: unknown): ManifestLand {
+	if (!isTable(table)) {
+		read.problem("[land]", "expected a table");
+		return { generated: null };
+	}
+	read.keys("[land]", table, ["generated"]);
+	if (table.generated === undefined) return { generated: null };
+	const generated = table.generated;
+	if (!isTable(generated)) {
+		read.problem("[land.generated]", "expected a table");
+		return { generated: null };
+	}
+	read.keys("[land.generated]", generated, GENERATED_KEYS);
+	const where = (key: string) => `[land.generated] ${key}`;
+	let paths: string[] = [];
+	if (generated.paths === undefined) read.problem("[land.generated]", "missing `paths`");
+	else {
+		// Exact paths, since the watcher's validator allows a change to exactly these and nothing a pattern might reach.
+		const error = (path: string) =>
+			/[*?]/.test(path) || path.endsWith("/")
+				? "expected a file or directory path, not a pattern"
+				: path.split("/").includes(".git")
+					? "names Git's own metadata"
+					: patternError(path);
+		paths = read.list(where("paths"), generated.paths, error);
+		if (Array.isArray(generated.paths) && generated.paths.length === 0)
+			read.problem(where("paths"), "names no path");
+		const valid = paths.filter((path) => error(path) === null);
+		for (const path of valid)
+			if (valid.some((other) => other !== path && path.startsWith(`${other}/`)))
+				read.problem(where("paths"), `\`${path}\` lies under another listed path`);
+	}
+	let command: string[] = [];
+	if (generated.command === undefined) read.problem("[land.generated]", "missing `command`");
+	else if (
+		!Array.isArray(generated.command) ||
+		generated.command.length === 0 ||
+		generated.command.some((arg) => typeof arg !== "string")
+	)
+		read.problem(where("command"), "expected a non-empty list of strings, the command's argv");
+	else {
+		command = generated.command as string[];
+		if (command[0]!.trim() === "") read.problem(where("command"), "names no program");
+	}
+	return { generated: { paths, command } };
+}
+
 function readFmt(read: Reader, table: unknown): ManifestFmt | null {
 	if (!isTable(table)) {
 		read.problem("[fmt]", "expected a table");
@@ -378,8 +495,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		read.problem(where, "expected a table");
 		return null;
 	}
-	// `cargo` is named apart from other unknown keys, so a manifest written for it says what replaced it.
-	read.keys(where, table, [...(kind === "test" ? TEST_KEYS : SETUP_KEYS), "cargo"]);
+	read.keys(where, table, kind === "test" ? TEST_KEYS : SETUP_KEYS);
 	const field = (key: string) => `${where} ${key}`;
 
 	let tier: TaskTier | undefined;
@@ -387,6 +503,12 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		if (table.tier === undefined) read.problem(where, "missing `tier`");
 		else if (TASK_TIERS.includes(table.tier as TaskTier)) tier = table.tier as TaskTier;
 		else read.problem(field("tier"), `expected one of ${TASK_TIERS.join(", ")}`);
+	}
+	let phase: TaskPhase = "main";
+	if (kind === "test" && table.phase !== undefined) {
+		const value = TASK_PHASES.find((each) => each === table.phase);
+		if (value !== undefined) phase = value;
+		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
 	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
 
@@ -396,6 +518,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		name,
 		kind,
 		tier: kind === "setup" ? null : (tier ?? "pr"),
+		phase: kind === "setup" ? null : phase,
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
@@ -408,15 +531,17 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		nix,
 		workspace: null,
 		excludeUnits: [],
-		// A test's default is settled once every task's `after` is known. A nightly test, such as a benchmark or a live
-		// interop suite, must run again on the same code, and metrics describe the run that wrote them: a reused pass
-		// would skip each. A setup step writes files its consumers read, which a reused pass would not restore.
+		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
+		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
+		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
+		// the release gate. A setup step writes files its consumers read, which a reused pass would not restore.
 		cache:
 			kind === "setup"
 				? false
 				: table.cache === undefined
-					? nix && tier !== "nightly" && table.metrics === undefined
+					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
 					: (read.boolean(field("cache"), table.cache) ?? false),
+		releaseGate: kind === "test" && tier !== "weekly",
 		environment,
 		pass: list("pass", (where, value) =>
 			read.list(where, value, (item) =>
@@ -430,11 +555,15 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
-	if (table.cargo !== undefined)
-		read.problem(
-			field("cargo"),
-			'`cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
-		);
+	if (kind === "test" && table.release_gate !== undefined) {
+		const gate = read.boolean(field("release_gate"), table.release_gate);
+		if (tier !== "nightly")
+			read.problem(
+				field("release_gate"),
+				"applies only to a nightly test: pr, gate, and release-gate tests always gate a release, and weekly tests never do",
+			);
+		else if (gate !== undefined) task.releaseGate = gate;
+	}
 	if (table.workspace !== undefined) {
 		const kind = WORKSPACES.find((each) => each === table.workspace);
 		if (kind !== undefined) task.workspace = kind;
@@ -452,11 +581,6 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			read.problem(
 				field("metrics"),
 				"a workspace task runs many units at once, so no metrics file can be one unit's",
-			);
-		if (/\bQUEST_CRATE\b/.test(run))
-			read.problem(
-				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
 			);
 	}
 	return task;
@@ -510,8 +634,8 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 }
 
 /**
- * Note each `after` entry naming no task, a test of a later tier, a test from a setup step, or fewer operating
- * systems, and each cycle.
+ * Note each `after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
+ * test any other tier's), a test from a setup step, or fewer operating systems, and each cycle.
  */
 function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
@@ -526,15 +650,13 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			// A setup step has no tier, so a test it pulled in could run outside its own.
 			if (task.tier === null && first.tier !== null)
 				read.problem(where, `\`${name}\` is a test; a setup step runs after only other setup steps`);
-			else if (
-				task.tier !== null &&
-				first.tier !== null &&
-				TASK_TIERS.indexOf(first.tier) > TASK_TIERS.indexOf(task.tier)
-			)
-				read.problem(
-					where,
-					`\`${name}\` is in the later tier ${first.tier}, so a ${task.tier} run would pull it in`,
-				);
+			// Otherwise a run of the task's tier would pull in a test that tier leaves out, and a diff could miss the
+			// task, since a change reaches it only through producers its tier's run picks from.
+			else if (task.tier !== null && first.tier !== null && !includes(task.tier, first.tier))
+				read.problem(where, `\`${name}\` is a ${first.tier} test, which a ${task.tier} run must not pull in`);
+			// A fast test finishes before any main task starts, so it cannot wait on one; setup steps run in either.
+			if (task.phase === "fast" && first.phase === "main")
+				read.problem(where, `\`${name}\` is a main-phase test, which a fast-phase test cannot run after`);
 			const missing = task.os.filter((host) => !first.os.includes(host));
 			if (missing.length > 0) read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
 		}
@@ -557,6 +679,43 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 		state.set(task.name, "done");
 	};
 	for (const task of tasks) if (!state.has(task.name)) visit(task, [task.name]);
+}
+
+/**
+ * Note each release-gating test that runs after, directly or not, a nightly test that sets `release_gate = false`,
+ * which a release-gate run would then pull in and let hold a release.
+ */
+function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	for (const task of tasks) {
+		// A pr or gate test runs after no nightly test, which checkAfter notes.
+		if (!task.releaseGate || (task.tier !== "nightly" && task.tier !== "release-gate")) continue;
+		// Breadth-first, so each signal-only test is named by its shortest chain.
+		const seen = new Set<string>();
+		const queue: string[][] = task.after.map((name) => [name]);
+		while (queue.length > 0) {
+			const chain = queue.shift()!;
+			const name = chain[chain.length - 1]!;
+			const first = byName.get(name);
+			if (first === undefined || seen.has(name)) continue;
+			seen.add(name);
+			if (first.tier === "nightly" && !first.releaseGate) {
+				const via =
+					chain.length > 1
+						? `, through ${chain
+								.slice(0, -1)
+								.map((each) => `\`${each}\``)
+								.join(" -> ")}`
+						: "";
+				read.problem(
+					`${header(task)} after`,
+					`runs after \`${name}\`, which sets \`release_gate = false\`${via}, so a release-gate run would pull it in`,
+				);
+				continue;
+			}
+			for (const next of first.after) queue.push([...chain, next]);
+		}
+	}
 }
 
 /** What a run picks from a manifest. */
@@ -668,7 +827,8 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 					path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 			);
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
-		const tested = (task: ManifestTask) => task.tier !== null && includes(pick.tier, task.tier);
+		const tested = (task: ManifestTask) =>
+			task.tier !== null && includes(pick.tier, task.tier) && (pick.tier !== "release-gate" || task.releaseGate);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
 		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
 			tested,

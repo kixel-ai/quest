@@ -19,6 +19,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
+import { ptr } from "bun:ffi";
 import {
 	admit,
 	type AdmitOptions,
@@ -57,6 +58,10 @@ import {
 	job,
 	scope,
 	workingSet,
+	accountHome,
+	LIBC,
+	passwdDir,
+	spawnedHome,
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
 import { fileRuns, LIGHT_CPU, LIGHT_MEMORY, LIGHT_MS, RECENT_RUNS } from "../packages/cli/src/gate-runs";
@@ -2179,12 +2184,28 @@ test.each([true, false])("outer gates record manual command resources only with 
 			peakMemBytes: expect.any(Number),
 		}),
 	]);
+	expect(records[0]).toHaveProperty("peakWorkingSetBytes");
 	expect(records[0]).not.toHaveProperty("session");
 	const { cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes } = records[0];
 	if (process.platform !== "win32") {
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({ cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes });
 	} else expect(existsSync(output)).toBe(false);
+});
+
+test.if(process.platform === "linux")("outer gates log the working set their scope held at its peak", async () => {
+	const { logs } = hostMetricsConfig(true);
+	const host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const held = 256 * 1024 * 1024;
+	// Touched anonymous memory, held across several samples.
+	const script = `const b = Buffer.alloc(${held}, 1); setTimeout(() => b.length, 1500);`;
+	expect(await gate([process.execPath, "-e", script], { host })).toBe(0);
+	const [record] = readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(record.peakWorkingSetBytes).toBeGreaterThanOrEqual(held);
+	expect(record.peakWorkingSetBytes).toBeLessThanOrEqual(record.peakMemBytes);
 });
 
 test.if(process.platform === "linux")("nested task metrics stay in the outer cgroup", async () => {
@@ -2271,4 +2292,32 @@ test("automatic metrics errors preserve the command's outcome", async () => {
 	} finally {
 		stderr.mockRestore();
 	}
+});
+
+// Windows reads the account's profile directory, with no `$HOME` to prefer.
+test.skipIf(process.platform === "win32")(
+	"the account's home ignores an overridden HOME, as older gates read it",
+	() => {
+		stubEnv("HOME", tempDir());
+		const home = accountHome();
+		expect(home).not.toBe(process.env.HOME);
+		// Older Quests looked the account up in a child without `$HOME`, so both name the same ledger.
+		expect(home).toBe(spawnedHome());
+	},
+);
+
+test("the account lookup loads macOS libc by absolute path, never from the cwd", () => {
+	// A bare leaf name lets dyld search the cwd, which may be a fork PR's worktree.
+	expect(LIBC.darwin).toBe("/usr/lib/libSystem.B.dylib");
+});
+
+test.skipIf(process.platform === "win32")("an empty passwd home reads as no home, not a cwd-relative path", () => {
+	const strings = new Uint8Array([0, ...new TextEncoder().encode("/home/a"), 0]);
+	const entry = new Uint8Array(128);
+	const at = (offset: number, start: number) =>
+		new DataView(entry.buffer).setBigUint64(offset, BigInt(ptr(strings, start)), true);
+	at(48, 0);
+	expect(passwdDir(entry, 48)).toBeNull();
+	at(48, 1);
+	expect(passwdDir(entry, 48)).toBe("/home/a");
 });

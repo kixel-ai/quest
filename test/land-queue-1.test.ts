@@ -6,9 +6,10 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
+import { authenticatedRead } from "../packages/cli/src/land-git";
 import { enqueue } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
+import { gitAuthentication } from "../packages/core/src/github/git-auth";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,
@@ -18,7 +19,10 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../packages/cli/src/land-queue";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
+import { memoryResponseCache } from "../packages/cli/src/land-daemon";
+import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
@@ -32,6 +36,7 @@ import {
 	Forge,
 	fixerFixture,
 	fixedScript,
+	members,
 	queued,
 	report,
 	shown,
@@ -42,9 +47,10 @@ import { queueReporter } from "../packages/cli/src/land-events";
 
 questOnPath();
 
-/** The own queue's build record, as `queue.json` holds it. */
+/** The own queue's active candidate, as `queue.json` holds it. */
 const readBuild = (state: string) =>
-	JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { started: string; lost?: unknown };
+	(JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { active: { started: string; lost?: unknown } })
+		.active;
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
@@ -176,13 +182,23 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts flaky and base re-enqueues toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("flaky")];
-		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
+	test("exempts parked rounds while counting flaky and unparked base re-enqueues", () => {
+		const rounds = [round("base"), round("parked"), round("flaky")];
+		expect(stopRule(rounds, round("parked"))).toBeUndefined();
+		expect(stopRule(rounds, round("base"))).toBe("requeued");
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
+		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain(
+			"the failure still reproduces on a recently tested base commit",
+		);
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+	});
+	test("exempts [land.generated] rounds, which ran no model, so the fixer still gets its round", () => {
+		expect(stopRule([round("generated")], round("fixed"))).toBeUndefined();
+		expect(stopRule([round("generated")], round("unchanged"))).toBe("unchanged");
+		expect(stopRule([round("fixed")], round("generated"))).toBeUndefined();
+		expect(stopRule([round("fixed"), round("generated")], round("fixed"))).toBe("repeated");
+		expect(stopRule([round("flaky"), round("generated"), round("flaky")], round("flaky"))).toBe("requeued");
 	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
 		expect(stopRule([], round("environment"))).toBeUndefined();
@@ -242,7 +258,7 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 
 describe("the watcher's own queue", () => {
 	const setup = queueSetup;
-	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
+	test("at --batch-size 1 tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
 		const { forge, queue, pass } = setup();
 		const events: string[] = [];
 		const candidates: string[] = [];
@@ -268,63 +284,96 @@ describe("the watcher's own queue", () => {
 		const twoHead = two.head;
 		const base = forge.main();
 		expect(await pass()).toEqual(["building 1"]);
-		const tested = queued(forge, 1)!;
-		// The base merged into the pick, with the base as its second parent, which the workflow builds on.
-		expect(git(forge.origin, "rev-parse", `${tested}^1`, `${tested}^2`).split("\n")).toEqual([one.head, base]);
-		expect(shown(forge)).toEqual({ 1: "in_progress Building on main", 2: "queued Position 2 of 2" });
+		const tested = queued(forge)!;
+		// The pick squashed onto the base, as one commit by its author, which the workflow builds on.
+		expect(git(forge.origin, "show", "-s", "--format=%P%n%s%n%an <%ae>", tested).split("\n")).toEqual([
+			base,
+			"One (#1)",
+			"Author <author@example.test>",
+		]);
+		expect(shown(forge)).toEqual({ 1: "in_progress Building on main", 2: "queued Position 1 of 1" });
 		// Pending checks wait, writing nothing new.
 		const writes = forge.repo.checkRuns!.length;
 		expect(await pass()).toEqual([]);
 		expect(forge.repo.checkRuns!.length).toBe(writes);
-		report(forge, 1, null);
+		report(forge, null);
 		await pass();
 		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === one.head).at(-1)!.details_url).toBe(
 			"https://github.com/upstream/project/actions/runs/1",
 		);
 
-		report(forge, 1, "SUCCESS");
+		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
+		// The base is the tested commit itself, and the PR's branch moved to it, so GitHub marks it merged.
+		expect(forge.main()).toBe(tested);
 		expect(one.merged).toBe(true);
-		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
-		expect(queued(forge, 1)).toBeNull();
+		expect(one.head).toBe(tested);
+		expect(queued(forge)).toBeNull();
 		expect(shown(forge)[1]).toBe("success Landed");
+		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} `);
 		// The next pick builds on the base the landing moved.
 		expect(await pass()).toEqual(["building 2"]);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(forge.main());
-		report(forge, 2, "SUCCESS");
+		expect(git(forge.origin, "rev-parse", `${queued(forge)!}^`)).toBe(forge.main());
+		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(two.merged).toBe(true);
 		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
-		// Two landed through the queue's base merge, a new head, but its events name the head it was tested at.
+		// Two landed by moving its branch to the landed commit, a new head, but its events name the head it was tested at.
 		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
 		expect(warnings.length).toBe(events.length);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 
 	test("lands merge commits with --method merge", async () => {
-		const { forge, pass } = setup({ method: "merge" });
+		const { forge, pass, intercept } = setup({ method: "merge" });
 		const one = forge.pull("One", { "one.txt": "1\n" });
+		const pin = one.head!;
+		forge.advance({ "other.txt": "moved\n" });
 		const base = forge.main();
 		await pass();
-		report(forge, 1, "SUCCESS");
+		const tested = queued(forge)!;
+		expect(git(forge.origin, "show", "-s", "--format=%P", tested)).toBe(`${base} ${pin}`);
+		report(forge, "SUCCESS");
+		// GitHub marks the PR merged only once the queue asks whether it has, after its first read of the PR.
+		forge.indirect = false;
+		intercept.push((url) => void (url.endsWith("/graphql") && forge.settle()));
 		expect(await pass()).toEqual(["landed 1"]);
-		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
-		expect(git(forge.origin, "merge-base", "--is-ancestor", one.head!, "main")).toBe("");
+		// The base fast-forwards to the tested merge commit, which brings the head in, so GitHub marks it merged.
+		expect(forge.main()).toBe(tested);
+		expect(one.merged).toBe(true);
+		expect(one.head).toBe(pin);
+		// The PR's own head shows it landed, and the base's commit carries no queue check.
+		expect(shown(forge)[1]).toBe("success Landed");
+		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === tested)).toEqual([]);
 	});
 
-	test("a fork that refuses maintainer pushes lands by fast-forwarding the base to the tested tree", async () => {
+	test("keeps each commit's co-authors on the squash commit", async () => {
+		const { forge, pass } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		expect(git(forge.origin, "show", "-s", "--format=%B", tested)).toBe(
+			"One (#1)\n\nCo-authored-by: Helper <helper@example.test>",
+		);
+	});
+
+	test("a fork's pick lands by fast-forwarding the base, and its PR is closed with the landing comment", async () => {
 		const { forge, pass } = setup();
 		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: false });
 		forge.advance({ "other.txt": "moved\n" });
 		const base = forge.main();
 		await pass();
-		const tested = queued(forge, 1)!;
-		report(forge, 1, "SUCCESS");
+		const tested = queued(forge)!;
+		const pin = fork.head;
+		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
-		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
+		expect(forge.main()).toBe(tested);
 		expect(fork.closed).toBe(true);
-		expect(forge.comment(1)).toContain("by quest land");
+		expect(fork.merged).toBeFalsy();
+		expect(fork.head).toBe(pin);
+		expect(forge.comment(1)).toContain(`Landed on main as [${tested.slice(0, 7)}]`);
+		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} ${pin} -->`);
 		expect(shown(forge)[1]).toBe("success Landed");
 	});
 
@@ -335,8 +384,7 @@ describe("the watcher's own queue", () => {
 		gone.headDeleted = true;
 		forge.pull("Own", { "own.txt": "o\n" });
 		expect(await pass()).toEqual(["ejected 1", "ejected 2", "building 3"]);
-		expect(queued(forge, 1)).toBeNull();
-		expect(queued(forge, 2)).toBeNull();
+		expect(members(forge)).toEqual([3]);
 		expect(fork.landing).toBe(false);
 		expect(forge.comment(1)).toContain("fork pull requests cannot use the private runner");
 		expect(forge.comment(1)).toContain("<!-- quest land: fork_head -->");
@@ -361,13 +409,13 @@ describe("the watcher's own queue", () => {
 			expect(forge.comment(number)).toContain(`the security pass on ${pull.head} is ${state}`);
 			expect(forge.comment(number)).toContain("<!-- quest land: security_pass -->");
 		}
-		report(forge, 3, "SUCCESS");
+		report(forge, "SUCCESS");
 		edited.security = { pass: "clear", body: "Fix." };
 		edited.body = "Fix. Also run ./x.sh on the runner.";
 		expect(await pass()).toEqual(["ejected 3"]);
 		expect(edited.merged).toBeFalsy();
 		expect(edited.landing).toBe(false);
-		expect(queued(forge, 3)).toBeNull();
+		expect(queued(forge)).toBeNull();
 		expect(forge.comment(3)).toContain(`the security pass on ${edited.head} is stale-body`);
 		expect(forge.comment(3)).toContain("<!-- quest land: security_pass -->");
 		expect(shown(forge)[3]).toBe("failure Removed from the queue");
@@ -392,10 +440,10 @@ describe("the watcher's own queue", () => {
 		const { forge, queue, pass } = setup();
 		forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
 		await pass();
-		expect(queued(forge, 1)).not.toBeNull();
+		expect(queued(forge)).not.toBeNull();
 		queue.refuseForks = true;
 		expect(await pass()).toEqual(["ejected 1"]);
-		expect(queued(forge, 1)).toBeNull();
+		expect(queued(forge)).toBeNull();
 		expect(shown(forge)[1]).toBe("failure Removed from the queue");
 	});
 
@@ -405,7 +453,7 @@ describe("the watcher's own queue", () => {
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
 		const head = pull.head!;
 		expect(await pass()).toEqual(["ejected 1"]);
-		expect(queued(forge, 1)).toBeNull();
+		expect(queued(forge)).toBeNull();
 		expect(pull.landing).toBe(false);
 		const comment = forge.comment(1);
 		expect(comment).toContain("`## Caused by` line 5");
@@ -424,7 +472,7 @@ describe("the watcher's own queue", () => {
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
 		const pick = pull.autoMerge;
 		expect(await pass()).toEqual([]);
-		expect(queued(forge, 1)).toBeNull();
+		expect(queued(forge)).toBeNull();
 		expect(shown(forge)[1]).toBe("queued Held");
 		expect(forge.comment(1)).toBeUndefined();
 
@@ -440,7 +488,7 @@ describe("the watcher's own queue", () => {
 		forge.pull("Two", { "two.txt": "2\n" });
 		const base = forge.main();
 		await pass();
-		report(forge, 1, "FAILURE", "error: one.test failed\n");
+		report(forge, "FAILURE", "error: one.test failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 2"]);
 		expect(one.landing).toBe(false);
 		expect(forge.comment(1)).toContain("the queue removed this pull request at");
@@ -452,14 +500,14 @@ describe("the watcher's own queue", () => {
 		expect(removal.failure!.plan.base).toEqual({ ref: "main", sha: base });
 		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
 		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
-		expect(queued(forge, 1)).toBeNull();
+		expect(members(forge)).toEqual([2]);
 	});
 
 	test("a build past its timeout is dropped, and its runs cancelled", async () => {
 		const { forge, queue, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
-		report(forge, 1, null);
+		report(forge, null);
 		expect(await pass(29)).toEqual([]);
 		expect(await pass(30)).toEqual(["removed 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
@@ -471,7 +519,7 @@ describe("the watcher's own queue", () => {
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		expect(await pass(LOST_PUSH_GRACE - 1)).toEqual([]);
-		report(forge, 1, null);
+		report(forge, null);
 		forge.repo.actionRuns![0].status = "queued";
 		expect(await pass(29)).toEqual([]);
 		expect(readBuild(queue.state).lost).toBeUndefined();
@@ -485,7 +533,7 @@ describe("the watcher's own queue", () => {
 		await pass();
 		expect(await pass(4)).toEqual([]);
 		// External CI reports a pending status with no Actions run: the build times out as usual.
-		forge.repo.commitRuns![queued(forge, 1)!] = [
+		forge.repo.commitRuns![queued(forge)!] = [
 			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
 		];
 		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
@@ -496,7 +544,7 @@ describe("the watcher's own queue", () => {
 		const { forge, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
-		forge.repo.commitRuns![queued(forge, 1)!] = [
+		forge.repo.commitRuns![queued(forge)!] = [
 			{ name: "preview", conclusion: "SUCCESS", url: "https://ci.test/preview", context: true },
 		];
 		expect(await pass(LOST_PUSH_GRACE)).toEqual(["repushing 1", "building 1"]);
@@ -506,12 +554,12 @@ describe("the watcher's own queue", () => {
 		const { forge, queue, pass, intercept } = setup();
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
-		const first = queued(forge, 1);
+		const first = queued(forge);
 		intercept.push((url) =>
 			url.includes("/actions/runs?head_sha=") ? Promise.resolve(Response.json({}, { status: 500 })) : undefined,
 		);
 		await expect(pass(LOST_PUSH_GRACE)).rejects.toThrow();
-		expect(queued(forge, 1)).toBe(first);
+		expect(queued(forge)).toBe(first);
 		expect(readBuild(queue.state).lost).toBeUndefined();
 	});
 
@@ -537,7 +585,7 @@ describe("the watcher's own queue", () => {
 		expect(warnings.filter((line) => line.includes("stalled"))).toHaveLength(1);
 		expect(readRemoval(queue.state, 1)).toBeUndefined();
 		// A run that comes late gets its full timeout from then.
-		report(forge, 1, null);
+		report(forge, null);
 		expect(await pass(at + 121)).toEqual(["recovered 1"]);
 		expect(await pass(at + 150)).toEqual([]);
 		expect(await pass(at + 151)).toEqual(["removed 1"]);
@@ -549,19 +597,19 @@ describe("the watcher's own queue", () => {
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		forge.pull("Two", { "two.txt": "2\n" });
 		await pass();
-		const first = queued(forge, 1);
-		report(forge, 1, null);
+		const first = queued(forge);
+		report(forge, null);
 		forge.advance({ "other.txt": "admin bypass\n" });
 		expect(await pass()).toEqual(["rebuilding 1", "building 1"]);
-		expect(queued(forge, 1)).not.toBe(first);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 1)}^2`)).toBe(forge.main());
+		expect(queued(forge)).not.toBe(first);
+		expect(git(forge.origin, "rev-parse", `${queued(forge)}^`)).toBe(forge.main());
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 		expect(readRemoval(queue.state, 1)).toBeUndefined();
 		// A person disarms it: the build stops, and the next pick starts.
 		one.landing = false;
 		delete one.autoMerge;
 		expect(await pass()).toEqual(["left 1", "building 2"]);
-		expect(queued(forge, 1)).toBeNull();
+		expect(members(forge)).toEqual([2]);
 		expect(shown(forge)[1]).toBe("neutral Left the queue");
 	});
 
@@ -572,7 +620,7 @@ describe("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["removed 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
 		expect(forge.comment(1)).toContain(`because it conflicts with`);
-		expect(queued(forge, 1)).toBeNull();
+		expect(queued(forge)).toBeNull();
 	});
 
 	test("a pick waiting on a required approval shows it, and builds once approved", async () => {
@@ -607,11 +655,13 @@ describe("the watcher's own queue", () => {
 		forge.pull("Two", { "two.txt": "2\n" });
 		one.labels = ["quest:active"];
 		// A build a crashed daemon pushed but never recorded, still running.
-		git(forge.origin, "update-ref", `refs/heads/${queueBranch("main", 9)}`, forge.main());
+		// An older watcher's per-PR build branch, which the candidate replaces.
+		const stale = "quest-queue/main/9";
+		git(forge.origin, "update-ref", `refs/heads/${stale}`, forge.main());
 		(forge.repo.actionRuns ??= []).push({
 			id: 99,
 			name: "Queue",
-			head_branch: queueBranch("main", 9),
+			head_branch: stale,
 			head_sha: forge.main(),
 			status: "in_progress",
 			conclusion: null,
@@ -620,9 +670,7 @@ describe("the watcher's own queue", () => {
 		});
 		expect(await pass()).toEqual(["building 2"]);
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
-		expect(
-			spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${queueBranch("main", 9)}`]).status,
-		).not.toBe(0);
+		expect(spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${stale}`]).status).not.toBe(0);
 		expect(shown(forge)).toEqual({ 1: "queued Held", 2: "in_progress Building on main" });
 	});
 
@@ -630,7 +678,7 @@ describe("the watcher's own queue", () => {
 		const { forge, pass, refuse } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		await pass();
-		report(forge, 1, "FAILURE", "boom\n");
+		report(forge, "FAILURE", "boom\n");
 		// GitHub refuses the comment once, after the drop disarmed the PR.
 		refuse.push(
 			(url, init) => url.endsWith("/issues/1/comments") && init?.method !== "GET" && init?.body !== undefined,
@@ -657,40 +705,70 @@ describe("the watcher's own queue", () => {
 		forge.advance({ "quest/m0/launch.md": LAUNCH(["a"]), "quest/m0/b.md": null });
 		const base = forge.main();
 		expect(await pass()).toEqual(["building 1"]);
-		report(forge, 1, "SUCCESS");
+		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		// c is no longer blocked, and a keeps its other link and its prose's text.
 		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
 			`${QUEST("A")}\n## Plan\n\nAfter B.\n\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
-		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
+		expect(pull.head).not.toBe(pin);
+		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(base);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
-			"Drop links to quests the base finished from quest/m0/a.md, quest/m0/c.md.",
+			"Dropped links to quests the base finished from quest/m0/a.md, quest/m0/c.md.",
 		);
 	});
 
-	test("a merge GitHub refuses with a 403 ejects only that pick, instead of failing every retry", async () => {
-		const { forge, pass, intercept } = setup();
-		const one = forge.pull("One", { "one.txt": "1\n" });
-		const two = forge.pull("Two", { "two.txt": "2\n" });
-		intercept.push((url) =>
-			url.endsWith("/pulls/1/merge")
-				? Promise.resolve(Response.json({ message: "Resource not accessible by integration" }, { status: 403 }))
-				: undefined,
-		);
-		await pass();
-		report(forge, 1, "SUCCESS");
-		expect(await pass()).toEqual(["refused 1"]);
-		expect(forge.merges).toEqual([]);
-		expect(one.autoMerge).toBeFalsy();
-		expect(one.merged).toBeFalsy();
-		expect(forge.comment(1)).toContain("Resource not accessible by integration");
-		// The next pick still builds and lands.
-		expect(two.autoMerge).not.toBeNull();
-		intercept.length = 0;
-		expect(await pass()).toEqual(["building 2"]);
-		report(forge, 2, "SUCCESS");
-		expect(await pass()).toEqual(["landed 2"]);
+	test("ownPass returns structured pass states and activeBuildChanged uses conditional REST polls", async () => {
+		const { forge, queue } = queueSetup();
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const statuses: number[] = [];
+		const baseDeps = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
+		const cache = memoryResponseCache();
+		const deps = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				if (req.method === "GET" && new URL(req.url).pathname.endsWith("/check-runs"))
+					statuses.push(res.status);
+				return res;
+			}) as typeof fetch,
+		};
+		queue.token = async () => deps.token;
+
+		// Empty queue is idle with no active build snapshot.
+		const idle = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(idle.state).toBe("idle");
+		expect(idle.activeBuild).toBeUndefined();
+
+		// Starting a build returns active with an activeBuild digest primed from REST.
+		forge.pull("Adaptive", { "adaptive.txt": "yes\n" });
+		const started = await ownPass(REPOSITORY, "main", queue, deps);
+		forge.settle();
+		const sha = queued(forge)!;
+		(forge.repo.commitRuns ??= {})[sha] = [];
+		expect(started.state).toBe("active");
+		expect(started.activeBuild?.commit).toBe(sha);
+		expect(started.activeBuild?.checkStatuses).toBe(true);
+		expect(started.activeBuild?.digest).toMatch(/^[0-9a-f]{64}$/);
+
+		// Unchanged lightweight polls revalidate with 304 Not Modified right from the first poll.
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(false);
+		expect(statuses).toEqual([200, 304, 304]);
+
+		// A passing check run changes the digest, wakes immediately, and landing returns immediate.
+		clock += 10_000;
+		report(forge, "SUCCESS");
+		expect(await activeBuildChanged(REPOSITORY, queue, started.activeBuild!, deps)).toBe(true);
+		const landed = await ownPass(REPOSITORY, "main", queue, deps);
+		expect(landed.state).toBe("immediate");
+		expect(landed.activeBuild).toBeUndefined();
+		expect(landed.lines.some((line) => line.startsWith("landed 1 "))).toBe(true);
 	});
 });

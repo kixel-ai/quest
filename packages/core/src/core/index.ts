@@ -47,7 +47,6 @@ export {
 	size,
 	storedSize,
 } from "./doc";
-export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
@@ -89,8 +88,12 @@ export {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
+	type LandGenerated,
+	isGenerated,
 	type ManifestTask,
+	TASK_PHASES,
 	TASK_TIERS,
+	type TaskPhase,
 	type TaskPick,
 	type TaskTier,
 	parseQuestManifest,
@@ -101,7 +104,7 @@ export {
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
-export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
+export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
@@ -152,7 +155,6 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
-	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -163,28 +165,10 @@ export {
 	installedStubs,
 	lines,
 	newline,
-	planAudits,
 	planInit,
 } from "./init";
-export {
-	BIOME_BASE,
-	type DetectedRepo,
-	EDITORCONFIG,
-	ENVRC,
-	LF_ATTRIBUTES_LINE,
-	MANAGED_MARKER,
-	RUSTFMT,
-	TSCONFIG_BASE,
-	configDriftFindings,
-	configInvariantFindings,
-	detectRepo,
-	hasManagedConfigs,
-	isManagedContent,
-	managedConfigFiles,
-	planManagedConfigs,
-} from "./configs";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
-export { parser } from "./parse";
+export { parser } from "@kixel-ai/quest-protocol/parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
 
 export { HOLD_PREFIX, ACTIVE_LABEL, isHoldLabel, latestHold, heldToken } from "./hold";
@@ -201,6 +185,8 @@ export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeW
 export {
 	ARMS,
 	type Arm,
+	BREAKER_VERDICTS,
+	type BreakerVerdict,
 	type EndedSession,
 	type GatedRun,
 	type Heartbeat,
@@ -287,9 +273,10 @@ export {
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,
-} from "./task-cache";
+} from "@kixel-ai/quest-protocol/task-cache";
 export {
 	QUOTA_AGE,
 	QUOTA_REQUEST_LIMIT,
@@ -311,6 +298,7 @@ export {
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostPressure,
@@ -380,7 +368,7 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { CI_AUDIENCE, INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
+export { INGEST, type IngestKind } from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,
@@ -405,6 +393,7 @@ export {
 	reportDirs,
 	splitJunit,
 } from "./ci-reports";
-export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
+export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

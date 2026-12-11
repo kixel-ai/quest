@@ -1,4 +1,4 @@
-import { appJwt, appKey } from "../../cache/src/shared/app-key";
+import { appJwt, appKey } from "@kixel-ai/quest-protocol/github-app";
 import { seal, unseal } from "./crypto";
 import { Api } from "./github";
 

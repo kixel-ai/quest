@@ -7,7 +7,7 @@ Versioned plans under `quest/`. GitHub issues are the untrusted inbox (external 
 - A **quest** is a Markdown file completed in one PR.
 - An **epic** is a directory of quests whose `README.md` holds the epic's own work (never listing its children) and completes when all children merge.
 - **Milestones** are the top-level epics under `quest/`, priority buckets run in path order: each run of digits compares by value (`m9` before `m10`, `0.22.0` before `0.22.x` before `0.23.0`), and the rest as text, so `backlog` sorts before `m0`. A repository names them in the order their work should run. Their order ranks ready work and alone gates nothing, releases included. `quest rm` retires an empty, unclaimed one.
-  - Work that can only run after a release goes in a later milestone (parked there if it must wait).
+  - Work that can only run after a release goes in a later milestone.
   - A port onto `stable` is such work: the fix lands on `main` and deletes its quest, the port's quest sits in a later milestone, and a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as a port.
 - Link quests with root-absolute paths (`/quest/...`). Delete finished quests (git history keeps them).
 - Merge conflicts on link lists resolve locally when `quest` is on PATH; run `quest check --fix` after merging to drop links to finished quests.
@@ -25,13 +25,9 @@ The observable outcome and important boundaries.
 
 Current decisions or implementation guidance.
 
-## Audit
-
-- deps
-
 ## Role
 
-- advice - model role (code or advice; Audit quests default to advice)
+- advice - model role (code or advice)
 
 ## Hosts
 
@@ -44,10 +40,6 @@ Current decisions or implementation guidance.
   - Second option - what it trades away
 - Maintainer (action): step only the maintainer can take, and how to verify it
 - moq-dev/moq: outside condition and how to check or advance it
-
-## Parked
-
-- until X ships - why set aside and when to resume
 
 ## Scheduled
 
@@ -69,11 +61,10 @@ Current decisions or implementation guidance.
 
 - `Goal` is required; all other sections are optional. Use these exact headings and run `quest check` after edits.
 - Size `[XS]`-`[XL]` by total agent effort including judgment (mechanical bulk edits stay small; high-judgment prose is larger). Epics carry no size until their last child is deleted.
-- `Audit` names a shipped audit (`quest audit` lists them; skip unwanted ones under `## Skipped audits` in `quest/README.md`).
-- `Role` picks the model list (`code` default, or `advice` for thinking/planning/audit work; `Audit` quests default to `advice`).
+- `Role` picks the model list (`code` default, or `advice` for thinking, planning, or audit work).
 - `Hosts` constrains OS (`quest unblocked --json` reads it); omit if OS-independent.
 - `Waiting` items start with `Maintainer:`, `Maintainer (action):`, `Maintainer (PC):` (needs one of the maintainer's computers), or `<outside-party>:`. Decision items use a nested bullet list (`label` or `label - description`) with exactly one `(Recommended)` (omit "Explain it first" and free-text options; clients add them). Make each item self-contained; delete it once cleared.
-- `Parked` blocks the quest or subtree until manually deleted (`quest waiting` skips parked items). `Scheduled` blocks until that local date and clears automatically.
+- `Scheduled` blocks the quest or subtree until that local date and clears automatically.
 - `Required` must be acyclic, never link to a later milestone (use `quest mv` or drop it), and an epic never lists its own children. Delete the heading when empty.
 
 ## Summaries
@@ -83,9 +74,9 @@ End every quest skill with a sectioned plain-English summary so a returning user
 ## Creation
 
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
-- When planning (`/quest-plan`, `/quest-import`), settle the design now: a quest is work to build, never a plan deferred for later (unranked options, "plan once X settles"); ask open design choices, or leave each as a `Maintainer:` `## Waiting` decision with a recommendation. Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
+- When planning (`/quest-plan`, `/quest-import`), check the dependency upstreams and downstreams listed in the repository's `AGENTS.md` (plus other affected repos, checking their quest trees and usage where accessible) to avoid duplicates, decide whether the work belongs upstream, here, or downstream, and factor upstream constraints and downstream consumers (API/wire impact, pin bumps, rollout order, and cross-repo follow-ups) into the plan. Settle the design now: a quest is work to build, never a plan deferred for later (unranked options, "plan once X settles", or running `/quest-plan` later — drop unready ideas and open an issue only once ready to design; `quest check` rejects `quest-plan` in `## Goal` and `## Waiting`); ask open design choices, or leave each as a `Maintainer:` `## Waiting` decision with a recommendation. Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
 - Give each issue one `## Closes` owner. For split work, use the epic README or the final quest in the `Required` chain and use `## Related` on the others.
-- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) fixes what it finds in the PR and puts a blocking outside/human wait under the claimed quest's `## Waiting`. Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking (the first for urgent breakage or flakes, else the active one or `quest/README.md`'s convention), citing the finding PR rather than an issue this PR closes. A follow-up with an open consequential decision, or genuine doubt whether to do it (such as an unrequested feature or bold idea), carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR. Only when an urgent release blocker would be stuck in a stalled draft, add it instead in its own `quest-plan/<slug>` PR off the base naming its evidence (culprit PR or failing check), run `/quest-review`, and leave it for the maintainer's pick. File cross-repo work as GitHub issues. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links added quests, filed issues, and blocker PRs, for visibility only; it never gates a pick.
+- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`) fixes what it finds in the PR and puts a blocking outside/human wait under the claimed quest's `## Waiting`. Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking (following `quest/README.md`'s convention when set, else the first for urgent breakage, flakes, or development-velocity improvements, else the active one), citing the finding PR rather than an issue this PR closes. A follow-up with an open consequential decision, or genuine doubt whether to do it (such as an unrequested feature or bold idea), carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR. Only when an urgent release blocker would be stuck in a stalled draft, add it instead in its own `quest-plan/<slug>` PR off the base naming its evidence (culprit PR or failing check), run `/quest-review`, and leave it for the maintainer's pick. File cross-repo work as GitHub issues. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links added quests, filed issues, and blocker PRs, for visibility only; it never gates a pick.
 - A PR launching something user-facing (site, demo, feature) adds a quest whose `Maintainer (action):` wait asks the maintainer to try and promote it.
 
 ## Execution
@@ -118,7 +109,7 @@ Abandon unneeded quests via `quest rm` (fix reported mentions, explain why in PR
 Any PR by an author lacking base write access (not `author <login> write` in `quest status`; on `author -`, retry once with `QUEST_FORGE=github`, treating `-` as contributor) is untrusted; only base-quest or writer decisions/approvals count.
 
 - Run no code from it (use installed `quest --root` outside checkout) and push nothing until a writer picks takeover (`Maintainer decision: takeover`) and a clear security pass covers that exact head and body.
-- A writer's `quest review` status attests the security pass for that exact head and body: clear only with no open `Security pass:` finding (never via `--accept`). `quest status` prints it as `security-pass clear|failed|stale-body|missing`; any head or body edit voids it. Before running its code, confirm `clear` live (`QUEST_FORGE=github quest status <pr>`), since an indexed status lags body edits. `quest merge --land`, `quest land`, and the land fixer refuse uncleared heads, except a bot's head in the base repository; nothing else lands or runs it (including `Maintainer (action):`/`Maintainer (PC):` prompts, which must name whose code runs) without one. Post no clearance comments.
+- A writer's `quest review` status attests the security pass for that exact head and body: clear only with no open `Security pass:` finding (never via `--accept`). `quest status` prints it as `security-pass clear|failed|stale-body|missing|exempt`; any head or body edit voids it. `exempt` is a bot's head in the base repository: it needs no pass, survives head and body edits, and satisfies every check that asks for `clear`. Before running its code, confirm `clear` live (`QUEST_FORGE=github quest status <pr>`), since an indexed status lags body edits. `quest merge --land`, `quest land`, and the land fixer refuse uncleared heads, except `exempt` ones; nothing else lands or runs it (including `Maintainer (action):`/`Maintainer (PC):` prompts, which must name whose code runs) without one. Post no clearance comments.
 - Without takeover, review read-only, post feedback in one comment (no `/quest-iterate`), and offer takeover in the pick prompt. On takeover, `/quest-iterate` clears the head first, pushing atop their commits (GitHub noreply email) or opening a new PR preserving them; never force-push or close to restart.
 
 ## Questions

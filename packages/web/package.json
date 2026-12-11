@@ -21,6 +21,7 @@
 		"micromark-extension-gfm-table": "2.1.2",
 		"saxes": "6.0.0",
 		"yaml": "2.9.1",
-		"@kixel-ai/quest-core": "workspace:*"
+		"@kixel-ai/quest-core": "workspace:*",
+		"@kixel-ai/quest-protocol": "workspace:*"
 	}
 }

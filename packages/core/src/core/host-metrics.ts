@@ -1,12 +1,13 @@
 import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
-import { parser } from "./parse";
-import { TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
-import { isPackageUnitName } from "./unit-name";
+import { parser } from "@kixel-ai/quest-protocol/parse";
+import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "@kixel-ai/quest-protocol/task-cache";
+import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 
 // An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
-// and agent admission waits it logged, and what caching saved it. Names and counters only: no command arguments,
-// paths, or other text that could carry a secret.
+// and agent admission waits it logged, and what caching saved it. Names, counters, and task input digests only: no
+// command arguments, paths, or other text that could carry a secret. A digest is a SHA-256 over a unit's inputs, which
+// include its keyed variables by value, so it identifies those inputs without revealing them.
 
 const HOUR = 3_600_000;
 
@@ -227,6 +228,12 @@ export type HostGateRun = {
 } & CommandMetrics &
 	Caller;
 
+/**
+ * A gate run as this host's `host-runs/` log keeps it: the uploaded fields plus the most working set (memory less
+ * inactive file cache) a sample of its Linux scope saw, null where none was taken. Never uploaded.
+ */
+export type LoggedGateRun = HostGateRun & { peakWorkingSetBytes: number | null };
+
 /** A wait before launching an agent. */
 export type HostAdmitWait = { kind: "agent-admit"; start: string; end: string; waitReason: WaitReason } & Caller;
 
@@ -255,6 +262,14 @@ export interface UnitSaving {
 	remoteLatencyMs: number | null;
 	/** The bytes of the reports it wrote or replayed, or null when it wrote none it kept. */
 	reportBytes: number | null;
+	/** The task cache key a hit was read by or a run's pass is or would be cached under, or null for none. */
+	digest?: string | null;
+	/** Whether a unit that ran passed; null exactly when it did not run. */
+	passed?: boolean | null;
+	/** When `quest test` looked the digest up in the cache, hit or miss, or null when it looked nothing up. */
+	lookedUpAt?: string | null;
+	/** When the batch of a unit that ran ended, the earliest its pass could serve another host; null when it did not run. */
+	finishedAt?: string | null;
 }
 
 /** What one run's Nix invocations substituted, by substituter host (`peer` for an unlisted one), and built. */
@@ -618,10 +633,12 @@ function checks(now: number) {
 		};
 	};
 
-	const unit = (v: unknown): UnitSaving => {
+	const unit = (v: unknown, at: string): UnitSaving => {
+		const optional = ["digest", "passed", "lookedUpAt", "finishedAt"] as const;
 		const u = object(
 			v,
 			[
+				...optional.filter((key) => isObject(v) && key in v),
 				"unit",
 				"task",
 				"crate",
@@ -641,11 +658,32 @@ function checks(now: number) {
 		const task = matching(u.task, NAME, "a unit's task");
 		const crate = maybe(u.crate, unitName, "a unit's crate");
 		if (u.unit !== (crate === null ? task : `${task}:${crate}`)) fail("a unit's name is not its task and crate");
+		const outcome = oneOf(u.outcome, SAVING_OUTCOMES, "a unit's outcome");
+		const ran = outcome === "ran";
+		const known: Pick<UnitSaving, (typeof optional)[number]> = {};
+		if ("digest" in u) known.digest = maybe(u.digest, (x, f) => matching(x, DIGEST, f), "a unit's digest");
+		if ("passed" in u) {
+			if (ran !== (u.passed !== null)) fail("a unit's passed is not a boolean exactly when it ran");
+			known.passed = maybe(u.passed, flag, "a unit's passed");
+		}
+		if ("lookedUpAt" in u) {
+			known.lookedUpAt = maybe(u.lookedUpAt, instant, "a unit's lookedUpAt");
+			if (known.lookedUpAt !== null && Date.parse(known.lookedUpAt) < Date.parse(at))
+				fail("a unit's lookedUpAt is before its run's at");
+		}
+		if ("finishedAt" in u) {
+			known.finishedAt = maybe(u.finishedAt, instant, "a unit's finishedAt");
+			if (known.finishedAt !== null) {
+				if (!ran) fail("a unit's finishedAt is set though it did not run");
+				if (Date.parse(known.finishedAt) < Date.parse(known.lookedUpAt ?? at))
+					fail("a unit's finishedAt is before its lookedUpAt or its run's at");
+			}
+		}
 		return {
 			unit: u.unit as string,
 			task,
 			crate,
-			outcome: oneOf(u.outcome, SAVING_OUTCOMES, "a unit's outcome"),
+			outcome,
 			baselineProvenance: maybe(
 				u.baselineProvenance,
 				(r, f) => oneOf(r, TASK_PROVENANCES, f),
@@ -659,6 +697,7 @@ function checks(now: number) {
 			savedPeakMemBytes: maybe(u.savedPeakMemBytes, real, "a unit's savedPeakMemBytes"),
 			remoteLatencyMs: maybe(u.remoteLatencyMs, real, "a unit's remoteLatencyMs"),
 			reportBytes: maybe(u.reportBytes, whole, "a unit's reportBytes"),
+			...known,
 		};
 	};
 
@@ -701,15 +740,16 @@ function checks(now: number) {
 				: undefined;
 		if (cargoBaselines !== undefined && new Set(cargoBaselines.map((b) => b.task)).size !== cargoBaselines.length)
 			fail("a Cargo baseline's task repeats");
+		const at = instant(r.at, "a cache-savings run's at");
 		return {
 			kind: "run",
-			at: instant(r.at, "a cache-savings run's at"),
+			at,
 			repository: maybe(r.repository, (x, f) => matching(x, REPOSITORY, f), "a cache-savings run's repository"),
 			tier: oneOf(r.tier, TASK_TIERS, "a cache-savings run's tier"),
 			devShellEvalMs: maybe(r.devShellEvalMs, real, "a cache-savings run's devShellEvalMs"),
 			devShellCaptureMs: maybe(r.devShellCaptureMs, real, "a cache-savings run's devShellCaptureMs"),
 			nix: maybe(r.nix, nix, "a cache-savings run's nix"),
-			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map(unit),
+			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map((u) => unit(u, at)),
 			...(cargoBaselines === undefined ? {} : { cargoBaselines }),
 		};
 	};
@@ -744,6 +784,7 @@ function checks(now: number) {
 		line,
 		matching,
 		whole,
+		real,
 		maybe,
 		flag,
 		instant,
@@ -764,8 +805,13 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 	const c = checks(now);
 	if (!c.isObject(value)) return c.fail("an entry is not an object");
 	switch (value.kind) {
-		case "gate":
-			return c.gateRun(value);
+		case "gate": {
+			// Older lines lack the local-only working-set peak; the upload never carries it.
+			const { peakWorkingSetBytes, ...run } = value;
+			if (peakWorkingSetBytes !== undefined)
+				c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
+			return c.gateRun(run);
+		}
 		case "agent-admit":
 			return c.admitWait(value);
 		case "run":

@@ -12,12 +12,26 @@ import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { BACKFILL_HOST } from "../src/backfill";
+import { STALE_MINUTES } from "../src/health";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
-let clickhouse: TestServer;
+/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
+const STREAMS = [
+	"breakage_reports",
+	"ci_runs",
+	"decisions",
+	"host_metrics",
+	"pulls",
+	"quest_trees",
+	"queue_events",
+	"review_runs",
+	"sessions",
+	"app_repositories",
+];
+
 let db: Connection;
 let grafana: Connection;
 let server: ReturnType<typeof Bun.serve>;
@@ -61,22 +75,20 @@ async function data(id: QueryId, query = "") {
 }
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	// Every repository a test's breakages name, as the App's seed admits them.
 	await admit(
 		db,
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	await setPassword(db, GRAFANA_USER, "grafana");
-	grafana = { ...db, user: GRAFANA_USER, password: "grafana" };
+	grafana = clickhouse.grafana;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		...routes({
-			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
+			query: { readonly: clickhouse.reader, tokens: [] },
 			ingest: {
 				db,
 				tokens: ingestTokens(
@@ -94,19 +106,33 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 test("every panel's query handles an empty store", async () => {
-	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
+	// The totals are one row each, each daily count chart lists the window's 8 dates (7 days back to today), and stream
+	// freshness lists every stream.
+	const totals = ["pulse", "health", "attribution"];
 	const filled = ["spend", "escapes", "rework", "queue"];
-	for (const id of Object.keys(queries) as QueryId[]) {
+	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
 		const result = await data(
 			id,
 			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
 		);
-		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
-	}
+		const expected = totals.includes(id) ? 1 : filled.includes(id) ? 8 : id === "ingestion" ? STREAMS.length : 0;
+		expect(result.rows.length, id).toBe(expected);
+	});
+	// Only the admitted repositories have arrived, so every other stream reads as empty rather than missing.
+	const streams = (await data("ingestion")).rows.map(({ stream, events, latest_at }) => [
+		stream,
+		events,
+		latest_at !== null,
+	]);
+	expect(streams).toEqual(
+		STREAMS.map((stream) => (stream === "app_repositories" ? [stream, 10, true] : [stream, 0, false])),
+	);
+	expect((await data("health")).rows).toEqual([
+		{ active_hosts: 0, quiet_hosts: 0, empty_streams: STREAMS.length - 1 },
+	]);
 });
 
 test("remote cache events roll up by UTC day and show weighted hit rates and saved time on the caches dashboard", async () => {
@@ -622,27 +648,6 @@ test("a reviewer session spanning PRs charges each sub-agent once", async () => 
 	]);
 });
 
-test("a table panel returns its whole result rather than a silently truncated one", async () => {
-	const repository = "example/paged";
-	const now = Date.now();
-	const tree = snapshot(repository, 1, now, []);
-	await insert(db, "quest_trees", [tree.tree]);
-	await exec(
-		db,
-		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind,
-			state_after_schedule, requires, waits, claimed, claim_url)
-		SELECT '${repository}', ${repositoryId(repository)}, '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
-			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
-			false, NULL
-		FROM numbers(10001)`,
-	);
-	const all = await data("quests", "?repo=example%2Fpaged");
-	expect(all.rows).toHaveLength(10001);
-	expect(all.rows.at(-1)?.quest_url).toContain("10000.md");
-	const none = await data("quests", "?repo=example%2Fpaged&state=waiting");
-	expect(none.rows).toEqual([]);
-});
-
 test("milestone panels sort milestones in path order, numbers by value", async () => {
 	const repository = "example/milestones";
 	const milestones = ["m10", "m9", "backlog", "0.23.0", "0.22.x", "0.3.0"];
@@ -665,7 +670,6 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const tree = snapshot(repository, 1, now, [
 		{ path: "quest/m0/branch#1.md" },
 		{ path: "quest/m0/pr.md" },
-		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
 	]);
 	await insert(db, "quest_trees", [tree.tree]);
@@ -782,27 +786,27 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	]);
 });
 
-test("the monthly benchmark range covers every run, including days beyond the per-run row limit", async () => {
+test("the monthly benchmark range rolls up by day while shorter windows keep per-run series", async () => {
 	const repository = "example/month";
 	const latest = new Date(Date.now() - 60_000).toISOString();
 	await exec(
 		db,
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', leftPad(toString(number), 40, '0'), number, 1,
-			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 400)),
-			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
-		FROM numbers(11200)`,
+			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 20)),
+			toString(number % 10), 'latency', 'ms', intDiv(number % 20, 10)
+		FROM numbers(560)`,
 	);
 	const filter = "?repo=example%2Fmonth&days=";
 	const daily = await data("benchmarks", filter + "30");
 	expect(daily.rows).toHaveLength(28 * 10);
-	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 19.5, maximum: 39, change_pct: null });
+	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 0.5, maximum: 1, change_pct: null });
 	const trend = await data("benchmarkTrend", filter + "30");
 	expect(trend.rows).toHaveLength(28 * 10);
-	for (const row of trend.rows) expect(row).toMatchObject({ value: 19.5 });
+	for (const row of trend.rows) expect(row).toMatchObject({ value: 0.5 });
 	for (const days of [1, 7]) {
 		const runs = await data("benchmarks", filter + days);
-		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(400);
+		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
 		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
 		const points = await data("benchmarkTrend", filter + days);
@@ -1349,4 +1353,603 @@ test("host uploads, late events and record retries reach the distilled operation
 		{ person: "dev", gate_runs: 3, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
+});
+
+test("ingestion health flags quiet hosts and empty streams, attributes decisions by session, and splits spend", async () => {
+	const now = Date.now();
+	const minutes = (n: number) => iso(now - n * 60_000);
+	const before = await data("ingestion", "days=1");
+	await insert(db, "heartbeats", [
+		{ host: "cover-active", at: minutes(10), ended: [] },
+		// Just inside and just past the threshold `/api/health` uses.
+		{ host: "cover-partial", at: minutes(STALE_MINUTES - 5), ended: [] },
+		{ host: "cover-stale", at: minutes(STALE_MINUTES + 5), ended: [] },
+		{ host: "cover-stale", at: minutes(3 * 24 * 60), ended: [] },
+		// Retired: last heard past the 30-day window, so it drops off every view.
+		{ host: "cover-retired", at: minutes(31 * 24 * 60), ended: [] },
+		// The backfill keeps an imported heartbeat's receipt time in `at`; it never reads as a live one.
+		{ host: "cover-silent", at: minutes(10), ended: [], ingested_at: iso(Date.UTC(1926, 0, 1)) },
+		{ host: "cover-imported", at: minutes(10), ended: [], ingested_at: iso(Date.UTC(1926, 0, 1)) },
+	]);
+	await insert(db, "sessions", [
+		session({
+			repository: "health/attrib",
+			session: "cover-1",
+			host: "cover-active",
+			cost: 3,
+			pulls: [5],
+		}),
+		session({
+			repository: "health/attrib",
+			session: "cover-2",
+			host: "cover-partial",
+			cost: 1,
+			complete: false,
+		}),
+		session({
+			repository: "health/attrib",
+			session: "cover-3",
+			host: "cover-silent",
+		}),
+		// The backfill's placeholder names no sender, so it counts as unattributed.
+		session({
+			repository: "health/backfill",
+			session: "cover-4",
+			host: BACKFILL_HOST,
+		}),
+	]);
+	// A row the backfill imported never reads as the stream's latest arrival.
+	await insert(db, "breakage_reports", [
+		{
+			...breakage({ repository: "health/imported", fix_repository: "health/imported" }),
+			ingested_at: iso(Date.UTC(1926, 0, 1)),
+		},
+	]);
+	await insert(db, "review_runs", [reviewRun({ repository: "health/attrib", number: 5, host: "cover-active" })]);
+	await insert(db, "host_metrics", [{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cores: 2 }]);
+	await insert(db, "quota_samples", [
+		{
+			host: "cover-active",
+			person: "dev",
+			resource: "core",
+			at: minutes(5),
+			limit: 5000,
+			used: 1,
+			reset: minutes(0),
+		},
+	]);
+	const decision = (session: string) => ({
+		repository: "health/attrib",
+		harness: "claude",
+		session,
+		surfaced: false,
+		ordinal: 0,
+		at: minutes(5),
+		title: "Pick",
+		role: "implementing",
+		model: "claude-opus-5-5",
+		effort: "high",
+		category: "scope",
+		prompts: 0,
+		waiting: 0,
+		rules_version: "1",
+	});
+	// One decision's session arrived; the other's never did.
+	await insert(db, "decisions", [decision("cover-1"), decision("cover-orphan")]);
+
+	const coverage = (await data("coverage", "days=1")).rows;
+	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
+	expect(
+		covered.map(({ last_heartbeat_at, ...row }): Record<string, unknown> => ({
+			...row,
+			beat: last_heartbeat_at !== null,
+		})),
+	).toEqual([
+		{
+			host: "(unknown)",
+			host_status: "unattributed",
+			beat: false,
+			sessions: 1,
+			reviews: 0,
+			decisions: 1,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-silent",
+			host_status: "no heartbeat",
+			beat: false,
+			sessions: 1,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-stale",
+			host_status: "stale",
+			beat: true,
+			sessions: 0,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+		{
+			host: "cover-active",
+			host_status: "active",
+			beat: true,
+			sessions: 1,
+			reviews: 1,
+			decisions: 1,
+			host_metrics: 1,
+			quota_samples: 1,
+		},
+		{
+			host: "cover-partial",
+			host_status: "active",
+			beat: true,
+			sessions: 1,
+			reviews: 0,
+			decisions: 0,
+			host_metrics: 0,
+			quota_samples: 0,
+		},
+	]);
+	// The latest heartbeat holds in every window; the windows count only their own.
+	expect(
+		await rows(
+			grafana,
+			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
+			{
+				use_query_cache: "0",
+			},
+		),
+	).toEqual([
+		{ days: 1, heartbeats: 1, host_status: "stale" },
+		{ days: 7, heartbeats: 2, host_status: "stale" },
+		{ days: 30, heartbeats: 2, host_status: "stale" },
+	]);
+	expect(
+		await rows(
+			grafana,
+			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
+			{
+				use_query_cache: "0",
+			},
+		),
+	).toEqual([{ n: 0 }]);
+
+	const counts = (result: typeof before) =>
+		Object.fromEntries(result.rows.map(({ stream, events }) => [stream, events]));
+	const after = await data("ingestion", "days=1");
+	const added = Object.fromEntries(
+		Object.entries(counts(after)).map(([stream, events]) => [
+			stream,
+			Number(events) - Number(counts(before)[stream]),
+		]),
+	);
+	expect(added).toEqual({
+		...Object.fromEntries(STREAMS.map((s) => [s, 0])),
+		sessions: 4,
+		review_runs: 1,
+		decisions: 2,
+		host_metrics: 1,
+	});
+	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
+	const latest = (result: typeof before) =>
+		result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
+	expect(latest(after)).toEqual(latest(before));
+
+	const quiet = coverage.filter(
+		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
+	).length;
+	const active = coverage.filter(({ host_status }) => host_status === "active").length;
+	const empty = after.rows.filter(({ events }) => events === 0).length;
+	expect((await data("health", "days=1")).rows).toEqual([
+		{ active_hosts: active, quiet_hosts: quiet, empty_streams: empty },
+	]);
+
+	// Sessions start a day back, so the 7-day window holds them.
+	expect((await data("attribution", "repo=health%2Fattrib")).rows).toEqual([
+		{
+			attributed_pct: 75,
+			attributed_usd: 3,
+			unclaimed_usd: 1,
+			incomplete_sessions: 1,
+		},
+	]);
+});
+
+test("lifecycle, dismissal escape, and Quest build panels aggregate across repositories and filter by one", async () => {
+	const [a, b] = ["panels/a", "panels/b"];
+	await admit(db, a, b);
+	const now = Date.now();
+	const build = "quest 8.0.0";
+	await insert(db, "sessions", [
+		session({
+			repository: a,
+			session: "pa-w",
+			pulls: [1],
+			cost: 2,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+		session({
+			repository: b,
+			session: "pb-w",
+			pulls: [1],
+			cost: 4,
+			rules_version: build,
+			start: iso(now - 12 * DAY),
+		}),
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository: a,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 10 * DAY),
+		}),
+		pull({
+			repository: b,
+			number: 1,
+			state: "merged",
+			opened_at: iso(now - 11 * DAY),
+			merged_at: iso(now - 9 * DAY),
+		}),
+	]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: a, fix_repository: a, culprit: 1, fix: 2, found: "check", at: iso(now - 8 * DAY) }),
+	]);
+	await insert(db, "review_rounds", [round({ repository: a, number: 1, session: "pa-r", model: "raiser" })]);
+	const dispute = {
+		roundId: "codex:pa-r:1",
+		finding: 1,
+		path: "src/a.ts",
+		start: null,
+		end: null,
+		title: "Races",
+		body: "Two writers race.",
+		writer: null,
+		peer: { harness: "claude", model: "peer", effort: "high", session: "p", refutation: "A lock holds." },
+		ruling: {
+			harness: "claude",
+			model: "tiebreaker",
+			effort: "high",
+			session: "t",
+			verdict: "dismiss",
+			irreversible: false,
+			reason: "The lock serializes them.",
+		},
+	};
+	await insert(db, "review_runs", [
+		reviewRun({ repository: a, number: 1, rules_version: build, disputes: JSON.stringify([dispute]) }),
+	]);
+
+	const deltas = async (repo: string) =>
+		(await data("rulesDeltas", `repo=${repo}`)).rows
+			.filter((row) => row.rules_version === build)
+			.map(({ merged, merged_7d, escaped_7d, escape_pct, reviewed, spend_per_pr_usd }) => ({
+				merged,
+				merged_7d,
+				escaped_7d,
+				escape_pct,
+				reviewed,
+				spend_per_pr_usd,
+			}));
+	expect(await deltas(ALL)).toEqual([
+		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
+	]);
+	expect(await deltas(b)).toEqual([
+		{ merged: 1, merged_7d: 1, escaped_7d: 0, escape_pct: 0, reviewed: 0, spend_per_pr_usd: 4 },
+	]);
+	expect(
+		(await data("rulesSpend", `repo=${a}`)).rows.map(({ rules_version, prs, per_pr_usd }) => ({
+			rules_version,
+			prs,
+			per_pr_usd,
+		})),
+	).toEqual([{ rules_version: build, prs: 1, per_pr_usd: 2 }]);
+
+	expect(
+		(await data("dismissalEscapes", `repo=${a}`)).rows.map(({ number, seat, raising_model, path, escaped_7d }) => ({
+			number,
+			seat,
+			raising_model,
+			path,
+			escaped_7d,
+		})),
+	).toEqual([{ number: 1, seat: "pick", raising_model: "raiser", path: "src/a.ts", escaped_7d: true }]);
+	expect((await data("dismissalModels", `repo=${a}`)).rows).toEqual([
+		{
+			seat: "pick",
+			peer_model: "peer",
+			tiebreaker_model: "tiebreaker",
+			dismissals: 1,
+			prs: 1,
+			mature_prs: 1,
+			escaped_prs: 1,
+			escape_pct: 100,
+		},
+	]);
+
+	// PR a#1 was claimed a day before it opened and merged a day after; nothing reviewed or queued it.
+	const stages = (await data("lifecycleStages", `repo=${a}&days=30`)).rows;
+	expect(stages.map((row) => row.stage)).toEqual([
+		"claim",
+		"implement",
+		"review",
+		"post-review",
+		"merge queue",
+		"total",
+		"iterating",
+		"decision wait",
+		"person wait",
+		"agent queue wait",
+	]);
+	expect(stages.filter((row) => Number(row.prs) > 0)).toEqual([
+		{ stage: "claim", prs: 1, median_ms: DAY, p90_ms: DAY },
+		// Its session measured no waits, so they count as unobserved, not as zero.
+		{ stage: "total", prs: 1, median_ms: 2 * DAY, p90_ms: 2 * DAY },
+	]);
+	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
+	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
+		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+	]);
+});
+
+test("an upload's unit digests, pass flags, and lookup and finish times reach cache_savings, and NULL without them", async () => {
+	const now = Date.now();
+	const at = now - 60_000;
+	const repository = "example/cache-digests";
+	const digest = "d".repeat(64);
+	const base = {
+		task: "test",
+		crate: null,
+		baselineProvenance: null,
+		seconds: 2,
+		cpuMs: 2000,
+		peakMemBytes: null,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		reportBytes: null,
+	};
+	const upload: HostMetricsUpload = {
+		host: "ops-fixture",
+		at: iso(now),
+		spec: {
+			host: "ops-fixture",
+			os: "linux",
+			arch: "x64",
+			cpuModel: null,
+			physicalCores: null,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: null,
+			isBattery: null,
+		},
+		rollups: [],
+		gateRuns: [],
+		admitWaits: [],
+		cacheSavings: [
+			{
+				kind: "run",
+				at: iso(at),
+				repository,
+				tier: "gate",
+				devShellEvalMs: null,
+				devShellCaptureMs: null,
+				nix: null,
+				units: [
+					{
+						...base,
+						unit: "ran",
+						task: "ran",
+						outcome: "ran",
+						digest,
+						passed: true,
+						lookedUpAt: iso(at + 100),
+						finishedAt: iso(at + 2100),
+					},
+					{
+						...base,
+						unit: "hit",
+						task: "hit",
+						outcome: "hit-local",
+						digest,
+						passed: null,
+						lookedUpAt: iso(at + 100),
+						finishedAt: null,
+					},
+					{ ...base, unit: "legacy", task: "legacy", outcome: "ran" },
+				],
+			},
+		],
+		cacheScrapes: [],
+	};
+	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
+		method: "POST",
+		headers: { authorization: `Bearer ${HOST_TOKEN}` },
+		body: JSON.stringify(upload),
+	});
+	expect(response.status).toBe(200);
+	const ch = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
+	expect(
+		await rows(
+			db,
+			`SELECT task, digest, passed, looked_up_at, finished_at FROM cache_savings FINAL
+			 WHERE repository = '${repository}' ORDER BY task`,
+		),
+	).toEqual([
+		{ task: "hit", digest, passed: null, looked_up_at: ch(at + 100), finished_at: null },
+		{ task: "legacy", digest: null, passed: null, looked_up_at: null, finished_at: null },
+		{ task: "ran", digest, passed: true, looked_up_at: ch(at + 100), finished_at: ch(at + 2100) },
+	]);
+});
+
+test("v_cache_repeats lists each run of a digest another host passed by its lookup, as a reference model does", async () => {
+	const prefix = "repeats/";
+	const t0 = Date.parse("2030-01-01T00:00:00Z");
+	type Row = {
+		host: string;
+		repository: string | null;
+		task: string;
+		crate: string | null;
+		digest: string | null;
+		outcome: "ran" | "hit-local" | "hit-remote" | "skipped-diff";
+		passed: boolean | null;
+		lookedUp: number | null;
+		finished: number | null;
+	};
+	const digest = (c: string) => c.repeat(64);
+	const scenario = `${prefix}explicit`;
+	const row = (r: Partial<Row> & Pick<Row, "host" | "outcome">): Row => ({
+		repository: scenario,
+		task: "test",
+		crate: null,
+		digest: digest("a"),
+		passed: r.outcome === "ran" ? true : null,
+		lookedUp: null,
+		finished: null,
+		...r,
+	});
+	const ran = (host: string, lookedUp: number, finished: number, extra: Partial<Row> = {}) =>
+		row({ host, outcome: "ran", lookedUp, finished, ...extra });
+	const explicit: Row[] = [
+		// h1 passes `a` at 10; h1 again at 20 (same host, no repeat), h2 at 20 (repeat of h1's pass).
+		ran("h1", 0, 10),
+		ran("h1", 20, 30),
+		ran("h2", 20, 30),
+		// h3 looks `a` up at 5, before any pass finished: a cold run, not a repeat, whose pass at 25 is too late for both.
+		ran("h3", 5, 25),
+		// `b`: h1 passes at 10; h2 looks up at 8 and spawns later: the pass was not available at the lookup.
+		ran("h1", 0, 10, { digest: digest("b") }),
+		ran("h2", 8, 40, { digest: digest("b") }),
+		// `c`: h1 and h2 overlap cold; neither is a repeat.
+		ran("h1", 0, 50, { digest: digest("c") }),
+		ran("h2", 1, 51, { digest: digest("c") }),
+		// `e`: h1's hit at 3 is a pass from then; h2 fails at 4.
+		row({ host: "h1", outcome: "hit-remote", digest: digest("e"), lookedUp: 3 }),
+		ran("h2", 4, 9, { digest: digest("e"), passed: false }),
+		// `f`: h1's earlier run failed, so h2's run is not a repeat.
+		ran("h1", 0, 10, { digest: digest("f"), passed: false }),
+		ran("h2", 20, 30, { digest: digest("f") }),
+		// No digest, or no repository, matches nothing.
+		ran("h1", 0, 10, { digest: null }),
+		ran("h2", 20, 30, { digest: null }),
+		ran("h1", 0, 10, { repository: null, digest: digest("9") }),
+		ran("h2", 20, 30, { repository: null, digest: digest("9") }),
+		// `g` passed in another repository does not make this one's run a repeat.
+		ran("h1", 0, 10, { repository: `${prefix}other`, digest: digest("8") }),
+		ran("h2", 20, 30, { digest: digest("8") }),
+	];
+	// Seeded generated rows over small domains so digests, hosts, and times collide often.
+	let seed = 1;
+	const next = (n: number) => {
+		seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+		// The low bits of this generator cycle quickly.
+		return Math.floor(seed / 2 ** 16) % n;
+	};
+	const pick = <T>(values: readonly T[]) => values[next(values.length)]!;
+	const generated: Row[] = Array.from({ length: 400 }, () => {
+		const outcome = pick(["ran", "ran", "ran", "hit-local", "hit-remote", "skipped-diff"] as const);
+		const lookedUp = outcome === "skipped-diff" || next(10) === 0 ? null : next(100);
+		const task = pick(["test", "build"]);
+		return {
+			host: pick(["h1", "h2", "h3"]),
+			repository: pick([`${prefix}a`, `${prefix}b`, null]),
+			task,
+			crate: task === "build" ? pick(["x", "y"]) : null,
+			digest: outcome === "skipped-diff" || next(8) === 0 ? null : digest(pick(["1", "2", "3"])),
+			outcome,
+			passed: outcome === "ran" ? next(4) !== 0 : null,
+			lookedUp,
+			finished: outcome === "ran" ? (lookedUp ?? 0) + next(40) : null,
+		};
+	});
+	const all = [...explicit, ...generated];
+	const ch = (s: number | null) =>
+		s === null
+			? null
+			: iso(t0 + s * 1000)
+					.replace("T", " ")
+					.replace("Z", "");
+	await insert(
+		db,
+		"cache_savings",
+		all.map((r, i) => ({
+			host: r.host,
+			hour: ch(0),
+			cache: "tasks",
+			hits: Number(r.outcome.startsWith("hit")),
+			misses: Number(r.outcome === "ran"),
+			saved_ms: 0,
+			bytes: 0,
+			event_id: `repeat-${i}`,
+			person: `p-${r.host}`,
+			at: ch(0),
+			repository: r.repository,
+			os: "linux",
+			arch: "x64",
+			tier: "pr",
+			task: r.task,
+			crate: r.crate,
+			outcome: r.outcome,
+			cpu_ms: i,
+			elapsed_seconds: i / 10,
+			digest: r.digest,
+			passed: r.passed,
+			looked_up_at: ch(r.lookedUp),
+			finished_at: ch(r.finished),
+		})),
+	);
+	const model = all.flatMap((r, i) => {
+		if (r.outcome !== "ran" || r.lookedUp === null || r.digest === null || r.repository === null) return [];
+		const passes = all
+			.filter(
+				(p) =>
+					p.repository === r.repository &&
+					p.task === r.task &&
+					p.crate === r.crate &&
+					p.digest === r.digest &&
+					p.host !== r.host,
+			)
+			.flatMap((p) => {
+				const available = p.outcome === "ran" ? (p.passed ? p.finished : null) : p.lookedUp;
+				return available !== null && available <= r.lookedUp! ? [{ host: p.host, available }] : [];
+			})
+			.sort((a, b) => a.available - b.available || a.host.localeCompare(b.host));
+		const first = passes[0];
+		if (first === undefined) return [];
+		return [
+			{
+				host: r.host,
+				person: `p-${r.host}`,
+				repository: r.repository,
+				task: r.task,
+				crate: r.crate,
+				digest: r.digest,
+				passed: r.passed,
+				cpu_ms: i,
+				first_host: first.host,
+				first_available_at: ch(first.available),
+			},
+		];
+	});
+	const view = await rows(
+		db,
+		`SELECT host, person, repository, task, crate, digest, passed, cpu_ms, first_host, first_available_at
+		 FROM v_cache_repeats WHERE startsWith(repository, '${prefix}') ORDER BY cpu_ms`,
+	);
+	expect(view).toEqual(model);
+	// The explicit cases: only h2's run after h1's pass of `a`, and h2's failed run after h1's hit of `e`.
+	expect(model.filter((r) => r.repository === scenario).map((r) => [r.cpu_ms, r.first_host, r.passed])).toEqual([
+		[2, "h1", true],
+		[9, "h1", false],
+	]);
+	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });

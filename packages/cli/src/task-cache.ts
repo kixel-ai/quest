@@ -2,9 +2,20 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import {
+	type BigIntStats,
+	accessSync,
+	constants,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
@@ -21,6 +32,7 @@ import {
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
+import { pathExecutable } from "./program";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
 const CARGO_PATH_KEYS = new Set([
@@ -89,15 +101,35 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 
 type CargoConfig = [provenance: string, text: string, location: string[] | null];
 
-/** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
-export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
+/** Cargo's configuration as {@link cargoConfigs} finds it, or why it cannot name a cache input. */
+export type CargoConfigs = CargoConfig[] | { uncached: string };
+
+const OVERRIDDEN_LOCK = { uncached: "it uses a Cargo lockfile override" };
+
+/**
+ * Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. `memo`, one per
+ * checkout, holds what each Cargo home found, so a run reads the files once for all its tasks; a check that they
+ * still hold passes none.
+ */
+export function cargoConfigs(top: string, env: NodeJS.ProcessEnv, memo?: Map<string, CargoConfigs>): CargoConfigs {
+	if (env.CARGO_RESOLVER_LOCKFILE_PATH !== undefined) return OVERRIDDEN_LOCK;
+	// Cargo resolves a relative home from the directory it runs in.
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
+	let found = memo?.get(home ?? "");
+	if (found === undefined) {
+		found = discoverCargoConfigs(top, home);
+		memo?.set(home ?? "", found);
+	}
+	return found;
+}
+
+/** The Cargo configuration of the checkout at `top` and its ancestors, then of the Cargo home `home`. */
+function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	const dirs: [string, string][] = [];
 	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
 		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
 		if (dirname(dir) === dir) break;
 	}
-	// Cargo resolves a relative home from the directory it runs in.
-	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
 	if (home !== null) dirs.push(["home", home]);
 
 	const found: CargoConfig[] = [];
@@ -122,6 +154,7 @@ export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[]
 			}
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
+			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
 			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
 			if (origin !== "home") ancestorDirs.set(dir, canonical);
@@ -147,23 +180,54 @@ export interface TreeFile {
 /** The id of a submodule whose working tree holds changes no commit does, which no digest can name. */
 export const DIRTY = "dirty";
 
+/** A working tree's files, and each path Git listed with its {@link stamp} from before Git compared or hashed it. */
+export interface Tree {
+	files: TreeFile[];
+	stamps: ReadonlyMap<string, string | null>;
+}
+
+/**
+ * What `lstat` says of the file at `path` under `top`, or null where there is none: an edit, a replacement, or a mode
+ * change changes it, so a file whose stamp holds still has the content its id was read from.
+ */
+export function stamp(top: string, path: string): string | null {
+	let info: BigIntStats | undefined;
+	try {
+		info = lstatSync(join(top, path), { bigint: true, throwIfNoEntry: false });
+	} catch (error) {
+		// One Git can list but no one can stat, such as under an unsearchable directory, reads as no file, as Git skips it.
+		if ((error as NodeJS.ErrnoException).code !== undefined) return null;
+		throw error;
+	}
+	return info === undefined ? null : `${info.mode} ${info.size} ${info.ino} ${info.mtimeNs} ${info.ctimeNs}`;
+}
+
 /**
  * Every file of the working tree at `top` that Git tracks or would add, sorted by path, with the ids Git gives
  * them: the index's where the file matches it byte for byte, so a clean checkout reads no file, and hashed from the
  * working tree's own bytes, without Git's filters, where it is modified, untracked, or one whose bytes checkout may
- * convert. Ignored and deleted files and untracked nested repositories are left out.
+ * convert. Ignored and deleted files and untracked nested repositories are left out. Each listed path is stamped
+ * before Git compares or hashes it, so an edit after its id was read changes its stamp.
  */
-export function treeFiles(top: string): TreeFile[] {
+export function treeFiles(top: string): Tree {
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
-	for (const line of list(["ls-files", "--stage", "-z"])) {
+	const staged = list(["ls-files", "--stage", "-z"]);
+	const untracked = list(["ls-files", "--others", "--exclude-standard", "-z"]);
+	const stamps = new Map<string, string | null>();
+	for (const line of staged) {
 		const tab = line.indexOf("\t");
 		const [mode, oid, stage] = line.slice(0, tab).split(" ");
 		const path = line.slice(tab + 1);
+		stamps.set(path, stamp(top, path));
 		// A conflicted path holds its sides in stages 1 to 3; its working-tree file is what a task reads.
 		if (stage === "0") files.set(path, { path, mode: mode!, oid: oid! });
 		else dirty.add(path);
+	}
+	for (const path of untracked) {
+		stamps.set(path, stamp(top, path));
+		dirty.add(path);
 	}
 	const indexed = new Map(files);
 	for (const path of convertedCheckouts(
@@ -173,7 +237,6 @@ export function treeFiles(top: string): TreeFile[] {
 		dirty.add(path);
 	// A submodule with edits inside it is listed too, rather than passing as its gitlink.
 	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z"])) dirty.add(path);
-	for (const path of list(["ls-files", "--others", "--exclude-standard", "-z"])) dirty.add(path);
 
 	const regular: TreeFile[] = [];
 	for (const path of dirty) {
@@ -203,7 +266,7 @@ export function treeFiles(top: string): TreeFile[] {
 		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
 		regular.forEach((file, index) => (file.oid = oids[index]!));
 	}
-	return [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	return { files: [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), stamps };
 }
 
 /**
@@ -313,6 +376,295 @@ const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
 /** What separates a dev shell's hook output from the environment `env -0` prints after it. */
 const MARK = "\0quest-env\0";
 
+/** Schema version of cached dev-shell environment deltas; raise whenever the delta shape or semantics change. */
+export const DEV_SHELL_ENV_SCHEMA_VERSION = 3;
+
+/**
+ * The variable a repository's dev shell sets to its root. `IN_NIX_SHELL` alone cannot tell this repository's dev
+ * shell from another's, whose toolchain would then run the task.
+ */
+export const DEV_SHELL = "QUEST_DEV_SHELL";
+
+/**
+ * Stable non-secret caller variables passed to `nix develop` when capturing a dev shell's environment delta and
+ * hashed into its cache key. Everything secret or session-ephemeral stays out of the capture subprocess and is
+ * merged live from the caller's environment at runtime.
+ */
+export const SHELL_STABLE_VARIABLES = [
+	"PATH",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"CARGO_HOME",
+	"CARGO_TARGET_DIR",
+	"CARGO_BUILD_TARGET_DIR",
+	"CARGO_BUILD_JOBS",
+	"NIX_USER_CONF_FILES",
+	"NIX_REMOTE",
+	"NIX_SSL_CERT_FILE",
+	"SSL_CERT_FILE",
+	"XDG_CACHE_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"XDG_STATE_HOME",
+	"XDG_CONFIG_DIRS",
+	"XDG_DATA_DIRS",
+	"SYSTEMROOT",
+	"WINDIR",
+	"COMSPEC",
+	"PATHEXT",
+	"USERPROFILE",
+	"APPDATA",
+	"LOCALAPPDATA",
+];
+
+/** Path-list variables whose dev-shell additions prepend to the caller's live value rather than replacing it. */
+const PREPEND_VARIABLES = new Set(["PATH", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"]);
+
+/** Live task variables excluded from disk-backed shell capture. */
+export const SHELL_LIVE_VARIABLES = [
+	"SSH_AUTH_SOCK",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"CLAUDE_CODE_SESSION_ID",
+	"CODEX_THREAD_ID",
+	"NIX_CONFIG",
+	"XDG_RUNTIME_DIR",
+	"DBUS_SESSION_BUS_ADDRESS",
+	"TERM",
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+];
+
+const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([...SHELL_LIVE_VARIABLES, ...SESSION, ...TRANSIENT]);
+
+/** Prefixes of secret or session-ephemeral variables never persisted in a dev-shell env delta. */
+export const SHELL_LIVE_PREFIXES = ["AWS_", "QUEST_GATE_", "MBX_"];
+
+/** Suffixes identifying credential or session variables never persisted to disk, even if a hook exports them. */
+const SENSITIVE_NAME_PATTERN =
+	/(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|AUTH_SOCK|SESSION_ID|THREAD_ID)$/;
+
+/** Whether `name` is a secret, session-ephemeral, or transient variable that must never be cached on disk. */
+export function isSensitiveOrEphemeralEnv(name: string): boolean {
+	const upper = name.toUpperCase();
+	if (SENSITIVE_OR_EPHEMERAL_NAMES.has(upper) || SENSITIVE_OR_EPHEMERAL_NAMES.has(name)) return true;
+	if (SHELL_LIVE_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
+	return SENSITIVE_NAME_PATTERN.test(upper);
+}
+
+/** Non-secret environment delta produced by a repository's dev shell relative to its sanitized base environment. */
+export interface DevShellEnvDelta {
+	version: number;
+	kind: "delta";
+	/** Variables added or replaced by the dev shell. */
+	set: Record<string, string>;
+	/** Path-list prefixes prepended by the dev shell (joined with `delimiter` ahead of the caller's live value). */
+	prepend: Record<string, string>;
+	/** Non-secret base variables explicitly unset by the dev shell. */
+	unset: string[];
+	/** The shim selected by Quest's stock hook, if it ran and found one. */
+	mbxShim: string | null;
+	/**
+	 * Variables the shell points at the checkout it was entered in, each set again for the checkout a delta applies
+	 * to: {@link DEV_SHELL} to its root, as Quest's stock hook sets it, and each output, such as `out`, to
+	 * `outputs/<name>` under it, as `nix develop` does.
+	 */
+	rooted: string[];
+}
+
+/** A shell whose hook exports a secret or session variable, which only a live `nix develop` reproduces. */
+export interface DevShellEnvLive {
+	version: number;
+	kind: "live";
+}
+
+/** What the dev-shell environment cache holds for a shell. */
+export type DevShellEnvEntry = DevShellEnvDelta | DevShellEnvLive;
+
+/** Where the shell entered in the checkout at `top` points the {@link DevShellEnvDelta.rooted} variable `name`. */
+function rootedValue(top: string, name: string): string {
+	return name === DEV_SHELL ? top : join(top, "outputs", name);
+}
+
+function canonicalPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+/**
+ * Minimal non-secret base environment passed to `nix develop` for shell capture: only {@link SHELL_STABLE_VARIABLES},
+ * with any ephemeral `MBX_CARGO_SHIM_DIR` entry stripped from `PATH`.
+ */
+export function sanitizeShellBase(env: NodeJS.ProcessEnv): Record<string, string> {
+	const fold = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name);
+	const allowed = new Set(SHELL_STABLE_VARIABLES.map(fold));
+	return unshimmed(env, (name) => allowed.has(fold(name)));
+}
+
+/**
+ * The variables of `env` that `keep` keeps, with the `MBX_CARGO_SHIM_DIR` entry `env` names stripped from `PATH`,
+ * since Quest puts mbx's Cargo shim back in front of the dev shell's tools itself.
+ */
+export function unshimmed(
+	env: NodeJS.ProcessEnv,
+	keep: (name: string) => boolean = () => true,
+): Record<string, string> {
+	const base: Record<string, string> = {};
+	for (const [name, value] of Object.entries(env)) {
+		if (value === undefined || !keep(name)) continue;
+		base[name] = value;
+	}
+	const shim = env.MBX_CARGO_SHIM_DIR?.replace(/[\\/]+$/, "");
+	if (shim && base.PATH !== undefined) {
+		const cleaned = base.PATH.split(delimiter)
+			.filter((segment) => segment.replace(/[\\/]+$/, "") !== shim)
+			.join(delimiter);
+		if (cleaned === "") delete base.PATH;
+		else base.PATH = cleaned;
+	}
+	return base;
+}
+
+/**
+ * Extract only the non-secret environment delta `captured`, a shell entered in the checkout at `top`, introduces over
+ * `base`, stripping any secret, session, or transient variable names so nothing sensitive is ever written to disk.
+ */
+export function diffShellEnvironment(
+	base: Record<string, string>,
+	captured: Record<string, string>,
+	top: string,
+): DevShellEnvDelta {
+	const set: Record<string, string> = {};
+	const prepend: Record<string, string> = {};
+	const unset: string[] = [];
+	for (const name of Object.keys(captured).sort()) {
+		if (isSensitiveOrEphemeralEnv(name)) continue;
+		const value = captured[name]!;
+		const previous = base[name];
+		if (previous === value) continue;
+		if (PREPEND_VARIABLES.has(name)) {
+			if (previous !== undefined && previous !== "" && value.endsWith(`${delimiter}${previous}`)) {
+				prepend[name] = value.slice(0, value.length - previous.length - delimiter.length);
+				continue;
+			}
+			if ((previous === undefined || previous === "") && value !== "") {
+				prepend[name] = value;
+				continue;
+			}
+		}
+		set[name] = value;
+	}
+	for (const name of Object.keys(base).sort()) {
+		if (isSensitiveOrEphemeralEnv(name)) continue;
+		if (!(name in captured)) unset.push(name);
+	}
+	const tops = new Set([top, canonicalPath(top)]);
+	const rooted = [DEV_SHELL, ...(set.outputs ?? "out").split(" ")].filter(
+		(name) => set[name] !== undefined && [...tops].some((each) => set[name] === rootedValue(each, name)),
+	);
+	for (const name of rooted) delete set[name];
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "delta", set, prepend, unset, mbxShim: null, rooted };
+}
+
+/**
+ * Whether `delta`, captured in the checkout at `top`, holds for every checkout of the same shell: it names the
+ * checkout nowhere outside its rooted variables, and only prepends to the caller's `PATH`, which therefore needs no
+ * place in its key.
+ */
+export function sharedShellEnvironment(delta: DevShellEnvDelta, top: string): boolean {
+	if ("PATH" in delta.set || delta.unset.includes("PATH")) return false;
+	const tops = [top, canonicalPath(top)];
+	return [...Object.values(delta.set), ...Object.values(delta.prepend)].every(
+		(value) => !tops.some((each) => value.includes(each)),
+	);
+}
+
+/**
+ * Construct the runtime task environment of the checkout at `top` by merging `liveCarried` (supplying live
+ * credentials, session IDs, and caller paths) with the cached non-secret `delta`.
+ */
+export function applyShellEnvironmentDelta(
+	liveCarried: Record<string, string>,
+	delta: DevShellEnvDelta,
+	top: string,
+): Record<string, string> {
+	const merged: Record<string, string> = { ...liveCarried };
+	for (const name of delta.unset) delete merged[name];
+	Object.assign(merged, delta.set);
+	for (const name of delta.rooted) merged[name] = rootedValue(top, name);
+	for (const [name, prefix] of Object.entries(delta.prepend)) {
+		const current = merged[name];
+		merged[name] = current ? `${prefix}${delimiter}${current}` : prefix;
+	}
+	return merged;
+}
+
+/**
+ * Cache key for a dev-shell environment delta: `(schemaVersion, drvPath, canonicalTop, stableNonSecretHash)`, with no
+ * checkout for one every checkout shares.
+ */
+export function devShellEnvKey(drvPath: string, top: string | null, sanitizedBase: Record<string, string>): string {
+	const canonicalTop = top === null ? null : canonicalPath(top);
+	const stableEntries = Object.keys(sanitizedBase)
+		.sort()
+		.map((name) => {
+			const value = sanitizedBase[name]!;
+			return name === "HOME" ? [name, value, canonicalPath(value)] : [name, value];
+		});
+	const stableNonSecretHash = digest({
+		platform: process.platform,
+		arch: process.arch,
+		env: stableEntries,
+	});
+	return digest({
+		schemaVersion: DEV_SHELL_ENV_SCHEMA_VERSION,
+		drvPath,
+		canonicalTop,
+		stableNonSecretHash,
+	});
+}
+
+/** Validate a persisted {@link DevShellEnvEntry}, returning `undefined` on any schema mismatch, corruption, or forbidden key. */
+export function parseDevShellEnvEntry(value: unknown): DevShellEnvEntry | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const raw = value as Record<string, unknown>;
+	if (raw.version !== DEV_SHELL_ENV_SCHEMA_VERSION) return undefined;
+	const keys = Object.keys(raw).sort().join(" ");
+	if (raw.kind === "live")
+		return keys === "kind version" ? { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" } : undefined;
+	if (raw.kind !== "delta" || keys !== "kind mbxShim prepend rooted set unset version") return undefined;
+	if (raw.mbxShim !== null && (typeof raw.mbxShim !== "string" || !isAbsolute(raw.mbxShim))) return undefined;
+	const readMap = (entry: unknown): Record<string, string> | undefined => {
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+		const out: Record<string, string> = {};
+		for (const [name, item] of Object.entries(entry as Record<string, unknown>)) {
+			if (name === "" || typeof item !== "string" || isSensitiveOrEphemeralEnv(name)) return undefined;
+			out[name] = item;
+		}
+		return out;
+	};
+	const readNames = (entry: unknown): string[] | undefined => {
+		if (!Array.isArray(entry)) return undefined;
+		const names: string[] = [];
+		for (const item of entry) {
+			if (typeof item !== "string" || item === "" || isSensitiveOrEphemeralEnv(item)) return undefined;
+			names.push(item);
+		}
+		return names;
+	};
+	const set = readMap(raw.set);
+	const prepend = readMap(raw.prepend);
+	const unset = readNames(raw.unset);
+	const rooted = readNames(raw.rooted);
+	if (set === undefined || prepend === undefined || unset === undefined || rooted === undefined) return undefined;
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "delta", set, prepend, unset, mbxShim: raw.mbxShim, rooted };
+}
+
 /**
  * The environment a command `nix develop` runs in the flake at `top` gets, starting from `base`, once the shell's
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
@@ -364,6 +716,95 @@ export function shellEnvironment(
 	return environment;
 }
 
+// The stock hook is exported by nix develop as part of shellHook, including in flakes pinned to earlier Quest.
+function usesMbxHook(env: Record<string, string>): boolean {
+	return env.shellHook?.includes("quest_mbx_shim=$(mbx setup --status ") ?? false;
+}
+
+// Match nix/mbx-shell-hook.sh: the first line names the shim, and the exit code can report unrelated setup problems.
+function installedMbxShim(top: string, env: Record<string, string>): string | null {
+	const mbx = pathExecutable("mbx", env, process.platform);
+	if (mbx === undefined) return null;
+	const status = spawnSync(mbx, ["setup", "--status"], { cwd: top, env, encoding: "utf8" });
+	if (status.error) throw status.error;
+	const line = status.stdout.split("\n", 1)[0]!;
+	const pathAt = line.indexOf(": /");
+	if (pathAt < 0) return null;
+	const shim = line.slice(pathAt + 2);
+	try {
+		accessSync(shim, constants.X_OK);
+		return shim;
+	} catch {
+		return null;
+	}
+}
+
+/** A dev shell's environment as {@link cachedShellEnvironment} reproduces it. */
+export interface ShellEnvironment {
+	/** The live carried variables with the shell's over them, as a keyed unit runs in. */
+	keyed: Record<string, string>;
+	/** What the shell sets over any caller's environment, or null when only a live `nix develop` reproduces it. */
+	delta: DevShellEnvDelta | null;
+}
+
+/**
+ * Reuse a sanitized shell delta when valid, or capture the shell with the appropriate carried inputs. A delta that
+ * names no checkout is kept for every checkout of the shell, such as each agent's worktree, under a key without the
+ * checkout or the caller's `PATH`; one that does is kept for its checkout alone.
+ */
+export async function cachedShellEnvironment(options: {
+	nix: string;
+	top: string;
+	drvPath: string;
+	env: NodeJS.ProcessEnv;
+	liveCarried: Record<string, string>;
+	useCache: boolean;
+	log?: NixLog;
+}): Promise<ShellEnvironment> {
+	// Inline Nix config can contain credentials. Both opt-outs and inline config use the original in-memory capture.
+	const live = (): ShellEnvironment => ({
+		keyed: shellEnvironment(options.nix, options.top, options.liveCarried, options.log),
+		delta: null,
+	});
+	if (!options.useCache || options.env.NIX_CONFIG !== undefined) return live();
+
+	const sanitizedBase = sanitizeShellBase(options.env);
+	const { PATH: _path, ...pathless } = sanitizedBase;
+	const keys = {
+		shared: devShellEnvKey(options.drvPath, null, pathless),
+		checkout: devShellEnvKey(options.drvPath, options.top, sanitizedBase),
+	};
+	const over = (delta: DevShellEnvDelta): ShellEnvironment => ({
+		keyed: applyShellEnvironmentDelta(unshimmed(options.liveCarried), delta, options.top),
+		delta,
+	});
+	const cache = devShellEnvCache(options.env);
+	const hit = (await cache.get(keys.shared)) ?? (await cache.get(keys.checkout));
+	if (hit?.kind === "live") return live();
+	// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
+	if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
+		const shell = applyShellEnvironmentDelta(sanitizedBase, hit, options.top);
+		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return over(hit);
+	}
+
+	const before = installedMbxShim(options.top, sanitizedBase);
+	const captured = shellEnvironment(options.nix, options.top, sanitizedBase, options.log);
+	// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
+	// spares every later run, in any checkout, this capture.
+	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {
+		await cache.set(keys.shared, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
+		return live();
+	}
+
+	const delta = diffShellEnvironment(sanitizedBase, captured, options.top);
+	const hasMbxHook = usesMbxHook(captured);
+	if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
+	// Setup may have changed during capture. Only record a stable answer from the stock hook.
+	if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
+		await cache.set(sharedShellEnvironment(delta, options.top) ? keys.shared : keys.checkout, delta);
+	return over(delta);
+}
+
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
 export interface WorkspaceMember {
 	name: string;
@@ -403,8 +844,6 @@ export interface CargoCrate extends WorkspaceMember {
 	local: string[];
 	/** Each registry or git package it depends on, by name, version, source, and enabled features. */
 	packages: string[];
-	/** The name of every package in its closure, itself included. */
-	names: string[];
 	/**
 	 * The directory of each path crate its closure declares that `cargo metadata` lists nowhere, such as an optional
 	 * one only a task's `--features` enables on a crate outside the workspace, whose files no digest could name.
@@ -416,6 +855,8 @@ export interface CargoCrate extends WorkspaceMember {
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
+	/** The root manifest and every local package manifest, relative to the workspace root. */
+	manifests: string[];
 }
 
 interface Metadata {
@@ -460,9 +901,12 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	};
 	/** A path crate's directory, the target directories its dependents read, and those only its own tests read. */
 	const layout = new Map<string, { dir: string; shared: string[]; local: string[] }>();
+	const manifests = new Set(["Cargo.toml"]);
 	for (const each of metadata.packages) {
 		if (each.source !== null) continue;
-		const dir = inside(dirname(each.manifest_path), `crate ${each.name} is a path dependency`);
+		const manifest = inside(each.manifest_path, `crate ${each.name} is a path dependency`);
+		manifests.add(manifest);
+		const dir = manifest.slice(0, Math.max(0, manifest.lastIndexOf("/")));
 		const shared = new Set<string>();
 		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
 		for (const target of each.targets ?? []) {
@@ -524,7 +968,6 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 				external.push(`${name} ${version} ${source} [${features}]`);
 			}
 		}
-		const names = [...new Set([...seen].map((id) => packages.get(id)!.name))].sort();
 		const own = packages.get(member)!;
 		return {
 			name: own.name,
@@ -533,30 +976,16 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			local: [...layout.get(member)!.local].sort(),
 			reads: [],
 			packages: external.sort(),
-			names,
 			unlisted: [...unlisted].sort(),
 		};
 	});
 	const dirs = new Set<string>();
 	for (const { dir, shared, local } of layout.values()) for (const each of [dir, ...shared, ...local]) dirs.add(each);
-	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
-}
-
-/**
- * The root `Cargo.toml` as a crate reads it: `[workspace.dependencies]` keeps only the entries for packages in its
- * closure, which `names` lists, so bumping or retuning one crate's dependency leaves the others' digests alone.
- */
-export function workspaceManifest(text: string, names: readonly string[]): string {
-	const manifest = parse(text) as Record<string, unknown>;
-	const workspace = manifest.workspace as Record<string, unknown> | undefined;
-	const dependencies = workspace?.dependencies as Record<string, unknown> | undefined;
-	if (dependencies !== undefined)
-		for (const [key, entry] of Object.entries(dependencies)) {
-			// An entry may rename its package.
-			const renamed = (entry as { package?: unknown } | null)?.package;
-			if (!names.includes(typeof renamed === "string" ? renamed : key)) delete dependencies[key];
-		}
-	return JSON.stringify(manifest);
+	return {
+		crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)),
+		dirs: [...dirs].sort(),
+		manifests: [...manifests].sort(),
+	};
 }
 
 /**
@@ -593,7 +1022,7 @@ export function reads(
 		const stem = path.replace(/\.[^./]*$/, "");
 		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
 		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
-		// configuration. The workspace's manifest and lockfile count only as far as the unit's closure reads them.
+		// configuration. Workspace manifests and lockfiles have their own place in the cache key.
 		return (
 			(dir === undefined || dir === "") &&
 			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
@@ -617,8 +1046,8 @@ export function inputFiles(
 }
 
 /**
- * Whether a change to `changed` can reach `unit`'s tests: a file its digest reads, or its workspace's root manifest or
- * lockfile, whose effect on each unit only its resolved closure, compared against the cache, tells.
+ * Whether a change to `changed` can reach `unit`'s tests, through its files, an unlisted path dependency,
+ * or a shared workspace input.
  */
 export function unitSelected(
 	task: ManifestTask,
@@ -643,18 +1072,39 @@ export function digest(material: unknown): string {
 /** The cache's size bound; past it, the least recently used passes go first. */
 const LIMIT = 256 * 1024 * 1024;
 
+/** The dev-shell environment delta cache's size bound. */
+const DEV_SHELL_ENV_LIMIT = 16 * 1024 * 1024;
+
+/** Create and verify a single-UID `0o700` cache directory under `$XDG_CACHE_HOME/quest/<subpath>`. */
+function privateCacheDirectory(env: NodeJS.ProcessEnv, subpath: string, reason: string): string {
+	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", subpath);
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	const info = statSync(directory);
+	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
+		throw new Error(`${directory} must belong to this user and be writable by no one else, since ${reason}`);
+	return directory;
+}
+
 /**
  * This user's task cache, at `$XDG_CACHE_HOME/quest/tasks`, else `~/.cache/quest/tasks`. A pass it holds is
  * trusted as if the task ran, so it refuses a directory another user owns or can write.
  */
 export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
-	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "tasks");
-	mkdirSync(directory, { recursive: true, mode: 0o700 });
-	const info = statSync(directory);
-	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
-		throw new Error(
-			`${directory} must belong to this user and be writable by no one else, since quest test trusts every pass it holds`,
-		);
+	const directory = privateCacheDirectory(env, "tasks", "quest test trusts every pass it holds");
 	// An entry no current `quest` wrote fails to parse, which reads as a miss.
 	return diskCache(directory, parseTaskResult, LIMIT);
+}
+
+/**
+ * This user's dev-shell environment delta cache, at `$XDG_CACHE_HOME/quest/dev-shell-env`, else
+ * `~/.cache/quest/dev-shell-env`. Entries hold only non-secret deltas and are trusted for keyed task execution, so
+ * it refuses a directory another user owns or can write.
+ */
+export function devShellEnvCache(env: NodeJS.ProcessEnv): DiskCache<DevShellEnvEntry> {
+	const directory = privateCacheDirectory(
+		env,
+		"dev-shell-env",
+		"quest test executes keyed tasks with the dev-shell environment it holds",
+	);
+	return diskCache(directory, parseDevShellEnvEntry, DEV_SHELL_ENV_LIMIT);
 }

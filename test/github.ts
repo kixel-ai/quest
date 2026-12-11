@@ -144,8 +144,12 @@ export type Repo = {
 	queue?: boolean;
 	/** The default branch's other ruleset rules, as `GET /rules/branches/<default>` lists them. */
 	rules?: Record<string, unknown>[];
+	/** Another branch's ruleset rules, as `GET /rules/branches/<branch>` lists them; none when absent. */
+	branchRules?: Record<string, Record<string, unknown>[]>;
 	/** The default branch's classic protection, as `GET /branches/<default>/protection` returns it; none when absent. */
 	protection?: Record<string, any>;
+	/** Rulesets by ID, as `GET /rulesets/<id>` returns them; any other ID is one the App can always bypass. */
+	rulesets?: Record<number, { name: string; current_user_can_bypass: string }>;
 	/** Check runs the App wrote through `POST /check-runs`, oldest first; `status` is set while one is unfinished. */
 	checkRuns?: {
 		name: string;
@@ -524,14 +528,20 @@ export function fakeGitHub(world: World) {
 	// A contributor's fork is readable as a PR head, but has no App installation.
 	const headRepo = (repo: Repo, pull: Pull) =>
 		pull.contributor
-			? { id: repo.id * 10 + 1, name: repo.name, owner: { login: pull.contributor } }
-			: { id: repo.id, name: repo.name, owner: { login: repo.owner } };
+			? {
+					id: repo.id * 10 + 1,
+					name: repo.name,
+					full_name: `${pull.contributor}/${repo.name}`,
+					owner: { login: pull.contributor },
+				}
+			: { id: repo.id, name: repo.name, full_name: `${repo.owner}/${repo.name}`, owner: { login: repo.owner } };
 	const restPull = (repo: Repo, pull: Pull) => ({
 		number: pull.number,
 		node_id: nodeId(repo, pull),
 		html_url: `https://github.com/${repo.owner}/${repo.name}/pull/${pull.number}`,
 		state: pull.closed ? "closed" : "open",
 		merged: pull.merged ?? false,
+		merged_at: pull.merged ? updatedAt : null,
 		merge_commit_sha: pull.mergeCommit ?? null,
 		mergeable: pull.mergeable !== undefined ? pull.mergeable : pull.merge !== "DIRTY",
 		mergeable_state: pull.mergeableState ?? (pull.merge === "DIRTY" ? "dirty" : "clean"),
@@ -659,6 +669,14 @@ export function fakeGitHub(world: World) {
 										node: {
 											number: pull.number,
 											body: pull.body ?? "",
+											author: pull.author
+												? {
+														login: pull.author,
+														databaseId: world.users.find(
+															(user) => user.login === pull.author,
+														)?.id,
+													}
+												: null,
 											repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),
@@ -666,6 +684,7 @@ export function fakeGitHub(world: World) {
 											headRefName: pull.branch,
 											merged: !!pull.merged,
 											mergeStateStatus: mergeState(pull),
+											reviewDecision: pull.review,
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,
 											labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
 											headRepository: pull.headDeleted
@@ -798,6 +817,12 @@ export function fakeGitHub(world: World) {
 					: { enabled: false },
 			});
 		}
+		// Any other branch has no classic protection.
+		const other = /^\/branches\/([^/]+)$/.exec(tail);
+		if (other && method === "GET") {
+			const name = decodeURIComponent(other[1]!);
+			return json({ name, protected: (repo.branchRules?.[name] ?? []).length > 0, protection: {} });
+		}
 		if (tail === `/branches${trunk}/protection` && method === "GET") {
 			if (!scope.permissions.administration) return forbidden();
 			return repo.protection ? json(repo.protection) : json({ message: "Branch not protected" }, 404);
@@ -870,41 +895,98 @@ export function fakeGitHub(world: World) {
 				.find((item) => item.id === Number(jobLog[1]));
 			return job?.log === undefined ? notFound() : new Response(job.log);
 		}
+		const conditionalJson = (payload: unknown) => {
+			const encoded = JSON.stringify(payload);
+			const etag = `W/"${sha1(encoded)}"`;
+			if (request.headers.get("if-none-match") === etag)
+				return new Response(null, { status: 304, headers: { ETag: etag } });
+			return new Response(encoded, {
+				status: 200,
+				headers: { "Content-Type": "application/json", ETag: etag },
+			});
+		};
 		const runs = tail.match(/^\/commits\/([0-9a-f]{40})\/check-runs$/);
 		if (runs && method === "GET") {
 			if (!scope.permissions.checks) return forbidden();
 			const name = url.searchParams.get("check_name");
 			const app = url.searchParams.get("app_id");
+			const toRest = (run: NonNullable<Pull["runs"]>[number]) => ({
+				name: run.name,
+				head_sha: runs[1],
+				status: run.conclusion === "PENDING" ? "in_progress" : "completed",
+				conclusion: run.conclusion === "PENDING" ? null : run.conclusion.toLowerCase(),
+				details_url: run.url,
+				app: { id: run.app ?? ACTIONS_APP },
+				check_suite: run.suite !== undefined ? { id: run.suite } : null,
+			});
+			const commitFound = (repo.commitRuns?.[runs[1]] ?? []).filter((run) => !run.context).map(toRest);
 			const found = repo.pulls.flatMap((pull) =>
 				(pull.runs ?? [])
 					.filter((run) => !run.context && (run.commit ?? headOf(repo, pull)) === runs[1])
-					.map((run) => ({
-						name: run.name,
-						head_sha: runs[1],
-						status: "completed",
-						conclusion: run.conclusion.toLowerCase(),
-						app: { id: run.app ?? ACTIONS_APP },
-					})),
+					.map(toRest),
 			);
 			// The App's own runs, newest first as `filter=latest` keeps one per name.
 			const written = (repo.checkRuns ?? [])
 				.filter((run) => run.head_sha === runs[1])
 				.reverse()
 				.filter((run, i, all) => all.findIndex((other) => other.name === run.name) === i)
-				.map((run) => ({ ...run, status: run.status ?? "completed", app: { id: run.app } }));
-			const check_runs = [...written, ...found].filter(
-				(run) => (!name || run.name === name) && (!app || String(run.app.id) === app),
-			);
-			return json({ total_count: check_runs.length, check_runs });
+				.map((run) => ({
+					...run,
+					status: run.status ?? "completed",
+					app: { id: run.app },
+				}));
+			const check_runs = [...written, ...commitFound, ...found]
+				.map((run, index) => ({ ...run, id: index + 1 }))
+				.filter((run) => (!name || run.name === name) && (!app || String(run.app.id) === app));
+			return conditionalJson({ total_count: check_runs.length, check_runs });
+		}
+		const commitStatus = tail.match(/^\/commits\/([0-9a-f]{40})\/status$/);
+		if (commitStatus && method === "GET") {
+			if (!scope.permissions.statuses) return forbidden();
+			const all = [
+				...(repo.commitRuns?.[commitStatus[1]] ?? []),
+				...repo.pulls.flatMap((pull) =>
+					(pull.runs ?? []).filter((run) => (run.commit ?? headOf(repo, pull)) === commitStatus[1]),
+				),
+			]
+				.filter((run) => run.context)
+				.map((run) => ({
+					context: run.name,
+					state: run.conclusion.toLowerCase(),
+					target_url: run.url,
+					created_at: updatedAt,
+				}));
+			const state = all.some((item) => item.state === "failure" || item.state === "error")
+				? "failure"
+				: all.length === 0 || all.some((item) => item.state === "pending")
+					? "pending"
+					: "success";
+			return conditionalJson({ state, statuses: all });
 		}
 		if (tail === `/rules/branches${trunk}` && method === "GET") {
 			const contexts = (repo.required ?? []).map((context) => ({ context }));
 			return json([
 				...(contexts.length
-					? [{ type: "required_status_checks", parameters: { required_status_checks: contexts } }]
+					? [
+							{
+								type: "required_status_checks",
+								ruleset_id: 1,
+								parameters: { required_status_checks: contexts },
+							},
+						]
 					: []),
 				...(repo.rules ?? []),
 			]);
+		}
+		const otherRules = /^\/rules\/branches\/([^/]+)$/.exec(tail);
+		if (otherRules && method === "GET") return json(repo.branchRules?.[decodeURIComponent(otherRules[1]!)] ?? []);
+		const ruleset = /^\/rulesets\/(\d+)$/.exec(tail);
+		if (ruleset && method === "GET") {
+			const id = Number(ruleset[1]);
+			return json({
+				id,
+				...(repo.rulesets?.[id] ?? { name: `ruleset ${id}`, current_user_can_bypass: "always" }),
+			});
 		}
 		if (tail.startsWith(`/git/trees/${treeOf(repo)}`) && method === "GET") return json(tree(repo));
 		// Upstream branches: those the world lists, and those of its pull requests that are not on a fork.

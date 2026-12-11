@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { render } from "../dashboards/build";
 import { PR_DETAIL, UID_PREFIX, dashboards } from "../dashboards/dashboards";
-import { DATASOURCE, type Panel } from "../dashboards/grafana";
+import { DATASOURCE, type Link, type Panel } from "../dashboards/grafana";
 import { queries } from "../dashboards/queries";
 import { ALL, interpolate, macroArgs } from "./grafana";
 
@@ -123,15 +123,28 @@ test("every query and variable reads the ClickHouse data source with variables i
 	);
 });
 
-test("open PR and PR cost rows link to PR Detail", () => {
+test("Quest build rows open Bugs & Follow-ups for the selected repository", () => {
+	const links = dashboards.flatMap((d) =>
+		panels(d.panels).flatMap((p) =>
+			(p.fieldConfig?.overrides ?? [])
+				.filter((o) => o.matcher.options === "rules_version")
+				.flatMap((o) => o.properties.flatMap((property) => property.value as Link[])),
+		),
+	);
+	expect(links.map((link) => link.url)).toEqual(["/d/quest-quality?${repo:queryparam}"]);
+});
+
+test("open PR, PR cost, lifecycle, and dismissal escape rows link to PR Detail", () => {
 	const linked = dashboards.flatMap((d) =>
 		panels(d.panels).filter((p) =>
 			JSON.stringify(p.fieldConfig?.overrides ?? []).includes(`/d/${PR_DETAIL}?var-repo=`),
 		),
 	);
 	expect(linked.map((p) => p.title).sort()).toEqual([
+		"Lifecycle per merged PR",
 		"Lifetime cost per PR",
 		"Open pull requests",
+		"PR escapes after a dismissal",
 		"PR review rounds",
 	]);
 });

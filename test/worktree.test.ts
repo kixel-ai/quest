@@ -19,7 +19,8 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
-import { GitHub, mergedHolds } from "../packages/core/src/github/client";
+import { GitHub } from "../packages/core/src/github/client";
+import { landedComment, mergedHolds, QUEUE_APP } from "../packages/core/src/github/claims";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
 import {
@@ -29,6 +30,7 @@ import {
 	canonical,
 	derivedDefaults,
 	diskUsage,
+	processDirectories,
 	worktreePath,
 } from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
@@ -89,7 +91,8 @@ function fixture(scopes?: Scopes) {
 	roots.push(root);
 	const repo = repository(join(root, "repo"));
 	const home = join(root, "state");
-	const worktrees = new Worktrees(home, scopes);
+	// No other process works in a fixture's checkouts, whatever runs on the host.
+	const worktrees = new Worktrees(home, scopes, { processes: () => new Set() });
 	return { root, repo, home, worktrees };
 }
 /** A process that has exited, identified so it can never match a live one. */
@@ -909,9 +912,18 @@ describe("merged PR heads on GitHub", () => {
 	 * GitHub answering the commit query with `found` and each compare from a head with `ahead`, or 404
 	 * for a head it lacks, recording the variables and compares it was sent.
 	 */
-	function github(found: unknown, ahead: Record<string, number> = {}) {
+	function github(found: unknown, ahead: Record<string, number> = {}, rows: Record<number, unknown> = {}) {
 		const sent: unknown[] = [];
 		const fetch = (async (url: unknown, init?: RequestInit) => {
+			const path = new URL(String(url)).pathname;
+			const pull = /\/pulls\/(\d+)$/.exec(path)?.[1];
+			if (pull) {
+				sent.push(`pull ${pull}`);
+				return Response.json(rows[Number(pull)]);
+			}
+			const comments = /\/issues\/(\d+)\/comments$/.exec(path)?.[1];
+			if (comments) return Response.json((rows[Number(comments)] as { comments?: unknown[] }).comments ?? []);
+			if (/\/compare\/[0-9a-f]{40}\.\.\.main$/.test(path)) return Response.json({ status: "ahead" });
 			const compare = /\/compare\/(.+)$/.exec(String(url))?.[1];
 			if (compare) {
 				sent.push(compare);
@@ -939,28 +951,85 @@ describe("merged PR heads on GitHub", () => {
 	const pulls = (...nodes: unknown[]) => ({ associatedPullRequests: { nodes } });
 
 	it("accepts a merged PR whose head is the commit or descends from it", async () => {
-		const { sent, client } = github(pulls({ merged: true, headRefOid: "abc" }));
+		const { sent, client } = github(pulls({ merged: true, headRefOid: "abc", mergeCommit: { oid: "m" } }));
 		expect(await mergedHolds(client, repository, "abc")).toBe(true);
 		expect(sent).toEqual([{ owner: "example", name: "project", oid: "abc" }]);
 		// `quest land` merged the base into the head before squashing it.
-		const landed = github(pulls({ merged: false, headRefOid: "open" }, { merged: true, headRefOid: "landed" }), {
-			open: 0,
-			landed: 0,
-		});
+		const landed = github(
+			pulls(
+				{ merged: false, headRefOid: "open" },
+				{ merged: true, headRefOid: "landed", mergeCommit: { oid: "m" } },
+			),
+			{
+				open: 0,
+				landed: 0,
+			},
+		);
 		expect(await mergedHolds(landed.client, repository, "abc")).toBe(true);
 		expect(landed.sent.slice(1)).toEqual(["landed...abc"]);
 		// The merged head no longer reaches the commit, as after a force push, or GitHub cannot compare them.
-		const forced = github(pulls({ merged: true, headRefOid: "later" }), { later: 1 });
+		const forced = github(pulls({ merged: true, headRefOid: "later", mergeCommit: { oid: "m" } }), { later: 1 });
 		expect(await mergedHolds(forced.client, repository, "abc")).toBe(false);
-		expect(await mergedHolds(github(pulls({ merged: true, headRefOid: "later" })).client, repository, "abc")).toBe(
-			false,
-		);
+		expect(
+			await mergedHolds(
+				github(pulls({ merged: true, headRefOid: "later", mergeCommit: { oid: "m" } })).client,
+				repository,
+				"abc",
+			),
+		).toBe(false);
 		expect(await mergedHolds(github(pulls({ merged: false, headRefOid: "abc" })).client, repository, "abc")).toBe(
 			false,
 		);
 		// GitHub does not have the commit, or the object is not a commit.
 		expect(await mergedHolds(github(null).client, repository, "abc")).toBe(false);
 		expect(await mergedHolds(github({}).client, repository, "abc")).toBe(false);
+	});
+
+	it("accepts a commit Kixel Quest's queue tested and squash-landed, whether GitHub marked the PR merged or it was closed", async () => {
+		const tested = "a".repeat(40);
+		const landed = "b".repeat(40);
+		const receipt = {
+			user: { login: QUEUE_APP },
+			body: landedComment("main", landed, tested, "https://example"),
+			created_at: "t",
+			updated_at: "t",
+		};
+		const row = (extra: object) => ({
+			number: 7,
+			head: { sha: landed },
+			base: { ref: "main" },
+			comments: [receipt],
+			...extra,
+		});
+		// The queue moved the branch to the landed commit, which GitHub marked merged, and which does not reach the tested head.
+		const merged = github(
+			pulls({ number: 7, state: "MERGED", merged: true, headRefOid: landed, mergeCommit: { oid: landed } }),
+			{ [landed]: 1 },
+			{ 7: row({ state: "closed", merged_at: "t", merge_commit_sha: landed }) },
+		);
+		expect(await mergedHolds(merged.client, repository, tested)).toBe(true);
+		// A fork's PR the queue closed at its tested head.
+		const closed = github(
+			pulls({ number: 7, state: "CLOSED", merged: false, headRefOid: tested }),
+			{},
+			{
+				7: row({ state: "closed", merged_at: null, head: { sha: tested } }),
+			},
+		);
+		expect(await mergedHolds(closed.client, repository, tested)).toBe(true);
+		// Without the queue's comment, a closed PR holds nothing.
+		const bare = github(
+			pulls({ number: 7, state: "CLOSED", merged: false, headRefOid: tested }),
+			{},
+			{
+				7: { ...row({ state: "closed", merged_at: null, head: { sha: tested } }), comments: [] },
+			},
+		);
+		expect(await mergedHolds(bare.client, repository, tested)).toBe(false);
+		// An open PR is never read.
+		const open = github(pulls({ number: 7, state: "OPEN", merged: false, headRefOid: tested }));
+		expect(await mergedHolds(open.client, repository, tested)).toBe(false);
+		expect(open.sent).toHaveLength(1);
 	});
 });
 
@@ -1378,16 +1447,19 @@ describe("pruning", () => {
 			root,
 			repo,
 			home,
-			worktrees: new Worktrees(home, undefined, options),
+			worktrees: new Worktrees(home, undefined, { processes: () => new Set(), ...options }),
 		};
 	}
 	it("removes checkouts released an hour ago before creating, keeping session-held, in-use, dirty, mid-operation, unmerged, and active ones", async () => {
 		const squashed: string[] = [];
 		let clock = 1_000_000_000_000;
 		const used = new Set<string>();
+		// An unrelated directory nothing can resolve, as macOS reports another app's container, changes nothing.
+		const cwds = new Set(["/nonexistent/Library/Containers/other.app/Data"]);
 		const { repo, worktrees } = pruning({
 			merged: async (_, commit) => squashed.includes(commit),
 			inUse: (path) => used.has(path),
+			processes: () => cwds,
 			now: () => clock,
 		});
 		const merged = await worktrees.create(repo, "merged", 1_000_000);
@@ -1404,7 +1476,9 @@ describe("pruning", () => {
 		const active = await worktrees.create(repo, "active", 1_000_000);
 		const agent = await worktrees.create(repo, "agent", 1_000_000);
 		used.add(canonical(agent.path));
-		for (const record of [merged, unmerged, dirty, bisecting, session, agent]) worktrees.release(record.id);
+		const busy = await worktrees.create(repo, "busy", 1_000_000);
+		cwds.add(join(canonical(busy.path), "sub"));
+		for (const record of [merged, unmerged, dirty, bisecting, session, agent, busy]) worktrees.release(record.id);
 		// A subagent's parent reads its kept workspace right after the release.
 		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
 		clock += IDLE_MS;
@@ -1415,7 +1489,7 @@ describe("pruning", () => {
 		expect(pruned.kept[0].reason).toContain("no merged change holds");
 		expect(pruned.kept[1].reason).toContain("untracked");
 		expect(pruned.kept[2].reason).toBe("an operation is in progress: BISECT_LOG");
-		for (const record of [unmerged, dirty, bisecting, session, active, agent])
+		for (const record of [unmerged, dirty, bisecting, session, active, agent, busy])
 			expect(existsSync(record.path)).toBe(true);
 		expect(existsSync(merged.path)).toBe(false);
 
@@ -1455,6 +1529,34 @@ describe("pruning", () => {
 		expect(pruned.removed).toEqual([other.path]);
 		expect(pruned.kept.map(({ path }) => path)).toEqual([gone.path]);
 	});
+	it("keeps every checkout, and refuses --all, where the host cannot tell which processes use one", async () => {
+		const gib = 2 ** 30;
+		let clock = 1_000_000_000_000;
+		let free = 100 * gib;
+		const { root, repo, worktrees } = pruning({
+			merged: async () => true,
+			processes: () => undefined,
+			space: () => ({ free, total: 100 * gib }),
+			now: () => clock,
+		});
+		const idle = await worktrees.create(repo, "idle", 1_000_000);
+		worktrees.release(idle.id);
+		const landed = join(root, "landed");
+		git(repo, "worktree", "add", "-q", "--detach", landed, "HEAD");
+		clock += IDLE_MS;
+
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		// Short of space, creation prunes nothing and refuses.
+		free = 5 * gib;
+		await expect(worktrees.create(repo, "short", 1 * gib)).rejects.toThrow(
+			`${5 * gib} bytes free after pruning 0 idle checkouts`,
+		);
+		await expect(worktrees.prune({ repository: repo })).rejects.toThrow(
+			`cannot tell which processes use a checkout on ${process.platform}`,
+		);
+		expect(existsSync(idle.path)).toBe(true);
+		expect(existsSync(landed)).toBe(true);
+	});
 	it("refuses a reserve that would leave less than the floor free, naming what pruning reclaimed", async () => {
 		const gib = 2 ** 30;
 		const { repo, worktrees } = pruning({
@@ -1468,7 +1570,8 @@ describe("pruning", () => {
 	});
 	it("removes other tools' finished worktrees only with --all", async () => {
 		const used = new Set<string>();
-		const { root, repo, worktrees } = pruning({ inUse: (path) => used.has(path) });
+		const cwds = new Set<string>();
+		const { root, repo, worktrees } = pruning({ inUse: (path) => used.has(path), processes: () => cwds });
 		const add = (name: string, ...flags: string[]) => {
 			const path = join(root, name);
 			git(repo, "worktree", "add", "-q", "--detach", ...flags, path, "HEAD");
@@ -1488,6 +1591,8 @@ describe("pruning", () => {
 		// A queued turn holds a landed checkout before any process works in it.
 		const queued = add("queued");
 		used.add(queued);
+		const busy = add("busy");
+		cwds.add(busy);
 		const owned = await worktrees.create(repo, "owned", 1_000_000);
 
 		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
@@ -1499,8 +1604,29 @@ describe("pruning", () => {
 			[dirty]: expect.stringContaining("modified or untracked files"),
 			[bisected]: expect.stringContaining("neither the remote's default branch nor a merged change"),
 			[queued]: "another tool still uses it",
+			[busy]: `a process works in ${busy}`,
 		});
-		for (const path of [ahead, locked, dirty, bisected, queued, owned.path]) expect(existsSync(path)).toBe(true);
+		for (const path of [ahead, locked, dirty, bisected, queued, busy, owned.path])
+			expect(existsSync(path)).toBe(true);
 		expect(existsSync(landed)).toBe(false);
 	});
+	it.if(process.platform === "linux" || process.platform === "darwin")(
+		"probes this user's processes for their resolved working directories",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "quest-worktree-test-"));
+			roots.push(root);
+			mkdirSync(join(root, "target"));
+			symlinkSync(join(root, "target"), join(root, "link"));
+			const child = spawn(process.execPath, ["-e", "console.log('ready'); setInterval(() => {}, 1e6)"], {
+				cwd: join(root, "link"),
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			try {
+				await new Promise((resolve) => child.stdout.once("data", resolve));
+				expect(processDirectories()).toContain(realpathSync(join(root, "target")));
+			} finally {
+				child.kill();
+			}
+		},
+	);
 });

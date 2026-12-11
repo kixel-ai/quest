@@ -30,6 +30,6 @@ test("a query needs SQL and the token, and sends the token to the server alone",
 	expect(await query("SELECT 1", "markdown", { env, fetch: fake })).toBe("a\n1\n");
 	expect(sent).toHaveLength(1);
 	expect(sent[0]!.url).toBe("https://quest.example/api/query?format=markdown");
-	expect(sent[0]!.init.redirect).toBe("error");
-	expect((sent[0]!.init.headers as Record<string, string>).Authorization).toBe("Bearer t");
+	expect(sent[0]!.init.redirect).toBe("manual");
+	expect(new Headers(sent[0]!.init.headers).get("authorization")).toBe("Bearer t");
 });
