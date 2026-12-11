@@ -231,6 +231,37 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(two.closed).toBeFalsy();
 	});
 
+	for (const conclusion of ["SKIPPED", "NEUTRAL"] as const)
+		test(`a required check that concluded ${conclusion.toLowerCase()} on the candidate drops the pick, leaving the base`, async () => {
+			const { forge, queue, pass } = queueSetup();
+			const pull = forge.pull("Skip it", { "skip.txt": "s\n" });
+			// A skipped required check passes on the pick's own head, where PR-only placeholders skip.
+			pull.runs = [{ name: "test", conclusion, url: "https://ci.test/pr" }];
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, conclusion);
+			expect(await pass()).toEqual(["removed 1"]);
+			expect(readRemoval(queue.state, 1)!.reason).toBe("failed_checks");
+			expect(forge.main()).toBe(base);
+			expect(pull.closed).toBeFalsy();
+		});
+
+	test("a skipped rerun of a required check fails the candidate though an earlier run succeeded", async () => {
+		const { forge, pass } = queueSetup();
+		forge.pull("Rerun", { "rerun.txt": "r\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		// The rerun is the check's latest run, so it alone counts.
+		forge.repo.commitRuns![queued(forge)!]!.push({
+			name: "test",
+			conclusion: "SKIPPED",
+			url: "https://ci.test/rerun",
+		});
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(forge.main()).toBe(base);
+	});
+
 	test("a title's CI-skip marker is unbracketed, so the queue workflow still builds the candidate", async () => {
 		const { forge, pass } = queueSetup();
 		forge.pull("Docs [skip ci]", { "docs.txt": "d\n" });
