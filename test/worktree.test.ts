@@ -19,7 +19,8 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
-import { GitHub, mergedHolds } from "../packages/core/src/github/client";
+import { GitHub } from "../packages/core/src/github/client";
+import { landedComment, mergedHolds, QUEUE_APP } from "../packages/core/src/github/claims";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
 import {
@@ -909,9 +910,18 @@ describe("merged PR heads on GitHub", () => {
 	 * GitHub answering the commit query with `found` and each compare from a head with `ahead`, or 404
 	 * for a head it lacks, recording the variables and compares it was sent.
 	 */
-	function github(found: unknown, ahead: Record<string, number> = {}) {
+	function github(found: unknown, ahead: Record<string, number> = {}, rows: Record<number, unknown> = {}) {
 		const sent: unknown[] = [];
 		const fetch = (async (url: unknown, init?: RequestInit) => {
+			const path = new URL(String(url)).pathname;
+			const pull = /\/pulls\/(\d+)$/.exec(path)?.[1];
+			if (pull) {
+				sent.push(`pull ${pull}`);
+				return Response.json(rows[Number(pull)]);
+			}
+			const comments = /\/issues\/(\d+)\/comments$/.exec(path)?.[1];
+			if (comments) return Response.json((rows[Number(comments)] as { comments?: unknown[] }).comments ?? []);
+			if (/\/compare\/[0-9a-f]{40}\.\.\.main$/.test(path)) return Response.json({ status: "ahead" });
 			const compare = /\/compare\/(.+)$/.exec(String(url))?.[1];
 			if (compare) {
 				sent.push(compare);
@@ -939,28 +949,85 @@ describe("merged PR heads on GitHub", () => {
 	const pulls = (...nodes: unknown[]) => ({ associatedPullRequests: { nodes } });
 
 	it("accepts a merged PR whose head is the commit or descends from it", async () => {
-		const { sent, client } = github(pulls({ merged: true, headRefOid: "abc" }));
+		const { sent, client } = github(pulls({ merged: true, headRefOid: "abc", mergeCommit: { oid: "m" } }));
 		expect(await mergedHolds(client, repository, "abc")).toBe(true);
 		expect(sent).toEqual([{ owner: "example", name: "project", oid: "abc" }]);
 		// `quest land` merged the base into the head before squashing it.
-		const landed = github(pulls({ merged: false, headRefOid: "open" }, { merged: true, headRefOid: "landed" }), {
-			open: 0,
-			landed: 0,
-		});
+		const landed = github(
+			pulls(
+				{ merged: false, headRefOid: "open" },
+				{ merged: true, headRefOid: "landed", mergeCommit: { oid: "m" } },
+			),
+			{
+				open: 0,
+				landed: 0,
+			},
+		);
 		expect(await mergedHolds(landed.client, repository, "abc")).toBe(true);
 		expect(landed.sent.slice(1)).toEqual(["landed...abc"]);
 		// The merged head no longer reaches the commit, as after a force push, or GitHub cannot compare them.
-		const forced = github(pulls({ merged: true, headRefOid: "later" }), { later: 1 });
+		const forced = github(pulls({ merged: true, headRefOid: "later", mergeCommit: { oid: "m" } }), { later: 1 });
 		expect(await mergedHolds(forced.client, repository, "abc")).toBe(false);
-		expect(await mergedHolds(github(pulls({ merged: true, headRefOid: "later" })).client, repository, "abc")).toBe(
-			false,
-		);
+		expect(
+			await mergedHolds(
+				github(pulls({ merged: true, headRefOid: "later", mergeCommit: { oid: "m" } })).client,
+				repository,
+				"abc",
+			),
+		).toBe(false);
 		expect(await mergedHolds(github(pulls({ merged: false, headRefOid: "abc" })).client, repository, "abc")).toBe(
 			false,
 		);
 		// GitHub does not have the commit, or the object is not a commit.
 		expect(await mergedHolds(github(null).client, repository, "abc")).toBe(false);
 		expect(await mergedHolds(github({}).client, repository, "abc")).toBe(false);
+	});
+
+	it("accepts a commit Kixel Quest's queue tested and squash-landed, whether GitHub marked the PR merged or it was closed", async () => {
+		const tested = "a".repeat(40);
+		const landed = "b".repeat(40);
+		const receipt = {
+			user: { login: QUEUE_APP },
+			body: landedComment("main", landed, tested, "https://example"),
+			created_at: "t",
+			updated_at: "t",
+		};
+		const row = (extra: object) => ({
+			number: 7,
+			head: { sha: landed },
+			base: { ref: "main" },
+			comments: [receipt],
+			...extra,
+		});
+		// The queue moved the branch to the landed commit, which GitHub marked merged, and which does not reach the tested head.
+		const merged = github(
+			pulls({ number: 7, state: "MERGED", merged: true, headRefOid: landed, mergeCommit: { oid: landed } }),
+			{ [landed]: 1 },
+			{ 7: row({ state: "closed", merged_at: "t", merge_commit_sha: landed }) },
+		);
+		expect(await mergedHolds(merged.client, repository, tested)).toBe(true);
+		// A fork's PR the queue closed at its tested head.
+		const closed = github(
+			pulls({ number: 7, state: "CLOSED", merged: false, headRefOid: tested }),
+			{},
+			{
+				7: row({ state: "closed", merged_at: null, head: { sha: tested } }),
+			},
+		);
+		expect(await mergedHolds(closed.client, repository, tested)).toBe(true);
+		// Without the queue's comment, a closed PR holds nothing.
+		const bare = github(
+			pulls({ number: 7, state: "CLOSED", merged: false, headRefOid: tested }),
+			{},
+			{
+				7: { ...row({ state: "closed", merged_at: null, head: { sha: tested } }), comments: [] },
+			},
+		);
+		expect(await mergedHolds(bare.client, repository, tested)).toBe(false);
+		// An open PR is never read.
+		const open = github(pulls({ number: 7, state: "OPEN", merged: false, headRefOid: tested }));
+		expect(await mergedHolds(open.client, repository, tested)).toBe(false);
+		expect(open.sent).toHaveLength(1);
 	});
 });
 

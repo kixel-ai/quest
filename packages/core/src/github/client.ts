@@ -876,36 +876,6 @@ export async function currentChecks<T extends RollupContext>(
 	return { checks: currentContexts(contexts, runs), runs };
 }
 
-/**
- * Whether a merged PR in `repository` had `commit` as its head or below it, as when `quest land` merged
- * the base into the head before squashing; false for a commit GitHub does not have.
- */
-export async function mergedHolds(github: GitHubReader, repository: Repository, commit: string): Promise<boolean> {
-	const data = await github.graphql(
-		"query($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { " +
-			"object(oid: $oid) { ... on Commit { associatedPullRequests(first: 100) { nodes { merged headRefOid } } } } } }",
-		{ owner: repository.owner, name: repository.repo, oid: commit },
-	);
-	const found = object(data.repository).object;
-	const pulls = found === null || found === undefined ? undefined : object(found).associatedPullRequests;
-	if (pulls === null || pulls === undefined) return false; // Unknown, or not a commit.
-	for (const pull of array(object(pulls).nodes)) {
-		if (pull.merged !== true) continue;
-		const head = string(pull.headRefOid);
-		if (head === commit) return true;
-		// Association alone is no proof the merged head still reaches the commit, such as after a force push.
-		// Comparing from the head leaves no commits or files to send when it does.
-		const response = await github.request(
-			`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/compare/${head}...${commit}`,
-			{
-				allow: [404],
-			},
-		);
-		if (response.ok && Number(object(await response.json()).ahead_by) === 0) return true;
-	}
-	return false;
-}
-
 /** A login, a committer name without spaces, or `-` for a deleted account. */
 export function actor(value: unknown): string {
 	if (value === null || value === undefined) return "-";

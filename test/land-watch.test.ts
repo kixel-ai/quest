@@ -3703,7 +3703,7 @@ describe("adaptive active-build polling", () => {
 				if (ticks === 1) {
 					// Tick 1: started build -> active, sleeps 5s.
 					expect(result).toBe("active");
-					const sha = queued(forge, 1)!;
+					const sha = queued(forge)!;
 					(forge.repo.commitRuns ??= {})[sha] = [];
 					graphqlBeforePolls = requests.filter((r) => r.path === "/graphql").length;
 					// Drop remaining quota to 20% before tick 2's poll so tick 2 backs off to 10s.
@@ -3721,7 +3721,7 @@ describe("adaptive active-build polling", () => {
 					expect(lastCheckRuns?.status).toBe(304);
 					expect(lastCheckRuns?.ifNoneMatch).toBeTruthy();
 					// Now checks pass! Next tick wakes immediately to full pass and lands.
-					report(forge, 1, "SUCCESS");
+					report(forge, "SUCCESS");
 				} else if (ticks === 4) {
 					// Tick 4: lightweight poll sees check completion -> immediately runs full pass -> lands -> immediate (0ms sleep)!
 					expect(result).toBe("immediate");
@@ -3786,7 +3786,7 @@ describe("adaptive active-build polling", () => {
 
 		expect(await iteration()).toBe("active");
 		forge.settle();
-		const sha1 = queued(forge, 1)!;
+		const sha1 = queued(forge)!;
 		(forge.repo.commitRuns ??= {})[sha1] = [];
 		const afterFirstFull = graphqlCount;
 
@@ -3811,14 +3811,14 @@ describe("adaptive active-build polling", () => {
 			}),
 		);
 		clock += 5_000;
-		report(forge, 1, "SUCCESS");
+		report(forge, "SUCCESS");
 		expect(await iteration()).toBe("immediate");
 		forge.settle();
 
 		// Immediate follow-up pass at +0ms must run a full pass (starting PR 2), not fast-path on the running fixer.
 		expect(await iteration()).toBe("active");
 		forge.settle();
-		expect(queued(forge, 2)).toBeTruthy();
+		expect(queued(forge)).toBeTruthy();
 	});
 
 	test("paused non-handback fixer results and retry-cooling jobs do not trigger fast wakeups", () => {

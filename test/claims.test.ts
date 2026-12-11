@@ -75,6 +75,7 @@ test("held reads both sources' quest branches through GitHub when the caller pas
 					head: { sha: "b".repeat(40) },
 					base: { ref: "main" },
 					merged_at: "2026-10-20T00:00:00Z",
+					merge_commit_sha: "c".repeat(40),
 					html_url: "https://github.com/example/project/pull/3",
 				},
 			],
@@ -258,4 +259,9 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	// An open PR has not landed, whatever its comments say.
 	onBase.add(`${commit}...main`);
 	expect(await landed({ ...row(tested), state: "open" })).toBe(false);
+	// The queue moved the branch to the commit that landed, which GitHub then marked merged: the tested head landed too.
+	const marked = { ...row(commit, at), merge_commit_sha: commit };
+	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
+	// A merge GitHub made itself names no queue's tested head, and reads no comments.
+	expect(await landedHeads(client, upstream, { ...marked, merge_commit_sha: "e".repeat(40) })).toEqual([commit]);
 });

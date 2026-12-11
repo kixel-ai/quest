@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ACTIONS_APP, type Pull } from "./github";
-import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } from "../packages/cli/src/land";
+import { commandEnvironment, UPHELD, mergeBase, resolveQueue } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
 import {
@@ -351,23 +351,16 @@ describe("quest land", () => {
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 
-	test("enforces classic protection's checks and conversation resolution", async () => {
+	test("enforces a ruleset's app-pinned checks and conversation resolution", async () => {
 		const forge = new Forge();
-		forge.repo.protection = {
-			url: "https://api.github.com/repos/upstream/project/branches/main/protection",
-			required_status_checks: { strict: true, contexts: ["lint"], checks: [{ context: "lint", app_id: 99 }] },
-			required_pull_request_reviews: {
-				dismiss_stale_reviews: true,
-				require_code_owner_reviews: true,
-				required_approving_review_count: 1,
-				require_last_push_approval: false,
+		forge.repo.rules = [
+			{
+				type: "required_status_checks",
+				ruleset_id: 2,
+				parameters: { required_status_checks: [{ context: "lint", integration_id: 99 }] },
 			},
-			required_signatures: { enabled: false },
-			enforce_admins: { enabled: false },
-			required_linear_history: { enabled: true },
-			required_conversation_resolution: { enabled: true },
-			lock_branch: { enabled: false },
-		};
+			{ type: "pull_request", ruleset_id: 2, parameters: { required_review_thread_resolution: true } },
+		];
 		const runs = (lint: boolean) => [
 			{ name: "test", conclusion: "SUCCESS", url: "u" },
 			...(lint ? [{ name: "lint", conclusion: "SUCCESS", url: "u", app: 99 }] : []),
@@ -377,11 +370,7 @@ describe("quest land", () => {
 		forge.pull("Unchecked", { "2.txt": "2\n" }, { pull: { runs: runs(false) } });
 		forge.pull("Unresolved", { "3.txt": "3\n" }, { pull: { runs: runs(true), threads: [thread(false)] } });
 		forge.pull("Unreviewed", { "4.txt": "4\n" }, { pull: { runs: runs(true), review: "REVIEW_REQUIRED" } });
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps({ administration: "read" }),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
 			[3, "unresolved_conversations"],
@@ -414,28 +403,28 @@ describe("quest land", () => {
 		expect(plan.eject[0]!.detail).toContain("finding by rabbit[bot]: drops a frame");
 	});
 
-	test("refuses classic protection settings it does not uphold, or cannot read", async () => {
+	test("refuses a base the queue's fast-forward cannot land on: classic protection, or a ruleset it cannot bypass", async () => {
 		const forge = new Forge();
 		forge.pull("Ready", { "1.txt": "1\n" });
-		forge.repo.protection = {
-			required_pull_request_reviews: { required_approving_review_count: 1, require_last_push_approval: true },
-			required_signatures: { enabled: true },
-			enforce_admins: { enabled: true },
-			restrictions: { users: [], teams: [], apps: [] },
-			allow_force_pushes: { enabled: true },
-		};
-		await expect(resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).rejects.toThrow(
-			'needs administration read (a GitHub App\'s "Administration: read", or a token with admin rights): GitHub HTTP 403',
+		const squashing = { base: "main", method: "squash" } as const;
+		expect((await resolveQueue(REPOSITORY, squashing, await forge.deps())).queue).toHaveLength(1);
+		// `exempt` skips the rules altogether, which fast-forwards as well as a bypass.
+		forge.repo.rules = [{ type: "pull_request", ruleset_id: 7, parameters: {} }];
+		forge.repo.rulesets = { 7: { name: "Reviews", current_user_can_bypass: "exempt" } };
+		expect((await resolveQueue(REPOSITORY, squashing, await forge.deps())).queue).toHaveLength(1);
+		forge.repo.rulesets = { 7: { name: "Reviews", current_user_can_bypass: "pull_requests_only" } };
+		await expect(resolveQueue(REPOSITORY, squashing, await forge.deps())).rejects.toThrow(
+			"has ruleset Reviews, which the App cannot bypass (current_user_can_bypass pull_requests_only)",
 		);
-		const refused = resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps({ administration: "read" }),
+		// The required checks' own ruleset needs the bypass too.
+		forge.repo.rules = [];
+		forge.repo.rulesets = { 1: { name: "Checks", current_user_can_bypass: "never" } };
+		await expect(resolveQueue(REPOSITORY, squashing, await forge.deps())).rejects.toThrow("has ruleset Checks");
+		forge.repo.rulesets = {};
+		forge.repo.protection = { required_status_checks: { contexts: [] } };
+		await expect(resolveQueue(REPOSITORY, squashing, await forge.deps())).rejects.toThrow(
+			"has classic branch protection, which the queue's fast-forward of main cannot bypass",
 		);
-		await expect(refused).rejects.toThrow(
-			"required_pull_request_reviews (require_last_push_approval), required_signatures, enforce_admins, restrictions.",
-		);
-		await expect(refused).rejects.toThrow(`It upholds only ${Object.keys(UPHELD_CLASSIC).join(", ")}`);
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 
@@ -455,14 +444,6 @@ describe("quest land", () => {
 		forge.repo.rules = [{ type: "pull_request", ruleset_id: 5, parameters: { allowed_merge_methods: ["merge"] } }];
 		const plan = await resolveQueue(REPOSITORY, merging, await forge.deps());
 		expect([plan.method, plan.queue.length]).toEqual(["merge", 1]);
-
-		forge.repo.rules = [];
-		forge.repo.protection = { required_linear_history: { enabled: true } };
-		const admin = await forge.deps({ administration: "read" });
-		expect((await resolveQueue(REPOSITORY, squashing, admin)).queue).toHaveLength(1);
-		await expect(resolveQueue(REPOSITORY, merging, admin)).rejects.toThrow(
-			"classic branch protection settings the gate does not uphold, and its merge bypasses them: required_linear_history (with merge commits).",
-		);
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 

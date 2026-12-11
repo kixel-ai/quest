@@ -21,16 +21,18 @@ name: Queue
 # A repository without GitHub's merge queue, such as a private one on GitHub
 # Team, lands through the watcher's own queue instead. Its base keeps requiring
 # the unreported `quest land` context, and its queue workflow, under any name,
-# also builds the watcher's queue branches:
+# also builds the watcher's queue branch:
 #
 #   push:
 #     branches: ["quest-queue/**"]
 #
-# The watcher pushes `quest-queue/<base>/<number>`, the base merged into PR
-# <number>'s picked head: a merge commit whose second parent (`HEAD^2`) is the
-# base it tested. The build runs as for a merge group, and the base's required
-# checks besides `quest land`, reported on that commit, decide whether the PR
-# lands, so the `Queue` report posts the build's result there.
+# The watcher pushes `quest-queue/<base>/candidate`: up to `--batch-size` picks
+# squashed in order onto the base, one commit each titled `<title> (#<number>)`,
+# or under `--method merge` one pick's merge commit on the base. Take the diff
+# base from `git merge-base <base> HEAD` (or `compare/<base>...$SHA`), not
+# `HEAD^2`. The base's required checks besides `quest land`, reported on the
+# candidate's tip, decide whether its picks land, so the `Queue` report posts
+# the build's result there, as this repository's own candidate does above.
 on:
   merge_group:
     types: [checks_requested]
