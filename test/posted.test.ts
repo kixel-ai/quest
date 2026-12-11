@@ -389,6 +389,26 @@ describe("postedEntries", () => {
 		]);
 	});
 
+	test("a failed call's writes to a body file stand for a later post", () => {
+		expect(
+			claude(
+				call(
+					"Bash",
+					{ command: `printf '%s' "${body("checked")}" > .tmp/pr.md && rg -q missing .tmp/pr.md` },
+					"f",
+				),
+				failure("f", ""),
+				call(
+					"Bash",
+					{ command: `printf '%s' "${body("refused")}" >> .tmp/pr.md && gh pr edit 7 -F .tmp/pr.md` },
+					"g",
+				),
+				failure("g", "GraphQL: Could not resolve"),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+			),
+		).toEqual([[7, ["checked", "refused"]]]);
+	});
+
 	test("a body file counts only the calls that write it, not ones naming it in passing", () => {
 		expect(
 			claude(

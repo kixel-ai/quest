@@ -90,8 +90,10 @@ function claim(steps: Step[], repository: string): Posted[] {
 			continue;
 		}
 		const { call } = step;
-		// A failed call wrote and posted nothing, leaving its entries to a retry.
-		if (call.failed) continue;
+		const post = postOf(call, repository);
+		// A failed call posted nothing. A failed inline post also leaves its entries to a retry, but a failed call's
+		// writes to a body file stand, as a command exiting nonzero after writing it leaves the file there.
+		if (call.failed && post !== null && post.file === null) continue;
 		const written = [...new Set(call.text.flatMap((text) => [...writtenItems(text), ...quotedItems(text)]))];
 		for (const entry of written) {
 			const own = seen(entry);
@@ -115,8 +117,7 @@ function claim(steps: Step[], repository: string): Posted[] {
 			for (const [entry, by] of [...wrote])
 				if (!entries.includes(entry) && writes(by, basename(path))) remove(entry);
 		}
-		const post = postOf(call, repository);
-		if (post === null) continue;
+		if (post === null || call.failed) continue;
 		const file = post.file === null ? null : basename(post.file);
 		const entries = [...wrote]
 			.filter(([entry, by]) => !claimed.has(entry) && (by === call || (file !== null && writes(by, file))))
