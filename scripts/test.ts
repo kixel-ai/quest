@@ -31,10 +31,9 @@ if (live && given.length > 0 && !filter)
 const args = live
 	? ["--timeout", String(30 * 60_000), "test/live/", ...given]
 	: [
-			// Bun defaults to one worker per CPU. On Windows, where each process start is slow and contended, ten
-			// workers finish the suite as fast as twenty on a 20-CPU host (its slowest file, test/start.test.ts,
-			// bounds the run past about nine) with a tenth less CPU, a quarter less memory, and half the concurrent
-			// process starts, which concurrent suites otherwise exhaust. A later `--parallel=<n>` argument overrides it.
+			// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
+			// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
+			// `--parallel=<n>` argument overrides it.
 			process.platform === "win32" ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
 			// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
 			// limit only catches a test awaiting what never comes, so a loaded host never reaches it.

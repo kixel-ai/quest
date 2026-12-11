@@ -1,5 +1,5 @@
 // Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
-// `bun test --parallel` runs it on every core.
+// `bun test --parallel` runs its files in separate workers.
 
 import { join } from "node:path";
 import { expect } from "bun:test";
