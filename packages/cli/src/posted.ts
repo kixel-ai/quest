@@ -336,7 +336,7 @@ function bodyFile(read: string, simple: SimpleCommand, before: SimpleCommand[]):
 	if (!STDIN.has(read)) return read;
 	if (simple.stdin !== undefined) return simple.stdin === "text" ? null : simple.stdin.file;
 	// The command before it at its own level, past its own command substitutions.
-	const previous = before.findLast((command) => command.nested === simple.nested);
+	const previous = before.filter((command) => command.nested === simple.nested).at(-1);
 	const [name, ...files] = previous === undefined ? [] : unwrap(previous.argv).argv;
 	return name === "cat" && files.length === 1 ? files[0]! : null;
 }
