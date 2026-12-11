@@ -2,7 +2,7 @@
 
 ## Goal
 
-Quest's shipped engineering rules, language packs, planning skill, and recurring audits reflect the ecosystem's actual determinism bar (code-level proofs over drifting standalone specs, seeded deterministic simulation, continuous debug invariant checks, AST codemods, and mutation-driven test pruning), add explicit 10x / delusional forcing functions to `/quest-plan` and the recurring audits without loosening `[XS]`–`[S]` implementation scope in `assets/CONTEXT.md`, and enforce a 2-week evidence-backed prose-sunset loop in `assets/audits/instructions.md`.
+Quest's shipped engineering rules, language packs, planning skill, and recurring audits reflect the ecosystem's actual determinism bar (code-level proofs over drifting standalone specs, seeded deterministic simulation, continuous debug invariant checks, AST codemods, and mutation-driven test pruning), add explicit 10x / delusional forcing functions to `assets/skills/plan.md` and the recurring audits without loosening `[XS]`–`[S]` implementation scope in `assets/CONTEXT.md`, and enforce a 2-week evidence-backed prose-sunset loop in `assets/audits/instructions.md`.
 
 Non-goals: putting delusional rewrite prompts into `assets/CONTEXT.md`; building repo-specific simulators or proof harnesses here (owned by `moq`, `rind`, `swole`, and `rust2`); adding offline synthetic evals (retired 2026-11-23); or A/B-testing `CONTEXT.md` / `REVIEW.md` variants.
 

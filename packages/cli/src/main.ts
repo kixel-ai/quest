@@ -23,7 +23,6 @@ import {
 	hosts,
 	label,
 	lookup,
-	parked,
 	parseRiskFile,
 	questBranch,
 	ready,
@@ -359,8 +358,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
-				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
-				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
+				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
+				"requests it or a setup step that depends on it. Dependencies can be direct or through other tasks. " +
+				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
 				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
@@ -368,8 +368,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
-				"runs after.\n\n" +
+				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -418,7 +417,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
+				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
@@ -749,10 +750,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				warn(`blocked by ${label(blocker)}`);
 			}
 		}
-		if (parked(docs, doc)) {
-			// Parking holds back the whole plan on purpose, so splitting a piece out would undo it.
-			warn(`${path} is parked; unpark it by deleting the '## Parked' section that holds it back`);
-		} else if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
 			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
 			warn(
@@ -788,12 +786,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Rank ready quests by milestone priority, distinct transitive dependents, then path order. " +
 				"Given a path, print what blocks that quest instead.\n\n" +
 				"A quest is ready only when neither it nor any epic above it, milestones included, has a ## Required " +
-				"section, a ## Parked item, or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
+				"section or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
-				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
@@ -902,8 +900,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("waiting")
 		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
 		.description(
-			"List every quest with a ## Waiting section, except one that it or an epic above it parks with a " +
-				"## Parked item, and every open draft PR handed back with one: those " +
+			"List every quest with a ## Waiting section and every open draft PR handed back with one: those " +
 				"waiting on the maintainer first, then milestone priority, distinct " +
 				"transitive dependents as quest unblocked counts them, ready before blocked, then path order, with " +
 				"drafts after quests by PR number. A draft ranks as the quest its branch carries, or last when it " +
@@ -917,7 +914,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
 				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
-				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
 				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +

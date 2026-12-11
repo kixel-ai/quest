@@ -46,6 +46,6 @@ Decided 2026-12-10 (maintainer, /quest-run): agent took the wait; released `kixe
 
 ## Related
 
-- [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - coordinates live per-account private publish and substitution verification
 - [Nix cache migration](/quest/m2/nix-cache.md) - tracks the hostname transfer.
+- [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - coordinates live per-account private publish and substitution verification
 - [#1626](https://github.com/kixel-ai/quest/issues/1626) - the `524` self-copy timeout on `/push/refresh`, tracked separately.

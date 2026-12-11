@@ -66,7 +66,7 @@ const overview = dashboard({
 			"Milestone",
 			`SELECT milestone FROM (SELECT DISTINCT milestone FROM ui_quests) ORDER BY ${MILESTONE_ORDER}`,
 		),
-		customVariable("state", "Quest state", ["ready", "claimed", "waiting", "blocked", "parked", "scheduled"], {
+		customVariable("state", "Quest state", ["ready", "claimed", "waiting", "blocked", "scheduled"], {
 			all: true,
 		}),
 	],

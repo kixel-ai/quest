@@ -104,6 +104,7 @@ export type Verdict = "fix" | "pushed" | "removed" | "held" | "unrecognized" | "
 /** A `merge_group` job that failed, or was still running when its checks timed out. */
 export interface FailedJob {
 	workflow: string;
+	workflowId?: number;
 	name: string;
 	url: string;
 	/** Its conclusion, or its status while it had none. */
@@ -608,6 +609,7 @@ export async function failingJobs(
 			steps.find((item) => item.conclusion === "cancelled");
 		jobs.push({
 			workflow: string(run.name),
+			...(typeof run.workflow_id === "number" ? { workflowId: run.workflow_id } : {}),
 			name: string(job.name),
 			url: string(job.html_url),
 			conclusion: conclusion ?? string(job.status),

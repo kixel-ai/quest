@@ -19,4 +19,3 @@ Found by [kixel-ai/quest#1705](https://github.com/kixel-ai/quest/pull/1705): on 
 ## Related
 
 - [Merge and resolve property tests](https://github.com/kixel-ai/quest/pull/1692) - the same wall timeout, from per-case `git` spawns (finished)
-- [Stop the full test run exhausting process spawns on Windows](/quest/m0/windows-test-spawn-exhaustion.md) - reports the same test hitting the 300 s wall under full-suite spawn pressure

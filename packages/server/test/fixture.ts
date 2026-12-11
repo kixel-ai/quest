@@ -31,8 +31,8 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		SELECT ${pick(repos, "t")}, ${pick(ids, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${day / 4} + 1000`)},
 			concat('quest/m', toString(q % 3), '/q', toString(q), '.md'), concat('m', toString(q % 3)), concat('Quest ', toString(q)),
 			${pick("['XS', 'S', 'M', 'L', 'XL']", "q")}, if(q % 10 = 0, 'epic', 'quest'),
-			${pick("['ready', 'ready', 'waiting', 'blocked', 'parked', 'ready']", "q + t")}, if((q + t) % 6 = 5, today() + 1, NULL),
-			if((q + t) % 6 = 2, ['decide'], [])
+			${pick("['ready', 'ready', 'waiting', 'blocked', 'ready']", "q + t")}, if((q + t) % 5 = 4, today() + 1, NULL),
+			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
 		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)

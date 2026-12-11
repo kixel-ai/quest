@@ -185,12 +185,15 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts flaky and base re-enqueues toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("flaky")];
-		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
+	test("exempts parked rounds while counting flaky and unparked base re-enqueues", () => {
+		const rounds = [round("base"), round("parked"), round("flaky")];
+		expect(stopRule(rounds, round("parked"))).toBeUndefined();
+		expect(stopRule(rounds, round("base"))).toBe("requeued");
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
+		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain(
+			"the failure still reproduces on a recently tested base commit",
+		);
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
 	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {

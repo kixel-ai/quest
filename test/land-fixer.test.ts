@@ -109,6 +109,24 @@ ${requeueScript}`);
 		await fixture.finished;
 		expect(await fixture.collect()).toEqual(["requeued 1"]);
 	});
+	test("parks a cause: base fixer result until base moves, or requeues immediately if base already moved", async () => {
+		const baseScript = `printf '[{"number":1,"action":"requeue","reason":"fails on base","cause":"base","failure":"gate check"}]' > quest-land-result.json`;
+		const parked = await fixerFixture(baseScript);
+		await parked.finished;
+		expect(await parked.collect()).toEqual(["parked 1"]);
+		expect(parked.pull.landing).toBe(false);
+		expect(parked.forge.comment(1)).toContain(`parked this pull request without re-enqueuing it`);
+		parked.forge.advance({ "heal.txt": "fixed\n" });
+		expect(await parked.collect()).toEqual(["requeued 1"]);
+		expect(parked.pull.landing).toBe(true);
+
+		const moved = await fixerFixture(baseScript);
+		await moved.finished;
+		moved.forge.advance({ "moved.txt": "already advanced\n" });
+		expect(await moved.collect()).toEqual(["requeued 1"]);
+		expect(moved.pull.landing).toBe(true);
+		expect(moved.forge.comment(1)).toContain("found the failure on the base too");
+	});
 	test("times out a fixer whose wrapper never reports admission after twice the timeout", async () => {
 		const fixture = await fixerFixture(requeueScript, { blocked: true });
 		await fixture.ready;

@@ -56,6 +56,7 @@ nix = false
 		cache: ["devShells.default", "packages.default"],
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
+		shellEnvCache: true,
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
@@ -195,10 +196,14 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", stable: "stable", cache: [], invalidateAll: [], shell: [] },
+		repo: { merge: "main", stable: "stable", cache: [], invalidateAll: [], shell: [], shellEnvCache: true },
 		tasks: [],
 		fmt: null,
 	});
+	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
+	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
+		"quest.toml: [repo] shell_env_cache: expected true or false",
+	]);
 });
 
 test("a TOML syntax error names its line and column", () => {
