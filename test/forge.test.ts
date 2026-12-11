@@ -751,6 +751,12 @@ describe("wire", () => {
 				value: { ...attested, unrecorded: { ...waiting, outcome: "findings open" } },
 			}),
 		).toThrow("answer.value.unrecorded.outcome");
+		// A server before the exemption sends none, so the client reads `securityPass` alone.
+		expect(read.securityPassExempt).toBe(false);
+		expect(
+			parseForgeAnswer("status", { ...older, value: { ...attested, securityPassExempt: true } }).value
+				.securityPassExempt,
+		).toBe(true);
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(

@@ -23,7 +23,6 @@ import {
 	hosts,
 	label,
 	lookup,
-	parked,
 	parseRiskFile,
 	questBranch,
 	ready,
@@ -135,6 +134,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
+import { carryReview } from "./review-carry";
 import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -297,16 +297,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
-				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
+			"Wait while the host's CPU load exceeds twice its CPU count or available memory is below the command's " +
+				"reservation: min(2 GiB, RAM/4), or on Linux, once the same command's recent runs measured their peak, " +
+				"that peak plus a quarter, up to min(4 GiB, RAM/4). " +
 				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
-				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
-				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
+				"wait, plus the runnable tasks beyond the CPU count waiting for one (procs_running); elsewhere it is the 1-minute load " +
+				"average, which Windows reports as 0. Each admission in the last 15 seconds on Linux, or the last minute elsewhere, " +
+				"as the load average lags, counts as one more unit of load and, while it runs, " +
+				"for a minute its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
-				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
+				"use in the last minute, capped on Linux at the host's own peak then, so a lull between a command's " +
+				"phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
 				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
@@ -358,14 +360,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
-				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
-				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
+				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
+				"requests it or a setup step that depends on it. Dependencies can be direct or through other tasks. " +
+				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
-				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
+				"run runs only weekly tests, which run after only weekly tests and setup steps, and no other run " +
+				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
+				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
-				"runs after.\n\n" +
+				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -394,14 +399,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
 				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
-				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
+				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
+				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
-				'A task with workspace = "js" works the same way over the packages the root package.json\'s workspaces ' +
+				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
@@ -410,25 +416,35 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
 				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
 				"testsuites whose file lies in its directory.\n\n" +
-				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
-				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
-				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
+				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
+				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
+				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
+				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
+				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
-				"uncached. A Cargo crate reads its own directory and those of the path crates it depends on, the " +
-				"registry and git packages it resolves to with their features, the root Cargo.toml with only the " +
-				"[workspace.dependencies] entries it uses, .cargo/config.toml, rust-toolchain.toml, " +
-				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
+				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
+				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
+				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
+				".config/nextest.toml, files outside the member crates its paths select, and inputs. A Cargo lockfile " +
+				"override leaves a keyed task uncached. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
-				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
+				'--report. Repositories that set [repo] task_cache = "public" or "private" in quest.toml check Kixel Quest ' +
+				"after a disk miss. Protected GitHub Actions pushes and schedules on main, nightly, and stable publish " +
+				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
+				"lookups; public lookups also work anonymously). --no-cache bypasses both caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
+				"environments) and uses the remote cache for reads only. " +
+				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
@@ -458,6 +474,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--query", "Print the picked tasks as JSON instead of running them")
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
+		.option("--no-remote-cache", "Use only this user's disk cache")
+		.option("--no-local-cache", "Use only remote cache reads")
 		.action(
 			(options: {
 				tier: TaskTier;
@@ -469,6 +487,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				query?: boolean;
 				report?: string;
 				cache: boolean;
+				localCache: boolean;
+				remoteCache: boolean;
 			}) => {
 				pending = runTests(
 					{
@@ -482,6 +502,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						query: options.query ?? false,
 						report: options.report,
 						cache: options.cache,
+						localCache: options.localCache,
+						remoteCache: options.remoteCache,
 					},
 					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
 				).catch((error: unknown) => {
@@ -745,10 +767,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				warn(`blocked by ${label(blocker)}`);
 			}
 		}
-		if (parked(docs, doc)) {
-			// Parking holds back the whole plan on purpose, so splitting a piece out would undo it.
-			warn(`${path} is parked; unpark it by deleting the '## Parked' section that holds it back`);
-		} else if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
 			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
 			warn(
@@ -784,12 +803,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Rank ready quests by milestone priority, distinct transitive dependents, then path order. " +
 				"Given a path, print what blocks that quest instead.\n\n" +
 				"A quest is ready only when neither it nor any epic above it, milestones included, has a ## Required " +
-				"section, a ## Parked item, or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
+				"section or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
-				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
@@ -898,8 +917,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("waiting")
 		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
 		.description(
-			"List every quest with a ## Waiting section, except one that it or an epic above it parks with a " +
-				"## Parked item, and every open draft PR handed back with one: those " +
+			"List every quest with a ## Waiting section and every open draft PR handed back with one: those " +
 				"waiting on the maintainer first, then milestone priority, distinct " +
 				"transitive dependents as quest unblocked counts them, ready before blocked, then path order, with " +
 				"drafts after quests by PR number. A draft ranks as the quest its branch carries, or last when it " +
@@ -913,7 +931,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
 				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
-				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
 				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
@@ -1193,7 +1211,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
-				"stale-body once the body changed since, or missing when no such status names one (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear, except a bot's head in the base repository); risk gives the review's risk " +
+				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear or exempt); risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
@@ -1337,7 +1355,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	landCommand
 		.command("fix")
 		.description(
-			"Run a mechanical agent fix inside the credential-free fixer container; write quest-land-result.json, whose optional comments the daemon posts. Runs Claude Code with no user or project configuration; model endpoint and client key: ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY.",
+			"Run a mechanical agent fix inside the credential-free fixer container; write quest-land-result.json, whose optional comments the daemon posts. Runs Claude Code with no user or project configuration; model endpoint and client key: ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. When the daemon left .git/quest-land-generate.json, runs no agent: it runs the base's [land.generated] command on the generate branch and commits the declared paths there.",
 		)
 		.argument("<log>", "Full failure log exposed by the wrapper")
 		.argument("<prs...>", "PR numbers with pr-<n> branches")
@@ -1381,7 +1399,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	landCommand
 		.command("watch")
 		.description(
-			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own serial queue, decided again each pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. On GitHub's queue, once a minute, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
+			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own serial queue, decided again each full pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. It polls every 60s when idle and adapts to 5-10s (backing off on low API quota) while a queue build or fixer is active, using lightweight ETag-revalidated check reads between 60s full passes on the own queue. On GitHub's queue, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
 				`The own queue, for a base that requires the unreported \`${LAND_CHECK}\` check so GitHub never merges a pick itself, reads its picks from GitHub: PRs whose auto-merge \`quest merge --land\` armed pinned to their head, in arming order, ejecting with a comment each one that cannot land, such as a moved head, requested changes, or unresolved conversations. It tests one at a time: it merges the base into the pick with the quest merge driver, pushes that to quest-queue/<base>/<number>, which the repository's queue workflow builds on push, and waits for the base's required checks other than \`${LAND_CHECK}\` on it, at most --timeout minutes once a workflow run starts or a required check reports. A push with neither within 5 minutes is pushed again, up to 2 times, then held with a stalled check rather than dropped. A pass lands a passing pick with --method, only while the base is still the one it tested; a moved base rebuilds it. It lease-pushes the tested merge to the PR's head and lands it with GitHub's merge API pinned to that head, verifying the landed tree is the tested one, or, when the PR's branch refuses the push, fast-forwards the base to the tested commit and closes the PR with a comment linking it. A failed or timed-out build, or a conflict, disarms the PR's auto-merge and comments with the failing jobs, as GitHub's queue removes a PR, and is recorded for the land fixer; a re-enqueue arms auto-merge again, at the back. A writer's push, a person disarming auto-merge, or a hold ends the build. Each pick carries an informational \`quest queue\` check run with its position, the build in progress and its run, and the outcome. Queue branches go once their pick lands or leaves, and those an earlier process left are pruned on its first pass. ` +
 				"With --fixer, a conflict, or a failed build whose log names a dangling quest link, is first merged with the base by the quest merge driver, needing no fixer when the merge is clean (for the failed build, only when it drops a link to a quest the base finished and leaves none dangling); a failed build whose every failing job failed before any workflow step ran, with its runner reporting a full or read-only disk or its job-started hook a warning, is re-enqueued unchanged without the fixer, and two different PRs failed so by one runner within 30 minutes pause taking dropped PRs for 30 minutes; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, three flaky or base rounds in a row, or a second runner-environment round hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `administration: read`, `workflows: write` for heads that touch workflows, and a bypass of the base's ruleset.",
 		)
@@ -2175,8 +2193,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies (each posted PR's) but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and seat, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by the review level each posted run names (none for older runs and ## Review records), harness, model, and effort that ran each round, whatever seated it, and seat, with their " +
+				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier and the breakage's severity beside it, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token, and QUEST_QUERY_TOKEN or query.json as quest query does. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -2643,7 +2661,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
-				"Outside an agent session, none is avoided; in a Claude Code session the hook did not name, the review fails. " +
+				"If /api/query returns HTTP 5xx or is unreachable, the review warns and uses the PR's ## Models Implementer entries plus the local transcript. " +
+				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
@@ -2771,6 +2790,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
+				"--carry <reviewed-sha> with --reason carries only a high review: a passing high review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer or classifier and taking none of the flags that run, reset, or settle a round. " +
+				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff set against the base's current risk file, " +
+				"and that review's tier is high, since only high heads are held at landing and nothing ranks above high. " +
+				"It sets the quest review status on HEAD with that review's risk and outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
+				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, a `risk <tier>, <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `risk`, `outcome`, `record`, and `next`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
@@ -2822,10 +2846,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The maintainer's tier for the branch, in place of the reviewed one until its change grows riskier",
 			).choices(TIERS),
 		)
-		.option("--reason <text>", "Why the maintainer overrode the tier, which --override requires")
+		.option(
+			"--reason <text>",
+			"Why the maintainer overrode the tier, which --override requires, or why the edits --carry passes over are trivial",
+		)
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
+		)
+		.option(
+			"--carry <reviewed-sha>",
+			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option("--json", "Print one JSON object")
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
@@ -2835,6 +2866,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				branch?: string;
 				override?: Tier;
 				reason?: string;
+				carry?: string;
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
@@ -2846,6 +2878,69 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				json?: boolean;
 				claudeSession?: string;
 			}) => {
+				if (options.carry !== undefined) {
+					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
+					if (
+						(options.responses ??
+							options.override ??
+							options.harness ??
+							options.model ??
+							options.effort ??
+							options.excludeModel ??
+							options.size ??
+							options.new ??
+							options.accept) !== undefined
+					)
+						throw new UsageError(
+							"--carry runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
+						);
+					const why = options.reason?.replace(/\s+/g, " ").trim();
+					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
+					// A PR's own build never records its own review, so it carries none either.
+					if (runsFromCheckout(root(), out.entry))
+						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
+					pending = carryReview(
+						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
+						{ ...forgeDependencies(), ...claimDependencies() },
+					).then(
+						(carried) => {
+							const { status } = carried;
+							const next =
+								status === undefined
+									? `next done: ${carried.head} carries the ${carried.attested.outcome} review of ${carried.from}`
+									: "superseded" in status
+										? "next stop: a newer quest review of this head governs it; run quest status"
+										: "next stop: the carry counts only once a writer's token sets the quest review status on the pushed head";
+							const unset =
+								status === undefined
+									? ""
+									: "skipped" in status
+										? `; status skipped: ${status.skipped}`
+										: "superseded" in status
+											? `; status superseded: ${status.superseded}`
+											: `; status refused: ${status.refused}`;
+							if (options.json)
+								print(
+									JSON.stringify({
+										carried: { from: carried.from, head: carried.head, reason: why },
+										risk: { tier: carried.attested.tier, riskFile: carried.attested.riskFile },
+										outcome: carried.attested.outcome,
+										record: { url: carried.url, ...(status !== undefined && { status }) },
+										next,
+									}),
+								);
+							else {
+								print(`carried ${carried.from} to ${carried.head}: ${why}`);
+								print(`risk ${carried.attested.tier}, ${carried.attested.outcome}`);
+								print(`record ${carried.url}${unset}`);
+								print(next);
+							}
+							return status === undefined ? 0 : 1;
+						},
+						(error) => reviewFailure(error),
+					);
+					return;
+				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -2910,11 +3005,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
-						writers: async (pull) =>
+						writers: (pull, pullModels) =>
 							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 								env: process.env,
 								home: homedir(),
 								fetch,
+								pullModels,
+								warn,
 							}),
 						posting,
 						// A PR's own build reads no forge, so it takes no PR for merged.

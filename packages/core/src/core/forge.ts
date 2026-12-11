@@ -188,6 +188,11 @@ export interface Status {
 	 * one. Null for a PR whose author can push.
 	 */
 	securityPass: SecurityPass | null;
+	/**
+	 * Whether a contributor PR needs no security pass, as a bot's head in the base repository itself; a field of its own
+	 * so a pinned client that predates it drops it and still reads `securityPass`.
+	 */
+	securityPassExempt: boolean;
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -754,6 +759,8 @@ const statusFields = shape<Status>({
 	),
 	// A server older than this field sends none.
 	securityPass: maybe(nullable(oneOf(SECURITY_PASSES)), null),
+	// A server older than this field sends none, and the client then reads `securityPass` alone.
+	securityPassExempt: maybe(boolean, false),
 	reactions: list(shape<Reaction>({ content: string, actor: string, createdAt: time, url: string })),
 	threads: list(
 		shape<Thread>({

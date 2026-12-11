@@ -31,7 +31,9 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 				? `risk - malformed - ${status.risk.error}`
 				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
 		unrecordedLine(status.unrecorded),
-		...(status.author?.access === "write" ? [] : [`security-pass ${status.securityPass ?? "missing"}`]),
+		...(status.author?.access === "write"
+			? []
+			: [`security-pass ${status.securityPassExempt ? "exempt" : (status.securityPass ?? "missing")}`]),
 		status.autoMerge === null
 			? "auto-merge -"
 			: `auto-merge ${status.autoMerge.method} ${status.autoMerge.enabledBy} ${status.autoMerge.enabledAt} ${dash(status.autoMerge.head)}`,

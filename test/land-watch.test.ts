@@ -13,17 +13,39 @@ import { GitHub, type GitHubDependencies } from "../packages/core/src/github/cli
 import { bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
-import { privateRepository } from "../packages/cli/src/land-daemon";
-import { jobsSection, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
 import {
+	ACTIVE_MAX_DELAY,
+	ACTIVE_MIN_DELAY,
+	activePollDelay,
+	daemonLoop,
+	IDLE_DELAY,
+	memoryResponseCache,
+	privateRepository,
+	type RateLimit,
+	recordRateLimit,
+} from "../packages/cli/src/land-daemon";
+import {
+	createWatchIteration,
+	jobsSection,
+	SETTLE,
+	watchPass as runWatchPass,
+	watchPermissions,
+} from "../packages/cli/src/land-watch";
+import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
+
+const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
+import {
+	activeFixes,
 	clip,
 	endPick,
 	type FixContext,
 	HELD,
+	readyFixes,
 	readRemoval,
 	refuseContributor,
 	runnerFailure,
 } from "../packages/cli/src/land-watch-fix";
+import { extractDropSignature, findBrokenBase, recordBrokenBase } from "../packages/cli/src/land-watch-base";
 import {
 	type FlakyTest,
 	firstMilestone,
@@ -31,6 +53,7 @@ import {
 	flakyQuest,
 	RECENT,
 	readFlaky,
+	mergeBranch,
 	recordFlaky,
 	saveFlaky,
 	writeKnownFlaky,
@@ -111,6 +134,10 @@ interface Run {
 	head_sha: string;
 	created_at: string;
 	conclusion: string | null;
+	status?: string;
+	event?: "push" | "merge_group";
+	head_repository?: { full_name: string };
+	workflow_id?: number;
 	jobs: Job[];
 }
 interface World {
@@ -448,12 +475,22 @@ function deps(world: World): GitHubDependencies {
 				throw new Error(`unexpected query: ${query}`);
 			}
 			if (path === "/repos/upstream/project/actions/runs") {
-				expect(url.searchParams.get("event")).toBe("merge_group");
-				const [from, to] = url.searchParams.get("created")!.split("..");
+				const event = url.searchParams.get("event");
+				const sha = url.searchParams.get("head_sha");
+				const branch = url.searchParams.get("branch");
+				const created = url.searchParams.get("created");
+				if (event === "push") expect(branch).toBe("main");
+				const [from, to] = created ? created.split("..") : [undefined, undefined];
 				return Response.json({
 					workflow_runs: world.runs
-						.filter((run) => run.created_at >= from && run.created_at <= to)
-						.map(({ jobs: _, ...run }) => ({ ...run, status: "completed" })),
+						.filter(
+							(run) =>
+								(!from || (run.created_at >= from && run.created_at <= to!)) &&
+								(!event || (run.event ?? "merge_group") === event) &&
+								(!sha || run.head_sha === sha) &&
+								(!branch || run.head_branch === branch),
+						)
+						.map(({ jobs: _, ...run }) => ({ status: "completed", ...run })),
 				});
 			}
 			const jobs = /^\/repos\/upstream\/project\/actions\/runs\/(\d+)\/jobs$/.exec(path);
@@ -504,6 +541,15 @@ function deps(world: World): GitHubDependencies {
 			}
 			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
 			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
+			// A commit's tree and parents, from the upstream repository.
+			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
+			if (commit && world.origin) {
+				const [tree, ...parents] = git(world.origin, "rev-list", "--no-walk", "--format=%T %P", commit[1]!)
+					.split("\n")[1]!
+					.split(" ")
+					.filter(Boolean);
+				return Response.json({ sha: commit[1], tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
+			}
 			// A PR's files, from the upstream repository when the world has one.
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
@@ -1068,24 +1114,35 @@ test("a signaled pick leaves the queue even when GitHub refuses its comment, whi
 	expect(first).toHaveLength(2);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
-	// Out of the queue now; the kept comment still goes, once.
+	// A fast active pass 5s later waits out the 60s retry cooldown before retrying the refused comment.
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+	// Out of the queue now; once 60s elapse, the kept comment still goes, once.
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.comments[30][0].body).toContain("<!-- quest land: unanswered_signal -->");
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30]).toHaveLength(1);
 	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
 
-	// A comment GitHub keeps refusing is set aside after three passes.
+	// A comment GitHub keeps refusing is set aside after three passes spaced at least 60s apart.
 	state = tempDir();
 	github = signaled();
 	github.now = Date.parse(at(4));
 	github.refuse = Array(4).fill("#30 quest land watch: ended");
 	expect((await watchPass(REPOSITORY, { state }, deps(github)))[1]).toMatch(/^unsaid 30 /);
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([expect.stringMatching(/^unsaid 30 /)]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
 		expect.stringMatching(/^set aside the signal comment on 30 after 3 refusals: /),
 	]);
+	github.now += IDLE_DELAY;
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.comments[30] ?? []).toHaveLength(0);
 
@@ -1408,6 +1465,23 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 	expect(readFlaky(state)[0].quest).toBe("quest/m10/flaky/render-timeout.md");
 });
 
+test("the merge branch is quest.toml's [repo] merge, read alone so another release's manifest still names it", () => {
+	const root = initRepository();
+	const commit = (text: string | null) => {
+		if (text === null) rmSync(join(root, "quest.toml"), { force: true });
+		else writeFileSync(join(root, "quest.toml"), text);
+		execFileSync("git", ["-C", root, "add", "-A"]);
+		execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "tree"]);
+		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	};
+	expect(mergeBranch(root, commit(null))).toBe("main");
+	expect(mergeBranch(root, commit("[repo]\nshell = []\n"))).toBe("main");
+	// Keys and tables this release does not know leave [repo] merge readable.
+	expect(mergeBranch(root, commit('[repo]\nmerge = "trunk"\nfuture = 1\n[tests.a]\nbogus = true\n'))).toBe("trunk");
+	expect(mergeBranch(root, commit("[repo]\nmerge = 1\n"))).toBeNull();
+	expect(mergeBranch(root, commit("[repo\n"))).toBeNull();
+});
+
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
@@ -1529,9 +1603,9 @@ git add '${file}'
 git commit -qm 'mechanical fix'
 printf '[{"number":%s,"action":"fixed","head":"%s","reason":"add the missing file","failure":"${failure}"}]' "$2" "$(git rev-parse HEAD)" > quest-land-result.json
 `;
-/** A fixer round that requeues the PR unchanged for `cause`, naming render_timeout, disabling it at HEAD if asked. */
-const requeueScript = (cause?: string) =>
-	`printf '[{"number":%s,"action":"requeue","reason":"healthy","failure":"just test: render_timeout"${cause ? `,"cause":"${cause}"` : ""},"comment":"render_timeout timed out under load."}]' "$2" > quest-land-result.json
+/** A fixer round that requeues the PR unchanged for `cause`, naming `failure`. */
+const requeueScript = (cause?: string, failure = "just test: render_timeout") =>
+	`printf '[{"number":%s,"action":"requeue","reason":"healthy","failure":"${failure}"${cause ? `,"cause":"${cause}"` : ""},"comment":"render_timeout timed out under load."}]' "$2" > quest-land-result.json
 `;
 const flakyScript = requeueScript("flaky");
 
@@ -1693,11 +1767,15 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		github.dropEnqueueReply = true;
 		github.unreadable = (pull) => pull.queued !== undefined;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
-		// A session takes it now: the head GitHub already took back stays queued.
+		// A session takes it now: the head GitHub already took back stays queued, and the retry waits 60s.
 		pull.labels = ["quest:active"];
-		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried.
+		github.now += IDLE_DELAY;
+		// Then GitHub refuses the outcome comment once: the round stays requeued, and only its comment is retried after 60s.
 		github.refuse = ["re-enqueued this pull request"];
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += 5_000;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		const [line] = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 		expect(line).toBe(`requeued 5 ${fixed}`);
@@ -1852,7 +1930,11 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
-			expect(handback).toContain(`${why}, and no quest review status covers it (GitHub lists none on ${fixed}).`);
+			expect(handback).toContain(
+				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
+			);
+			// The fixer's own edit to high.txt is no `quest check --fix` replay on the reviewed head.
+			expect(handback).toContain(` replayed on ${head}. Recommendation`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1923,7 +2005,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 				[earlier]: [status("SUCCESS", "passed", 0)],
 			};
 			github.now = Date.parse(at(6));
-			fix.round(5, requeueScript("base"));
+			fix.round(5, requeueScript("flaky"));
 			await watchPass(REPOSITORY, { state }, deps(github), context);
 			await exited(state);
 			github.now = Date.parse(at(10));
@@ -1933,9 +2015,408 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
+			);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				` replayed on ${earlier}. Recommendation: run /quest-review on its head before picking it again.`,
 			);
 		}
+	});
+
+	test("a fix that only replays quest check --fix on a reviewed high head carries its review", async () => {
+		const misleveled = "# [S] One\n\n## Goal\n\nOne.\n\n### Waiting\n\n- Maintainer: pick the name\n";
+		for (const extra of [false, true]) {
+			const { repo, state, fix, context } = setup();
+			repo.advance({
+				"RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n",
+				"quest/one.md": misleveled,
+			});
+			const base = repo.main();
+			const head = repo.pull(5, { "high.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
+			const target = reviewTarget(
+				{ owner: "upstream", repo: "project" },
+				git(repo.origin, "merge-base", "refs/heads/main", head),
+				head,
+			);
+			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+			github.reviews = {
+				[head]: [
+					{
+						state: "SUCCESS",
+						description: `${risk}: passed`,
+						targetUrl: target,
+						createdAt: at(0),
+						creator: { __typename: "User", login: "maintainer" },
+					},
+				],
+			};
+			github.now = Date.parse(at(6));
+			// The fixer promotes the heading as quest check --fix does, and with `extra`, edits a line of its own too.
+			const promoted = misleveled.replace("### Waiting", "## Waiting") + (extra ? "\nMore.\n" : "");
+			fix.round(
+				5,
+				fixScript("quest/one.md").replace("printf 'fixed\\n'", `printf '${promoted.replaceAll("\n", "\\n")}'`),
+			);
+			await watchPass(REPOSITORY, { state }, deps(github), context);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (extra) {
+				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+				expect(github.comments[5].at(-1)!.body).toContain(`${fixed()} is not`);
+				continue;
+			}
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`on ${head} byte for byte, so that commit's quest review covers it`,
+			);
+
+			// Its regenerated head can still carry the review after a base-caused queue drop and a base advance.
+			const regenerated = fixed();
+			pull.queued = undefined;
+			pull.removals.push({
+				id: "R2",
+				createdAt: at(12),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: regenerated,
+			});
+			github.runs.push({ ...failedRun(5, at(11), base), id: 25 });
+			fix.round(5, requeueScript("base"));
+			github.now = Date.parse(at(13));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("fixing 5");
+			await exited(state);
+			github.now = Date.parse(at(14));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`parked 5 ${base}`]);
+			repo.advance({ "heal.txt": "fixed\n" });
+			github.now = Date.parse(at(15));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`requeued 5 ${regenerated}`,
+			]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`on ${head} byte for byte, so that commit's quest review covers it`,
+			);
+		}
+	});
+
+	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`, with `nix/` high in its risk file. */
+	const GENERATED = {
+		"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n',
+		"RISK.md": "# Risk\n\n## High\n\n- `nix/` - every build evaluates it\n",
+		lock: "1\n",
+		"nix/hash": "1\n",
+	};
+	/** A fixer round that runs a generate pass through `quest land fix`, as the host's wrapper does, else `script`. */
+	const generateScript = (script: string) => `if [ -f .git/quest-land-generate.json ]; then
+	quest land fix "$1" "$2"
+	exit
+fi
+${script}`;
+	/** PR 5's passing `quest review` status at `tier` on `head`, as a writer sets it. */
+	function reviewed(repo: ReturnType<typeof upstream>, head: string, tier: string) {
+		const target = reviewTarget(
+			{ owner: "upstream", repo: "project" },
+			git(repo.origin, "merge-base", "refs/heads/main", head),
+			head,
+		);
+		const risk = `Risk ${tier}, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+		return {
+			[head]: [
+				{
+					state: "SUCCESS",
+					description: `${risk}: passed`,
+					targetUrl: target,
+					createdAt: at(0),
+					creator: { __typename: "User", login: "maintainer" },
+				},
+			],
+		};
+	}
+
+	test("a conflict only in [land.generated] files is regenerated with no agent, and the PR's review carries", async () => {
+		const { repo, state, fix, context } = setup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, {
+			lock: "2\n",
+			"nix/hash": "2\n",
+			// The PR's own command never runs: only the base's manifest counts.
+			"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "echo pwned > nix/hash"]\n',
+		});
+		const base = repo.advance({ "nix/hash": "base\n", "other.txt": "base\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: head },
+			],
+			mergeState: "BLOCKED",
+		};
+		const github = { ...world([pull]), origin: repo.origin };
+		github.reviews = reviewed(repo, head, "high");
+		github.now = Date.parse(at(6));
+		fix.round(5, generateScript("exit 1"));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 merge_conflict fix",
+			"generating 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(10));
+		const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+		// The watcher's own commit merges the base into the reviewed head, regenerated from the merged lockfile.
+		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([head, base]);
+		expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
+		expect(git(repo.origin, "show", `${fixed()}:other.txt`)).toBe("base");
+		expect(github.mutations).toEqual([`enablePullRequestAutoMerge 5 ${fixed()}`]);
+		const comment = github.comments[5].at(-1)!.body;
+		expect(comment).toContain("`nix` regenerated by the base's [land.generated] command, which ran with no agent");
+		expect(comment).toContain(`${fixed()} only regenerates [land.generated] files on ${head} merged with ${base}`);
+		expect(github.pulls[0]!.body).toContain("mechanical fix by quest land generate:");
+		const first = fixed();
+		expect(history(state, 5)!.rounds).toMatchObject([{ outcome: "generated", after: first }]);
+
+		// The base moves again, conflicting in the regenerated file: the watcher regenerates its own regeneration, and
+		// the reviewed head's pass still carries through both.
+		const newer = repo.advance({ "nix/hash": "newer\n" });
+		// GitHub's auto-merge enqueues the armed head as the App that armed it.
+		pull.enqueues.push({ createdAt: at(15), actor: APP });
+		pull.armed = undefined;
+		pull.removals.push({
+			id: "R2",
+			createdAt: at(20),
+			reason: "merge_conflict",
+			actor: "github-merge-queue",
+			before: first,
+		});
+		github.now = Date.parse(at(21));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 merge_conflict fix",
+			"generating 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(25));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([first, newer]);
+		expect(github.comments[5].at(-1)!.body).toContain(
+			`${fixed()} only regenerates [land.generated] files on ${first} merged with ${newer}, itself regenerated from ${head}, so the quest review of one of them covers it`,
+		);
+		expect(history(state, 5)!.rounds.map((round) => round.outcome)).toEqual(["generated", "generated"]);
+	});
+
+	test("a failed build's stale [land.generated] files are regenerated, carrying a medium review onto a high path", async () => {
+		const { repo, state, fix, context } = setup();
+		const built = repo.advance(GENERATED);
+		const head = repo.pull(5, { lock: "2\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+			],
+		};
+		const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
+		github.reviews = reviewed(repo, head, "medium");
+		github.now = Date.parse(at(6));
+		fix.round(5, generateScript("exit 1"));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"generating 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(10));
+		const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${fixed()}`]);
+		// The head already held the base it was built on, so the commit is the regeneration alone.
+		expect(git(repo.origin, "rev-list", "--parents", "-n", "1", fixed()).split(" ")).toEqual([fixed(), head]);
+		expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
+		expect(github.comments[5].at(-1)!.body).toContain(`so ${head}'s quest review covers it`);
+		// Only the generate pass ran: no agent round.
+		expect(fix.calls()).toHaveLength(1);
+	});
+
+	test("a [land.generated] pass that changes nothing or fails leaves the PR to the fixer, which still may not edit it", async () => {
+		for (const failing of [false, true]) {
+			const { repo, state, fix, context } = setup();
+			const built = repo.advance(GENERATED);
+			const head = repo.pull(5, { "feature.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
+			github.now = Date.parse(at(6));
+			// Unchanged, the hash is current; failing, the pass never commits. Either way the agent's edit of a declared
+			// build path is still off limits to it.
+			fix.round(
+				5,
+				failing
+					? `[ ! -f .git/quest-land-generate.json ] || { echo 'generator: lock is unreadable'; exit 1; }\n${fixScript("nix/hash")}`
+					: generateScript(fixScript("nix/hash")),
+			);
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"generating 5",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["escalated 5", "fixing 5"]);
+			expect(readRemoval(state, 5)!.generated).toMatchObject({
+				base: built,
+				outcome: { kind: failing ? "failed" : "unchanged" },
+			});
+			await exited(state);
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
+			const handback = github.comments[5].at(-1)!.body;
+			expect(handback).toContain("off-limits fixer edit");
+			// How the pass ended reaches the fixer and the handback, not only the daemon's log: a failure with its
+			// command's output, and files already current as no failure at all.
+			const input = readFileSync(fix.calls()[1]!.split(" ")[1]!, "utf8");
+			for (const why of failing
+				? ["The base's [land.generated] pass failed", "fixer crashed (exit 1)", "generator: lock is unreadable"]
+				: ["The base's [land.generated] files were already current"]) {
+				expect(handback).toContain(why);
+				expect(input).toContain(why);
+			}
+			expect(handback.includes("failed first")).toBe(failing);
+			expect(fix.calls()).toHaveLength(2);
+		}
+	});
+
+	test("a failure a [land.generated] pass left recurring still gets the fixer's round", async () => {
+		const { repo, state, fix, context } = setup();
+		// Nothing is high here, so no review stands in the way of either head. The generator is not deterministic, so
+		// regenerating the watcher's own regeneration would put back a new head that fails the same way, forever.
+		const built = repo.advance({
+			...GENERATED,
+			"RISK.md": "# Risk\n",
+			"quest.toml":
+				'[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash; date +%s%N > nix/stamp"]\n',
+		});
+		const head = repo.pull(5, { lock: "2\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+			],
+		};
+		const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
+		github.now = Date.parse(at(6));
+		// The fixer names the same failure the pass's round recorded.
+		fix.round(5, generateScript(fixScript("fixed.txt", "Check / test: just test")));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"generating 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(10));
+		const current = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${current()}`]);
+		const regenerated = current();
+
+		// The regenerated head fails the same way on the same base: no second pass runs, so the fixer takes it, and its
+		// fix of that failure is no repeat of the pass, which ran no model.
+		pull.queued = undefined;
+		pull.removals.push({
+			id: "R2",
+			createdAt: at(20),
+			reason: "failed_checks",
+			actor: "github-merge-queue",
+			before: regenerated,
+		});
+		github.runs.push({ ...failedRun(5, at(15), built), id: 8, head_sha: "f".repeat(40) });
+		github.now = Date.parse(at(21));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"fixing 5",
+		]);
+		await exited(state);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${current()}`]);
+		expect(git(repo.origin, "rev-parse", `${current()}^`)).toBe(regenerated);
+		expect(history(state, 5)!.rounds.map((round) => [round.outcome, round.failure])).toEqual([
+			["generated", "Check / test: just test"],
+			["fixed", "Check / test: just test"],
+		]);
+	});
+
+	test("host trouble that interrupts a [land.generated] pass runs it again rather than spending it", async () => {
+		const { repo, state, fix, context } = setup();
+		const built = repo.advance({ ...GENERATED, "RISK.md": "# Risk\n" });
+		const head = repo.pull(5, { lock: "2\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+			],
+		};
+		const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
+		github.now = Date.parse(at(6));
+		// The wrapper fails on its own first, then a daemon restart stops the pass, then it runs. Telling a restart from a
+		// crash reads process identities from /proc, which only Linux has.
+		const linux = process.platform === "linux";
+		fix.round(
+			5,
+			`n=$(cat '${fix.tools}/count' 2>/dev/null || echo 0)
+echo $((n + 1)) > '${fix.tools}/count'
+[ "$n" != 0 ] || { echo 'container runtime: no space left on device' >&3; exit 1; }
+${linux ? '[ "$n" != 1 ] || exit 1\n' : ""}quest land fix "$1" "$2"
+`,
+		);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"generating 5",
+		]);
+		await exited(state);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"interrupted 5",
+			"generating 5",
+		]);
+		expect(readRemoval(state, 5)!.generated).toMatchObject({
+			base: built,
+			outcome: { kind: "interrupted", times: 1 },
+		});
+		await exited(state);
+		if (linux) {
+			const job = join(
+				state,
+				readdirSync(state).find((name) => /^watch-job-.*\.json$/.test(name))!,
+			);
+			writeFileSync(job, JSON.stringify({ ...JSON.parse(readFileSync(job, "utf8")), daemon: "another-boot:1" }));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"interrupted 5",
+				"generating 5",
+			]);
+			expect(readRemoval(state, 5)!.generated).toMatchObject({ outcome: { kind: "interrupted", times: 2 } });
+			await exited(state);
+		}
+		github.now = Date.parse(at(10));
+		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		const lines = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const regenerated = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(regenerated).not.toBe(fixed);
+		expect(lines).toEqual([`requeued 5 ${regenerated}`]);
+		expect(git(repo.origin, "show", `${regenerated}:nix/hash`)).toBe("2");
+		// No agent round ran.
+		expect(fix.calls()).toHaveLength(linux ? 3 : 2);
 	});
 
 	test("a quest-file conflict is merged with the quest driver, and a code conflict goes to the fixer", async () => {
@@ -2359,12 +2840,45 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			github.now = Date.parse(at(minute + 2));
 			return watchPass(REPOSITORY, { state }, deps(github), context);
 		};
-		// The same test fails on the base twice, then on the runner: never a flaky verdict, but still rounds.
-		expect(await drop(5, 10, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
+		// When the base already advanced before a `cause: "base"` fixer finished, it requeues immediately
+		// with no flaky verdict and zero requeue-limit cost.
+		const dropMovedBase = async (number: number, minute: number, script: string) => {
+			fix.round(number, script);
+			const currentBase = repo.main();
+			const pull = github.pulls.find((item) => item.number === number);
+			const removal = {
+				id: `R${minute}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: heads[number - 5],
+			};
+			if (pull) {
+				pull.queued = undefined;
+				pull.removals.push(removal);
+			} else
+				github.pulls.push({
+					number,
+					head: heads[number - 5],
+					enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
+					removals: [removal],
+				});
+			github.runs.push({ ...failedRun(number, at(minute - 2), currentBase), id: minute });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`removed ${number} failed_checks fix`,
+				`fixing ${number}`,
+			]);
+			await exited(state);
+			repo.advance({ [`base-${minute}.txt`]: "moved\n" });
+			github.now = Date.parse(at(minute + 2));
+			return watchPass(REPOSITORY, { state }, deps(github), context);
+		};
+		expect(await dropMovedBase(5, 10, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
 		expect(github.comments[5].at(-1)!.body).toContain(
 			"unchanged, since the land fixer found the failure on the base too: `just test: render_timeout`",
 		);
-		expect(await drop(5, 20, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
+		expect(await dropMovedBase(5, 20, requeueScript("base"))).toEqual([`requeued 5 ${heads[0]}`]);
 		// The runner's round spends none of the flaky budget, but gets only one retry.
 		expect(await drop(5, 30, requeueScript("environment"))).toEqual([`requeued 5 ${heads[0]}`]);
 		expect(await drop(5, 35, requeueScript("environment"))).toEqual(["handback 5"]);
@@ -2459,6 +2973,50 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		github.now = Date.parse(at(62));
 		expect(await watch()).toEqual([`requeued 7 ${heads[2]}`, "runner 6", `requeued 6 ${heads[1]}`]);
 		expect(warnings).toHaveLength(1);
+	});
+
+	test("off the merge branch a flaky test is never recorded or disabled, and the requeue limit hands the PR back", async () => {
+		const { repo, state, fix, context } = setup();
+		// quest.toml names another merge branch, so main's queue stands in for stable's.
+		const base = repo.advance({ "quest.toml": '[repo]\nmerge = "trunk"\n' });
+		const head = repo.pull(7, { "feature.txt": "new\n" });
+		const pull: Pull = { number: 7, head, enqueues: [{ createdAt: at(1), actor: "maintainer" }], removals: [] };
+		const github = { ...world([pull], []), origin: repo.origin };
+		// A test the merge branch's queue saw flake, in the state both queues share, is known there only.
+		const known = { failure: "just test: render_timeout", quest: "quest/m0/flaky/render-timeout.md" };
+		saveFlaky(state, [{ ...known, verdicts: [{ job: "watch-job-a.json", number: 5, at: at(0), jobs: [] }] }]);
+		// So each round here is told of no known flaky test, and may disable nothing.
+		fix.round(7, `[ ! -e .git/quest-land-flaky.json ]\n${flakyScript}`);
+		for (let round = 1; round <= REQUEUE_LIMIT; round++) {
+			const minute = round * 10;
+			pull.queued = undefined;
+			pull.removals.push({
+				id: `R${round}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: head,
+			});
+			github.runs.push({ ...failedRun(7, at(minute - 2), base), id: round });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 7 failed_checks fix",
+				"fixing 7",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(minute + 2));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				round < REQUEUE_LIMIT ? `requeued 7 ${head}` : "handback 7",
+			]);
+		}
+		// Its verdicts here are not recorded, so none counts toward a disable on the merge branch.
+		expect(readFlaky(state)).toMatchObject([{ ...known, verdicts: [{ number: 5 }] }]);
+		expect(github.mutations).toEqual([`enqueuePullRequest 7 ${head}`, `enqueuePullRequest 7 ${head}`]);
+		const comment = github.comments[7].at(-1)!.body;
+		expect(comment).toContain("stop rule (requeue limit)");
+		expect(comment).toContain(
+			"revert its cause on trunk, then port the change to main, whose queue never disables a test.",
+		);
 	});
 
 	test("a test seen flaking twice is disabled in its own pull request, which the watcher enqueues", async () => {
@@ -2914,9 +3472,21 @@ git commit -qm 'disable render_timeout'`;
 			}) as typeof fetch;
 			return dependencies;
 		};
-		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++)
+		for (let pass = 1; pass < COLLECTION_ATTEMPTS; pass++) {
+			// A fast active tick 5s after a failure does not burn another collection attempt.
+			if (pass > 1) {
+				github.now += 5_000;
+				expect(readyFixes(state, github.now)).toBe(false);
+				expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+				github.now += IDLE_DELAY;
+			}
 			expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		}
 		expect(fix.calls()).toHaveLength(1);
+		github.now += 5_000;
+		expect(readyFixes(state, github.now)).toBe(false);
+		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual([]);
+		github.now += IDLE_DELAY;
 		expect(await watchPass(REPOSITORY, { state }, refusing(), context)).toEqual(["set aside 5", "fixing 6"]);
 		expect(
 			readdirSync(state).filter((name) => name.startsWith("watch-job-") && name.endsWith(".json")),
@@ -3033,6 +3603,347 @@ git commit -qm 'disable render_timeout'`;
 		expect(github.comments[8]).toHaveLength(2);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+
+	test("parks a cause: base PR until the base advances, suppresses duplicate fixers, and preserves REQUEUE_LIMIT", async () => {
+		const { repo, state, fix, context } = setup();
+		const goodBase = repo.main();
+		const unrelatedGreen = repo.advance({ "cache.txt": "ok\n" });
+		const forkGreen = repo.advance({ "another.txt": "ok\n" });
+		repo.advance({ "broken.ts": "const x: number = 'bad';\n" });
+		const brokenBase = repo.main();
+		const heads = [5, 6, 7, 8].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const gateRun = (number: number, id: number, created: string, log: string): Run => ({
+			id,
+			workflow_id: 99,
+			name: "Queue build",
+			head_branch: `gh-readonly-queue/main/pr-${number}-${brokenBase}`,
+			head_sha: GROUP,
+			created_at: created,
+			conclusion: "failure",
+			jobs: [
+				{
+					id: id * 10,
+					name: "Build",
+					status: "completed",
+					conclusion: "failure",
+					steps: [{ name: "Check and test", conclusion: "failure" }],
+					log,
+				},
+			],
+		});
+		const greenMainRun: Run = {
+			id: 1,
+			name: "Queue build",
+			workflow_id: 99,
+			event: "merge_group",
+			head_repository: { full_name: "upstream/project" },
+			head_branch: `gh-readonly-queue/main/pr-3-${BASE}`,
+			head_sha: goodBase,
+			created_at: at(-10),
+			conclusion: "success",
+			jobs: [],
+		};
+		const pull5: Pull = {
+			number: 5,
+			head: heads[0],
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R5", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: heads[0] },
+			],
+		};
+		const github = {
+			...world(
+				[pull5],
+				[
+					greenMainRun,
+					{
+						...greenMainRun,
+						id: 2,
+						workflow_id: 100,
+						event: "push",
+						head_branch: "main",
+						head_sha: unrelatedGreen,
+						created_at: at(-9),
+					},
+					{
+						...greenMainRun,
+						id: 3,
+						head_sha: forkGreen,
+						created_at: at(-8),
+						head_repository: { full_name: "fork/project" },
+					},
+					gateRun(5, 50, at(3), "quest: tsc failed in 1.2s: exit 1\n"),
+				],
+			),
+			origin: repo.origin,
+		};
+		fix.round(5, requeueScript("base", "[tests.tsc]"));
+		github.now = Date.parse(at(6));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"fixing 5",
+		]);
+		await exited(state);
+		github.now = Date.parse(at(8));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`parked 5 ${brokenBase}`]);
+		expect(github.mutations).toEqual([]);
+		const parkComment5 = github.comments[5].at(-1)!.body;
+		expect(parkComment5).toContain(`parked this pull request without re-enqueuing it`);
+		expect(parkComment5).toContain(brokenBase.slice(0, 12));
+		expect(parkComment5).toContain(`${goodBase.slice(0, 12)}..${brokenBase.slice(0, 12)}`);
+		expect(parkComment5).not.toContain("<!-- quest land:");
+
+		// A second PR failing the same confirmed (baseSha, [tests.tsc]) parks immediately with zero fixer spawns.
+		// A third PR failing a different task (format) still gets its own fixer, and a merge conflict is not paused.
+		const pull6: Pull = {
+			number: 6,
+			head: heads[1],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{ id: "R6", createdAt: at(9), reason: "failed_checks", actor: "github-merge-queue", before: heads[1] },
+			],
+		};
+		const pull7: Pull = {
+			number: 7,
+			head: heads[2],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{ id: "R7", createdAt: at(10), reason: "failed_checks", actor: "github-merge-queue", before: heads[2] },
+			],
+		};
+		const pull8: Pull = {
+			number: 8,
+			head: heads[3],
+			enqueues: [{ createdAt: at(7), actor: "maintainer" }],
+			removals: [
+				{
+					id: "R8",
+					createdAt: at(11),
+					reason: "merge_conflict",
+					actor: "github-merge-queue",
+					before: heads[3],
+				},
+			],
+		};
+		github.pulls.push(pull6, pull7, pull8);
+		github.runs.push(
+			gateRun(6, 60, at(8), "quest: tsc failed in 0.9s: exit 1\n"),
+			gateRun(7, 70, at(9), "quest: format failed in 0.4s: exit 1\n"),
+		);
+		fix.round(7, requeueScript("flaky", "[tests.format]"));
+		github.now = Date.parse(at(12));
+		const pass2 = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(pass2).toContain(`parked 6 ${brokenBase}`);
+		expect(pass2).toContain("fixing 7");
+		expect(pass2.some((line) => line.startsWith("requeued 8 "))).toBe(true);
+		// PR 6 never spawned a fixer.
+		await exited(state);
+		expect(fix.calls().map((call) => call.split(" ").at(-1))).toEqual(["5", "7"]);
+		github.now = Date.parse(at(13));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 7 ${heads[2]}`]);
+
+		// Restart while base is still broken: parked PRs stay parked with no duplicate comments.
+		const comments5Before = github.comments[5].length;
+		const comments6Before = github.comments[6].length;
+		github.now = Date.parse(at(14));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.comments[5]).toHaveLength(comments5Before);
+		expect(github.comments[6]).toHaveLength(comments6Before);
+
+		// Once main advances, parked PRs automatically requeue without counting toward REQUEUE_LIMIT.
+		repo.advance({ "broken.ts": "const x: number = 1;\n" });
+		const healedBase = repo.main();
+		github.now = Date.parse(at(15));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			`requeued 5 ${heads[0]}`,
+			`requeued 6 ${heads[1]}`,
+		]);
+		expect(github.comments[5].at(-1)!.body).toContain(
+			`advanced past ${brokenBase.slice(0, 12)} to ${healedBase.slice(0, 12)}`,
+		);
+		// Parked base rounds do not consume the PR's REQUEUE_LIMIT flaky budget.
+		for (let round = 1; round <= REQUEUE_LIMIT; round++) {
+			pull5.queued = undefined;
+			pull5.removals.push({
+				id: `RF${round}`,
+				createdAt: at(20 + round * 4),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: heads[0],
+			});
+			github.runs.push({ ...failedRun(5, at(19 + round * 4), healedBase), id: 200 + round });
+			fix.round(5, requeueScript("flaky", "flaky test"));
+			github.now = Date.parse(at(21 + round * 4));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"fixing 5",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(22 + round * 4));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				round < REQUEUE_LIMIT ? `requeued 5 ${heads[0]}` : "handback 5",
+			]);
+		}
+	});
+
+	test("matching PR failures without a base verdict run separate fixers", async () => {
+		for (const mode of ["coarse", "matching-task"] as const) {
+			const { repo, state, fix, context } = setup();
+			const base = repo.main();
+			const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+			const log = mode === "coarse" ? "build failed with exit 1\n" : "quest: tsc failed in 1.0s: exit 1\n";
+			const gateRun = (number: number, id: number, created: string): Run => ({
+				id,
+				name: "Queue build",
+				head_branch: `gh-readonly-queue/main/pr-${number}-${base}`,
+				head_sha: GROUP,
+				created_at: created,
+				conclusion: "failure",
+				jobs: [
+					{
+						id: id * 10,
+						name: "Build",
+						status: "completed",
+						conclusion: "failure",
+						steps: [{ name: "Check and test", conclusion: "failure" }],
+						log,
+					},
+				],
+			});
+			const pulls: Pull[] = [5, 6].map((number, index) => ({
+				number,
+				head: heads[index],
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{
+						id: `R${number}`,
+						createdAt: at(4 + index),
+						reason: "failed_checks",
+						actor: "github-merge-queue",
+						before: heads[index],
+					},
+				],
+			}));
+			const github = {
+				...world(pulls, [gateRun(5, 50, at(3)), gateRun(6, 60, at(4))]),
+				origin: repo.origin,
+			};
+			fix.round(5, requeueScript("flaky", "pr-5-only"));
+			fix.round(6, requeueScript("flaky", "pr-6-only"));
+			github.now = Date.parse(at(6));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"removed 6 failed_checks fix",
+				"fixing 5",
+				"fixing 6",
+			]);
+			await exited(state, 2);
+			github.now = Date.parse(at(7));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`requeued 5 ${heads[0]}`,
+				`requeued 6 ${heads[1]}`,
+			]);
+		}
+	});
+
+	test("parked picks survive transient errors and stale picks never resume", async () => {
+		const { repo, state, fix, context } = setup();
+		const brokenBase = repo.main();
+		const heads = [5, 6, 7, 8, 9].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const pulls: Pull[] = [5, 6, 7, 8, 9].map((number, index) => ({
+			number,
+			head: heads[index],
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{
+					id: `R${number}`,
+					createdAt: at(2 + index),
+					reason: "failed_checks",
+					actor: "github-merge-queue",
+					before: heads[index],
+				},
+			],
+		}));
+		const runs: Run[] = [5, 6, 7, 8, 9].map((number, index) => ({
+			...failedRun(number, at(1 + index), brokenBase),
+			id: 10 + index,
+		}));
+		const github = { ...world(pulls.slice(0, 1), runs), origin: repo.origin };
+		fix.round(5, requeueScript("base", "Check / test"));
+		github.now = Date.parse(at(10));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("fixing 5");
+		await exited(state);
+		github.now = Date.parse(at(11));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`parked 5 ${brokenBase}`]);
+		github.pulls.push(...pulls.slice(1));
+		github.now = Date.parse(at(12));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(
+			expect.arrayContaining([6, 7, 8, 9].map((n) => `parked ${n} ${brokenBase}`)),
+		);
+		expect(fix.calls()).toHaveLength(1);
+
+		repo.push(6, { "feature-6.txt": "updated\n" });
+		pulls[2].labels = ["quest:active"];
+		pulls[3].state = "CLOSED";
+		pulls[4].base = "release";
+		github.now = Date.parse(at(13));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"dropped 6 ended",
+			"dropped 7 held",
+			"dropped 8 closed",
+			"dropped 9 ended",
+		]);
+		expect(github.comments[7].at(-1)!.body).toContain(HELD);
+
+		// More failed collections than an ordinary fixer gets, spanning both the hold and its resume.
+		for (let minute = 14; minute < 18; minute++) {
+			if (minute === 16) repo.advance({ "fix.txt": "healed\n" });
+			let unreadable = true;
+			github.unreadable = (pull) => {
+				if (pull.number !== 5 || !unreadable) return false;
+				unreadable = false;
+				return true;
+			};
+			github.now = Date.parse(at(minute));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+			expect(unreadable).toBe(false);
+		}
+		github.unreadable = undefined;
+		github.now = Date.parse(at(18));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${heads[0]}`]);
+		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${heads[0]}`]);
+		expect(github.comments[5].filter((comment) => comment.body.includes("parked this pull request"))).toHaveLength(
+			1,
+		);
+	});
+});
+
+test("broken-base matching uses queue task and test details and skips coarse wrapper-only failures", () => {
+	const state = tempDir();
+	const path = join(state, "build.log");
+	const jobs = [{ workflow: "Queue build", name: "Build", step: "Check and test", url: "", conclusion: "failure" }];
+	const parse = (log: string) => {
+		writeFileSync(path, log);
+		return extractDropSignature(jobs, path)!;
+	};
+	const coarse = parse("plain exit 1\n");
+	recordBrokenBase(state, { baseSha: BASE, signature: coarse, failure: "wrapper" });
+	expect(findBrokenBase(state, BASE, coarse)).toBeUndefined();
+
+	const failed = parse("test | (fail) suite > alpha [12ms]\nquest: test failed in 1.0s: exit 1\n");
+	recordBrokenBase(state, { baseSha: BASE, signature: failed, failure: "alpha" });
+	const replay = parse(
+		"test | (fail) suite > alpha [8ms]\n::error::[tests.test] test failed\n== The pull request's own checks on deadbeef ==\nquest: format failed in 0.5s: exit 1\n",
+	);
+	expect(findBrokenBase(state, BASE, replay)?.failure).toBe("alpha");
+	const different = parse("test | (fail) suite > beta [9ms]\nquest: test failed in 0.9s: exit 1\n");
+	expect(findBrokenBase(state, BASE, different)).toBeUndefined();
+
+	const annotation = parse("2026-12-10T12:00:00Z ##[error]Missing base dependency\n");
+	recordBrokenBase(state, { baseSha: BASE, signature: annotation, failure: "missing base dependency" });
+	expect(findBrokenBase(state, BASE, annotation)?.failure).toBe("missing base dependency");
+	expect(findBrokenBase(state, BASE, parse("##[error]Invalid dependency in this pull request\n"))).toBeUndefined();
+	expect(findBrokenBase(state, BASE, parse("##[error]Process completed with exit code 1.\n"))).toBeUndefined();
 });
 
 test("a flaky test's follow-up quest is named for the test and written from a fixed template", () => {
@@ -3058,4 +3969,281 @@ Failing jobs:
 
 - [Job 1](https://github.com/o/r/actions/runs/1/job/2)
 `);
+});
+
+describe("adaptive active-build polling", () => {
+	test("watchPass reports active while a PR is in GitHub's merge queue or a fixer is running, and idle when clear", async () => {
+		const state = tempDir();
+		const github = world([{ number: 1, head: HEAD, removals: [], enqueues: [], queued: at(0) }]);
+		const active = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(active.state).toBe("active");
+		expect(active.inQueue).toBe(true);
+
+		github.pulls = [];
+		const idle = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(idle.state).toBe("idle");
+		expect(idle.inQueue).toBe(false);
+
+		// A recorded fixer job keeps watchPass active when a fixer is configured, and idle when not.
+		writeFileSync(
+			join(state, "watch-job-1.json"),
+			JSON.stringify({ pid: process.pid, checkout: join(state, "c"), entry: { number: 1 } }),
+		);
+		const withoutFixer = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(withoutFixer.state).toBe("idle");
+		const withFixer = await runWatchPass(REPOSITORY, { state }, deps(github), {
+			root: privateRepository(state),
+			fixer: "/bin/true",
+			jobs: 1,
+			effort: "low",
+			timeout: 60,
+			tags: [],
+			branches: [],
+			token: async () => "tok",
+			read: async () => "",
+		});
+		expect(withFixer.state).toBe("active");
+		expect(withFixer.inQueue).toBe(false);
+	});
+
+	test("own-queue daemonLoop polls active builds every 5s with conditional 304s, wakes immediately on check completion, and respects rate-limit and error backoff", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("Fast land", { "fast.txt": "ok\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const delays: number[] = [];
+		const warnings: string[] = [];
+		const limits = new Map<string, RateLimit>();
+		const requests: { method: string; path: string; status: number; ifNoneMatch: string | null }[] = [];
+		const baseDeps = await forge.deps(watchPermissions(false, true).api);
+		const cache = memoryResponseCache();
+		let failNext = false;
+		let simulatedQuota: { remaining: number; limit: number } = { remaining: 4800, limit: 5000 };
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: (line) => warnings.push(line),
+			sleep: async (ms) => {
+				delays.push(ms);
+				clock += ms;
+			},
+			fetch: (async (input, init) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				const headers = new Headers(res.headers);
+				headers.set("x-ratelimit-resource", "core");
+				headers.set("x-ratelimit-limit", String(simulatedQuota.limit));
+				headers.set("x-ratelimit-remaining", String(simulatedQuota.remaining));
+				headers.set("x-ratelimit-reset", String(Math.floor((clock + 3600_000) / 1000)));
+				recordRateLimit(limits, headers);
+				const url = new URL(req.url);
+				requests.push({
+					method: req.method,
+					path: url.pathname,
+					status: res.status,
+					ifNoneMatch: req.headers.get("if-none-match"),
+				});
+				return new Response(res.status === 304 ? null : await res.text(), {
+					status: res.status,
+					statusText: res.statusText,
+					headers,
+				});
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			warn: (line) => warnings.push(line),
+		});
+
+		let ticks = 0;
+		let graphqlBeforePolls = 0;
+		await daemonLoop(
+			async () => {
+				ticks++;
+				if (failNext) {
+					failNext = false;
+					throw new Error("simulated pass failure");
+				}
+				const result = await iteration();
+				forge.settle();
+				if (ticks === 1) {
+					// Tick 1: started build -> active, sleeps 5s.
+					expect(result).toBe("active");
+					const sha = queued(forge, 1)!;
+					(forge.repo.commitRuns ??= {})[sha] = [];
+					graphqlBeforePolls = requests.filter((r) => r.path === "/graphql").length;
+					// Drop remaining quota to 20% before tick 2's poll so tick 2 backs off to 10s.
+					simulatedQuota = { remaining: 1000, limit: 5000 };
+				} else if (ticks === 2) {
+					// Tick 2: lightweight REST poll (200 with ETag), zero GraphQL calls; sleeps 10s due to 20% quota.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					simulatedQuota = { remaining: 4800, limit: 5000 };
+				} else if (ticks === 3) {
+					// Tick 3: conditional If-None-Match gets 304 Not Modified, zero GraphQL calls; sleeps 5s again.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					const lastCheckRuns = requests.filter((r) => r.path.endsWith("/check-runs")).at(-1);
+					expect(lastCheckRuns?.status).toBe(304);
+					expect(lastCheckRuns?.ifNoneMatch).toBeTruthy();
+					// Now checks pass! Next tick wakes immediately to full pass and lands.
+					report(forge, 1, "SUCCESS");
+				} else if (ticks === 4) {
+					// Tick 4: lightweight poll sees check completion -> immediately runs full pass -> lands -> immediate (0ms sleep)!
+					expect(result).toBe("immediate");
+					expect(warnings.some((w) => w.startsWith("landed 1 "))).toBe(true);
+				} else if (ticks === 5) {
+					// Tick 5: immediate post-land refresh pass -> queue is now empty -> idle (60s sleep)!
+					expect(result).toBe("idle");
+					// Trigger consecutive pass failures on ticks 6-7 to verify exponential backoff (1s, 2s).
+					failNext = true;
+				}
+				return result;
+			},
+			trackedDeps,
+			() => ticks >= 6,
+			() => activePollDelay(limits.values(), clock),
+		);
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, ACTIVE_MIN_DELAY, IDLE_DELAY, 1000]);
+	});
+
+	test("own-queue daemon runs a safety-net full pass after 60s even when check state has not changed, and never skips an immediate post-land pass while a fixer runs", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("First", { "first.txt": "1\n" });
+		forge.pull("Second", { "second.txt": "2\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const baseDeps = await forge.deps(watchPermissions(false, true).api);
+		let graphqlCount = 0;
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache: memoryResponseCache(),
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input, init) => {
+				const url = new URL(new Request(input, init).url);
+				if (url.pathname === "/graphql") graphqlCount++;
+				return baseDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const fix: FixContext = {
+			root: queue.root,
+			fixer: "/bin/true",
+			jobs: 1,
+			effort: "low",
+			timeout: 60,
+			tags: [],
+			branches: [],
+			token: queue.token,
+			read: queue.read,
+		};
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			fix,
+			warn: () => {},
+		});
+
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		const sha1 = queued(forge, 1)!;
+		(forge.repo.commitRuns ??= {})[sha1] = [];
+		const afterFirstFull = graphqlCount;
+
+		// At +5s: lightweight REST probe only, zero GraphQL calls.
+		clock += 5_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBe(afterFirstFull);
+
+		// At +60s: safety-net full pass runs even though checks are unchanged.
+		clock += 55_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBeGreaterThan(afterFirstFull);
+
+		// Simulate an active background fixer running alongside PR 1 landing.
+		writeFileSync(
+			join(queue.state, "watch-job-99.json"),
+			JSON.stringify({
+				pid: process.pid,
+				started: clock,
+				checkout: join(queue.state, "c"),
+				entry: { number: 99 },
+			}),
+		);
+		clock += 5_000;
+		report(forge, 1, "SUCCESS");
+		expect(await iteration()).toBe("immediate");
+		forge.settle();
+
+		// Immediate follow-up pass at +0ms must run a full pass (starting PR 2), not fast-path on the running fixer.
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		expect(queued(forge, 2)).toBeTruthy();
+	});
+
+	test("paused non-handback fixer results and retry-cooling jobs do not trigger fast wakeups", () => {
+		const state = tempDir();
+		const now = Date.parse("2026-04-12T12:00:00Z");
+		const pauseUntil = new Date(now + 30 * 60_000).toISOString();
+		writeFileSync(
+			join(state, "runner-health.json"),
+			JSON.stringify({
+				seen: {},
+				paused: {
+					runner: "r1",
+					since: new Date(now).toISOString(),
+					until: pauseUntil,
+					numbers: [1, 2],
+					failure: "disk full",
+				},
+			}),
+		);
+		const jobPath = join(state, "watch-job-10.json");
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				result: { number: 10, action: "fixed", head: "a".repeat(40) },
+			}),
+		);
+		writeFileSync(`${jobPath}.exit`, "0");
+		// While the runner pause holds, a collected non-handback result neither triggers fast wakeups nor stays active.
+		expect(readyFixes(state, now)).toBe(false);
+		expect(activeFixes(state, now)).toBe(false);
+		// Once the runner pause expires, it wakes immediately to collect and requeue.
+		expect(readyFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+		expect(activeFixes(state, Date.parse(pauseUntil) + 1)).toBe(true);
+
+		// A failed collection in its 60s retry cooldown also suppresses fast wakeups until 60s elapse.
+		writeFileSync(
+			jobPath,
+			JSON.stringify({
+				pid: process.pid,
+				checkout: join(state, "c"),
+				entry: { number: 10 },
+				handback: "comment failed",
+				failures: 1,
+				failedAt: now,
+			}),
+		);
+		expect(readyFixes(state, now + 5_000)).toBe(false);
+		expect(activeFixes(state, now + 5_000)).toBe(false);
+		expect(readyFixes(state, now + IDLE_DELAY)).toBe(true);
+		expect(activeFixes(state, now + IDLE_DELAY)).toBe(true);
+	});
 });

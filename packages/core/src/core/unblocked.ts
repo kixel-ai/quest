@@ -16,7 +16,7 @@ import {
 } from "./doc";
 import type { Repository } from "./forge";
 import { type Evidence, type Ref, references } from "./liveness";
-import { parked, ready, treeOrder } from "./ready";
+import { ready, treeOrder } from "./ready";
 import { ROOT, check, formatFinding } from "./rules";
 import { type Wait, type WaitItem, type WaitProblem, onMaintainer, standingWaits, waitItems } from "./waiting";
 
@@ -34,7 +34,7 @@ export interface RankedQuest {
 export interface Ranking {
 	/** The rank of the root's child that holds `path`, lowest first; the root itself sorts last. */
 	priority(path: string): number;
-	/** Distinct transitive dependents of `path`, excluding epic membership, milestones, and parked work, including what an epic requiring it holds back. */
+	/** Distinct transitive dependents of `path`, excluding epic membership and milestones, including what an epic requiring it holds back. */
 	impact(path: string): number;
 }
 
@@ -51,9 +51,6 @@ export function ranking(docs: Doc[]): Ranking {
 		reverse.set(target, dependents);
 	};
 	for (const doc of docs) {
-		// Parked work runs nothing, so it neither scores as a dependent nor
-		// passes impact through.
-		if (parked(docs, doc)) continue;
 		// An epic's `Required` holds back everything under it, so each of those
 		// quests depends on its blockers, milestones' included.
 		for (const target of gates(docs, doc)) depend(target, doc.path, false);
@@ -117,15 +114,14 @@ export interface Gate {
 
 /**
  * Every document whose own `## Waiting` section stalls a blocked quest, in
- * tree order. A dependent is stalled when it has no `Parked` item, future
- * `Scheduled` date, or `## Waiting` item of its own or on an epic above it,
- * and every open quest its `Required` entries name is ready but held back by
- * a wait on it or an epic above it, so nobody can move it until those waits
- * clear. Whether the held quest has work left beyond its waits is not
- * something the tree records. It counts `alone` for the one section holding
- * all of those waits, else `jointly` for each. An epic blocker's own README is
- * not counted as work while it holds quests. Validates the tree first, as
- * `unblocked` does.
+ * tree order. A dependent is stalled when it has no future `Scheduled` date or
+ * `## Waiting` item of its own or on an epic above it, and every open quest
+ * its `Required` entries name is ready but held back by a wait on it or an
+ * epic above it, so nobody can move it until those waits clear. Whether the
+ * held quest has work left beyond its waits is not something the tree records.
+ * It counts `alone` for the one section holding all of those waits, else
+ * `jointly` for each. An epic blocker's own README is not counted as work
+ * while it holds quests. Validates the tree first, as `unblocked` does.
  */
 export function gating(docs: Doc[], today: string): ({ path: string } & Gate)[] {
 	ranking(docs);
@@ -145,7 +141,7 @@ function stalled(docs: Doc[], today: string): ({ path: string } & Gate)[] {
 	};
 	const counts = new Map<string, Gate>();
 	for (const doc of docs) {
-		if (isEpic(docs, doc) || startable.has(doc.path) || parked(docs, doc)) continue;
+		if (isEpic(docs, doc) || startable.has(doc.path)) continue;
 		const above = [doc, ...ancestors(docs, doc.path)];
 		if (above.some((d) => own(d) || entries(d, SCHEDULED).some((entry) => pending(entry, today)))) continue;
 		const sections = new Set<string>();
@@ -190,7 +186,7 @@ export interface WaitingQuest {
 	pr: string | null;
 	/** Distinct transitive dependents, as `quest unblocked` counts them. */
 	dependents: number;
-	/** No `Required` entry, `Parked` item, or future `Scheduled` date remains on it or an epic above it, so clearing its waits lets the work go on. */
+	/** No `Required` entry or future `Scheduled` date remains on it or an epic above it, so clearing its waits lets the work go on. */
 	ready: boolean;
 	/** The blocked quests its own `## Waiting` section holds back, as `gating` counts them. */
 	gates: Gate;
@@ -225,14 +221,14 @@ export interface WaitingOptions {
 }
 
 /**
- * Every quest with a `## Waiting` section, unless it or an epic above it is
- * parked, and every draft in `drafts` handed back with one, holding the items
- * `options` keeps: those waiting on the maintainer first, then milestone order,
- * descending downstream impact, ready before blocked, then tree order, with
- * drafts after quests in the order given. A draft ranks as the quest its branch
- * carries, or last when it carries none. Readiness is as of `today`, a
- * `YYYY-MM-DD` date. Validates the tree first, as `unblocked` does. With
- * `options.check`, only the entries kept within `options.limit` are checked.
+ * Every quest with a `## Waiting` section, and every draft in `drafts` handed
+ * back with one, holding the items `options` keeps: those waiting on the
+ * maintainer first, then milestone order, descending downstream impact, ready
+ * before blocked, then tree order, with drafts after quests in the order given.
+ * A draft ranks as the quest its branch carries, or last when it carries none.
+ * Readiness is as of `today`, a `YYYY-MM-DD` date. Validates the tree first,
+ * as `unblocked` does. With `options.check`, only the entries kept within
+ * `options.limit` are checked.
  */
 export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}): WaitingQuest[] {
 	const { drafts = [], maintainer: only = false, pc = true, limit, check: checking } = options;
@@ -259,11 +255,8 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 			items,
 		};
 	};
-	// Nobody acts on parked work's waits until it is unparked. A draft for it is
-	// still listed: an open PR is live work whatever its quest says.
 	const quests = treeOrder(docs)
 		.map((path) => byPath.get(path)!)
-		.filter((doc) => !parked(docs, doc))
 		.map((doc) => entry(doc.path, null, waitItems(doc)));
 	const pulls = drafts.map((draft) => {
 		const quest = branchQuest(draft.branch);

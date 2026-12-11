@@ -25,13 +25,9 @@ What to measure and report:
 
 ## Waiting
 
-- Severity and behavior-high risk sample: Wait for roughly 2 to 3 weeks of merged PRs with mature 7-day escape windows after severity attribution, behavior-high `RISK.md` rules, and diff-size escalation land. Check mature PR counts in Kixel Quest (`quest query`).
-
-## Required
-
-- [Caused by lines carry a severity](/quest/m1/caused-by-severity.md) - records realized breakage blast radius beside the culprit's risk tier
+- Severity and behavior-high risk sample: diff-size escalation (`packages/cli/src/oversized.ts`) and `## Caused by` severity attribution ([kixel-ai/quest#1734](https://github.com/kixel-ai/quest/pull/1734), landed 2026-12-10) are live on `main`; wait for roughly 2 to 3 weeks of merged PRs with mature 7-day escape windows after behavior-high `RISK.md` rules land (earliest ~2026-12-31). Check mature PR counts with populated `severity` in Kixel Quest (`quest query`).
 
 ## Related
 
-- [Routing view: quality against cost for every cell](/quest/m0/insight/routing-view.md) - risk-tier escape charts by severity
-- [Surface human-vs-AI decision convergence and reviewer ROI in ClickHouse](/quest/m0/insight/operator-decisions-and-convergence.md) - classifier override rate views
+- [Routing view: writer frontier, unified Reviewer ROI, active A/B cohorts, and coverage](/quest/m1/insight/routing-view.md) - risk-tier escape charts by severity and classifier override rate views
+- [Surface decision convergence, auto-merge outcomes, and closed-unmerged spend in ClickHouse](/quest/m1/insight/operator-decisions-and-convergence.md) - auto-merge and decision convergence views
