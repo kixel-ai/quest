@@ -118,9 +118,9 @@ export interface Process {
 /**
  * How a round ended: a fixer commit (`fixed`), a clean base merge with no fixer edit (`merged`), no new
  * commit for a failure the fixer found no cause of outside the PR (`unchanged`), an unchanged re-enqueue
- * for the cause it named (`flaky`, `base`, or `environment`), or a handback.
+ * for the cause it named (`flaky`, `base`, or `environment`), a parked base failure, or a handback.
  */
-export type Outcome = "fixed" | "merged" | "unchanged" | Cause | "handback";
+export type Outcome = "fixed" | "merged" | "unchanged" | Cause | "parked" | "handback";
 
 /** One failure a pick was blamed for, and what came of it. */
 export interface Round {
@@ -222,22 +222,22 @@ const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly stri
  * The stop rule `round` fires after `rounds`, the pick's earlier rounds, if any. A re-enqueue resets
  * neither of the other rules: the failure a fix addressed recurring after flaky rounds is still a
  * repeat. A runner's environment gets one retry per pick, in case a healthy runner takes the build,
- * and spends none of the flaky budget. A fixer's own handback needs no rule.
+ * and spends none of the requeue budget. Parked rounds neither fire nor reset a stop rule.
  */
 export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
-	if (round.outcome === "handback") return undefined;
+	if (round.outcome === "handback" || round.outcome === "parked") return undefined;
 	if (round.outcome === "unchanged") return "unchanged";
 	// The runner's verdict stands even on a step a fix just addressed: a broken cache fails that step too.
 	if (round.outcome === "environment")
 		return rounds.some((item) => item.outcome === "environment") ? "environment" : undefined;
-	const last = rounds.filter((item) => !requeue(item.outcome)).at(-1);
+	const last = rounds.filter((item) => !requeue(item.outcome) && item.outcome !== "parked").at(-1);
 	if (
 		(last?.outcome === "fixed" || last?.outcome === "merged") &&
 		signature(last.failure) === signature(round.failure)
 	)
 		return "repeated";
 	if (!requeue(round.outcome)) return undefined;
-	const counted = rounds.filter((item) => item.outcome !== "environment");
+	const counted = rounds.filter((item) => item.outcome !== "environment" && item.outcome !== "parked");
 	let streak = 1;
 	for (let index = counted.length - 1; index >= 0 && requeue(counted[index].outcome); index--) streak++;
 	return streak >= REQUEUE_LIMIT ? "requeued" : undefined;
@@ -256,7 +256,7 @@ export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failu
 		case "requeued":
 			return `stop rule (requeue limit): the failure was requeued unchanged ${REQUEUE_LIMIT} times in a row, last ${
 				round.outcome === "base"
-					? "because the base fails it too; the base may need a fix"
+					? "because the failure still reproduces on a recently tested base commit"
 					: "judged flaky; it may be a real nondeterministic bug"
 			}`;
 		case "environment":

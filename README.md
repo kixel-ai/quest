@@ -1133,11 +1133,20 @@ the cause the fixer named for a failed build it requeued unchanged (`flaky`,
 cause. Its failure signature is the test or step the fixer names, compared
 without quoting or repeated whitespace, falling back to the failing job and
 step, or, for a conflict, the base it conflicted with. The pick keeps going
-while each round makes progress: an `unchanged` round, the failure a fix
-addressed recurring right after it, three `flaky` or `base` re-enqueues in a
-row, or a second `environment` round in the pick hand it back. An
-`environment` round spends none of the flaky budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`. A crashed
+while each round makes progress. An `unchanged` round, the failure a fix
+addressed recurring right after it, three unchanged re-enqueues in a row
+judged `flaky` or `base`, or a second `environment` round hands it back.
+`environment` spends none of the requeue budget, and its handback asks for
+the runner's health to be checked rather than for `/quest-iterate`.
+
+If the fixer finds the failure on the base and the base still points to that
+commit, the watcher parks the PR's round, frees the fixer slot, and posts one
+comment with the last known green commit range for the failing workflow when
+available. Further queue drops with the same comparable failure on that base
+park without spawning a fixer. Non-matching PRs can still build and land.
+Once the base advances, the watcher re-enqueues parked PRs whose picks still
+stand without spending their requeue budget. If the base moved while the
+fixer was still running, the watcher applies the usual requeue rules. A crashed
 fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as
@@ -1405,7 +1414,8 @@ the pick rather than dropping it to the land fixer; a run that starts later gets
 a full `--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
-context: its position, the build in progress with a link to its run, and the
+context: its position, the build in progress with a link to its run, a parked
+wait when waiting for the base to move past a broken commit, and the
 outcome. A queue branch goes, with its unfinished runs cancelled, once its pick
 lands or leaves the queue, and the first pass deletes the queue branches an
 earlier process left behind. Once the base has GitHub's merge queue, the next

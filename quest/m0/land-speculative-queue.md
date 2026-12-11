@@ -67,7 +67,3 @@ Implementation design:
 ## Closes
 
 - [#1742](https://github.com/kixel-ai/quest/issues/1742)
-
-## Related
-
-- [Park base-blamed PRs in quest land until the base advances](/quest/m0/land-base-parking.md) - prevents a broken base from wasting queue builds and fixer runs on doomed PRs
