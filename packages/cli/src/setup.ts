@@ -1,6 +1,6 @@
 // `quest init` and `quest uninstall`: install skill stubs and reverse it.
 //
-// Init applies the core's file plans (`planInit`, then `planAudits`) to the checkout, then
+// Init applies the core's file plan (`planInit`) to the checkout, then
 // registers the clone's merge driver. Uninstall never deletes the quest tree.
 
 import {
@@ -28,7 +28,6 @@ import {
 	lines,
 	newline,
 	InitRefused,
-	planAudits,
 	planInit,
 } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
@@ -44,7 +43,7 @@ export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/core";
  */
 export function init(root: string): string[] {
 	const repo = checkout(root);
-	const changes = [...planInit(repo, SKILLS), ...planAudits(repo)];
+	const changes = planInit(repo, SKILLS);
 	for (const { path, content } of changes) {
 		if (content === null) {
 			rmSync(join(root, path));
@@ -225,12 +224,12 @@ function removeLine(root: string, path: string, marker: string): boolean {
 
 /**
  * What `quest init` would change in `root`'s stubs, one line each: a missing,
- * outdated, or retired skill stub, a shipped audit's missing stub, or a file in the way that init refuses to touch. Reusing init's plans keeps this from
+ * outdated, or retired skill stub, or a file in the way that init refuses to touch. Reusing init's plans keeps this from
  * drifting from what init writes.
  */
 export function stubFindings(root: string): string[] {
 	const repo = checkout(root);
-	return [...skillFindings(repo), ...auditFindings(repo)];
+	return skillFindings(repo);
 }
 
 const FIX = "run the repository's pinned `quest init` and commit the result";
@@ -258,25 +257,5 @@ function skillFindings(repo: Checkout): string[] {
 						? "is outdated"
 						: "is missing";
 			return `${path}: ${why}; ${FIX}`;
-		});
-}
-
-/** The stubs `quest init` would plant for shipped audits no quest names, not the milestone READMEs they sit in. */
-function auditFindings(repo: Checkout): string[] {
-	// Without a quest tree there are no audits to run, and init would recreate one the repository dropped.
-	if (repo.stat("quest/README.md") !== "file") return [];
-	let changes: ReturnType<typeof planAudits>;
-	try {
-		changes = planAudits(repo);
-	} catch (error) {
-		// Every refusal here is about a path an audit's stub or its milestone needs.
-		if (error instanceof InitRefused) return [error.message];
-		throw error;
-	}
-	return changes
-		.filter(({ path }) => !path.endsWith("/README.md"))
-		.map(({ path }) => {
-			const name = path.slice(path.lastIndexOf("/audit-") + "/audit-".length, -".md".length);
-			return `${path}: is missing; ${FIX}, or, if the maintainer declines the audit, list \`${name}\` under \`## Skipped audits\` in \`quest/README.md\``;
 		});
 }

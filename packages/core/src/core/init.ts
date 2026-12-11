@@ -4,17 +4,9 @@
 // The plan touches only skill stubs (writing missing or outdated ones and
 // removing those of retired skills), one reference line in the root agent
 // instructions, one `.gitattributes` line, and `quest/README.md` when missing.
-// A second plan (`planAudits`) adds a stub per shipped audit no quest names
-// and the root does not skip, with the milestone it goes in. It never edits a
-// quest, so a planted stub is the repository's from then on.
 // It writes no Claude Code hooks: Quest's hooks are a user-level opt-in
 // (`quest setup`), since a repository's settings would force them on every
 // contributor.
-
-import { AUDITS, type Audit, covered } from "./audit";
-import { type Doc, has, holds, isMilestone, isQuest, parse } from "./doc";
-import { encode } from "./edit";
-import { comparePaths } from "./path";
 
 /** Installed skills carry this prefix so they don't collide with a repository's own. */
 export const PREFIX = "quest-";
@@ -150,113 +142,6 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 		if (content !== null) changes.push({ path, content });
 	}
 	return changes;
-}
-
-/** A milestone named `mN`, capturing N. */
-const NUMBERED = /^m(0|[1-9]\d*)$/;
-
-/**
- * The stubs for every shipped audit no quest names and the root README does
- * not skip, with any milestone they need. Milestones run in path order. Each
- * first run waits for the work under way: it goes in the milestone after the
- * lowest open one, with `Required` on it. After an `mN` that is m(N+1),
- * created when missing; after any other name it is the next milestone there
- * is, or, with none after it, the open milestone itself, unblocked, since a
- * milestone cannot require itself. Where no milestone is open, nothing is
- * under way to wait for, and a link to a finished milestone would fail `quest
- * check`, so the stubs go after the lowest milestone, m1 after an m0 created
- * when there is none, and are ready at once.
- */
-export function planAudits(repo: Checkout): InitChange[] {
-	const { paths, docs } = questDocs(repo);
-	const done = covered(docs, "quest/README.md");
-	const missing = AUDITS.filter((audit) => !done.has(audit.name));
-	if (missing.length === 0) return [];
-
-	const byName = new Map(docs.filter((doc) => isMilestone(doc.path)).map((doc) => [doc.path.split("/")[1], doc]));
-	const milestones = [...byName.keys()].sort(comparePaths);
-	const open = milestones.filter((name) => {
-		const milestone = byName.get(name)!;
-		return has(milestone, "Required") || paths.some((path) => holds(milestone.path, path));
-	});
-	const after = open[0] ?? milestones[0] ?? "m0";
-	const number = NUMBERED.exec(after)?.[1];
-	const target =
-		number !== undefined
-			? `m${Number(number) + 1}`
-			: (milestones.find((name) => comparePaths(name, after) > 0) ?? after);
-	const required = open.length > 0 && target !== after ? after : null;
-
-	const changes: InitChange[] = [];
-	for (const name of [after, target]) {
-		const path = `quest/${name}/README.md`;
-		if (byName.has(name) || changes.some((change) => change.path === path)) continue;
-		checkPath(repo, path, "file");
-		if (repo.lstat(path) !== null) refuse(path, "is not a quest document");
-		// Its branch, `quest/<name>`, cannot exist beside the milestone's.
-		if (repo.lstat(`quest/${name}.md`) !== null)
-			refuse(`quest/${name}.md`, `is in the way of milestone ${name}, which an audit's stub needs`);
-		changes.push({ path, content: milestoneReadme(name) });
-	}
-	for (const audit of missing) {
-		const path = `quest/${target}/audit-${audit.name}.md`;
-		checkPath(repo, path, "file");
-		// No quest names the audit, so whatever sits here is other work, and its branch would nest a stub's.
-		for (const taken of [path, path.slice(0, -".md".length)])
-			if (repo.lstat(taken) !== null)
-				throw new InitRefused(
-					taken,
-					`${taken} is in the way of the \`${audit.name}\` audit's stub, which no quest names; move it, or, if the maintainer declines the audit, list \`${audit.name}\` under \`## Skipped audits\` in \`quest/README.md\`, before running \`quest init\``,
-				);
-		changes.push({ path, content: auditStub(audit, required) });
-	}
-	return changes;
-}
-
-/** A milestone README `quest init` creates for a stub to sit in, `mN` alone, with a one-line Goal. */
-function milestoneReadme(name: string): string {
-	const number = Number(NUMBERED.exec(name)![1]);
-	return number === 0
-		? "# m0\n\n## Goal\n\nThe work to do first.\n"
-		: `# After m${number - 1}\n\n## Goal\n\nThe work that follows m${number - 1}.\n`;
-}
-
-/** A planted audit stub: the audit's title and name, a Goal pointing at its definition, and the milestone it waits for. */
-function auditStub(audit: Audit, after: string | null): string {
-	const required =
-		after === null
-			? ""
-			: `\n## Required\n\n- [${after}](/${encode(`quest/${after}/README.md`)}) - the audit runs after it\n`;
-	return (
-		`# ${audit.title}\n\n## Goal\n\nRun the \`${audit.name}\` audit: \`quest audit ${audit.name}\` prints what it ` +
-		`checks, what each finding becomes, and how to plan its next run.\n\n## Audit\n\n- ${audit.name}\n${required}`
-	);
-}
-
-/**
- * Every quest document's path under `quest/`, as `quest check` collects them (symlinked files are read,
- * symlinked directories skipped), and the documents an audit plan reads: the milestone READMEs and any
- * whose text, without emphasis, code, and escape marks, holds either heading's name, so a decorated or
- * setext heading still counts. Parsing the rest would take a 500-document tree's hook from 0.1s to 0.5s.
- */
-function questDocs(repo: Checkout): { paths: string[]; docs: Doc[] } {
-	const paths: string[] = [];
-	const docs: Doc[] = [];
-	const walk = (dir: string) => {
-		for (const name of repo.list(dir)) {
-			const path = `${dir}/${name}`;
-			if (repo.lstat(path) === "dir") walk(path);
-			else if (isQuest(path) && repo.stat(path) === "file") {
-				paths.push(path);
-				const text = repo.read(path);
-				const plain = text.replace(/[*_`\\]/g, "");
-				if (isMilestone(path) || plain.includes("Audit") || /Skipped\s+audits/.test(plain))
-					docs.push(parse(path, text));
-			}
-		}
-	};
-	if (repo.stat("quest") === "dir") walk("quest");
-	return { paths, docs };
 }
 
 /** Check an install destination and its parents before any writes, following valid symlinks. */
