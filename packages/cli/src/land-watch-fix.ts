@@ -35,9 +35,10 @@ import {
 	type FixResult,
 	GENERATE_BRANCH,
 	GENERATE_INPUT,
-	GENERATOR,
 	knownFlaky,
+	MERGER,
 	parseFixResult,
+	ranModel,
 	readFixResult,
 } from "./land-fix";
 import {
@@ -157,6 +158,8 @@ interface WatchJob extends Process {
 	unreviewed?: boolean;
 	/** A `[land.generated]` pass with no agent, which the fixer takes over unless it settles the PR. */
 	generate?: Generation;
+	/** Why the `[land.generated]` pass this fixer round took over failed, which its handback repeats. */
+	generateFailure?: string;
 	/** The regeneration the watcher proved, whose regenerated commit's quest review covers the head it put back. */
 	regenerated?: Regeneration;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
@@ -185,8 +188,6 @@ function flakyAdvice(root: string, base: { ref: string; sha: string }): string {
 	return `repair the flaky test or revert its cause on ${branch}, then port the change to ${base.ref}, whose queue never disables a test.`;
 }
 
-/** How the watcher signs the base merges it makes itself, with no model. */
-export const MERGER = "quest land watch";
 /** How a requeue comment says the fixer found the failure was not the PR's, by its cause. */
 const JUDGED: Record<Cause, string> = {
 	flaky: "judged the failure flaky",
@@ -784,9 +785,10 @@ async function take(
 	}
 	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only.
 	const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
+	const generateFailure = removal.generated?.base === base.sha ? removal.generated.failure : undefined;
 	writeFileSync(
 		input,
-		`${readFileSync(log, "utf8").trimEnd()}\n\n${await checksSection(github, repository, entry.id, removal.head)}`,
+		`${readFileSync(log, "utf8").trimEnd()}\n\n${generateFailure ? `== The base's [land.generated] pass failed on this head first ==\n\n${generateFailure}\n\n` : ""}${await checksSection(github, repository, entry.id, removal.head)}`,
 		{ mode: 0o600 },
 	);
 	log = input;
@@ -804,7 +806,7 @@ async function take(
 	// A base declaring `[land.generated]` first regenerates its files with no agent, once per base: on a conflict only
 	// in them, or on a failed build, which stale ones may explain. Whatever that pass leaves goes to the fixer.
 	let pass: Generation | undefined;
-	if (removal.generated !== base.sha) {
+	if (removal.generated?.base !== base.sha) {
 		try {
 			const found = generation(context.root, removal.head, base.sha);
 			if ("merge" in found) pass = found;
@@ -854,6 +856,7 @@ async function take(
 					}),
 			...(dropSig ? { dropSignature: dropSig } : {}),
 			...(pass ? { generate: pass } : {}),
+			...(generateFailure ? { generateFailure } : {}),
 		};
 		const name = `job-${basename(checkout)}`;
 		await launch(
@@ -962,7 +965,7 @@ async function collect(
 			save(removalPath(state, number), {
 				...removal,
 				taken: undefined,
-				generated: job.base.sha,
+				generated: { base: job.base.sha, failure: job.error ?? "the pass failed" },
 			} satisfies Removal);
 		deps.warn(`quest land watch: the [land.generated] pass on ${number} left it to the fixer: ${job.error}`);
 		finish(path, job);
@@ -1009,7 +1012,7 @@ async function collect(
 				? ""
 				: job.regenerated.kind === "check-fix"
 					? `; ${head} replays ${REGENERATIONS} on ${job.regenerated.parent} byte for byte, so that commit's quest review covers it`
-					: `; ${head} only regenerates [land.generated] files on ${job.regenerated.parents.join(" merged with ")}, so ${job.regenerated.parents[0]}'s quest review covers it`;
+					: `; ${head} only regenerates [land.generated] files on ${job.regenerated.parents.join(" merged with ")}${job.regenerated.earlier.length ? `, itself regenerated from ${job.regenerated.earlier.join(", then from ")}, so the quest review of one of them covers it` : `, so ${job.regenerated.parents[0]}'s quest review covers it`}`;
 		const how =
 			requeued === "armed"
 				? `armed auto-merge on this pull request at ${head}, so it joins the back of the merge queue once its required checks pass`
@@ -1148,13 +1151,15 @@ async function collect(
 			? "parked"
 			: job.merged
 				? "merged"
-				: result.action === "fixed"
-					? "fixed"
-					: result.action === "requeue"
-						? conflict
-							? "unchanged"
-							: (result.cause ?? "unchanged")
-						: "handback";
+				: job.generate
+					? "generated"
+					: result.action === "fixed"
+						? "fixed"
+						: result.action === "requeue"
+							? conflict
+								? "unchanged"
+								: (result.cause ?? "unchanged")
+							: "handback";
 		// Only a flaky verdict counts for its test across every PR, whatever becomes of this pick, and only on the
 		// merge branch: elsewhere nothing disables a test, so the pick's own requeue limit hands it back.
 		if (
@@ -1222,10 +1227,7 @@ async function collect(
 			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
 				carried: carriedBy(state, number, head),
 				// Only the watcher's own record of a generate pass shows one, whichever round put the head back.
-				regenerate: () => {
-					const parents = generatedBy(state, number, head);
-					return parents ? { kind: "generated", parents } : regeneratedFrom(context.root, head);
-				},
+				regenerate: () => generatedBy(state, number, head) ?? regeneratedFrom(context.root, head),
 				covered: (regeneration) => {
 					job.regenerated = regeneration;
 					save(path, job);
@@ -1287,7 +1289,7 @@ async function collect(
 		plan,
 		marked,
 		// A failed fixer's own output names its failure, so it comes before the queue's log, which gets the room left.
-		`${attribution === MERGER || attribution === GENERATOR ? attribution : `${attribution} land fixer`}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
+		`${ranModel(attribution) ? `${attribution} land fixer` : attribution}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.generateFailure ? `\n\nThe base's [land.generated] pass failed first: ${fixerText(job.generateFailure)}` : ""}${job.output !== undefined ? outputSection(job.output) : ""}`,
 		`handback ${name}`,
 		attribution,
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,

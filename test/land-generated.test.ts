@@ -1,7 +1,7 @@
 // `[land.generated]`: the host's merge for a generate pass, the pass itself as `quest land fix` runs it in the fixer's
 // sandbox, and the host's check of what it returns.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
@@ -19,6 +19,7 @@ import { generatedBy, generatedHead, generation, type Generation } from "../pack
 import { tempDir } from "./fixture";
 import { commit, git, repository } from "./git-history";
 import { questOnPath } from "./land-shared";
+import { stubEnv } from "./stubs";
 
 questOnPath();
 
@@ -138,7 +139,7 @@ describe("a generate pass", () => {
 		};
 		const collect = (found = result(), conflict = options.conflict ?? true) =>
 			generatedHead(root, state, 1, generated, checkout, packs, found, conflict);
-		return { root, head, base, generated, state, checkout, run, result, tampered, write, collect };
+		return { root, head, base, generated, state, checkout, packs, run, result, tampered, write, collect };
 	}
 
 	test("runs the base's command with no agent, and the host commits only the declared paths on its parents", async () => {
@@ -165,12 +166,12 @@ describe("a generate pass", () => {
 		expect(git(root, "rev-parse", `${sha}^1`, `${sha}^2`).split("\n")).toEqual([head, base]);
 		expect(git(root, "show", `${sha}:nix/hash`)).toBe("2");
 		expect(git(root, "log", "-1", "--format=%an", sha)).toBe("moq-bot");
-		expect(generatedBy(state, 1, sha)).toEqual([head, base]);
+		expect(generatedBy(state, 1, sha)).toEqual({ kind: "generated", parents: [head, base], earlier: [] });
 		expect(generatedBy(state, 1, head)).toBeUndefined();
 	});
 
 	test("rejects an agent's result, an undeclared edit, a gitlink, and a commit off the host's merge", async () => {
-		const { base, checkout, run, result, tampered, write, collect } = await pass();
+		const { base, checkout, run, result, tampered, write, collect, generated, root, state, packs } = await pass();
 		await run();
 		expect(() => collect({ ...result(), agent: "claude" })).toThrow("an older quest land fix ran an agent");
 		expect(() => collect({ ...result(), model: "opus" })).toThrow("an older quest land fix ran an agent");
@@ -182,8 +183,13 @@ describe("a generate pass", () => {
 			git(checkout, "update-index", "--add", "--cacheinfo", `160000,${"c".repeat(40)},nix/sub`),
 		);
 		expect(() => collect(linked)).toThrow("the generate pass changed the gitlink nix/sub");
+		// Only the tree counts, so a commit off the merge fails as the files it changes from it.
 		const away = tampered(() => write("nix/hash", "away\n"), base);
-		expect(() => collect(away)).toThrow("does not descend from the merge");
+		expect(() => collect(away)).toThrow("the generate pass changed lock, which [land.generated] does not declare");
+		// A merge the host cannot read fails loud rather than reading as no change.
+		const lost = { ...generated, merge: "f".repeat(40) };
+		const declared = tampered(() => write("nix/hash", "declared\n"));
+		expect(() => generatedHead(root, state, 1, lost, checkout, packs, declared, true)).toThrow("git diff-tree");
 	});
 
 	test("a failed build's pass that changes nothing explains nothing, but a conflict's still settles it", async () => {
@@ -194,6 +200,34 @@ describe("a generate pass", () => {
 		const settled = await pass();
 		const same = settled.tampered(() => {});
 		expect(settled.collect(same)).toMatchObject({ action: "fixed", agent: GENERATOR });
+	});
+
+	/** Run the pass with `command` in place of the base's. */
+	const runWith = async (command: string[]) => {
+		const it = await pass();
+		writeFileSync(join(it.checkout, ".git", GENERATE_INPUT), JSON.stringify({ paths: ["nix"], command }));
+		await it.run();
+		return it;
+	};
+
+	test.skipIf(process.platform === "win32")(
+		"runs a multi-call program under the name the command gives it",
+		async () => {
+			const bin = tempDir();
+			symlinkSync(process.execPath, join(bin, "multi-tool"));
+			stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+			const { checkout } = await runWith([
+				"multi-tool",
+				"-e",
+				"require('fs').writeFileSync('nix/hash', process.argv0)",
+			]);
+			expect(git(checkout, "show", `${GENERATE_BRANCH}:nix/hash`)).toBe("multi-tool");
+		},
+	);
+
+	test("passes empty arguments through, as the manifest allows them", async () => {
+		const { checkout } = await runWith(["sh", "-c", 'printf "[%s]" "$1" > nix/hash', "sh", ""]);
+		expect(git(checkout, "show", `${GENERATE_BRANCH}:nix/hash`)).toBe("[]");
 	});
 
 	test("fails when the command fails, so the watcher hands the PR to the fixer", async () => {

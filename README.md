@@ -1338,24 +1338,34 @@ pass: the watcher merges the base into the dropped head itself with the quest
 merge driver, taking the base's side of each declared conflict, and the
 wrapper runs that merge as a fixer round, whose `quest land fix` finds
 `.git/quest-land-generate.json`, checks out the `generate` branch, runs the
-command with no agent and no model credential, and commits only the declared
-paths there. No conflict elsewhere, in a gitlink, or one Git names no file
-for gets a pass. The watcher then requires the result to carry the
-`quest land generate` identity, which a payload never stamps on an agent's,
-to descend from its merge, and to differ from it only in declared paths with
-no gitlink among them, and writes the commit it pushes itself: the dropped
-head, then the base it merged, if the head lacked it, as parents.
+command with no agent, and commits only the declared paths there. The command
+runs the merged tree's code as any fixer round does: its own environment leaves
+out the model key, but the sandbox still holds it. No conflict elsewhere, in a
+gitlink, or one Git names no file for gets a pass. The watcher then requires
+the result to carry the `quest land generate` identity, which a payload never
+stamps on an agent's, and to differ from its merge only in declared paths with
+no gitlink among them, and writes the commit it pushes itself from that tree
+alone: the dropped head, then the base it merged, if the head lacked it, as
+parents.
 `[land.generated]` exempts nothing for the fixer's agent, whose edits of
 declared paths in the protected set are refused as before. A command that
 fails, a result that does not pass, or a failed build's pass that changes
-nothing hands the PR to the fixer on the next pass instead, once per base.
+nothing hands the PR to the fixer on the next pass instead, once per base,
+telling it why; a handback of that round says why too. A pass runs no model,
+so it neither counts toward the fixer's stop rules nor as a land fix in
+`quest usage`.
 
 A high head the watcher wrote from a validated pass needs no new review: its
 own record of the pass, never the commit, lets the dropped head's passing
 `quest review` cover it, at any tier, even where the regenerated files are
 high paths, since only the base's command derived them from the reviewed tree
-and the merged base; the queue's build still checks them. A contributor's head
-still goes back for a security pass, as any head the watcher moves does.
+and the merged base; the queue's build still checks them. That holds through
+a chain of passes, as when the base moves again and the watcher regenerates its
+own regeneration. A PR can still change what the command reads, so hold the
+generator's sources, such as its script and the inputs it evaluates, high in
+[`RISK.md`](#risk-tiers), so such a change gets a high review before it lands.
+A contributor's head still goes back for a security pass, as any head the
+watcher moves does.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation

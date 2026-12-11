@@ -747,6 +747,10 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	).toEqual({
 		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
 	});
+	// An empty argument is an argument; only the program must be named.
+	expect(
+		manifest('[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "x", ""]\n').land.generated?.command,
+	).toEqual(["sh", "-c", "x", ""]);
 	expect(
 		problems(
 			'[land.generated]\npaths = ["nix/", "*.lock", "../x", "/abs", "a/.git/b", "nix", "nix/hashes", ""]\ncommand = []\nextra = 1\n',

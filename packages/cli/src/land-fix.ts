@@ -86,6 +86,10 @@ export const GENERATE_INPUT = "quest-land-generate.json";
 export const GENERATE_BRANCH = "generate";
 /** The identity a generate pass's result carries. An agent's never can: the payload stamps its own on those. */
 export const GENERATOR = "quest land generate";
+/** How the watcher signs the base merges it makes itself, with no model. */
+export const MERGER = "quest land watch";
+/** Whether the mechanical fix signed `by` ran a model: the watcher's own base merge and a generate pass run none. */
+export const ranModel = (by: string): boolean => by !== MERGER && by !== GENERATOR;
 
 /** A regular file of at most 100 KB, never through a link. */
 function readBounded(path: string, what: string): string {
@@ -411,13 +415,16 @@ function generateInput(root: string): { paths: string[]; command: string[] } | n
 		if (!(error instanceof SyntaxError)) throw error;
 		throw new Error("generate input is not valid JSON");
 	}
-	const strings = (list: unknown): list is string[] =>
-		Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === "string" && item !== "");
+	// As the manifest reads them: named paths, and an argv whose program is named, though an argument may be empty.
+	const strings = (list: unknown): list is [string, ...string[]] =>
+		Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === "string");
+	const { paths, command } = (value ?? {}) as { paths?: unknown; command?: unknown };
 	if (
-		!value ||
 		typeof value !== "object" ||
-		!strings((value as { paths?: unknown }).paths) ||
-		!strings((value as { command?: unknown }).command)
+		!strings(paths) ||
+		paths.includes("") ||
+		!strings(command) ||
+		command[0].trim() === ""
 	)
 		throw new Error("invalid generate input");
 	return value as { paths: string[]; command: string[] };
@@ -441,7 +448,7 @@ async function regenerate(root: string, numbers: number[], input: { paths: strin
 	};
 	rmSync(join(root, FIX_RESULT), { force: true });
 	git("checkout", "--quiet", "--force", GENERATE_BRANCH, "--");
-	// It runs no model, so it gets no model credential.
+	// It runs no model, so its environment leaves out the model key, though the sandbox, as in any round, still holds it.
 	const env = { ...process.env };
 	delete env.ANTHROPIC_API_KEY;
 	delete env.ANTHROPIC_BASE_URL;
@@ -449,7 +456,8 @@ async function regenerate(root: string, numbers: number[], input: { paths: strin
 	const program = name.includes("/") ? resolve(root, name) : requireProgram(name, env);
 	await new Promise<void>((done, reject) => {
 		// Piped rather than inherited, as the agent's output is, so the command cannot mark our pipes non-blocking.
-		const child = spawn(program, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+		// A multi-call program, such as nix-shell, a link to nix, picks what it runs by the name it was called by.
+		const child = spawn(program, args, { argv0: name, cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
 		child.stdout.pipe(process.stdout, { end: false });
 		child.stderr.pipe(process.stderr, { end: false });
 		child.once("error", reject);

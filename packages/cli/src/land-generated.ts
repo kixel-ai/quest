@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
+import type { Regeneration } from "@kixel-ai/quest-core/github/review-trust";
 import { BOT, contains, git, mergeBase, tryGit } from "./land";
 import { save } from "./land-daemon";
 import { type FixResult, GENERATE_BRANCH, GENERATOR } from "./land-fix";
@@ -22,7 +23,7 @@ export interface Generation {
 /** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
 export function declaredGenerated(root: string, commit: string): LandGenerated | null {
 	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
-	const parsed = parseQuestManifest(tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]).stdout);
+	const parsed = parseQuestManifest(git(root, ["show", `${commit}:${MANIFEST_FILE}`]));
 	if (!parsed.ok) throw new Error(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
 	return parsed.manifest.land.generated;
 }
@@ -43,8 +44,8 @@ export function generation(root: string, head: string, base: string): Generation
 	if (unlisted !== undefined) return { not: `the merge conflicts at ${unlisted}, naming no conflicted file` };
 	let not = "";
 	const merged = mergeBase(root, head, base, (dir) => {
-		const entries = tryGit(dir, ["ls-files", "--unmerged", "-z"])
-			.stdout.split("\0")
+		const entries = git(dir, ["ls-files", "--unmerged", "-z"])
+			.split("\0")
 			.filter(Boolean)
 			.map((line) => {
 				const [mode, oid, stage] = line.slice(0, line.indexOf("\t")).split(" ");
@@ -72,8 +73,8 @@ export function generation(root: string, head: string, base: string): Generation
 
 /**
  * Check a generate pass's commit `head`, imported from the fixer's `checkout`, and write the commit the watcher
- * publishes in its place: `head` must descend from the host's merge and change only declared paths, no gitlink among
- * them. A failed build's pass that changed nothing explains nothing, so it throws too, as does any result an agent
+ * publishes in its place from `head`'s tree alone, which may differ from the host's merge only in declared paths, no
+ * gitlink among them. A failed build's pass that changed nothing explains nothing, so it throws too, as does any result an agent
  * wrote: the payload stamps its own identity on those, never {@link GENERATOR}.
  */
 export function generatedHead(
@@ -89,9 +90,7 @@ export function generatedHead(
 	if (result.action !== "fixed" || result.agent !== GENERATOR || result.model !== undefined)
 		throw new Error(`the generate pass returned no ${GENERATOR} commit, so an older quest land fix ran an agent`);
 	importFixer(root, state, checkout, GENERATE_BRANCH, result.head, packs);
-	if (!contains(root, pass.merge, result.head))
-		throw new Error(`the generated head ${result.head} does not descend from the merge ${pass.merge}`);
-	const changed = tryGit(root, [
+	const changed = git(root, [
 		"diff-tree",
 		"-r",
 		"-z",
@@ -99,7 +98,7 @@ export function generatedHead(
 		"--ignore-submodules=none",
 		pass.merge,
 		result.head,
-	]).stdout.split("\0");
+	]).split("\0");
 	// Each change is its raw line, `:<mode> <mode> <oid> <oid> <status>`, then its path.
 	for (let at = 0; at + 1 < changed.length; at += 2) {
 		const [from, to] = changed[at]!.slice(1).split(" ");
@@ -128,10 +127,19 @@ export function generatedHead(
 const recordPath = (state: string, number: number, head: string) => join(state, `generated-${number}-${head}.json`);
 
 /**
- * The parents of PR `number`'s `head` when the watcher itself wrote it from a validated generate pass, the PR head it
- * regenerated first, else undefined. Only its own record shows that, never the commit, which anyone could copy.
+ * The regeneration PR `number`'s `head` is when the watcher itself wrote it from a validated generate pass, else
+ * undefined: its parents, the PR head it regenerated first, and each earlier head that one in turn regenerated. Only
+ * the watcher's own records show that, never the commit, which anyone could copy.
  */
-export function generatedBy(state: string, number: number, head: string): string[] | undefined {
-	const path = recordPath(state, number, head);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as string[]) : undefined;
+export function generatedBy(state: string, number: number, head: string): Regeneration | undefined {
+	const read = (sha: string) => {
+		const path = recordPath(state, number, sha);
+		return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as string[]) : undefined;
+	};
+	const parents = read(head);
+	if (parents === undefined) return undefined;
+	const earlier: string[] = [];
+	// Each record names a commit the watcher wrote from its first parent, so the chain ends: no commit is its own ancestor.
+	for (let link = read(parents[0]!); link !== undefined; link = read(link[0]!)) earlier.push(link[0]!);
+	return { kind: "generated", parents, earlier };
 }
