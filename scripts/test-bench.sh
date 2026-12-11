@@ -36,10 +36,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Nested gates and tasks run this checkout's quest, as `just test` does.
-printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$root" >"$work/quest"
-chmod +x "$work/quest"
-export PATH=$work:$PATH
+# Nested gates and tasks run this checkout's quest from where `just test` puts it, so every run's PATH is the same.
+mkdir -p "$root/.tmp/shim"
+printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$root" >"$root/.tmp/shim/quest.$$"
+chmod +x "$root/.tmp/shim/quest.$$"
+mv -f "$root/.tmp/shim/quest.$$" "$root/.tmp/shim/quest"
+export PATH=$root/.tmp/shim:$PATH
 log=$work/log
 
 tree=$root
