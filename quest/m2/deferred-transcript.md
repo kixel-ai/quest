@@ -12,7 +12,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the scanner consumer and w
 
 ## Waiting
 
-- kixel-ai/token-max: a supported token-max release exports scan-time deferred data; verify [kixel-ai/token-max#378](https://github.com/kixel-ai/token-max/issues/378) is resolved and check the token-max version pinned in `flake.lock` before starting.
+- kixel-ai/token-max: export scan-time deferred data in [kixel-ai/token-max#378](https://github.com/kixel-ai/token-max/issues/378) and verify Quest's pinned `token-max` release includes it before starting.
 
 ## Closes
 
