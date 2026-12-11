@@ -74,7 +74,7 @@ export interface ManifestFmt {
 export interface ManifestRepo {
 	/** The branch PRs merge into, whose `origin` tip a run diffs against by default; `main` unless set. */
 	merge: string;
-	/** The branch `main` promotes into and release PRs merge into; `stable` unless set. */
+	/** The branch `main` promotes into and releases publish from; `stable` unless set. */
 	stable: string;
 	/** The flake outputs `quest cache push` publishes. */
 	cache: string[];
@@ -260,8 +260,8 @@ class Reader {
 
 /**
  * Parse and validate a `quest.toml`: its TOML, every key and value, and that each `after` entry names a declared
- * test of the same tier or an earlier one, or a setup step (the only kind a setup step may name), that runs on every
- * OS this one does, without a cycle.
+ * test a run of this one's tier includes, or a setup step (the only kind a setup step may name), that runs on every
+ * OS this one does, without a cycle, and that no release-gating test runs after a `release_gate = false` one.
  */
 export function parseQuestManifest(text: string): ParsedManifest {
 	let root: Table;
@@ -449,10 +449,13 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
-	if (table.release_gate !== undefined) {
+	if (kind === "test" && table.release_gate !== undefined) {
 		const gate = read.boolean(field("release_gate"), table.release_gate);
 		if (tier !== "nightly")
-			read.problem(field("release_gate"), "applies only to a nightly test; every earlier tier gates a release");
+			read.problem(
+				field("release_gate"),
+				"applies only to a nightly test: pr, gate, and release-gate tests always gate a release, and weekly tests never do",
+			);
 		else if (gate !== undefined) task.releaseGate = gate;
 	}
 	if (table.cargo !== undefined)
@@ -535,8 +538,8 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 }
 
 /**
- * Note each `after` entry naming no task, a test of a later tier, a test from a setup step, or fewer operating
- * systems, and each cycle.
+ * Note each `after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
+ * test any other tier's), a test from a setup step, or fewer operating systems, and each cycle.
  */
 function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
@@ -551,15 +554,10 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			// A setup step has no tier, so a test it pulled in could run outside its own.
 			if (task.tier === null && first.tier !== null)
 				read.problem(where, `\`${name}\` is a test; a setup step runs after only other setup steps`);
-			else if (
-				task.tier !== null &&
-				first.tier !== null &&
-				TASK_TIERS.indexOf(first.tier) > TASK_TIERS.indexOf(task.tier)
-			)
-				read.problem(
-					where,
-					`\`${name}\` is in the later tier ${first.tier}, so a ${task.tier} run would pull it in`,
-				);
+			// Otherwise a run of the task's tier would pull in a test that tier leaves out, and a diff could miss the
+			// task, since a change reaches it only through producers its tier's run picks from.
+			else if (task.tier !== null && first.tier !== null && !includes(task.tier, first.tier))
+				read.problem(where, `\`${name}\` is a ${first.tier} test, which a ${task.tier} run must not pull in`);
 			const missing = task.os.filter((host) => !first.os.includes(host));
 			if (missing.length > 0) read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
 		}
@@ -591,7 +589,8 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	for (const task of tasks) {
-		if (!task.releaseGate) continue;
+		// A pr or gate test runs after no nightly test, which checkAfter notes.
+		if (!task.releaseGate || (task.tier !== "nightly" && task.tier !== "release-gate")) continue;
 		// Breadth-first, so each signal-only test is named by its shortest chain.
 		const seen = new Set<string>();
 		const queue: string[][] = task.after.map((name) => [name]);
@@ -604,14 +603,14 @@ function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
 			if (first.tier === "nightly" && !first.releaseGate) {
 				const via =
 					chain.length > 1
-						? ` through ${chain
+						? `, through ${chain
 								.slice(0, -1)
 								.map((each) => `\`${each}\``)
 								.join(" -> ")}`
 						: "";
 				read.problem(
 					`${header(task)} after`,
-					`runs after \`${name}\`${via}, which sets \`release_gate = false\`, so a release-gate run would pull it in`,
+					`runs after \`${name}\`, which sets \`release_gate = false\`${via}, so a release-gate run would pull it in`,
 				);
 				continue;
 			}

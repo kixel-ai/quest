@@ -1846,7 +1846,7 @@ the `justfile`.
 ```toml
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
-stable = "stable"                 # the branch main promotes into and releases merge into; stable unless set
+stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
@@ -1920,7 +1920,8 @@ reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` ski
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
-other tier's run includes them, so a weekly suite never holds a release.
+other tier's run includes them, so a weekly suite never holds a release. A
+weekly test runs `after` only other weekly tests and setup steps.
 
 A `nightly` test that sets `release_gate = false` gives signal only: a
 nightly run runs it, but a `release-gate` run skips it, so its failure never
@@ -1992,8 +1993,10 @@ null for a setup step), under
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
-value, that each `after` names a test of the same or an earlier tier or a
-setup step that runs on every OS the task does, without a cycle, and the root `flake.nix` below.
+value, that each `after` names a test a run of the task's tier includes (the
+same or an earlier tier, or for a weekly test another weekly one) or a setup
+step that runs on every OS the task does, without a cycle, that no
+release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.

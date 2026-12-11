@@ -284,7 +284,7 @@ test("after names a declared task of the same or an earlier tier that runs where
 		),
 	).toEqual([
 		"quest.toml: [tests.a] after: no test or setup step is named `missing`",
-		"quest.toml: [tests.b] after: `c` is in the later tier nightly, so a pr run would pull it in",
+		"quest.toml: [tests.b] after: `c` is a nightly test, which a pr run must not pull in",
 		"quest.toml: [tests.d] after: `e` does not run on macos",
 		"quest.toml: [tests.f] after: cycle `f` -> `g` -> `f`",
 		"quest.toml: [tests.h] after: cycle `h` -> `h`",
@@ -606,10 +606,14 @@ release_gate = false
 tier = "release-gate"
 run = "x"
 
+[tests.corpus]
+tier = "weekly"
+run = "x"
+
 [tests.fuzz]
 tier = "weekly"
 run = "x"
-after = ["soak", "lint"]
+after = ["corpus"]
 `);
 
 const byTier = (tier: TaskPick["tier"]) =>
@@ -619,11 +623,15 @@ test("a weekly run runs only weekly tests, with what they run after, and no othe
 	expect(byTier("pr")).toEqual(["lint"]);
 	expect(byTier("gate")).toEqual(["lint", "e2e"]);
 	expect(byTier("nightly")).toEqual(["lint", "e2e", "interop", "soak"]);
-	expect(byTier("weekly")).toEqual(["lint", "soak", "fuzz"]);
-	// A test of another tier cannot run after a weekly one, which would pull it into that tier's run.
+	expect(byTier("weekly")).toEqual(["corpus", "fuzz"]);
+	// A weekly test runs after only weekly tests and setup steps, and no other test runs after a weekly one: either
+	// would pull a test into a run its tier leaves out.
+	expect(
+		problems('[tests.b]\ntier = "gate"\nrun = "x"\n[tests.w]\ntier = "weekly"\nrun = "x"\nafter = ["b"]\n'),
+	).toEqual(["quest.toml: [tests.w] after: `b` is a gate test, which a weekly run must not pull in"]);
 	expect(
 		problems('[tests.w]\ntier = "weekly"\nrun = "x"\n[tests.n]\ntier = "release-gate"\nrun = "x"\nafter = ["w"]\n'),
-	).toEqual(["quest.toml: [tests.n] after: `w` is in the later tier weekly, so a release-gate run would pull it in"]);
+	).toEqual(["quest.toml: [tests.n] after: `w` is a weekly test, which a release-gate run must not pull in"]);
 });
 
 test("a release-gate run skips a signal-only nightly test, which no release-gating test may run after", () => {
@@ -634,6 +642,7 @@ test("a release-gate run skips a signal-only nightly test, which no release-gati
 		{ name: "interop", releaseGate: true },
 		{ name: "soak", releaseGate: false },
 		{ name: "package", releaseGate: true },
+		{ name: "corpus", releaseGate: false },
 		{ name: "fuzz", releaseGate: false },
 	]);
 	expect(
@@ -665,16 +674,27 @@ tier = "gate"
 run = "x"
 release_gate = false
 
+[tests.e2e]
+tier = "gate"
+run = "x"
+after = ["soak"]
+
+[setup.gen]
+run = "x"
+release_gate = false
+
 [tests.bad]
 tier = "nightly"
 run = "x"
 release_gate = "no"
 `),
 	).toEqual([
-		"quest.toml: [tests.gate] release_gate: applies only to a nightly test; every earlier tier gates a release",
+		"quest.toml: [tests.gate] release_gate: applies only to a nightly test: pr, gate, and release-gate tests always gate a release, and weekly tests never do",
 		"quest.toml: [tests.bad] release_gate: expected true or false",
+		"quest.toml: [setup.gen]: unknown key `release_gate`",
+		"quest.toml: [tests.e2e] after: `soak` is a nightly test, which a gate run must not pull in",
 		"quest.toml: [tests.build] after: runs after `soak`, which sets `release_gate = false`, so a release-gate run would pull it in",
-		"quest.toml: [tests.package] after: runs after `soak` through `build`, which sets `release_gate = false`, so a release-gate run would pull it in",
+		"quest.toml: [tests.package] after: runs after `soak`, which sets `release_gate = false`, through `build`, so a release-gate run would pull it in",
 	]);
 });
 
