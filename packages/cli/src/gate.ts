@@ -787,12 +787,6 @@ function snapshot(host: Host) {
 	return { queued, running, recent };
 }
 
-/** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
-export function gateSlots(host: Host): { running: number; queued: number } {
-	const { running, queued } = snapshot(host);
-	return { running: running.length, queued: queued.length };
-}
-
 /**
  * The CPUs the running commands count for through a lull: the sum of the most each kept busy in the last minute,
  * capped at the most the host kept busy then, so commands that took turns on the same CPUs count them once, and a

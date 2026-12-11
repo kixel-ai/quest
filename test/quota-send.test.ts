@@ -18,6 +18,7 @@ import { writeTokens } from "./kixel-fakes";
 
 const URL_ = "https://kixel.example";
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 const digest = (url: string) => createHash("sha256").update(url).digest("hex").slice(0, 32);
 
 /** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
@@ -71,9 +72,7 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 			return answer();
 		}) as typeof fetch,
 		now: () => clock.now,
-		sleep: async () => {},
 		host: "fedora",
-		interval: 60_000,
 	};
 	const pending = () => {
 		const dir = join(stateDirectory(env), "quota", digest(URL_), "pending");
@@ -278,10 +277,10 @@ test("an older Worker takes headroom while counts wait for the reader", async ()
 	expect((await quotaPass(h.deps)).join()).toContain("does not serve request counts yet");
 	expect(h.queued()).toEqual([]);
 	expect(h.queuedCounts()).toEqual([`${first}.requests.json`]);
-	h.clock.now += h.deps.interval;
+	h.clock.now += MINUTE;
 	await quotaPass(h.deps);
 	expect(h.counts).toHaveLength(1);
-	h.clock.now += HOUR - h.deps.interval;
+	h.clock.now += HOUR - MINUTE;
 	await quotaPass(h.deps);
 	expect(h.counts.slice(1).map((p) => p.at)).toEqual([first, first + 3600]);
 	expect(h.queuedCounts()).toEqual([]);

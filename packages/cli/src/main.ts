@@ -1,6 +1,5 @@
 // The `quest` command line: argument parsing and output around the core.
 
-import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -155,7 +154,7 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
-	runHook,
+	hook as handleHook,
 	setup,
 	startContext,
 	targets,
@@ -163,13 +162,11 @@ import {
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
-import { readCalls } from "./calls";
-import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
-import { runQuota } from "./quota";
-import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
+import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
+import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
+import { lockFile } from "./lock";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
-import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { pinProblems, remoteTag } from "./quest-pins";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -215,6 +212,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
+	};
+	// Only the installed CLI starts a flush of itself; under test nothing runs one.
+	const flushRecords = (throttled: boolean): void => {
+		if (out.entry) startFlush(process.env, out.entry, throttled);
 	};
 	const withQuestions = async <T>(
 		run: (ask: (question: string) => Promise<string | null>) => Promise<T>,
@@ -1919,7 +1920,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const agentDependencies = () =>
 		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
 			try {
-				queue(stopped, process.env, { quiet: true });
+				if (queue(stopped, process.env, { quiet: true }).queued) flushRecords(true);
 			} catch {
 				// Record queuing must never fail a finished agent turn.
 			}
@@ -2197,7 +2198,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
-				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
+				"flush would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -2354,7 +2355,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Kixel Quest's /login page, signed in with GitHub, and waits until someone approves it or it expires, " +
 				`then stores the token Kixel Quest issues, named after this host's hostname, in ${tokensPath()}, ` +
 				"readable only by this user. Signing in again replaces this host's earlier token there and on Kixel " +
-				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
+				"Quest. quest records flush, quest review, forge reads, and quest records incident use the token, and a " +
 				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
 		.option(
@@ -2423,94 +2424,64 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
 		});
 	recordsCommand
-		.command("sender")
-		.summary("Run the user's record sender until stopped, as its service does")
+		.command("flush")
+		.summary("Send queued session records, heartbeats, quota, and host metrics once, then exit")
 		.description(
-			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
+			"Run one flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
+				"in the background after queuing a record: a turn's stop starts none while the last pass began under " +
+				`${RECORDS_INTERVAL / 60_000} minutes ago. One flush runs per user at a time; one that finds another running exits at once, and ` +
+				"the running one passes again before it ends. Hosts that should report while no agent runs, such as always-on servers, run it " +
+				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
+				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
-				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, ` +
-				"post to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
+				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
+				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
 				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
-				"and replaces its earlier copy, so a resend never doubles. A successful " +
+				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
 				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
-				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
+				`sessions queued for the first pass after the backoff, which starts at ${BACKOFF_START / 60_000} minute and doubles up to six hours. The next ` +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
-				'minutes, it posts to /heartbeats, {"ended": [...]}, after a records pass when possible, naming ' +
-				"each session the sender found served since its last heartbeat, even if the record upload failed, so Kixel " +
+				"A record carries routing saved by quest records route, quest agent start --size, or quest review. At least 45 " +
+				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
+				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
-				"token for it, it samples the host every minute (on Linux from /proc and /sys alone, starting no process: " +
-				"CPU, cgroup v2 workload groups, memory, swap, OOM kills, pressure stalls, disk and network bytes, and " +
-				"running gates and agents), and after each UTC clock hour posts that hour's rollup with the hardware spec " +
-				"and the host-runs/ and cache-savings/ entries logged since to its /ingest/host-metrics, keeping uploads " +
+				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
-				"changes. With host metrics off it samples nothing and removes what it queued. " +
-				"Exactly one sender runs per user, " +
-				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
+				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
+				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.action(() => {
 			background();
-			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
-				Promise.all([
-					runSender(
-						{
-							env: process.env,
-							github: () => gitHubDependencies(warn),
-							sessions: (since) => runTokenMax(since, []),
-							waits: (since) => readWaits(since),
-							calls: (since) => readCalls(since),
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							interval: SEND_INTERVAL,
-						},
-						log,
-					),
-					runQuota(
-						{
-							env: process.env,
-							github: () => gitHubDependencies(warn),
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							host: hostname(),
-							interval: SEND_INTERVAL,
-						},
-						log,
-					),
-					runHostMetrics(
-						{
-							env: process.env,
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							host: hostname(),
-							platform: process.platform,
-							root: "/",
-							slots: ledgerSlots(),
-							nixStoreBytes: () => nixStoreBytes(),
-						},
-						log,
-					),
-				]),
-				() => 1,
+				flush(
+					{
+						env: process.env,
+						github: () => gitHubDependencies(warn),
+						sessions: (since) => runTokenMax(since, []),
+						waits: (since) => readWaits(since),
+						fetch: globalThis.fetch,
+						now: Date.now,
+						interval: BACKOFF_START,
+						host: hostname(),
+						lock: lockFile,
+					},
+					log,
+				),
+				(ok) => (ok ? 0 : 1),
 			);
 		});
 	recordsCommand
@@ -2551,56 +2522,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						`reported ${breakage.incident} ${breakage.culprit ? `against #${breakage.culprit.number}` : "open, its culprit unknown"}`,
 					),
 			);
-		});
-	const serviceDeps = () => ({
-		platform: process.platform,
-		env: process.env,
-		uid: process.getuid?.() ?? 0,
-		run: (command: string, args: string[]) => {
-			execFileSync(command, args, { stdio: ["ignore", "inherit", "inherit"] });
-		},
-		tryRun: (command: string, args: string[]) => {
-			// A nonzero exit is the answer; a spawn error or signal exit is not, so it must not read as "failed".
-			const { status, error, signal } = spawnSync(command, args, { stdio: "ignore" });
-			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
-			return status === 0;
-		},
-		read: (command: string, args: string[]) => {
-			const { status, error, signal, stdout } = spawnSync(command, args, {
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "ignore"],
-			});
-			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
-			return status === 0 ? stdout : null;
-		},
-		now: () => performance.now(),
-		sleep: (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-	});
-	recordsCommand
-		.command("install")
-		.summary("Install and start the per-user record sender on Linux, macOS, or Windows")
-		.description(
-			"Install a systemd user service on Linux, a launchd agent on macOS, or a per-user logon task in " +
-				"Windows Task Scheduler. Start quest records sender with this shell's PATH, so exactly one sender " +
-				"drains this user's queue. On Windows it finds quest.exe on PATH and runs the task without elevation. " +
-				"It restarts a running sender only when the definition or the quest on PATH changed since that " +
-				"sender started, so a rerun with nothing changed leaves it running. Rerun it after upgrading quest. " +
-				"On Linux, a user service stops at logout unless `loginctl enable-linger` keeps it; the queue holds " +
-				"records meanwhile.",
-		)
-		.action(() => {
-			const { path, restarted } = installSender(serviceDeps());
-			print(restarted ? `installed and restarted ${path}` : `installed ${path}, its sender already current`);
-		});
-	recordsCommand
-		.command("uninstall")
-		.summary("Stop the record sender and remove its service")
-		.description("Stop the record sender and remove its service; queued records stay until a sender runs again.")
-		.action(() => {
-			const path = uninstallSender(serviceDeps());
-			print(path ? `removed ${path}` : "no record sender service is installed");
 		});
 
 	program
@@ -3000,22 +2921,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const override =
 					options.override === undefined ? undefined : { tier: options.override, reason: reason! };
 				const github = claimDependencies();
-				// Queued once the round's record names its sessions, so the sender never reads one as ordinary work.
+				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
-				// Each carries the PR the round recorded on, so the sender never credits a stranger fork's PR on the same branch name.
+				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
 				const queueStarted = (pull: string | null, fork?: Fork): void => {
+					let any = false;
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
-							for (const notice of queue({ ...session, pull, ...(fork && { base: fork }) }, process.env)
-								.notices)
-								warn(notice.replace(/^quest: /, ""));
+							const queued = queue({ ...session, pull, ...(fork && { base: fork }) }, process.env);
+							for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+							any ||= queued.queued;
 						} catch (error) {
 							warn(
 								`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 							);
 						}
 					}
+					if (any) flushRecords(false);
 				};
 				// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 				const own = runsFromCheckout(root(), out.entry);
@@ -3224,7 +3147,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const enqueue = (session: Parameters<typeof queue>[0]) => {
 					// Only the dashboard loses a session that is not queued, so it never fails the call.
 					try {
-						for (const notice of queue(session, process.env).notices) warn(notice.replace(/^quest: /, ""));
+						const queued = queue(session, process.env);
+						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+						if (queued.queued) flushRecords(false);
 					} catch (error) {
 						warn(
 							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
@@ -3581,8 +3506,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"waits using `tail --pid` on `/dev/null`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
-				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
+				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
@@ -3592,12 +3516,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"can manage Claude's worktrees, so remove any other WorktreeCreate or WorktreeRemove hook first.\n\n" +
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
-				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
-				"clears queued metrics and logs. With host metrics on, the record sender scrapes the Prometheus " +
-				"/metrics of each local cache that config.json's telemetry.cacheMetrics names, mbx (an mbx cache " +
-				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Its host sampler " +
-				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
-				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
+				"keeps preferences as they are unless given flags. Host metrics, the gated command runs, agent admission " +
+				"waits, and cache savings this host logs, are host-wide, and disabling them clears queued metrics and logs. " +
 				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
 				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
@@ -3670,35 +3590,35 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
-				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
-				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
-				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
-				"report a missing token, stopped sender, or sender failure once as a system message. " +
+				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
+				`a turn's stop only once ${RECORDS_INTERVAL / 60_000} minutes have passed since the last flush began. Claude Code's and Codex's Stop and SubagentStop ` +
+				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
-				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"write_file, edit_file, and ask_question calls get the same checks, with no context or routing; " +
 				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
-				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
+				"SessionStart keeps where the conversation started, and Stop notes its branch, queues its record, and starts a throttled flush.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.option("--agy", "The event is Antigravity's")
 		.action((options: { codex?: boolean; agy?: boolean }) => {
 			if (options.agy) {
 				if (options.codex) throw new UsageError("--agy and --codex name different agents");
-				out.stdout(agyHook(readFileSync(0, "utf8")));
+				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
 			}
-			settle(
-				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
-				(output) => {
-					out.stdout(output);
-				},
+			out.stdout(
+				handleHook(JSON.parse(readFileSync(0, "utf8")), {
+					env: process.env,
+					codex: options.codex === true,
+					flush: flushRecords,
+				}),
 			);
 		});
 

@@ -1,0 +1,492 @@
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { expect, test } from "bun:test";
+
+import {
+	type CacheSavingsSummary,
+	HOST_METRICS_AGE,
+	HOST_METRICS_LIMITS,
+	type HostMetricsUpload,
+	type UnitSaving,
+	parseHostLogEntry,
+	parseHostMetrics,
+} from "../packages/core/src/core";
+import { type HostLogsDependencies, drainLog, hostLogsPass, metricsDirectory } from "../packages/cli/src/host-logs";
+import { tempDir } from "./fixture";
+
+const HOUR = 3_600_000;
+const T0 = Date.parse("2026-11-30T12:00:00Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function write(path: string, text: string) {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, text);
+}
+
+const spec = {
+	host: "fixture",
+	os: "linux",
+	arch: "x64",
+	cpuModel: "Fixture CPU",
+	physicalCores: 1,
+	logicalCores: 2,
+	memTotalBytes: 16e9,
+	diskTotalBytes: null,
+	isBattery: false,
+};
+
+const usage = {
+	cpuMs: 1,
+	memMeanBytes: 2,
+	memMaxBytes: 3,
+	ioReadBytes: 4,
+	ioWriteBytes: 5,
+	psiCpuSomeMs: 6,
+	psiCpuFullMs: 7,
+	psiMemSomeMs: 8,
+	psiMemFullMs: 9,
+	psiIoSomeMs: 10,
+	psiIoFullMs: 11,
+};
+
+/** An hour's rollup as a `quest` before this one sent it, which the server still takes. */
+const rollup = {
+	start: iso(T0),
+	end: iso(T0 + HOUR),
+	samples: 60,
+	cpu: {
+		userMs: 1,
+		systemMs: 2,
+		iowaitMs: 3,
+		idleMs: 4,
+		stealMs: 5,
+		load1mMean: 0.5,
+		load1mMax: 1.5,
+		groups: { gated: usage, other: usage },
+	},
+	memory: {
+		usedMeanBytes: 1,
+		usedP95Bytes: 2,
+		usedMaxBytes: 3,
+		availMinBytes: 4,
+		swapUsedMaxBytes: 5,
+		majorFaults: 6,
+		oomKills: 0,
+	},
+	psi: { cpuSome: 1, cpuFull: 2, memSome: 3, memFull: 4, ioSome: 5, ioFull: 6 },
+	disk: {
+		freeMinBytes: 1,
+		totalBytes: 2,
+		readBytes: 3,
+		writeBytes: 4,
+		ioTimeMs: 5,
+		caches: { questTasksBytes: 6, nixStoreBytes: 7 },
+	},
+	network: {
+		overlayRxBytes: 1,
+		overlayTxBytes: 2,
+		physicalRxBytes: 3,
+		physicalTxBytes: 4,
+		rxDrops: 0,
+		txDrops: 0,
+	},
+	slots: { activeAgentsMax: 1, activeGatesMax: 2, queuedGatesMax: 3 },
+};
+
+const gateRun = (start: number) => ({
+	kind: "gate",
+	context: "agent",
+	repository: "kixel-ai/quest",
+	command: "just check",
+	recipe: "check",
+	task: null,
+	crate: null,
+	start: iso(start),
+	admitted: iso(start + 1000),
+	end: iso(start + 5000),
+	waitReason: "load",
+	exit: 0,
+	cancelled: false,
+	cpuMs: 1.5,
+	peakMemBytes: 100,
+	ioReadBytes: null,
+	ioWriteBytes: null,
+	cpuUserMs: null,
+	cpuSystemMs: null,
+	cpuThrottledMs: null,
+	peakSwapBytes: null,
+	oomKills: 0,
+	memHighEvents: null,
+	ioReadOps: null,
+	ioWriteOps: null,
+	psiCpuMs: null,
+	psiMemMs: null,
+	psiIoMs: null,
+	harness: "claude",
+	session: "0f18849e-1c60-4c6b-9f6e-7f6e3483aaaa",
+});
+
+const savings = (at: number) => ({
+	kind: "run",
+	at: iso(at),
+	repository: null,
+	tier: "pr",
+	devShellEvalMs: 10,
+	devShellCaptureMs: null,
+	nix: {
+		substituters: { "cache.nixos.org": { paths: 2, downloadBytes: 100 }, peer: { paths: 1, downloadBytes: 0 } },
+		builds: 0,
+	},
+	units: [
+		{
+			unit: "test:quest-core",
+			task: "test",
+			crate: "quest-core",
+			outcome: "hit-remote",
+			baselineProvenance: "remote",
+			seconds: null,
+			cpuMs: null,
+			peakMemBytes: null,
+			savedSeconds: 4,
+			savedCpuMs: 4000,
+			savedPeakMemBytes: 1e6,
+			remoteLatencyMs: 30,
+			reportBytes: null,
+		},
+	],
+});
+
+const scrape = (start: number) => ({
+	kind: "scrape",
+	source: "mbx",
+	start: iso(start),
+	end: iso(start + HOUR),
+	counters: { actionHits: 4, actionMisses: null },
+});
+
+const emptyLists = () => ({ gateRuns: [], admitWaits: [], cacheSavings: [] });
+
+test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and scrapes included, and refuses any malformed or stale part", () => {
+	const now = T0 + HOUR;
+	const upload = {
+		host: "fixture",
+		at: iso(now),
+		spec,
+		rollups: [rollup],
+		gateRuns: [gateRun(T0)],
+		admitWaits: [{ kind: "agent-admit", start: iso(T0), end: iso(T0 + 1), waitReason: "memory" }],
+		cacheSavings: [savings(T0)],
+		cacheScrapes: [scrape(T0)],
+	};
+	expect(parseHostMetrics(upload, now)).toEqual(upload as HostMetricsUpload);
+	const broken = (change: (copy: any) => void) => {
+		const copy = structuredClone(upload);
+		change(copy);
+		return () => parseHostMetrics(copy, now);
+	};
+	expect(broken((c) => (c.extra = 1))).toThrow("unknown field extra");
+	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow("unknown field argv");
+	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
+	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
+	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
+	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
+	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
+	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
+	const named = (crate: string) => {
+		const copy: any = structuredClone(upload);
+		copy.gateRuns[0].crate = crate;
+		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
+		return parseHostMetrics(copy, now);
+	};
+	const scoped = `@kixel-ai/${"p".repeat(120)}`;
+	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
+	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
+	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
+	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is malformed");
+	expect(() => named("@Kixel/Upper")).toThrow("crate is malformed");
+	expect(() => named("../secret")).toThrow("crate is malformed");
+	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
+	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
+	expect(
+		broken(
+			(c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline)),
+		),
+	).toThrow("cargoBaselines is not an array of at most");
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow("baseline's task repeats");
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
+		"baseline's cpuMs",
+	);
+	expect(
+		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
+	).toThrow("substituter");
+	expect(broken((c) => (c.cacheScrapes[0].source = "redis"))).toThrow("source");
+	expect(broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1)))).toThrow("last week");
+	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow("clock hour");
+	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec's host");
+	expect(broken((c) => delete c.rollups[0].psi)).toThrow("lacks psi");
+});
+
+test("a unit takes a digest, pass flag, and lookup and finish times only under the epic's null and ordering rules", () => {
+	const now = T0 + HOUR;
+	const digest = "a".repeat(64);
+	const ran = {
+		...savings(T0).units[0]!,
+		outcome: "ran",
+		baselineProvenance: null,
+		seconds: 1,
+		cpuMs: 1000,
+		savedSeconds: null,
+		savedCpuMs: null,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		digest,
+		passed: false,
+		lookedUpAt: iso(T0 + 10),
+		finishedAt: iso(T0 + 20),
+	};
+	const hit = { ...savings(T0).units[0]!, digest, passed: null, lookedUpAt: iso(T0 + 10), finishedAt: null };
+	const parse = (unit: object) => parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
+	expect(parse(ran).units[0]).toEqual(ran as UnitSaving);
+	expect(parse(hit).units[0]).toEqual(hit as UnitSaving);
+	// Absent fields stay absent, as an upload from a sender that predates them carries none.
+	expect(parse(savings(T0).units[0]!).units[0]).toEqual(savings(T0).units[0] as UnitSaving);
+	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({
+		digest: null,
+		lookedUpAt: null,
+	});
+	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is malformed");
+	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is malformed");
+	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
+	expect(() => parse({ ...hit, outcome: "skipped-diff", passed: false })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: null })).toThrow("exactly when it ran");
+	expect(() => parse({ ...ran, passed: "yes" })).toThrow("a unit's passed");
+	expect(() => parse({ ...ran, lookedUpAt: iso(T0 - 1) })).toThrow("lookedUpAt is before its run's at");
+	expect(() => parse({ ...ran, finishedAt: iso(T0 + 9) })).toThrow("finishedAt is before its lookedUpAt");
+	expect(() => parse({ ...ran, lookedUpAt: null, finishedAt: iso(T0 - 1) })).toThrow("finishedAt is before");
+	expect(() => parse({ ...hit, finishedAt: iso(T0 + 20) })).toThrow("finishedAt is set though it did not run");
+	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("last week");
+});
+
+test("draining reads only top-level daily logs, skips stale, malformed, and scrape lines, and resumes at its cursor", () => {
+	const dir = tempDir();
+	const now = T0 + HOUR;
+	const line = (value: unknown) => `\n${JSON.stringify(value)}\n`;
+	write(join(dir, "2026-11-01.jsonl"), line(gateRun(Date.parse("2026-11-01T00:00:00Z"))));
+	write(
+		join(dir, "2026-11-30.jsonl"),
+		line(gateRun(T0)) + "\n{not json\n" + line({ kind: "gate", bogus: true }) + line(scrape(T0)) + '{"kind":"gate"',
+	);
+	write(join(dir, "exits", "2026-11-30.jsonl"), line(gateRun(T0 + 1)));
+	write(join(dir, "scrape.json"), "{}");
+	const lists = emptyLists();
+	const cursor = drainLog(dir, undefined, now, lists);
+	expect(lists.gateRuns).toHaveLength(1);
+	// The unfinished last line waits for its newline.
+	const size = readFileSync(join(dir, "2026-11-30.jsonl")).length;
+	expect(cursor).toEqual({ day: "2026-11-30", offset: size - '{"kind":"gate"'.length });
+	writeFileSync(
+		join(dir, "2026-11-30.jsonl"),
+		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(/\{"kind":"gate"$/, "") + line(savings(T0)),
+	);
+	const more = emptyLists();
+	drainLog(dir, cursor, now, more);
+	expect(more.cacheSavings).toHaveLength(1);
+	expect(more.gateRuns).toHaveLength(0);
+});
+
+test("a logged gate run's local working-set peak is checked but never drained into the upload", () => {
+	const dir = tempDir();
+	const now = T0 + HOUR;
+	const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+	write(
+		join(dir, "2026-11-30.jsonl"),
+		line({ ...gateRun(T0), peakWorkingSetBytes: 4096 }) +
+			line({ ...gateRun(T0 + 1), peakWorkingSetBytes: null }) +
+			// An older line, from before the field.
+			line(gateRun(T0 + 2)) +
+			line({ ...gateRun(T0 + 3), peakWorkingSetBytes: -1 }) +
+			line({ ...gateRun(T0 + 4), peakWorkingSetBytes: "4096" }),
+	);
+	const lists = emptyLists();
+	drainLog(dir, undefined, now, lists);
+	expect(lists.gateRuns).toEqual([gateRun(T0), gateRun(T0 + 1), gateRun(T0 + 2)]);
+});
+
+/** A host opted in to host metrics with an ingest server, whose answers the test scripts. */
+function optedIn(answers: (() => Response)[] = []) {
+	const env: NodeJS.ProcessEnv = {
+		XDG_STATE_HOME: tempDir(),
+		XDG_CONFIG_HOME: tempDir(),
+		QUEST_INGEST_URL: "https://ingest.example",
+		QUEST_INGEST_TOKEN: "host-token",
+	};
+	write(join(env.XDG_CONFIG_HOME!, "quest", "config.json"), JSON.stringify({ telemetry: { hostMetrics: true } }));
+	const clock = { now: T0 + 30_000 };
+	const posted: { url: string; token: string; body: HostMetricsUpload }[] = [];
+	const deps: HostLogsDependencies = {
+		env,
+		host: "fixture",
+		now: () => clock.now,
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			posted.push({
+				url: String(input),
+				token: String((init?.headers as Record<string, string>).authorization),
+				body: JSON.parse(String(init?.body)),
+			});
+			const answer = answers.shift();
+			if (answer === undefined) return new Response(null, { status: 204 });
+			return answer();
+		}) as typeof fetch,
+	};
+	const queue = () => {
+		const dir = metricsDirectory(env);
+		const found: string[] = [];
+		if (!existsSync(dir)) return found;
+		for (const name of readdirSync(dir)) {
+			const pending = join(dir, name, "pending");
+			if (existsSync(pending)) found.push(...readdirSync(pending));
+		}
+		return found;
+	};
+	const log = (value: unknown, at: number) => {
+		const dir = join(env.XDG_STATE_HOME!, "quest", "host-runs");
+		mkdirSync(dir, { recursive: true });
+		appendFileSync(join(dir, `${iso(at).slice(0, 10)}.jsonl`), `${JSON.stringify(value)}\n`);
+	};
+	return { env, deps, clock, posted, queue, log };
+}
+
+test("an opted-in pass posts the entries logged since the last, with only the spec the wire requires", async () => {
+	const host = optedIn();
+	// Nothing logged, nothing posted.
+	expect(await hostLogsPass(host.deps)).toEqual([]);
+	host.log(gateRun(T0 + 1000), T0);
+	write(
+		join(host.env.XDG_STATE_HOME!, "quest", "cache-savings", `${iso(T0).slice(0, 10)}.jsonl`),
+		`${JSON.stringify(savings(T0))}\n`,
+	);
+	const lines = await hostLogsPass(host.deps);
+	expect(lines[0]).toContain("sent host metrics");
+	expect(host.posted).toHaveLength(1);
+	const { url, token, body } = host.posted[0]!;
+	expect(url).toBe("https://ingest.example/ingest/host-metrics");
+	expect(token).toBe("Bearer host-token");
+	expect(body).toMatchObject({ host: "fixture", rollups: [], cacheScrapes: [], admitWaits: [] });
+	expect(body.gateRuns).toHaveLength(1);
+	expect(body.cacheSavings).toHaveLength(1);
+	expect(body.spec).toMatchObject({
+		host: "fixture",
+		os: process.platform,
+		arch: process.arch,
+		cpuModel: null,
+		physicalCores: null,
+		diskTotalBytes: null,
+		isBattery: null,
+	});
+	// What the server, old or new, takes.
+	expect(parseHostMetrics(body, host.clock.now)).toEqual(body);
+	expect(host.queue()).toEqual([]);
+	// The next pass drains only what was logged after the cursor.
+	host.log(gateRun(T0 + 2000), T0);
+	await hostLogsPass(host.deps);
+	expect(host.posted[1]!.body.gateRuns.map((run) => run.start)).toEqual([iso(T0 + 2000)]);
+});
+
+test("with host metrics off a pass posts nothing and clears its queue", async () => {
+	const host = optedIn([() => new Response("down", { status: 503 })]);
+	host.log(gateRun(T0), T0);
+	await hostLogsPass(host.deps);
+	expect(host.queue()).toHaveLength(1);
+	write(
+		join(host.env.XDG_CONFIG_HOME!, "quest", "config.json"),
+		JSON.stringify({ telemetry: { hostMetrics: false } }),
+	);
+	host.clock.now += 10 * HOUR;
+	expect(await hostLogsPass(host.deps)).toEqual([]);
+	expect(existsSync(metricsDirectory(host.env))).toBe(false);
+	expect(host.posted).toHaveLength(1);
+
+	// Opted in without an ingest server, it posts nothing either, and says why once.
+	const bare = optedIn();
+	delete bare.env.QUEST_INGEST_URL;
+	delete bare.env.QUEST_INGEST_TOKEN;
+	expect((await hostLogsPass(bare.deps))[0]).toContain("name an ingest server");
+	expect(await hostLogsPass(bare.deps)).toEqual([]);
+	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
+	// A URL alone serves `quest query`; a token alone is a mistake.
+	bare.env.QUEST_INGEST_URL = "https://ingest.example";
+	expect(await hostLogsPass(bare.deps)).toEqual([]);
+	delete bare.env.QUEST_INGEST_URL;
+	bare.env.QUEST_INGEST_TOKEN = "host-token";
+	await expect(hostLogsPass(bare.deps)).rejects.toThrow("without QUEST_INGEST_URL");
+
+	// A config.json that cannot be read fails the pass and keeps the queue and cursors.
+	const broken = optedIn([() => new Response("down", { status: 503 })]);
+	broken.log(gateRun(T0), T0);
+	await hostLogsPass(broken.deps);
+	write(join(broken.env.XDG_CONFIG_HOME!, "quest", "config.json"), "{not json");
+	await expect(hostLogsPass(broken.deps)).rejects.toThrow("not JSON");
+	expect(broken.queue()).toHaveLength(1);
+});
+
+test("the uploader backs off on 404 and 503, honours Retry-After, expires week-old uploads, and stops on 401", async () => {
+	const host = optedIn([
+		() => new Response("not yet", { status: 404 }),
+		() => new Response("busy", { status: 503, headers: { "retry-after": "600" } }),
+		() => new Response("bad token", { status: 401 }),
+	]);
+	host.log(gateRun(T0), T0);
+	expect((await hostLogsPass(host.deps))[0]).toContain("answered 404");
+	expect(host.queue()).toHaveLength(1);
+	// Within the first minute's backoff nothing is posted.
+	host.clock.now += 30_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	host.clock.now += 40_000;
+	expect((await hostLogsPass(host.deps))[0]).toContain("answered 503");
+	expect(host.posted).toHaveLength(2);
+	// Retry-After's ten minutes outlast the doubled two-minute backoff.
+	host.clock.now += 5 * 60_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(2);
+	host.clock.now += 6 * 60_000;
+	expect((await hostLogsPass(host.deps)).at(-1)).toContain("401");
+	expect(host.queue()).toEqual([]);
+	host.log(gateRun(T0 + 1000), T0);
+	expect(await hostLogsPass(host.deps)).toEqual([]);
+	expect(host.posted).toHaveLength(3);
+	// A new token resumes.
+	host.env.QUEST_INGEST_TOKEN = "new-token";
+	host.log(gateRun(T0 + 2000), T0);
+	await hostLogsPass(host.deps);
+	expect(host.posted.at(-1)!.token).toBe("Bearer new-token");
+
+	const stale = optedIn([() => new Response("down", { status: 503 })]);
+	stale.log(gateRun(T0), T0);
+	await hostLogsPass(stale.deps);
+	expect(stale.queue()).toHaveLength(1);
+	// Its entries are past a week while the upload itself, built later, is not.
+	stale.clock.now = T0 + HOST_METRICS_AGE + 10_000;
+	const lines = await hostLogsPass(stale.deps);
+	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
+	expect(stale.queue()).toEqual([]);
+	expect(stale.posted).toHaveLength(1);
+});
+
+test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {
+	const host = optedIn([
+		() => {
+			host.env.QUEST_INGEST_URL = "https://other.example";
+			return new Response("bad token", { status: 401 });
+		},
+	]);
+	host.log(gateRun(T0), T0);
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.queue()).toHaveLength(1);
+	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
+});

@@ -783,14 +783,14 @@ the user, with the answer about transcripts. `quest login --transcripts` and
 `quest login --no-transcripts` explicitly set that answer. Without a flag, the
 first login reuses a saved `quest setup` choice for the same origin, if any.
 Signing in again asks for consent again, and only a `y` or `yes` agrees.
-After agreeing, the record sender uploads each session's transcript,
+After agreeing, `quest records flush` uploads each session's transcript,
 sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
 records. The same consent sends the decision records
 read from those transcripts; without it, or after `quest setup --no-transcripts`,
-the sender posts none and reads no PR body history for them, though `quest usage`
+a flush posts none and reads no PR body history for them, though `quest usage`
 still reads them locally.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
@@ -3438,7 +3438,7 @@ checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
-[`quest records sender`](#session-records) would send, and its role comes from
+[`quest records flush`](#session-records) would send, and its role comes from
 it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size, its risk tier and
 whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
 seat, with its latest round and score and its tally of
@@ -3583,17 +3583,17 @@ its fixes show without tokens.
 When an agent session's turn ends in a checkout that uses Quest, `quest`
 sends Kixel Code one record of it, rebuilt each time, so a resend replaces
 the last and the store follows the session as it grows. The store keeps the
-latest upload, since one sender sends a session's uploads in order. The type is
+latest upload, since one flush at a time sends a session's uploads, in order. The type is
 `SessionRecord`, exported from `quest/core` with `parseRecord` and
 `parseUpload`, which refuse a malformed record whole:
 
 ```json
-{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":[{"calls":[{"command":"git status","start":"2026-11-14T00:21:58.004Z","end":"2026-11-14T00:21:58.051Z"}],"cpu":30,"shared":false}],"split":null,"routing":null,"rulesVersion":"v0.37.0"}
+{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
 - `pulls` are the PRs it worked on, attributed as `quest usage` attributes
   them; a session with none yet, such as planning before its PR opens, keeps
-  its `branch`, and the next record names the PR. The sender remembers a sent
+  its `branch`, and the next record names the PR. A flush remembers a sent
   session while its latest branch or the one it started on, or a sub-agent's,
   heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
@@ -3641,30 +3641,11 @@ latest upload, since one sender sends a session's uploads in order. The type is
   each run as one line among the waits, and the record takes its
   `gate-queue` and `gate-run` waits from it. `nix build` counts little here,
   since `nix-daemon` builds outside the scope.
-- `shell` lists its shell calls, each with its `command`, in groups: calls that
-  overlapped, in parallel or in the background, are one group. A group's
-  `cpu` is the milliseconds the session's own cgroup used from its first
-  call's start to its last call's end, which counts what ran outside the
-  gate, and the harness meanwhile, but no gated command, whose scope is
-  elsewhere. Quest's tool hooks sample that counter around each call into
-  `$XDG_STATE_HOME/quest/calls`, kept like the waits, and only where the
-  cgroup holds the session alone: one tree of processes whose top is the
-  harness, the process Claude Code names in `CLAUDE_PID` or one named
-  `codex`, as when an app such as T3 Code starts each agent session in a
-  systemd scope of its own. A terminal's scope has the terminal's shell on
-  top, so its groups, like those on macOS, have a null `cpu`.
-  A call Claude Code moved to the background runs until the first turn end
-  that no longer lists it; a call that never returned, as one denied, is
-  left out. Codex's calls end when the tool returns, so a command it left
-  running counts only until then. A group shared by sessions in one cgroup,
-  as a sub-agent's with its parent's, is in each of their records, listing
-  only that session's calls, with `shared` true. Both lists are null for a
-  session on another host; `gated` counts the runs that ended since the
-  window's start, and `shell` the groups that started since then. To find
-  where a group began, `quest usage` reads the call log from the day before
-  the window's, and earlier days while a call it read began on one; only a
-  background call handed off and finished within one turn of over a day can
-  still split a group at the window's start.
+- `shell` is null, as Quest samples no shell calls; records from an older
+  `quest` list each call's `command` in
+  groups of overlapping calls with the session's cgroup CPU. `gated` is null
+  for a session on another host and counts the runs that ended since the
+  window's start.
 - A `command` keeps only the programs it ran, in order and each once, with
   the subcommand of those that take one, such as `cd; cargo build; tail`:
   never arguments, assignments, redirections, or here-document bodies, since
@@ -3694,7 +3675,7 @@ the token is sent only to the URL the user's own file pairs it with. The URL is
 `https://kixel.quest`, or HTTPS (HTTP to `localhost`) `QUEST_KIXEL_URL` for
 another Kixel Quest, such as one running locally, as the hook's environment names it.
 A host not signed in to it sends nothing, and the next Stop or SubagentStop says once, as a system message, to run `quest login`.
-The hook queues each record with that URL, and the sender sends it there with that URL's token whatever
+The hook queues each record with that URL, and a flush sends it there with that URL's token whatever
 its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
 host signed out of that Kixel Quest or it refused the token.
 
@@ -3702,24 +3683,24 @@ No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex 
 the same way, its classifier's and each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
 beside the writer's. A round that reuses its sessions runs no turn and queues nothing; each later round starts a
 fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.
-Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which the
-sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
+Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which a
+flush takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
 counted as one. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. An `agy` session's
-queue entry also carries the tokens its turns reported, which the sender prices at the model's API list rate, marking the
+queue entry also carries the tokens its turns reported, which a flush prices at the model's API list rate, marking the
 cost incomplete where quest knows none, only where token-max lists no transcript for it; token-max's record, priced from
 the whole transcript, wins, so a session never counts twice. It keeps such a session until a PR opens on its branch.
 
 Kixel Quest refuses a whole upload naming a repository it does not index or
-the sender cannot read, so the sender asks `GET /forge` which repositories it
+a flush cannot read, so a flush asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
-naming the server and token, the sender posts
+naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
@@ -3729,15 +3710,15 @@ once, at its first event) without waiting on them. The ingest server lists no
 repositories, so records and reviews still need this host's `quest login`:
 Kixel Quest's `GET /forge` decides which repositories they cover, and a
 refused or missing sign-in drops queued records as on Kixel Quest. With ingest
-configured, the sender drains records queued for the production Worker at
+configured, a flush drains records queued for the production Worker at
 `https://kixel.quest` to that ingest server and still checks eligibility at
 `https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended
 store before enabling ingest on a host with this backlog. Other queued uploads,
-including saved review runs, stay with their recorded destinations. The
-installed sender reads its own environment, not the hooks', so give its service
+including saved review runs, stay with their recorded destinations. A flush
+a timer starts reads the timer's environment, not the hooks', so give the timer
 both variables too, or set neither anywhere and keep the server and token in
 `$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
-"..."}`), which every hook, the sender, `quest review`, `quest land`, and
+"..."}`), which every hook, `quest records flush`, `quest review`, `quest land`, and
 `quest ci post` read when the environment sets neither variable, with no
 service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
 `QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
@@ -3751,49 +3732,46 @@ next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
-`SubagentStop` queues the parent in Claude Code so the sender also reads its
-children. In Codex it queues the child. One
-sender per user, `quest records sender`, sends the queue at startup and every
-15 minutes at low priority. Each pass scans transcripts at most once per
-queued destination, from its earliest eligible session start.
-Its service manager runs exactly one, so passes never overlap and a session's
-uploads reach the store in order:
+`SubagentStop` queues the parent in Claude Code so a flush also reads its
+children. In Codex it queues the child. Each hook that queues a record, and
+`quest review`, `quest advise`, and agent turns, then starts `quest records flush`
+in the background at low priority, which sends the queue once and exits. A
+turn's stop starts none while the last pass began under 15 minutes ago, since a
+pass runs token-max and reads GitHub; `SessionEnd` and the commands always start
+one. Each pass scans transcripts at most once per queued destination, from its
+earliest eligible session start. One flush runs per user at a time, under an OS
+file lock, so passes never overlap and a session's uploads reach the store in
+order; a flush that finds another running leaves it the request, and the running
+one passes again before it exits:
 
 ```console
-$ quest records install
-installed and restarted /home/me/.config/systemd/user/quest-records.service
-$ quest records install
-installed /home/me/.config/systemd/user/quest-records.service, its sender already current
+$ quest records flush
+2026-12-11T10:00:01.000Z sent 3 records and 0 decisions of acme/app to https://kixel.quest/records
+2026-12-11T10:00:01.500Z sent a heartbeat naming 3 ended sessions to https://kixel.quest/heartbeats
 ```
 
-`quest records install` registers a systemd user service on Linux, a launchd
-agent on macOS, or a per-user logon task in Windows Task Scheduler. It starts
-`quest records sender` with the current `PATH`. On Windows it finds `quest.exe` on
-`PATH` and starts it in the background without elevation.
-
-Rerunning the install leaves the sender running when the definition and
-executable are unchanged. Rerun it after upgrading `quest`. `quest records uninstall`
-removes the registration and stops the sender and its `token-max`. A stop
-abandons only the current pass, which the next sender repeats. While no sender
-runs, stops still queue, and the next stop says so once per outage.
+No service runs: a host with no agent running sends nothing until the next
+session stops. Hosts that should report while idle, such as always-on servers,
+run `quest records flush` from an hourly OS timer. A killed flush abandons only
+its current pass, which the next one repeats.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.
-Other sessions carry `null`. Every 45 to 60 minutes, the sender posts
-`{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
-possible. The heartbeat names the sessions the sender found served since the
+Other sessions carry `null`. A flush at least 45 minutes after the last
+heartbeat posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, after its
+records pass. The heartbeat names the sessions a flush found served since the
 last heartbeat, even if a record upload failed. This lets the factory show when
 a host goes quiet or a named record is missing. A failed heartbeat keeps its
-sessions, retries on the next minute tick, and is said by the next stop. A 401
+sessions, stays due for the next flush, and is said by the next stop. A 401
 or 403 stops records and heartbeats until `quest login` signs in again.
 
-The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
+A flush uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
 `GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
 with the preceding UTC hour's direct API attempts from Quest's account client,
 including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
-are outside the count. The sender marks the first hour as partial if it started
+are outside the count. A flush marks the first hour as partial if it started
 counting partway through and recorded any attempts. Each attempt also appends
 a `<command>\t<route>\t<charge>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
 (hours since the epoch) once answered, such as `wait	POST /graphql repository.pullRequest.author	200 graphql 2`
@@ -3812,15 +3790,13 @@ an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, the
-sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
-alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
-kills, pressure stalls, disk and network bytes, and running gates and agents.
-macOS and Windows report CPU, memory, load, and disk space, with Linux-only
-fields null. After each UTC clock hour it posts that hour's rollup with the
-hardware spec and the `host-runs/` and `cache-savings/` entries logged since to
-`/ingest/host-metrics`, as `HostMetricsUpload` in
-`packages/core/src/core/host-metrics.ts` defines. A gate run's line also keeps
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
+flush also posts the `host-runs/` (gated command runs and agent admission waits)
+and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
+`HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
+only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
+which only an older `quest` sent. Quest samples no OS or cache-server metrics;
+run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under
@@ -3828,19 +3804,13 @@ scope), which stays on this host. Uploads stay queued under
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.
 
-Cgroups attribute to workload groups: `gated` (`quest-gate-*` scopes and the
-user manager's `background.slice`), `worktree` (`quest-worktree-*` scopes),
-`nix` (`nix-daemon.service`), `sender` (`quest-records.service`), and `other`.
-`telemetry.cgroupGroups` in `config.json` may map `land`, `ci`, `agents`, or
-`nix` to cgroup path prefixes, such as `{"ci": ["/ci.slice"]}`, checked first.
-
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
 branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
 with `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
-as the sender resolved its name, or for a review on a fork's own PR as `quest
+as a flush resolved its name, or for a review on a fork's own PR as `quest
 review` found it, so a name another repository takes before the upload arrives
 never moves its sessions; the legacy Kixel Quest Worker, which predates it, is
 posted the upload without it. Such a fork review reads its PRs under the name
@@ -3850,19 +3820,19 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or the sender finds an unfinished last
+stops it sent. If token-max skipped lines or a flush finds an unfinished last
 line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the
-production Worker backlog queued. For other rejected uploads, the sender drops
+production Worker backlog queued. For other rejected uploads, a flush drops
 the pending stops if the credential used for the upload is still current.
 Any other failure keeps them queued, and the next stop says so once. A failing
-repository retries on the first records pass after its backoff, which starts
-at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.
+repository retries on the first flush after its backoff, which starts
+at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
 
-After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), a flush posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -4466,11 +4436,12 @@ Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
   sent to the visibility server. These uploads default off. With
-  an ingest token configured, the sender keeps
+  an ingest token configured, a flush keeps
   transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
-  `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
-  and their local logs, including cache savings, even with the sender stopped.
+  `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
+  runs, agent admission waits, and cache savings. Disabling removes pending host
+  metrics and their local logs at once.
 - `--transcripts` and `--no-transcripts` set consent for the current
   Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
   decision records read from them. Enabling for an
@@ -4573,10 +4544,7 @@ subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
-queue the session's [record](#session-records). For that record, the `PreToolUse` hook and a
-`PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
-also sample the CPU each shell call used, and Claude Code's `Stop` and
-`SubagentStop` which background commands still run.
+queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
 hidden `--claude-session` argument, so Bash permission rules matching the

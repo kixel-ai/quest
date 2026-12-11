@@ -113,8 +113,7 @@ export function pendingAgents(agents: Host, ledger = agents.ledger(), now = agen
 }
 
 /** The agents' ledger of this host, beside the gate's. */
-export const agentsDirectory = (gate: string) =>
-	join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
+const agentsDirectory = (gate: string) => join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
  * The admission `quest agent` runs with: the host's own limits and ledgers. `env` is the agent's

@@ -1,8 +1,8 @@
-# [XS] Deduplicate token-max runs across mixed URL buckets in quest records sender
+# [XS] Deduplicate token-max runs across mixed URL buckets in quest records flush
 
 ## Goal
 
-Run `token-max sessions` at most once per routed destination (and reuse exports across distinct destinations that share an identical `since` cutoff) in a `quest records sender` pass when `pending/` holds stops queued for multiple `queuedFor` URLs (such as pre-cutover `https://kixel.quest` and post-cutover `https://next.kixel.quest/ingest`), while preserving independent accounting windows, `prepare()` checks, retries, and acknowledgments across distinct destinations.
+Run `token-max sessions` at most once per routed destination (and reuse exports across distinct destinations that share an identical `since` cutoff) in a `quest records flush` pass when `pending/` holds stops queued for multiple `queuedFor` URLs (such as pre-cutover `https://kixel.quest` and post-cutover `https://next.kixel.quest/ingest`), while preserving independent accounting windows, `prepare()` checks, retries, and acknowledgments across distinct destinations.
 
 Non-goals: widening a distinct destination's `since` window across cutoffs (which breaks per-destination resumed-session cost accounting in `test/send.test.ts:1752`), merging uploads across distinct destinations, or adopting `--session`/`--harness` flags (tracked separately in [Use token-max --session and --harness filters in implementer, sender, and usage](/quest/m0/telemetry/token-max-targeted-sessions.md)).
 

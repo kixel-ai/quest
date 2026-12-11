@@ -17,11 +17,8 @@ export interface QuotaDependencies {
 	github(): GitHubDependencies;
 	fetch: typeof globalThis.fetch;
 	now(): number;
-	sleep(ms: number): Promise<unknown>;
 	/** The name this host's series is filed under. */
 	host: string;
-	/** The time between passes. */
-	interval: number;
 }
 
 // Kept per Kixel Quest URL, so a sample taken for a test server is never posted to production, nor the reverse.
@@ -78,7 +75,7 @@ function expire(deps: QuotaDependencies): string[] {
 /**
  * One pass: sample if an hour has passed, then post each queued upload, oldest first. A 503 or an outage keeps the
  * rest queued, a 403 or a body refused whole drops only that upload, and a 401 stops posting until `quest login`
- * signs in again, as for a refused record. Returns what happened, a line each, for the sender's log.
+ * signs in again, as for a refused record. Returns what happened, a line each, for the flush's log.
  */
 export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const { env } = deps;
@@ -188,16 +185,4 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		}
 	}
 	return lines;
-}
-
-/** Run `quotaPass` every `interval` until stopped; a failed pass is logged and the next one tries again. */
-export async function runQuota(deps: QuotaDependencies, log: (line: string) => void): Promise<never> {
-	for (;;) {
-		try {
-			for (const line of await quotaPass(deps)) log(line);
-		} catch (error) {
-			log(error instanceof Error ? error.message : String(error));
-		}
-		await deps.sleep(deps.interval);
-	}
 }

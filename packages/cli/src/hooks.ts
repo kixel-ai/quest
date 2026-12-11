@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
+import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -27,9 +27,6 @@ import {
 } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
-import { type Sample, logCall, sessionSample, startLine } from "./calls";
-import { type ShellExit, logShellExit } from "./shell-exits";
-import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
@@ -72,18 +69,15 @@ const SESSION_END_TIMEOUT = 60;
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
  * rules; SubagentStart gives each subagent the same rules, since it starts
  * without the session's. PreToolUse blocks the calls that break a rule a
- * program can check, its question dialogs included. PreToolUse and the
- * PostToolUse events also sample each shell call's CPU (see calls.ts). Stop and
- * SubagentStop refuse to end a turn while a gate the agent started still runs
- * in the background, and so do agent turns and waits, except in an attended
- * session's Stop. Stop, SubagentStop and SessionEnd queue records to send.
+ * program can check, its question dialogs included. Stop and SubagentStop
+ * refuse to end a turn while a gate the agent started still runs in the
+ * background, and so do agent turns and waits, except in an attended session's
+ * Stop. Stop, SubagentStop and SessionEnd queue records and start a flush.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
 	{ event: "PreToolUse", matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion" },
-	{ event: "PostToolUse", matcher: "Bash" },
-	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
@@ -108,7 +102,6 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 		command: CODEX_HOOK_COMMAND,
 		settings: { additionalContextLimit: CONTEXT_LIMIT },
 	},
-	{ event: "PostToolUse", matcher: "Bash", command: CODEX_HOOK_COMMAND },
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
 	{ event: "SubagentStop", command: CODEX_HOOK_COMMAND },
 	{ event: "SessionEnd", command: CODEX_HOOK_COMMAND },
@@ -120,7 +113,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
  * PreToolUse output can only allow, deny, or ask, so it adds no context, and
  * it blocks in every writable mode: `--dangerously-skip-permissions`,
  * `accept-edits`, and the default. SessionStart keeps where each conversation
- * started, and Stop notes the branch it reached and queues its record.
+ * started, and Stop notes the branch it reached, queues its record, and starts a flush.
  */
 export const AGY_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", command: AGY_HOOK_COMMAND },
@@ -377,16 +370,12 @@ interface HookInput {
 	transcript_path?: string | null;
 	/** Codex names its turn in every event; Claude Code in none. */
 	turn_id?: string;
-	/** The tool call a PreToolUse or PostToolUse event is about. */
-	tool_use_id?: string;
 	/** The subagent whose call it is. */
 	agent_id?: string;
 	/** SubagentStop: the child's own transcript, when the harness keeps one. */
 	agent_transcript_path?: string | null;
 	/** SessionStart source: startup, resume, clear, or compact. */
 	source?: string;
-	/** What the tool returned; Claude Code's Bash names the background task it moved the command to. */
-	tool_response?: unknown;
 }
 
 /** What `hook` reads beyond its input. */
@@ -394,8 +383,11 @@ export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
 	/** Whether Codex runs the hook (`quest hook --codex`), which loads no rule files itself. */
 	codex?: boolean;
-	/** The session's cgroup and CPU counter now (see `sessionSample`). */
-	sample?: () => Sample;
+	/**
+	 * Start a records flush in the background once a stop queued a record, `throttled` for a turn's stop (see
+	 * `startFlush`); absent under test.
+	 */
+	flush?: (throttled: boolean) => void;
 }
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
@@ -408,16 +400,11 @@ const BLOCK_ON_TASKS =
  * Quest's reference line. SessionStart and SubagentStart add `quest context`
  * to the session's context, so its agents never run the command themselves.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
- * rule as the reason; it and the PostToolUse events log a shell call they let
- * through (see calls.ts). Stop and SubagentStop refuse to end the turn while a
+ * rule as the reason. Stop and SubagentStop refuse to end the turn while a
  * gate the agent started runs in the background, and so do agent turns and
  * waits, except in an attended session's Stop (see `runningTasks`).
  */
-export function hook(
-	input: unknown,
-	deps: HookDependencies = { env: process.env },
-	onExit?: (exit: ShellExit, now: number) => void,
-): string {
+export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;
 	if (typeof value?.hook_event_name !== "string" || typeof value.cwd !== "string")
 		throw new Error("expected a Claude Code hook's JSON input with hook_event_name and cwd");
@@ -483,27 +470,10 @@ export function hook(
 			}
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
-				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
-					logCall(
-						startLine(
-							caller(value),
-							callId(value),
-							value.tool_input.command,
-							runs(deps.env, value.cwd),
-							sample(deps, value),
-						),
-						deps.env,
-					);
-					if (deps.codex) {
-						const result = codexRoute(
-							value.tool_input,
-							value.tool_input.command,
-							value.session_id,
-							deps.env,
-						);
-						if (result !== undefined)
-							return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
-					}
+				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
+					const result = codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env);
+					if (result !== undefined)
+						return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 				}
 				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
 				const touched = toolPaths(value.tool_name, value.tool_input);
@@ -549,22 +519,10 @@ export function hook(
 				},
 			});
 		}
+		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
-		case "PostToolUseFailure": {
-			if (value.tool_name !== "Bash" || !usesQuest(value.cwd)) return "";
-			const response = isObject(value.tool_response) ? value.tool_response : null;
-			const task = typeof response?.backgroundTaskId === "string" ? response.backgroundTaskId : null;
-			const who = caller(value);
-			const call = callId(value);
-			const measured = sample(deps, value);
-			const now = Date.parse(measured.at);
-			logCall({ kind: "end", ...who, call, task, ...measured }, deps.env);
-			// Codex can return plain stdout here. Its contents are never a status.
-			const exit = response?.exitCode ?? response?.exit_code;
-			if (task === null && typeof exit === "number" && Number.isSafeInteger(exit))
-				onExit?.({ harness: who.harness, session: who.agent ?? who.session, call, exit }, now);
+		case "PostToolUseFailure":
 			return "";
-		}
 		case "SessionEnd":
 			return stopped(value, deps.codex ? "codex" : "claude", deps);
 		case "Stop":
@@ -574,20 +532,6 @@ export function hook(
 				deps.codex ||
 				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
 			) {
-				if (typeof value.session_id === "string" && usesQuest(value.cwd))
-					logCall(
-						{
-							kind: "stop",
-							harness: "codex",
-							session: value.session_id,
-							...(typeof value.agent_id === "string" && { agent: value.agent_id }),
-							running: [],
-							at: new Date().toISOString(),
-							cgroup: null,
-							usage: null,
-						},
-						deps.env,
-					);
 				const reached = reachHead(value, deps.env);
 				const queued = stopped(value, "codex", deps);
 				if (reached === null) return queued;
@@ -596,21 +540,6 @@ export function hook(
 			}
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
-			// Closes the shell calls Claude Code moved to the background (see `shellGroups`).
-			if (typeof value.session_id === "string" && usesQuest(value.cwd))
-				logCall(
-					{
-						kind: "stop",
-						harness: "claude",
-						session: value.session_id,
-						...(typeof value.agent_id === "string" && { agent: value.agent_id }),
-						running: (value as StopInput)
-							.background_tasks!.filter((task) => task.type === "shell")
-							.map((task) => task.id),
-						...sample(deps, value),
-					},
-					deps.env,
-				);
 			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
 			const waits = event === "SubagentStop" || !attended(deps.env);
 			const tasks = runningTasks(value as StopInput, waits);
@@ -624,16 +553,6 @@ export function hook(
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
-}
-
-/** Run the hook and finish writing any opted-in shell status before returning to the harness. */
-export async function runHook(input: unknown, deps: HookDependencies): Promise<string> {
-	let saved: Promise<void> | undefined;
-	const output = hook(input, deps, (exit, now) => {
-		saved = logShellExit(exit, now, deps.env);
-	});
-	await saved;
-	return output;
 }
 
 /**
@@ -664,7 +583,7 @@ interface AgyHookInput {
  * or decision, so nothing is printed to let a call through. SessionStart and Stop, which Antigravity lets go on
  * whatever the hook does, print nothing and throw on failure, for Antigravity to log.
  */
-export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env): string {
+export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flush?: HookDependencies["flush"]): string {
 	let value: AgyHookInput | null;
 	try {
 		value = JSON.parse(text) as AgyHookInput | null;
@@ -678,7 +597,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env): str
 	const root = questRoot(value.cwd);
 	if (root === null) return "";
 	if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
-		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env);
+		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env, flush);
 		return "";
 	}
 	try {
@@ -710,11 +629,16 @@ const agyDeny = (error: unknown) =>
 
 /**
  * Keep where an Antigravity conversation started, or, at its stop, note the branch it reached, as a Codex stop does,
- * and queue its record, which token-max prices from its transcript. A native subagent is a conversation of its own,
+ * and queue its record, which token-max prices from its transcript, for a flush. A native subagent is a conversation of its own,
  * so it is kept and queued too. Antigravity shows nothing a Stop hook prints, so the queue's notices wait for a Claude
  * Code or Codex hook, which a user of Antigravity alone never runs.
  */
-function agyLifecycle(root: string, value: AgyHookInput & { cwd: string }, env: NodeJS.ProcessEnv): void {
+function agyLifecycle(
+	root: string,
+	value: AgyHookInput & { cwd: string },
+	env: NodeJS.ProcessEnv,
+	flush: HookDependencies["flush"],
+): void {
 	const session = value.conversationId;
 	const transcript = value.transcriptPath;
 	if (typeof session !== "string" || session === "" || typeof transcript !== "string" || transcript === "")
@@ -733,7 +657,7 @@ function agyLifecycle(root: string, value: AgyHookInput & { cwd: string }, env: 
 	} catch (error) {
 		noted = error;
 	}
-	queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true });
+	if (queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true }).queued) flush?.(true);
 	if (noted !== null) throw noted;
 }
 
@@ -871,43 +795,9 @@ export function startContext(head: string, rules: readonly Rule[]): string {
 	return text + (text.length + named.length <= CONTEXT_LIMIT ? named : RULES_POINTER);
 }
 
-/** Whose tool call `value` is about: Codex names its turn in every event, and Claude Code a sub-agent's ID. */
-function caller(value: Partial<HookInput>): { harness: string; session: string; agent: string | null } {
-	if (typeof value.session_id !== "string")
-		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with session_id`);
-	return {
-		harness: typeof value.turn_id === "string" ? "codex" : "claude",
-		session: value.session_id,
-		agent: typeof value.agent_id === "string" ? value.agent_id : null,
-	};
-}
-
-function callId(value: Partial<HookInput>): string {
-	if (typeof value.tool_use_id !== "string" || value.tool_use_id === "")
-		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with tool_use_id; upgrade the agent`);
-	return value.tool_use_id;
-}
-
-/** The session's sample now; Claude Code names its own process, which an agent it starts inherits. */
-function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
-	if (deps.sample) return deps.sample();
-	const now = Date.now();
-	const pid = Number(deps.env.CLAUDE_PID);
-	// Without its process ID, Claude Code runs under no name a shell could not share, so nothing is counted.
-	const harness =
-		typeof value.turn_id === "string"
-			? { name: "codex" }
-			: Number.isSafeInteger(pid) && pid > 0
-				? { pid }
-				: undefined;
-	if (!harness) return { at: new Date(now).toISOString(), cgroup: null, usage: null };
-	const session = typeof value.session_id === "string" ? value.session_id : "";
-	return sessionSample(now, { proc: "/proc", cgroups: "/sys/fs/cgroup", self: process.pid, harness, session });
-}
-
 /**
- * Queue the session's record for the user's sender. Claude Code's SubagentStop queues the parent so its children
- * are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
+ * Queue the session's record and start a flush, throttled but for SessionEnd. Claude Code's SubagentStop queues the
+ * parent so its children are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
 	// Codex 0.172 sends the parent's transcript path paired with the child's session ID.
@@ -924,7 +814,9 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet }).notices;
+		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet });
+		notices = queued.notices;
+		if (queued.queued) deps.flush?.(!quiet);
 	} catch (error) {
 		if (quiet) throw error;
 		notices = [

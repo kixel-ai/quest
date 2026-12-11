@@ -103,7 +103,7 @@ export interface TurnUsage {
 	output: number;
 }
 
-/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and the record sender. */
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and a records flush. */
 export interface SavedAgySession {
 	session: string;
 	cwd: string;
@@ -595,7 +595,7 @@ export interface AgentDependencies {
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
 	entry?: string[];
-	/** Queues an untracked `agy` agent session for the record sender; must not throw. */
+	/** Queues an untracked `agy` agent session for a records flush; must not throw. */
 	queue?(session: {
 		harness: "agy";
 		session: string;

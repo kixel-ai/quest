@@ -32,7 +32,6 @@ import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
-import { readCalls } from "../packages/cli/src/calls";
 import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
@@ -440,15 +439,14 @@ test("a Codex session notes each branch its turns end on and each quest it claim
 	expect(readStarted(env, "codex", "x1")).toBeNull();
 });
 
-/** Hook dependencies writing to a fresh state directory, sampling a fixed counter, with `cat` and `ls` on PATH. */
-function sampled(usage = 5_000) {
+/** Hook dependencies writing to a fresh state directory, with `cat` and `ls` on PATH. */
+function sampled() {
 	// Stub programs, since a host such as NixOS keeps neither in /bin or /usr/bin; Windows launches by extension.
 	const bin = tempDir();
 	const stub = process.platform === "win32" ? ".cmd" : "";
 	for (const program of ["cat", "ls"]) writeFileSync(join(bin, program + stub), "#!/bin/sh\n", { mode: 0o755 });
 	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), PATH: bin };
-	const sample = () => ({ at: "2026-11-15T10:00:00.000Z", cgroup: "/app.slice/agent.scope", usage });
-	return { env, sample, lines: () => readCalls(Date.parse("2026-11-15T00:00:00Z"), env) };
+	return { env };
 }
 
 test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
@@ -465,7 +463,7 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 			tool_name: "Bash",
 			tool_input: { command, description: "Record routing" },
 		};
-		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records sender" } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
 		for (const agent of [undefined, "child"]) {
@@ -560,11 +558,8 @@ test("PreToolUse denies a call that breaks a checked rule, only where the reposi
 	const output = JSON.parse(hook(call, deps));
 	expect(output.hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "deny" });
 	expect(output.hookSpecificOutput.permissionDecisionReason).toContain("refspec");
-	// A denied call never runs, so nothing samples it.
-	expect(deps.lines()).toEqual([]);
 	expect(hook({ ...call, tool_input: { command: "git push origin refs/heads/a:refs/heads/a" } }, deps)).toBe("");
 	expect(hook({ ...call, cwd: checkout(null) }, deps)).toBe("");
-	expect(deps.lines().map((l) => l.kind)).toEqual(["start"]);
 	expect(() => hook({ hook_event_name: "PreToolUse", cwd }, deps)).toThrow("tool_name");
 });
 
@@ -600,8 +595,6 @@ test("PreToolUse denies a question dialog that recommends no option, in Claude C
 		});
 		expect(ask(tool, ["Keep it (Recommended)", "Drop it"], extra)).toBe("");
 	}
-	// A dialog is no shell call, so nothing samples it.
-	expect(deps.lines()).toEqual([]);
 });
 
 /** An Antigravity PreToolUse input, shaped as agy 1.5.25 sends it. */
@@ -787,69 +780,15 @@ test("quest hook --agy prints nothing to let a call through, since Antigravity d
 	expect(hookRun("ls", "--codex").status).not.toBe(0);
 });
 
-test("the tool hooks sample each shell call's start and return, naming its session, agent, and background task", () => {
+test("PostToolUse events, which an older setup installed, print nothing and write nothing", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
-	const claude = { cwd, session_id: "s1", agent_id: "a1", tool_use_id: "t1", tool_name: "Bash" };
-	const command = `cat > x <<'EOF'\n${"y".repeat(300)}\nEOF`;
-	expect(hook({ ...claude, hook_event_name: "PreToolUse", tool_input: { command } }, deps)).toBe("");
-	expect(
-		hook(
-			{
-				...claude,
-				hook_event_name: "PostToolUseFailure",
-				tool_input: { command },
-				tool_response: { backgroundTaskId: "b7" },
-			},
-			deps,
-		),
-	).toBe("");
-	const codex = { cwd, session_id: "c1", turn_id: "u1", tool_use_id: "t2", tool_name: "Bash" };
-	hook({ ...codex, hook_event_name: "PreToolUse", tool_input: { command: "ls -la hunter2" } }, deps);
-	hook(
-		{ ...codex, hook_event_name: "PostToolUse", tool_input: { command: "ls -la hunter2" }, tool_response: "ok" },
-		deps,
-	);
-	// Edits are no shell calls.
-	hook({ ...claude, hook_event_name: "PostToolUse", tool_name: "Write", tool_input: {} }, deps);
-	const sample = { at: "2026-11-15T10:00:00.000Z", cgroup: "/app.slice/agent.scope", usage: 5_000 };
-	expect(deps.lines()).toEqual([
-		{
-			kind: "start",
-			harness: "claude",
-			session: "s1",
-			agent: "a1",
-			call: "t1",
-			command: "cat",
-			...sample,
-		},
-		{ kind: "end", harness: "claude", session: "s1", agent: "a1", call: "t1", task: "b7", ...sample },
-		{ kind: "start", harness: "codex", session: "c1", agent: null, call: "t2", command: "ls", ...sample },
-		{ kind: "end", harness: "codex", session: "c1", agent: null, call: "t2", task: null, ...sample },
-	]);
-	expect(() =>
-		hook({ ...claude, tool_use_id: undefined, hook_event_name: "PostToolUse", tool_input: {} }, deps),
-	).toThrow("tool_use_id");
-});
-
-test("Codex shell exits come only from structured foreground responses", () => {
-	const input = {
-		cwd: checkout(`${REFERENCE_LINE}\n`),
-		session_id: "session",
-		turn_id: "turn",
-		tool_name: "Bash",
-		hook_event_name: "PostToolUse",
-	};
-	const deps = { ...sampled(), codex: true };
-	const exits: unknown[] = [];
-	for (const [call, response] of [
-		["plain", '{"exitCode":17}'],
-		["background", { backgroundTaskId: "task", exitCode: 17 }],
-		["structured", { exit_code: 17 }],
-	] as const) {
-		hook({ ...input, tool_use_id: call, tool_response: response }, deps, (exit) => exits.push(exit));
-	}
-	expect(exits).toEqual([{ harness: "codex", session: "session", call: "structured", exit: 17 }]);
+	const call = { cwd, session_id: "s1", tool_use_id: "t1", tool_name: "Bash", tool_input: { command: "ls" } };
+	for (const event of ["PostToolUse", "PostToolUseFailure"])
+		expect(hook({ ...call, hook_event_name: event, tool_response: { exitCode: 1 } }, deps)).toBe("");
+	expect(readdirSync(deps.env.XDG_STATE_HOME)).toEqual([]);
+	for (const entries of [CLAUDE_HOOKS, CODEX_HOOKS])
+		expect(entries.map((entry) => entry.event)).not.toContain("PostToolUse");
 });
 
 /** A background task as Claude Code lists it in a Stop hook's input. */
@@ -906,18 +845,11 @@ test.each([
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
-	// A user's own state, so a sender's failure on this host is never said here; this checkout has no origin.
+	// A user's own state, so a flush's failure on this host is never said here; this checkout has no origin.
 	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so agent turns and waits hold its Stop too.
 	const deps = sampled();
 	const output = JSON.parse(hook(stop, deps));
 	expect(output.decision).toBe("block");
-	// Every turn end records the shell tasks still running, so a background call's end is known.
-	expect(deps.lines()[0]).toMatchObject({
-		kind: "stop",
-		harness: "claude",
-		session: "s1",
-		running: ["b1", "b2", "b6", "b3", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5", "c6"],
-	});
 	expect(output.reason.split("\n").filter((line: string) => line.startsWith("- "))).toEqual([
 		`- ${gate.command}`,
 		`- ${agent.command}`,

@@ -1,6 +1,6 @@
 // The decisions a session put to a person, read from its own transcript on this host: each answer to a blocking
 // question becomes a `DecisionRecord`, saying who asked, what they recommended, what the person picked, and how long
-// the person took, for the record sender to post and `quest usage` to roll up, beside the escapes of the PRs they
+// the person took, for a records flush to post and `quest usage` to roll up, beside the escapes of the PRs they
 // were asked on. Unasked choices and dispute rulings are not read here.
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";

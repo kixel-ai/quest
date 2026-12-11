@@ -599,7 +599,6 @@ describe("buildRecords", () => {
 		const p1 = pull(1, "quest/m0/a", "10:30:00");
 		const p2 = pull(2, "quest/m0/b", "10:05:00");
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [coordinator, a, b, helper, loose],
 			own: new Map([
@@ -656,7 +655,6 @@ describe("buildRecords", () => {
 				evidence: [writer, planner],
 				pulls: [p1],
 				waits: [],
-				calls: [],
 				emit: new Set([writer, planner]),
 				since: 0,
 				started,
@@ -686,7 +684,6 @@ describe("buildRecords", () => {
 		const remote = session("far", { host: "box" });
 		const p = pull(3, "quest/m0/c", "09:00:00");
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [merger, reviewer, remote],
 			own: new Map([
@@ -749,7 +746,6 @@ describe("buildRecords", () => {
 		const existing = pull(3, "quest/m0/c", "09:00:00");
 		const created = pull(4, "feat/spike", "09:00:00");
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [readonly, iterated, started, opened],
 			own: new Map([
@@ -774,7 +770,6 @@ describe("buildRecords", () => {
 		const here = session("h", { parent: "p" });
 		const elsewhere = session("e", { parent: "p" });
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [parent, here, elsewhere],
 			own: new Map([[parent, pull(1, "quest/m0/a", "09:00:00")]]),
@@ -792,7 +787,6 @@ describe("buildRecords", () => {
 		const on = session("on");
 		const off = session("off");
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [on, off],
 			own: new Map([[on, pull(1, "quest/m0/a", "09:00:00")]]),
@@ -809,7 +803,6 @@ describe("buildRecords", () => {
 		// Its first request in the window comes after the wait ended.
 		const named = session("n", { start: at("10:45:00") });
 		const records = buildRecords({
-			calls: [],
 			repository: "acme/proj",
 			sessions: [anonymous, named],
 			own: new Map([
@@ -826,7 +819,7 @@ describe("buildRecords", () => {
 		expect(records.get(named)!.waits!.map((w) => w.kind)).toEqual(["pull"]);
 	});
 
-	test("a gate run gives its queue and run waits and a gated entry, and overlapping calls one shell group", () => {
+	test("a gate run gives its queue and run waits and a gated entry, and no record measures shell calls", () => {
 		const main = session("s");
 		const sub = session("sub", { parent: "s", start: at("10:05:00") });
 		const remote = session("r", { host: "box" });
@@ -840,18 +833,7 @@ describe("buildRecords", () => {
 			sessions: [{ harness: "claude", session: "s" }],
 			directory: "/elsewhere",
 		});
-		const sample = (time: string, usage: number) => ({ at: `2026-11-06T${time}.000Z`, cgroup: "/a.scope", usage });
-		const caller = (agent: string | null) => ({ harness: "claude", session: "s", agent });
 		const input: Parameters<typeof buildRecords>[0] = {
-			calls: [
-				{ kind: "start", ...caller(null), call: "1", command: "cargo build", ...sample("10:10:00", 1_000_000) },
-				{ kind: "start", ...caller("sub"), call: "2", command: "ls", ...sample("10:10:01", 1_000_500) },
-				{ kind: "end", ...caller("sub"), call: "2", task: null, ...sample("10:10:02", 1_200_000) },
-				{ kind: "end", ...caller(null), call: "1", task: null, ...sample("10:10:30", 9_000_000) },
-				// Before the window, so no record holds it.
-				{ kind: "start", ...caller(null), call: "0", command: "old", ...sample("09:00:00", 0) },
-				{ kind: "end", ...caller(null), call: "0", task: null, ...sample("09:00:01", 10) },
-			],
 			repository: "acme/proj",
 			sessions: [main, sub, remote],
 			own: new Map([
@@ -886,30 +868,10 @@ describe("buildRecords", () => {
 				cpu: null,
 			},
 		]);
-		// Each holds its own calls, so no session's commands reach another's record, and the group's CPU.
-		expect(of(main).shell).toEqual([
-			{
-				calls: [{ command: "cargo build", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:10:30.000Z" }],
-				cpu: 8000,
-				shared: true,
-				groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
-			},
-		]);
-		expect(of(sub)).toMatchObject({
-			gated: [],
-			shell: [
-				{
-					calls: [{ command: "ls", start: "2026-11-06T10:10:01.000Z", end: "2026-11-06T10:10:02.000Z" }],
-					cpu: 8000,
-					shared: true,
-				},
-			],
-		});
+		expect(of(sub)).toMatchObject({ gated: [], shell: null });
+		expect(of(main).shell).toBeNull();
 		expect(of(remote)).toMatchObject({ gated: null, shell: null });
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
-		const later = buildRecords({ ...input, emit: new Set([sub]), since: at("10:10:01") });
-		expect([...later.keys()]).toEqual([sub]);
-		expect(later.get(sub)?.shell).toEqual(of(sub).shell);
 	});
 
 	test("a person's wait is windowed, and an unreadable transcript leaves waits unknown", () => {
@@ -941,7 +903,6 @@ describe("buildRecords", () => {
 			reviewers: new Set<string>(),
 			classifiers: new Set<string>(),
 			waits: [],
-			calls: [],
 			since: at("09:00:00"),
 		};
 		const records = buildRecords(input);
@@ -974,7 +935,6 @@ describe("buildRecords", () => {
 			reviewers: new Set(),
 			classifiers: new Set(),
 			waits: [],
-			calls: [],
 			emit: new Set([plan, impl, iter]),
 			since: 0,
 		});

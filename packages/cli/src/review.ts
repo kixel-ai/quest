@@ -678,14 +678,14 @@ export interface ReviewDependencies {
 	 */
 	contributor?: (root: string, base: string, branch: string) => Promise<Contributor | null>;
 	/**
-	 * Queues a session for the record sender, as the stop hook does an interactive one, since no hook runs in a
+	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
 }
 
 /**
- * A session `quest review` started, for the record sender: its checkout, its first instant, epoch ms, and the PR
+ * A session `quest review` started, for a records flush: its checkout, its first instant, epoch ms, and the PR
  * branch and role it worked in, which the sender cannot infer from a review checkout or a record not yet written.
  */
 export interface Started {
@@ -953,7 +953,7 @@ interface Session {
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
-	/** The instant, epoch ms, before its latest round's turn, so the record sender reads all of it. */
+	/** The instant, epoch ms, before its latest round's turn, so a records flush reads all of it. */
 	started: number;
 	/**
 	 * Each round's head, merge base, the level that seated it, whether `--harness` ran it alone, findings, and optional
@@ -3511,7 +3511,7 @@ interface Classifying {
 	changed: string[];
 	dir: string;
 	env: NodeJS.ProcessEnv;
-	/** Queues the classifier's session for the record sender. */
+	/** Queues the classifier's session for a records flush. */
 	queued: (session: Spent) => void;
 	signal?: AbortSignal;
 	saved?: State["classified"];
@@ -4507,7 +4507,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for the record sender and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -5010,7 +5010,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	};
 
 	const usage: Usage[] = [];
-	// Every round runs in a fresh CLI session, queued for the record sender whatever its turns end in, since each spent
+	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
