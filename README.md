@@ -366,14 +366,12 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs and
-opted-in managed configs with what its binary ships, reporting missing,
-outdated, or retired stubs and drifted or stale managed configs, so an upgrade
-that changes a skill or shared config asks for `quest init`. A job that
-checks a PR with a binary built from the base passes `--no-stubs`, since that
-binary's skills would reject a PR that changes a stub, its managed-config templates one that updates
-shared configs, and its manifest parser a `quest.toml` in a format it predates;
-with it, managed configs and `quest.toml` go unchecked,
+`quest check` also compares the repository's skill stubs with what its binary
+ships, reporting missing, outdated, or retired stubs, so an upgrade that
+changes a skill asks for `quest init`. A job that checks a PR with a binary
+built from the base passes `--no-stubs`, since that binary's skills would
+reject a PR that changes a stub, and its manifest parser a `quest.toml` in a
+format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
@@ -433,8 +431,8 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
-older `quest/** merge=quest` line, and registers it in the clone's git config,
+routes `quest/**/*.md` through a merge driver in `.gitattributes` and
+registers it in the clone's git config,
 so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
@@ -466,8 +464,8 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-A driver an older `quest` registered is replaced with the current one by the
-next `quest` command; any other configured driver is preserved.
+The next `quest` command registers the driver when no config sets one; a driver
+already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
 finished, which `quest check` then flags. `quest check --fix` drops every
@@ -1841,27 +1839,6 @@ kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
 forward, kills at the second.
 
-## Sync mise with the Nix dev shell
-
-```sh
-quest mise                             # sync mise.toml and mise.lock
-quest mise --check                     # verify both files with cached Nix inputs
-quest mise --no-lock                   # sync only mise.toml
-quest mise --shell tools --platform linux-x64,macos-arm64
-```
-
-`quest mise` evaluates the named dev shell for the current Nix system and
-replaces `[tools]` in the root `mise.toml`. Quest classifies every named shell
-package centrally and fails when a package is unclassified. Git, mise, and
-Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
-
-Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
-provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
-and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
-platforms for the repository, or pass `--platform` for one sync or check. Mise
-skips platforms an upstream release does not provide. `--check` verifies the
-pins and requires downloads for mapped tools with known platform support.
-
 ## Run CI tests from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
@@ -2532,7 +2509,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of `quest`,
-  `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
@@ -2603,35 +2580,6 @@ onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
 run = 'prettier --write "${@:-.}"'
 nix = false
 ```
-
-## Bootstrap and keep shared configs in sync
-
-`quest new <directory>` bootstraps a fresh repository wired directly to
-`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
-`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
-with starter manifests for `--rust`, `--ts`, and `--python`, and runs
-`quest init --configs`:
-
-```sh
-quest new my-project --rust --ts
-```
-
-`quest init --configs` (pass `--force` to adopt existing hand-written files)
-writes Quest-managed shared configs auto-detected from root manifests
-(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
-`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
-configs), refusing files git ignores and naming every hand-written file
-`--force` would replace. Once opted in, plain `quest init` keeps them in sync across `quest`
-upgrades and `quest check` fails if any managed file drifts or becomes stale.
-
-`quest lint` checks managed config drift, repo-owned config invariants
-(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
-`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
-hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
-fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
-`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
-tracked `[patch]` overrides; justify a Rust exception inline with
-`// quest-lint: allow <reason>` on or above its line).
 
 ## Route work by size
 
@@ -3935,6 +3883,11 @@ escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 their price is complete), and `v_session_pulls`. A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+The `transcripts` table holds the session transcripts hosts upload, one line
+per row, which every query token can read and which never expire. A session
+can outgrow those limits, so read it a page at a time by `(file,
+byte_offset)`, and bound a search by `repository_id` and `session`, as the
+table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
@@ -4437,10 +4390,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
-`quest context` prints the rules agents follow in every task with the unconditional
-rule files that fit its limit, `quest context <pack...>`
-prints on-demand topic packs and `quest context rule:<name>` standard rule files
-(`--list` lists both), and `quest guide`
+`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -4486,14 +4437,17 @@ when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
 `SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
-`Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
-than spilling them to a file, through the hook's `additionalContextLimit`.
-The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
-`~/.claude/rules/*.md`) that Claude Code loads itself, and both harnesses the
-user's `~/.agents/rules` and the repository's `.agents/rules`. Rules under
-`~/.agents/repo-rules` load only in checkouts whose GitHub `origin` their
-required `repos:` frontmatter names (`owner/repo` or `owner/*`); `quest context --help`
-says when. A new session's `SessionStart` (startup or clear) and a Claude Code
+`Quests: ` line, and nothing elsewhere. They also add the primary language
+packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
+for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
+for `flake.nix`), once per session; agents print other packs with
+`quest context <pack>` when their work needs them. Claude Code caps each hook's
+context at 10,000 characters, so its packs come from a second `SessionStart`
+and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
+packs in full, rather than spilling them to a file, through the hook's
+`additionalContextLimit`. Quest loads no rule files: Claude Code reads its
+native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
+overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
@@ -4510,38 +4464,22 @@ PRs too.
 [worktree hooks](#claude-code-checkouts).
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
-hook on shell commands, file edits, and question dialogs denies, with the rule
-as the reason:
+hook on shell commands and question dialogs denies, with the rule as the reason:
 
-- an edit, commit message, or new GitHub post that adds an em dash outside a
-  `>` quote line;
 - a `git push` whose refspecs lack a `:`;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- a new GitHub post (`gh pr create`, `comment`, or `review`, `gh issue create`
-  or `comment`, or `gh api` with a `body` field) without a `(Written by ...)`
-  line;
-- a scratch file written under `/tmp`, outside the checkout, by a redirection,
-  `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start`, `resume`, or `wait` in a shell call that uses
-  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
-  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
-  own harness-managed task and collect its completion notification or use the
-  harness's wait.
-- loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
-  which starves sibling agents;
-- `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
-  workspace whose `.config/nextest.toml` kills hung tests with
-  `terminate-after`, since plain `cargo test` skips it, unless the command
-  starts with `QUEST_USER_ASKED=1` because the user asked for it;
+- loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
   whose own tool description puts the mark first, starts or ends with it).
 
+It never runs on file reads or edits.
+
 Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
-its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
+its `run_command` and `ask_question` calls, since
 its hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --agy` denies the call instead, naming why; only a
@@ -4579,13 +4517,8 @@ Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
 
-The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
-`--body-file -` with a here-document, or a body file. A file
-is read only when its command is the only one on the command line; after
-another command, or piped into `gh`, a body passes unread, since it may hold
-something else by the time the command runs. `quest context` still prints these rules,
-under a last `Checked` section that the hook leaves out, for agents without
-it.
+`quest context` still prints these rules, under a last `Checked` section that
+the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with, as for the worktree
 hooks. Codex asks you to trust the hooks once, and after each upgrade that

@@ -214,6 +214,25 @@ describe("missing wire modules", () => {
 		}
 	});
 
+	test("resolves each workspace a merge base holds from that merge base", () => {
+		const { root, sha } = repo([PARSERS_PATH, PAYLOADS_PATH, "packages/protocol/package.json"]);
+		const tree = extract(root, sha, join(root, ".tmp"));
+		try {
+			for (const name of ["quest-core", "quest-protocol"])
+				expect(existsSync(join(tree.dir, "node_modules/@kixel-ai", name, "package.json"))).toBe(true);
+		} finally {
+			tree.remove();
+		}
+		// A merge base from before the protocol package links none.
+		const old = repo([PARSERS_PATH, PAYLOADS_PATH]);
+		const before = extract(old.root, old.sha, join(old.root, ".tmp"));
+		try {
+			expect(existsSync(join(before.dir, "node_modules/@kixel-ai/quest-protocol"))).toBe(false);
+		} finally {
+			before.remove();
+		}
+	});
+
 	test.each([
 		[[PAYLOADS_PATH], PARSERS_PATH],
 		[[PARSERS_PATH], PAYLOADS_PATH],

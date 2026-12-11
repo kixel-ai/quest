@@ -517,7 +517,8 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 		at: iso(now),
 		spec: spec(),
 		rollups: [rollHosts([base(), base()])],
-		gateRuns: [gateRun(T0)],
+		// An older sender's run carries no per-reason split.
+		gateRuns: [gateRun(T0), { ...gateRun(T0), waited: { load: 600, memory: 0, queue: 400 } }],
 		admitWaits: [{ kind: "agent-admit", start: iso(T0), end: iso(T0 + 1), waitReason: "memory" }],
 		cacheSavings: [savings(T0)],
 		cacheScrapes: [scrape(T0)],
@@ -530,6 +531,11 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	};
 	expect(broken((c) => (c.extra = 1))).toThrow("unknown field extra");
 	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow("unknown field argv");
+	expect(broken((c) => delete c.gateRuns[1].waited.queue)).toThrow("waited lacks queue");
+	expect(broken((c) => (c.gateRuns[1].waited.priority = 1))).toThrow("unknown field priority");
+	expect(broken((c) => (c.gateRuns[1].waited.load = -1))).toThrow("waited load");
+	expect(broken((c) => (c.gateRuns[1].waited.memory = 0.5))).toThrow("waited memory");
+	expect(broken((c) => (c.gateRuns[1].waited = null))).toThrow("waited is not an object");
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
 	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");

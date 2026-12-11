@@ -1,8 +1,9 @@
 // The remote task-result cache: batch lookups after local disk misses, pass downloads with provenance stamping, and
 // publication by protected GitHub Actions OIDC runs (Kixel Quest) or host write tokens (a loopback or tailnet server).
+import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
-	OIDC_AUDIENCE,
 	TASK_LOOKUP_LIMIT,
+	TASK_STORAGE,
 	TASK_UPLOAD_LIMIT,
 	type TaskHit,
 	type TaskLookup,
@@ -14,15 +15,15 @@ import {
 	parseTaskLookupAnswer,
 	parseTaskPass,
 	parseTaskUpload,
+	taskCacheTrusted,
 	taskNamesFit,
-	unitNameSegment,
-} from "@kixel-ai/quest-core/core";
+	taskObjectPath,
+} from "@kixel-ai/quest-protocol/task-cache";
 import { git } from "./git";
 import { originRepository } from "./github";
 import { nixSystem } from "./task-cache";
 
 const ORIGIN = "https://kixel.quest";
-const STORAGE = "https://s3.us-east-005.backblazeb2.com";
 const RESPONSE_TIMEOUT = 30_000;
 // A lookup returns at most one signed S3 URL per unit. Pass bodies have the same bound as uploads.
 const CONTROL_LIMIT = TASK_LOOKUP_LIMIT * 4096;
@@ -92,9 +93,6 @@ interface ActionsToken {
 	protected: boolean;
 }
 
-/** Branches whose protected pushes and schedules may publish passes with OIDC (matches `packages/cache/src/tasks.ts`). */
-const TRUSTED_REFS = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
-
 function actionsToken(value: string): ActionsToken {
 	const [, payload] = value.split(".");
 	const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString()) as Record<string, unknown>;
@@ -112,10 +110,11 @@ function actionsToken(value: string): ActionsToken {
 		visibility: repository_visibility === "public" ? "public" : "private",
 		sha,
 		expires: exp * 1000,
-		protected:
-			TRUSTED_REFS.has(String(ref)) &&
-			ref_protected === "true" &&
-			(event_name === "push" || event_name === "schedule"),
+		protected: taskCacheTrusted({
+			ref: String(ref),
+			protected: ref_protected === "true",
+			event: String(event_name),
+		}),
 	};
 }
 
@@ -267,11 +266,13 @@ async function download(
 	visibility: TaskVisibility,
 ): Promise<TaskResult | null> {
 	const url = new URL(hit.url);
-	// Matches `objectUrl` in `packages/cache/src/tasks.ts`: single-segment package names keep their percent escapes literal.
-	const segment = encodeURIComponent(unitNameSegment(key.crate ?? "-"));
-	const object = `/tasks-${visibility}/${key.repository}/${key.os}/${key.arch}/${key.task}/${segment}/${key.digest}.json`;
+	const object = taskObjectPath(visibility, key, key);
 	const own = server.base !== ORIGIN && url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
-	if ((!own && (url.origin !== STORAGE || url.pathname !== object)) || url.username !== "" || url.password !== "")
+	if (
+		(!own && (url.origin !== TASK_STORAGE || url.pathname !== object)) ||
+		url.username !== "" ||
+		url.password !== ""
+	)
 		throw new Error(`${server.label} returned a download URL outside its task storage`);
 	const headers: Record<string, string> =
 		own && auth !== null ? { Authorization: `Bearer ${await auth.bearer()}` } : {};

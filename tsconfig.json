@@ -16,6 +16,7 @@
 	"include": [
 		"packages/cli/src",
 		"packages/core/src",
+		"packages/protocol/test",
 		"test",
 		"scripts",
 		"node_modules/bun-types/test.d.ts",

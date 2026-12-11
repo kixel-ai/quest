@@ -107,10 +107,12 @@ describe("next", () => {
 		expect(plan("v0.3.0", "HEAD")).toBe("0.3.1 false");
 		expect(plan("v0.3.0", "HEAD~1")).toBe("0.3.1 false");
 
-		// The CLI bundles the server's and cache's shared modules, not the rest of either.
+		// The CLI bundles the server's shared modules and the protocol, not the rest of the server or the cache Worker.
 		commit("packages/server/src/ui/app.ts", "fix(server): page");
 		expect(plan("v0.3.0", "HEAD")).toBe("0.3.1 false");
-		commit("packages/cache/src/shared/crypto.ts", "fix(cache): key");
+		commit("packages/cache/src/tasks.ts", "fix(cache): admit");
+		expect(plan("v0.3.0", "HEAD")).toBe("0.3.1 false");
+		commit("packages/protocol/src/crypto.ts", "fix(protocol): key");
 		expect(plan("v0.3.0", "HEAD")).toBe("0.3.1 true");
 
 		// After 1.0, `!` still stays on patch, and explicit bumps reset the lower parts. Tags compare numerically.

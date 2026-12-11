@@ -87,9 +87,6 @@ import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from 
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
-import { formatLintFinding, lintRepo } from "./lint";
-import { mise } from "./mise";
-import { scaffoldRepo } from "./scaffold";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -155,7 +152,6 @@ import {
 	WORKTREE_HOOKS,
 	runHook,
 	setup,
-	startContext,
 	targets,
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
@@ -175,7 +171,7 @@ import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
 import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
+import { CONTEXT_PACKS, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
@@ -562,29 +558,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("mise")
-		.description(
-			"Sync mise.toml's [tools] and mise.lock from the current system's flake.nix dev shell. " +
-				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
-				"Checking uses locally cached Nix inputs and does not run mise.",
-		)
-		.option("--check", "Verify the mise files from cached Nix inputs")
-		.option("--no-lock", "Skip generating or checking mise.lock")
-		.option(
-			"--platform <list>",
-			"Comma-separated platforms to lock or check, overriding settings.lockfile_platforms",
-		)
-		.option("--shell <name>", "Nix dev shell to read", "default")
-		.action((opts: Parameters<typeof mise>[1]) => {
-			pending = mise(root(), opts, process.env)
-				.then(() => 0)
-				.catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
-		});
-
-	program
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
@@ -635,23 +608,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("lint")
-		.summary("Check static repository hygiene and shared config invariants")
-		.description(
-			"Run static repository hygiene checks (em dashes, oversized or compiled binaries, " +
-				"managed config drift, repo config invariants, and auto-detected Rust invariants) and exit non-zero on any finding.",
-		)
-		.action(() => {
-			const findings = lintRepo(root());
-			if (findings.length === 0) {
-				print("quest: lint passed");
-				return;
-			}
-			for (const finding of findings) warn(formatLintFinding(finding));
-			code = 1;
-		});
-
-	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
@@ -664,11 +620,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs and opted-in managed configs with what " +
-				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
+				"A repository's own check also compares its skill stubs with what " +
+				"this binary ships, reporting missing, outdated, or retired stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs or configs follow the PR's own skills and templates, and also skips the quest.toml " +
+				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
@@ -695,10 +651,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option(
-			"--no-stubs",
-			"Skip the comparison of skill stubs and managed configs with this binary's, and skip the quest.toml check",
-		)
+		.option("--no-stubs", "Skip the comparison of skill stubs with this binary's, and skip the quest.toml check")
 		.option(
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
@@ -3397,10 +3350,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
 				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
 				"back to git merge-file.\n\n" +
-				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
-				"quest/** line. Any other command registers the driver " +
-				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
-				"driver an older quest registered; a custom driver stays. Without quest on " +
+				"quest init registers it for quest/**/*.md as the merge.quest driver. Any other command registers the driver " +
+				"in the clone's config when .gitattributes names merge=quest and no config sets it; a driver already set stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
 				"that the file's link lists were not auto-resolved. GitHub's merges ignore merge drivers.",
 		)
@@ -3449,79 +3400,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the engineering rules agents follow in every task, before the repository's own. The hooks " +
 				"`quest setup` installs add them to each Claude Code and Codex session in a repository that uses " +
 				"Quest, so its agents need not run this, and check the rules under its last section, Checked, on " +
-				"each tool call, so the context they add leaves that section out.\n\n" +
+				"each shell call and question dialog, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
-				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
-				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
-				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules), ~/.agents/rules, and ~/.agents/repo-rules, and in a repository " +
-				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
-				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
-				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
-				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
-				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its hooks add all of " +
-				"them: at session start and when `apply_patch` edits a matching file, once per session. " +
-				"A file under ~/.agents/repo-rules must name in `repos:` frontmatter the GitHub `origin` repositories it " +
-				"applies to (`owner/repo` or `owner/*`, ignoring case), and loads only in a checkout whose origin matches, " +
-				"composing with `paths:`; `repos:` anywhere else is an error, so an older quest never loads it everywhere. " +
-				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
-				"also prints the unconditional rules, within the same limit, for agents whose harness runs no hook.",
+				"The start hooks also add each primary language pack whose manifest the checkout's root holds (" +
+				CONTEXT_PACKS.flatMap((pack) =>
+					pack.manifests ? [`${pack.name}: ${pack.manifests.join(" or ")}`] : [],
+				).join("; ") +
+				"); agents print the others when their work needs them.",
 		)
-		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
-		.option("--list", "List available topic packs and rule files")
+		.argument("[name...]", "Topic packs to print, ignoring case")
+		.option("--list", "List available topic packs")
 		.action((names: string[], options: { list?: boolean }) => {
 			if (options.list && names.length > 0) throw new UsageError("--list takes no names");
-			// A bundled pack needs no rule files, so only a listing or a `rule:` name walks them.
-			const wantsRules = options.list || names.length === 0 || names.some((name) => name.startsWith("rule:"));
-			const rules = wantsRules ? discoverRules(questRoot(resolve(root()))) : [];
 			if (options.list) {
 				for (const pack of CONTEXT_PACKS) print(`${pack.name} - ${pack.description}`);
-				for (const rule of rules) {
-					const scope =
-						"error" in rule
-							? `skipped: ${rule.error}`
-							: [
-									...(rule.repos.length > 0 ? [`repos: ${rule.repos.join(", ")}`] : []),
-									rule.paths.length > 0 ? `paths: ${rule.paths.join(", ")}` : "always",
-								].join("; ");
-					print(`rule:${rule.name} - ${rule.path} (${scope})`);
-				}
 				return;
 			}
-			if (names.length === 0) {
-				// The unconditional rules within the hook's limit, so a hookless harness gets them in one call.
-				return out.stdout(startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules));
+			if (names.length === 0) return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+			try {
+				out.stdout(contextPacks(names));
+			} catch (error) {
+				throw new UsageError(error instanceof Error ? error.message : String(error));
 			}
-			const packs = new Set<string>();
-			const named = new Set<(typeof rules)[number]>();
-			for (const name of names) {
-				if (name.startsWith("rule:")) {
-					const matches = rules.filter((rule) => rule.name === name.slice("rule:".length));
-					if (matches.length === 0)
-						throw new UsageError(
-							`no rule named ${name} (have: ${rules.map((rule) => `rule:${rule.name}`).join(", ") || "none"})`,
-						);
-					// A namesake that cannot be read still leaves the readable ones to print.
-					const readable = matches.filter((rule) => "body" in rule);
-					if (readable.length === 0)
-						throw new UsageError(
-							matches.map((rule) => `${rule.path}: ${"error" in rule ? rule.error : ""}`).join("\n"),
-						);
-					for (const rule of readable) named.add(rule);
-					continue;
-				}
-				try {
-					packs.add(contextPack(name).name);
-				} catch (error) {
-					throw new UsageError(
-						`${error instanceof Error ? error.message : String(error)}; rule files take \`rule:<name>\``,
-					);
-				}
-			}
-			const parts = [
-				...(packs.size > 0 ? [contextPacks([...packs])] : []),
-				...(named.size > 0 ? [ruleBodies(rules.filter((rule) => named.has(rule)))] : []),
-			];
-			out.stdout(parts.join("\n"));
 		});
 
 	program
@@ -3546,7 +3446,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const listed = (hooks: readonly HookEntry[]) =>
-		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
+		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
@@ -3561,16 +3461,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a timeout: just under the 1h prompt-cache TTL. " +
 				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
 				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
-				"Claude Code's and Codex's start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
-				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
-				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
-				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
-				"scratch files in /tmp, Quest worker launches in calls with shell `&` or under `nohup` or `setsid`, " +
-				"waits using `tail --pid` on `/dev/null`, " +
+				"Claude Code's and Codex's start hooks add `quest context` and the checkout's primary language packs to " +
+				"each session and Claude Code subagent in a repository that " +
+				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks shell " +
+				"calls there that break a rule a program can check: a push without an " +
+				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
 				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
+				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
@@ -3642,17 +3542,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
-				"additional context, and with the PreToolUse hooks add the topic packs and rule files `quest context --help` " +
-				"describes. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
+				"additional context; with --packs, they print the primary language packs `quest context --help` " +
+				"describes instead, which Codex's start hook adds beside the rules. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
 				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
 				"$XDG_STATE_HOME/quest/started while its transcript stays, so its record names its repository and PR once " +
 				"the checkout is deleted. Codex's Stop and SubagentStop also note there each branch a turn ends on in its " +
-				"checkout, which a Codex rollout never records. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
-				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
-				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
-				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
-				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
-				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
+				"checkout, which a Codex rollout never records. With --codex, the event is Codex's. PreToolUse denies a " +
+				"shell call or question dialog that breaks a checked rule, naming the rule: a `git push` " +
+				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, `pkill` or `killall`, " +
+				"`stress` or `stress-ng`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
@@ -3669,21 +3567,27 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
-				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command " +
+				"and ask_question calls get the same checks, with no context, sampling, or routing; " +
 				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
 				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
 		)
-		.option("--codex", "The event is Codex's, which loads no rule files itself")
+		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
-		.action((options: { codex?: boolean; agy?: boolean }) => {
+		.option("--packs", "Print only the primary language packs for Claude Code's start event")
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
+			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, and --packs name different hooks");
 			if (options.agy) {
-				if (options.codex) throw new UsageError("--agy and --codex name different agents");
 				out.stdout(agyHook(readFileSync(0, "utf8")));
 				return;
 			}
 			settle(
-				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+				runHook(JSON.parse(readFileSync(0, "utf8")), {
+					env: process.env,
+					codex: options.codex === true,
+					packs: options.packs === true,
+				}),
 				(output) => {
 					out.stdout(output);
 				},
@@ -3692,46 +3596,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("init")
-		.description(
-			"Install skill stubs, a quest root, agent pointers, optional managed configs, and the merge driver",
-		)
-		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
-		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
-		.action((options: { configs?: boolean; force?: boolean }) => {
-			if (options.force && !options.configs) throw new Error("--force only applies with --configs");
-			const changes = init(root(), { configs: options.configs, force: options.force });
+		.description("Install skill stubs, a quest root, agent pointers, and the merge driver")
+		.action(() => {
+			const changes = init(root());
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
-
-	program
-		.command("new <directory>")
-		.summary("Create a new repository with Quest's drift-free flake, CI, and managed configs")
-		.description(
-			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
-				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
-		)
-		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)")
-		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
-		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
-		.option("--name <name>", "Repository and package name (defaults to directory basename)")
-		.option("--description <text>", "Short repository description")
-		.option("--no-git", "Skip running `git init -b main`")
-		.action(
-			(
-				directory: string,
-				options: {
-					rust?: boolean;
-					ts?: boolean;
-					python?: boolean;
-					name?: string;
-					description?: string;
-					git?: boolean;
-				},
-			) => {
-				const files = scaffoldRepo(directory, options);
-				for (const file of files) print(file);
-			},
-		);
 
 	program
 		.command("uninstall")
@@ -3747,8 +3616,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "new"].includes(action.name()))
-			heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
 	});
 
 	try {

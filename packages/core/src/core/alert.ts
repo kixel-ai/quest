@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // An operational alert a service, host, or job posts to Kixel Quest's `POST /alerts`, which deduplicates repeated hits
 // by source and fingerprint into one incident of the repository its key is bound to.
