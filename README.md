@@ -3350,8 +3350,9 @@ on macOS it also runs under a Seatbelt (`sandbox-exec`) profile that lets it
 read only that directory, the system's libraries, its own install (under Nix,
 its store closure, from which its wrapper starts the real binary), state, and
 configuration, whatever spelling a path uses (any file's existence and size stay
-visible); write only its state; start no program outside its install but the
-keychain helper `/usr/bin/security`, which runs unconfined to read its login;
+visible); write only its state; start no program outside its install but `/usr/sbin/scutil`, confined,
+to read the proxy settings, and the keychain helper `/usr/bin/security`, which
+runs unconfined to read its login;
 and connect only
 to port 443 and to local ports. There it is passed over while it keeps its login
 in a file rather than the keychain, as when signed in over ssh. On

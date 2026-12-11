@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -122,40 +122,39 @@ macos("Seatbelt lets agy write only its own state, start no other program, and c
 	expect(shell(at, CONNECT, ["127.0.0.1", "9"]).err).toContain("Connection refused");
 });
 
-macos(
-	"Seatbelt starts a wrapper's interpreter and the binary it starts from agy's install, and nothing outside it",
-	() => {
-		const at = layout();
-		// A Nix-style install: a wrapper script in one store path whose interpreter and target sit in others, here the
-		// system's own shells, since macOS kills a copy of one.
-		const wrapper = join(at.root, "store", "agy");
-		mkdirSync(join(wrapper, "bin"), { recursive: true });
-		const program = join(wrapper, "bin", "agy");
-		writeFileSync(program, `#!${BASH}\nexec /bin/zsh "$@"\n`);
-		chmodSync(program, 0o755);
-		const run = (programs: [string, ...string[]], script: string) => {
-			const command = confined(agyProfile({ programs, turn: at.turn, home: at.home }), program, ["-fc", script]);
-			const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
-			return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
-		};
-		const install: [string, ...string[]] = [wrapper, BASH, "/bin/zsh"];
-		expect(run(install, "printf started")).toMatchObject({ code: 0, out: "started" });
-		// The wrapper alone, as when only the program agy resolves to is allowed, cannot start its interpreter.
-		const alone = run([wrapper], "printf started");
-		expect(alone.out).toBe("");
-		expect(alone.err).toContain("Operation not permitted");
-		// A program outside the install stays refused.
-		const outside = run(install, "/bin/echo started");
-		expect(outside.out).toBe("");
-		expect(outside.err).toContain("operation not permitted: /bin/echo");
-	},
-);
+macos("Seatbelt starts what agy's install starts, and nothing outside it", () => {
+	const at = layout();
+	// A launcher that starts the real program from another path, as a Nix wrapper starts its interpreter and then
+	// agy's binary. The system's own programs, since macOS first assesses a freshly written one, slowly under load.
+	const ENV = "/usr/bin/env";
+	const run = (programs: [string, ...string[]], script: string) => {
+		const command = confined(agyProfile({ programs, turn: at.turn, home: at.home }), ENV, [
+			"/bin/zsh",
+			"-fc",
+			script,
+		]);
+		const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
+		return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
+	};
+	const install: [string, ...string[]] = [ENV, "/bin/zsh"];
+	expect(run(install, "printf started")).toMatchObject({ code: 0, out: "started" });
+	// The launcher alone, as when only the program agy resolves to is allowed, cannot start the program.
+	const alone = run([ENV], "printf started");
+	expect(alone.out).toBe("");
+	expect(alone.err).toContain("Operation not permitted");
+	// A program outside the install stays refused.
+	const outside = run(install, "/bin/echo started");
+	expect(outside.out).toBe("");
+	expect(outside.err).toContain("operation not permitted: /bin/echo");
+});
 
 test("agy outside the Nix store runs from its resolved program alone", () => {
 	const at = layout();
+	const program = join(at.root, "antigravity");
+	writeFileSync(program, "");
 	const link = join(at.root, "agy");
-	symlinkSync(BASH, link);
-	expect(agyPrograms(link, process.env)).toEqual([BASH]);
+	symlinkSync(program, link);
+	expect(agyPrograms(link, process.env)).toEqual([realpathSync(program)]);
 });
 
 // The dev shell's git, a store program whose closure holds the libraries it loads from other store paths.

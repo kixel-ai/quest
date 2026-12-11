@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { programEnvironment, requireProgram } from "./program";
+
 /** The launcher that applies a Seatbelt profile to the program it starts. */
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -55,7 +57,14 @@ function quote(path: string): string {
 export function agyPrograms(program: string, env: NodeJS.ProcessEnv): [string, ...string[]] {
 	const path = resolved(program);
 	if (!path.startsWith("/nix/store/")) return [path];
-	const queried = spawnSync("nix-store", ["--query", "--requisites", path], { encoding: "utf8", env });
+	// Found only through PATH's absolute entries, so a checkout under review cannot plant it.
+	const nixStore = requireProgram("nix-store", env);
+	const queried = spawnSync(nixStore, ["--query", "--requisites", path], {
+		// Found resolved to Nix's one binary, which picks its command by the name it was started as.
+		argv0: "nix-store",
+		encoding: "utf8",
+		env: programEnvironment(env),
+	});
 	if (queried.error || queried.status !== 0)
 		throw new Error(
 			`cannot confine agy: \`nix-store --query --requisites ${path}\` failed: ${queried.error?.message ?? queried.stderr.trim()}`,

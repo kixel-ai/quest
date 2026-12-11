@@ -1829,10 +1829,17 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
 }
 
 /** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
-const agySandbox = (dir: string, env: NodeJS.ProcessEnv) =>
-	SEATBELT
-		? agyProfile({ programs: agyPrograms(installed("agy", env), env), turn: dir, home: agyHome(env) })
-		: undefined;
+function agySandbox(dir: string, env: NodeJS.ProcessEnv): string | undefined {
+	if (!SEATBELT) return undefined;
+	const program = installed("agy", env);
+	let programs: ReturnType<typeof agyPrograms>;
+	try {
+		programs = agyPrograms(program, env);
+	} catch (error) {
+		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
+	}
+	return agyProfile({ programs, turn: dir, home: agyHome(env) });
+}
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
 const AGY_MIN = [1, 5, 18] as const;
