@@ -273,14 +273,14 @@ describe("missing wire modules", () => {
 
 test("server-first job metrics, stages and snapshots parse strictly without changing sender payloads", () => {
 	const [ci] = CANONICAL.ci;
-	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 0 };
+	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 0 } as const;
 	const job = { ...ci, run: { ...ci.run, psiCpuMs: 0, nixBuiltPaths: 0 }, stages: [stage] };
 	expect(PARSERS.ci(job)).toEqual(job);
 	for (const changes of [{ wallMs: -1 }, { cpuMs: 1.5 }, { status: "unknown" }, { name: "" }, { extra: true }])
 		expect(() => PARSERS.ci({ ...job, stages: [{ ...stage, ...changes }] })).toThrow();
 	expect(() => PARSERS.ci({ ...job, stages: [stage, stage] })).toThrow();
 	expect(() => PARSERS.ci({ ...job, run: { ...job.run, psiCpuMs: null } })).toThrow();
-	const entry = { number: 1, state: "queued", enqueuedAt: event.at };
+	const entry = { number: 1, state: "queued", enqueuedAt: event.at } as const;
 	const snapshot = { repository: event.repository, base: "main", at: event.at, entries: [entry] };
 	expect(PARSERS.queue({ ...queue, snapshot })).toEqual({ ...queue, snapshot });
 	for (const changes of [
