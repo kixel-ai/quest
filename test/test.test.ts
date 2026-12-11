@@ -26,6 +26,7 @@ import {
 	HOST_METRICS_LIMITS,
 	REFERENCE_LINE,
 	type TaskResult,
+	type TaskUnit,
 	type TaskVisibility,
 	argvName,
 	parseHostLogEntry,
@@ -2939,8 +2940,8 @@ task_cache = "public"
 
 [tests.keyed]
 tier = "pr"
-pass = ["QUEST_TASK_CACHE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
-run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; test -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"; echo keyed'
+pass = ["QUEST_TASK_CACHE_TOKEN", "QUEST_TASK_CACHE_URL_TOKEN", "QUEST_TASK_CACHE_URL_WRITE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+run = 'test -z "$QUEST_TASK_CACHE_TOKEN$QUEST_TASK_CACHE_URL_TOKEN$QUEST_TASK_CACHE_URL_WRITE_TOKEN"; test -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"; echo keyed'
 
 [tests.uncached]
 tier = "pr"
@@ -2948,7 +2949,7 @@ nix = false
 run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"'
 `,
 		});
-		const env = { ...producer, ...reader };
+		const env = { ...producer, ...reader, QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
 		// Active remote caching strips OIDC from both keyed and uncached tasks.
 		const active = await runIn(
 			dir,
@@ -2987,6 +2988,221 @@ run = 'test -z "$QUEST_TASK_CACHE_TOKEN"; printf "oidc=%s\\n" "$ACTIONS_ID_TOKEN
 		expect(uncachedOnly.stdout).toContain("uncached | oidc=\n");
 	},
 );
+
+const HOST_CACHE = "http://127.0.0.1:8123";
+
+/**
+ * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with its own
+ * URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
+ */
+function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = false) {
+	const passes = new Map<string, TaskResult>();
+	const calls: { op: string; url: string; auth: string | null; visibility?: string }[] = [];
+	let status: number | null = null;
+	const objectPath = (lookup: { repository: string; os: string; arch: string }, visibility: string, unit: TaskUnit) =>
+		`/tasks-${visibility}/${lookup.repository}/${lookup.os}/${lookup.arch}/${unit.task}/${encodeURIComponent(unitNameSegment(unit.crate ?? "-"))}/${unit.digest}.json`;
+	const prefix = new URL(base).pathname.replace(/\/+$/, "");
+	const origin = new URL(base).origin;
+	const fetch = (async (input: string | URL, init?: RequestInit) => {
+		const url = new URL(String(input));
+		const auth = new Headers(init?.headers).get("authorization");
+		const stored = url.origin === TASK_STORAGE ? url.pathname : url.pathname.slice(prefix.length);
+		if (url.origin === origin && url.pathname === `${prefix}/tasks/lookup`) {
+			const asked = parseTaskLookup(JSON.parse(String(init?.body)));
+			calls.push({ op: "lookup", url: url.href, auth, visibility: asked.visibility });
+			if (status !== null) return Response.json({ error: "refused" }, { status });
+			if (auth === null && asked.visibility === "private") return Response.json({}, { status: 401 });
+			const results = asked.units.map((unit) => {
+				const path = objectPath(asked, asked.visibility!, unit);
+				const pass = passes.get(path);
+				if (pass === undefined) return null;
+				return {
+					seconds: pass.seconds,
+					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `${base.replace(/\/+$/, "")}${path}`,
+				};
+			});
+			return Response.json({ results });
+		}
+		if (url.origin === origin && url.pathname === `${prefix}/tasks/upload`) {
+			const sent = parseTaskUpload(JSON.parse(String(init?.body)));
+			calls.push({ op: "upload", url: url.href, auth, visibility: sent.visibility });
+			if (auth !== "Bearer w") return Response.json({ error: "read only" }, { status: 403 });
+			passes.set(
+				objectPath(sent, sent.visibility, { ...sent.result, digest: sent.digest }),
+				structuredClone(sent.result),
+			);
+			return Response.json({ stored: true });
+		}
+		if ((url.origin === origin || (presign && url.origin === TASK_STORAGE)) && passes.has(stored)) {
+			calls.push({ op: "download", url: url.origin, auth });
+			return Response.json(passes.get(stored));
+		}
+		if (url.origin === origin) throw new Error(`unexpected fetch: ${url}`);
+		return inner(input, init);
+	}) as typeof globalThis.fetch;
+	return { fetch, calls, passes, setStatus: (next: number | null) => void (status = next) };
+}
+
+test.if(posix)(
+	"a loopback cache server takes writer uploads, serves its own passes with its token, and read tokens only look up",
+	async () => {
+		const { dir, calls: kixel, fetch: inner } = remoteFixture("private");
+		const server = hostCache(inner);
+		const host = (extra: NodeJS.ProcessEnv) => ({
+			XDG_CACHE_HOME: tempDir(),
+			QUEST_TASK_CACHE_URL: HOST_CACHE,
+			...extra,
+		});
+		const run = (env: NodeJS.ProcessEnv, options: Partial<TestOptions> = {}) =>
+			runIn(dir, { all: true, cache: true, ...options }, env, undefined, undefined, server.fetch);
+		const ops = () => server.calls.map((call) => `${call.op} ${call.auth}`);
+
+		// No token reads nothing private; a read token misses and uploads nothing.
+		expect((await run(host({}))).stdout).toContain("ran");
+		expect(server.calls).toEqual([]);
+		expect((await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }))).stdout).toContain("ran");
+		expect(ops()).toEqual(["lookup Bearer r"]);
+		// A write token stays read-only under --no-local-cache.
+		expect((await run(host({ QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" }), { localCache: false })).stdout).toContain(
+			"ran",
+		);
+		expect(ops().slice(1)).toEqual(["lookup Bearer w"]);
+
+		const writer = await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" }));
+		expect(writer.code, writer.stderr).toBe(0);
+		expect(ops().slice(2)).toEqual(["lookup Bearer w", "upload Bearer w"]);
+		expect(server.calls.every((call) => call.visibility === "private")).toBe(true);
+
+		const reader = await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }));
+		expect(reader.code, reader.stderr).toBe(0);
+		expect(reader.stderr).toContain("quest: cached (hit) check\n");
+		expect(server.calls.slice(4)).toEqual([
+			{ op: "lookup", url: `${HOST_CACHE}/tasks/lookup`, auth: "Bearer r", visibility: "private" },
+			{ op: "download", url: HOST_CACHE, auth: "Bearer r" },
+		]);
+		// Kixel Quest never sees a request or a host token.
+		expect(kixel).toEqual([]);
+	},
+);
+
+test.if(posix)(
+	"a primary cache miss falls back read-only, and presigned storage URLs never get the host token",
+	async () => {
+		const { dir, producer, reader, calls: kixel, fetch: inner } = remoteFixture("public");
+		const server = hostCache(inner, "http://[fd7a:115c:a1e0::7]/cache/");
+		const fallback = {
+			QUEST_TASK_CACHE_URL: "http://[fd7a:115c:a1e0::7]/cache/",
+			QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w",
+			QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+			...reader,
+		};
+		const run = (env: NodeJS.ProcessEnv) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...env },
+				undefined,
+				undefined,
+				server.fetch,
+			);
+		// A protected Actions run publishes to Kixel Quest.
+		expect((await run(producer)).code).toBe(0);
+		expect(kixel.map((call) => call.op)).toEqual(["lookup", "upload"]);
+
+		// The host server misses; Kixel Quest's hit replays with its org token and is not copied back.
+		const hit = await run(fallback);
+		expect(hit.code, hit.stderr).toBe(0);
+		expect(hit.stderr).toContain("quest: cached (hit) check\n");
+		expect(server.calls.map((call) => `${call.op} ${call.url} ${call.auth}`)).toEqual([
+			"lookup http://[fd7a:115c:a1e0::7]/cache/tasks/lookup Bearer w",
+		]);
+		expect(kixel.slice(2)).toEqual([
+			{ op: "lookup", auth: "Bearer org-read-token", visibility: "public" },
+			{ op: "download", auth: null },
+		]);
+
+		// A host server answering with presigned storage URLs gets no token sent to storage.
+		const presigning = hostCache(inner, "http://100.100.1.2:9000", true);
+		const writer = await runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "http://100.100.1.2:9000",
+				QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w",
+			},
+			undefined,
+			undefined,
+			presigning.fetch,
+		);
+		expect(writer.code, writer.stderr).toBe(0);
+		const replay = await runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "http://100.100.1.2:9000",
+				QUEST_TASK_CACHE_URL_TOKEN: "r",
+			},
+			undefined,
+			undefined,
+			presigning.fetch,
+		);
+		expect(replay.stderr).toContain("quest: cached (hit) check\n");
+		expect(presigning.calls.at(-1)).toEqual({ op: "download", url: TASK_STORAGE, auth: null });
+	},
+);
+
+test.if(posix)("cache server URLs refuse plain public HTTP, and configured servers fail loud", async () => {
+	const { dir, fetch: inner } = remoteFixture("public");
+	const server = hostCache(inner, "https://cache.example");
+	const run = (env: NodeJS.ProcessEnv) =>
+		runIn(
+			dir,
+			{ all: true, cache: true },
+			{ XDG_CACHE_HOME: tempDir(), ...env },
+			undefined,
+			undefined,
+			server.fetch,
+		);
+	for (const url of ["http://cache.example", "http://100.128.0.1", "http://[fd7a:115c:a1e1::1]", "http://localhost"])
+		await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
+			"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
+		);
+	await expect(
+		run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
+	).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
+
+	// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
+	expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
+	expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
+	for (const status of [401, 403, 404, 503]) {
+		server.setStatus(status);
+		await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
+			`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
+		);
+	}
+	// So does a fallback's.
+	server.setStatus(null);
+	const failing = (async (input: string | URL, init?: RequestInit) =>
+		new URL(String(input)).origin === "https://kixel.quest"
+			? Response.json({ error: "down" }, { status: 503 })
+			: server.fetch(input, init)) as typeof globalThis.fetch;
+	await expect(
+		runIn(
+			dir,
+			{ all: true, cache: true },
+			{
+				XDG_CACHE_HOME: tempDir(),
+				QUEST_TASK_CACHE_URL: "https://cache.example",
+				QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+			},
+			undefined,
+			undefined,
+			failing,
+		),
+	).rejects.toThrow("Kixel Quest task cache lookup failed (HTTP 503)");
+});
 
 test.if(posix)(
 	"dev-shell env cache hits across rotating secrets and sessions, merges live credentials and mbx shim, invalidates on drvPath, recovers from corruption, and honors opt-outs",

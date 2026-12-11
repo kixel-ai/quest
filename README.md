@@ -2154,7 +2154,7 @@ a stale entered shell. A keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-`QUEST_TASK_CACHE_TOKEN` and the Actions OIDC request variables
+Every `QUEST_TASK_CACHE_*` variable and the Actions OIDC request variables
 (`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
 `quest test` and never reach task subprocesses, cached or not. `--no-cache`
 runs every task and records nothing.
@@ -2299,6 +2299,20 @@ Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
 read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
 when no token is configured locally.
+
+`QUEST_TASK_CACHE_URL` points lookups and uploads at another cache server
+speaking the same `/tasks/lookup` and `/tasks/upload` protocol, such as one on
+loopback or the tailnet, in place of `https://kixel.quest`. It must use HTTPS,
+or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`). That server gets only its own tokens:
+`QUEST_TASK_CACHE_URL_TOKEN` to look up, or `QUEST_TASK_CACHE_URL_WRITE_TOKEN`
+to look up and upload each pass the run records (never under
+`--no-local-cache`); without one, a public repository looks up anonymously and a
+private one skips it. Give a write token only to accounts that never run code no
+one reviewed. A hit may name the server's own URL, fetched with its token, or a
+presigned storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
+`https://kixel.quest`, is looked up read-only for what the first server misses,
+and its hits are not copied back.
 
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 `stable` publish valid new passes for their checked-out commit when the

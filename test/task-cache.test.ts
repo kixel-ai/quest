@@ -24,7 +24,15 @@ import {
 	treeFiles,
 	unitSelected,
 } from "../packages/cli/src/task-cache";
-import { type ManifestTask, parseTaskLookup, parseTaskUpload, readJunit, splitJunit } from "../packages/core/src/core";
+import {
+	type ManifestTask,
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskUpload,
+	readJunit,
+	splitJunit,
+	taskCacheHttpAllowed,
+} from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
 const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({
@@ -34,6 +42,47 @@ const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): 
 });
 
 const posix = process.platform !== "win32";
+
+test("plain HTTP is allowed only to loopback and Tailscale addresses, and hit URLs only to that same origin", () => {
+	const allowed = (url: string) => taskCacheHttpAllowed(new URL(url));
+	for (const url of [
+		"http://127.0.0.1:8123",
+		"http://[::1]/",
+		"http://100.64.0.1",
+		"http://100.127.255.255:9",
+		"http://[fd7a:115c:a1e0::1]",
+		"http://[fd7a:115c:a1e0:ab12::]",
+	])
+		expect(allowed(url), url).toBe(true);
+	for (const url of [
+		"http://localhost",
+		"http://127.0.0.2",
+		"http://100.63.255.255",
+		"http://100.128.0.1",
+		"http://100.64.0.1.example.com",
+		"http://[fd7a:115c:a1e1::1]",
+		"http://[::ffff:127.0.0.1]",
+		"http://10.0.0.1",
+	])
+		expect(allowed(url), url).toBe(false);
+
+	const units = [{ task: "t", crate: null, digest: "a".repeat(64) }];
+	const answer = (url: string) => ({ results: [{ seconds: 1, url }] });
+	expect(parseTaskLookupAnswer(answer("https://storage.example/x"), units).results[0]?.url).toBe(
+		"https://storage.example/x",
+	);
+	expect(() => parseTaskLookupAnswer(answer("http://127.0.0.1:8123/x"), units)).toThrow("url");
+	expect(
+		parseTaskLookupAnswer(answer("http://127.0.0.1:8123/x"), units, "http://127.0.0.1:8123").results,
+	).toHaveLength(1);
+	expect(parseTaskLookupAnswer(answer("http://100.64.0.9/x"), units, "http://100.64.0.9").results).toHaveLength(1);
+	for (const url of ["http://127.0.0.1:9999/x", "http://evil.example/x", "http://100.64.0.10/x"])
+		expect(() => parseTaskLookupAnswer(answer(url), units, "http://100.64.0.9"), url).toThrow("url");
+	for (const origin of ["http://evil.example", "https://127.0.0.1", "http://127.0.0.1/path"])
+		expect(() => parseTaskLookupAnswer(answer("https://ok.example/x"), units, origin), origin).toThrow(
+			"is not a loopback or Tailscale HTTP origin",
+		);
+});
 
 test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {
 	const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" };
