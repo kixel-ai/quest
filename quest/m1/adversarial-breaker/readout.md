@@ -8,7 +8,7 @@ Non-goals: running offline replay evals or evaluating replacing Seat 2 (Opus).
 
 ## Plan
 
-Split 2026-12-10 from [adversarial-breaker/README.md](/quest/m1/adversarial-breaker/README.md) so the readout's pilot-sample `## Waiting` gate lives on this child quest rather than blocking `server.md`/`rollout.md`/`cli.md`/`sandbox.md` (and so the readout does not become prematurely `ready` the instant `cli.md` merges).
+Split 2026-12-10 from [adversarial-breaker/README.md](/quest/m1/adversarial-breaker/README.md) so the readout's pilot-sample `## Waiting` gate lives on this child quest rather than blocking `rollout.md`/`cli.md`/`sandbox.md` (and so the readout does not become prematurely `ready` the instant `cli.md` merges).
 
 - Recompute `breakerPilot(key, size)` deterministically across all breaker-eligible `L`-`XL` PRs during the pilot window (including closed-unmerged PRs so catches that led to abandoning a PR and their breaker cost are never dropped; restrict 7-day `## Caused by` escape rates to the mature merged subset).
 - Report incremental reproduced catch rate, added cost/PR, false-positive/refuted rate, and 7-day `## Caused by` escape rates with Wilson 95% confidence bounds.
