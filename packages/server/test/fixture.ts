@@ -125,13 +125,13 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
 		FROM numbers(${8 * 24 * days})`,
 		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
-		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40) * ${Math.floor(24 / taskHoursPerDay)})),
+		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(intDiv(number, 40) * 24, ${taskHoursPerDay}))),
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
 			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
 		FROM numbers(${40 * taskHoursPerDay * taskDays})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
-			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(number, 8) * ${Math.floor(60 / quotaPerHour)}), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
+			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(intDiv(number, 8) * 60, ${quotaPerHour})), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
 		FROM numbers(${8 * quotaPerHour * 24 * days})`,
 	];
 	for (const sql of statements) await exec(db, sql);
