@@ -24,9 +24,11 @@ root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 refs=("$(git -C "$root" rev-parse "$1")" "$(git -C "$root" rev-parse "$2")")
 runs=${3:-5}
 work=$root/.tmp/nix-rebuild-bench
-rm -rf "$work"
+# Builds copy read-only files from the store, so removal makes them writable first.
+remove() { if [[ -e $1 ]]; then chmod -R u+w "$1" && rm -rf "$1"; fi; }
+remove "$work"
 mkdir -p "$work"
-trap 'rm -rf "$work"' EXIT
+trap 'remove "$work"' EXIT
 
 nix=(nix --extra-experimental-features 'nix-command flakes' --accept-flake-config)
 system=$("${nix[@]}" eval --raw --impure --expr builtins.currentSystem)
@@ -71,7 +73,7 @@ replay() {
         return 1
     fi
     awk '{ printf "%.2f", $1 + $2 }' "$dir/time"
-    rm -rf "$dir"
+    remove "$dir"
 }
 
 targets() {
