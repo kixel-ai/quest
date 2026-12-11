@@ -4,7 +4,7 @@
 
 Record explicit per-reason wait durations for the existing `WAIT_REASONS` (`load`, `memory`, `queue`) for every `quest gate` run, including runs cancelled or exited before admission, in both host-local `waits/*.jsonl` and the `HostGateRun.waited` upload to `kixel.quest` (whose ingest and ClickHouse columns https://github.com/kixel-ai/quest/pull/1838 shipped), so no gate wait is logged unattributed.
 
-Non-goals: changing gate admission policy (owned by [Replace quest gate heuristics with a finish-first slot pool](/quest/m1/gate-slot-pool.md)) or backfilling historical pre-change `waits/*.jsonl` rows.
+Non-goals: changing gate admission policy (owned by [Replace quest gate heuristics with a finish-first slot pool](https://github.com/kixel-ai/quest/pull/1604)) or backfilling historical pre-change `waits/*.jsonl` rows.
 
 ## Plan
 
@@ -22,5 +22,4 @@ Implementation notes:
 
 ## Required
 
-- [Replace quest gate heuristics with a finish-first slot pool](/quest/m1/gate-slot-pool.md) - rewrites `admit()`, where these durations accumulate
 - [Verify server accepts per-reason gate wait telemetry before CLI emits it](/quest/m1/gate-wait-telemetry-rollout.md) - ensures the deployed server accepts the new `HostGateRun` duration fields before CLI emission (`server-skew`)

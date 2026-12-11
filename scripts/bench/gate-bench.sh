@@ -3,13 +3,13 @@
 #
 #   scripts/bench/gate-bench.sh overhead [runs]
 #       Admission cost: `quest gate true` with the gate bypassed, and admission
-#       alone against a fresh ledger, so no earlier run counts as recent.
+#       alone against a fresh ledger, so no other command holds a slot.
 #   scripts/bench/gate-bench.sh parallel [gates] [rounds]
 #       Startup and teardown CPU: <gates> concurrent `quest gate -- true` callers,
 #       and as a baseline the same callers bypassing the gate, <rounds> times.
 #       Prints each round's wall and user + system CPU seconds of the whole
 #       process tree, so the gate's own cost is gated less bypassed. Gated
-#       callers take priority, which skips waits for CPU load, so other work
+#       callers take priority, which skips the queue and the budgets, so other work
 #       on the host does not add admission polling to the measure.
 #   scripts/bench/gate-bench.sh gated|ungated <suites> [cpus]
 #       Start <suites> unit test suites at once, each in its own detached
