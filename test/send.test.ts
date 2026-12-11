@@ -1876,7 +1876,19 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record, never its queued tokens too", async () => {
 	const env = home();
 	const root = checkout();
-	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", [
+		"-C",
+		root,
+		"-c",
+		"user.name=t",
+		"-c",
+		"user.email=t@t",
+		"commit",
+		"-q",
+		"--allow-empty",
+		"-m",
+		"base",
+	]);
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "t3code/start"]);
 	const logs = join(tempDir(), "brain", "c1", ".system_generated", "logs");
 	mkdirSync(logs, { recursive: true });
