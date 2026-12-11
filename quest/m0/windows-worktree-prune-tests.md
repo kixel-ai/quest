@@ -1,4 +1,4 @@
-# [S] Fix the worktree pruning tests on Windows
+# [XS] Fix the worktree pruning tests on Windows
 
 ## Goal
 

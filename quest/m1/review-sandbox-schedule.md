@@ -2,7 +2,7 @@
 
 ## Goal
 
-Make `just review-sandbox` (`test/live/review-sandbox.test.ts` + `test/live/agy-hooks.test.ts`) cleanly runnable from non-interactive host-configuration timers on signed-in Linux and macOS hosts (weekly and on Claude Code, Codex, or Antigravity CLI version changes): emit a concise summary naming each tested CLI's exact detected version and pass/fail status, exit non-zero cleanly when any required CLI control or sandbox confinement check fails (rather than silently skipping a broken or missing CLI on a signed-in host), cover macOS Seatbelt `agy` confinement once `#1594` lands, and note the automated cadence in [model-check.md](/quest/m1/model-check.md).
+Make `just review-sandbox` (`test/live/review-sandbox.test.ts` + `test/live/agy-hooks.test.ts`) cleanly runnable from non-interactive host-configuration timers on signed-in Linux and macOS hosts (weekly and on Claude Code, Codex, or Antigravity CLI version changes): emit a concise summary naming each tested CLI's exact detected version and pass/fail status, exit non-zero cleanly when any required CLI control or sandbox confinement check fails (rather than silently skipping a broken or missing CLI on a signed-in host), cover macOS Seatbelt `agy` confinement once [agy-macos-seatbelt.md](/quest/m1/agy-macos-seatbelt.md) lands, and note the automated cadence in [model-check.md](/quest/m1/model-check.md).
 
 Non-goals: running `just review-sandbox` on GitHub-hosted runners or in `tier = "gate"` (it spends real CLI logins and usage); storing host timers, launchd/systemd units, or alerting config in this repository (tracked in host configuration).
 
@@ -21,7 +21,7 @@ Implementation notes:
 - Update [model-check.md](/quest/m1/model-check.md) to note that `just review-sandbox` runs on the scheduled host cadence (keeping it as a check in `model-check.md` only when bumping pinned model IDs or verifying a new CLI).
 - Host-side systemd/launchd timers and failure paging are tracked in host configuration (follow-up issue filed there).
 
-Tests: unit tests (using fake CLIs) for version extraction and non-interactive failure reporting; live verification via `just review-sandbox` on Linux and macOS confirming version summary output and clean exit code.
+Tests: unit tests (using fake CLIs) for version extraction and non-interactive failure reporting; live verification via `just review-sandbox` on Linux and macOS (SSHing to a macOS host for the macOS leg if started on Linux) confirming version summary output and clean exit code.
 
 ## Required
 

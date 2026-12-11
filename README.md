@@ -2676,7 +2676,9 @@ session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
-Claude Code session the hook did not name, the review fails. `--exclude-model`
+Claude Code session the hook did not name, the review fails. If `/api/query`
+returns HTTP 5xx or is unreachable, the review warns and uses the PR's
+`## Models` Implementer entries plus the local transcript. `--exclude-model`
 names each model to avoid instead, with every model weaker than it. With no
 writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and

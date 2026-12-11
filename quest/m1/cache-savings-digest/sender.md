@@ -6,7 +6,7 @@ On a host with `hostMetrics` on, every unit `quest test` logs under `cache-savin
 
 ## Plan
 
-The wire shape and its rules are the [epic's](/quest/m0/cache-savings-digest/README.md).
+The wire shape and its rules are the [epic's](/quest/m1/cache-savings-digest/README.md).
 
 - `blankSaving` and `hitSaving` (`packages/cli/src/cache-savings.ts`) take the new values and write all four fields on every record, so no call site can leave one out: a `skipped-diff` record carries all four null, and a hit carries the digest it was read by, the time it was read as `lookedUpAt`, and `passed` and `finishedAt` null. A unit the cache was never asked about carries a null `lookedUpAt`. The remote-hit call [the remote cache](/quest/m0/ci/task-cache-remote.md) plans passes its lookup digest the same way.
 - A `ran` record (`packages/cli/src/test.ts`, the task's `close` handler) sets `lookedUpAt` to when its digest missed in the lookup before scheduling (`cache.get`, ahead of the scheduling loop), `finishedAt` to its batch's close time, and `passed` from the same condition that finishes the unit as `passed`, so `failed` and `cancelled` both log false.
@@ -18,4 +18,4 @@ Tests: `quest test` against a fixture repository logs the digest and `passed: tr
 
 ## Required
 
-- [Verify the server takes task digests before the CLI sends them](/quest/m0/cache-savings-digest/rollout.md) - a deployed server that refuses the fields would refuse the whole upload
+- [Verify the server takes task digests before the CLI sends them](/quest/m1/cache-savings-digest/rollout.md) - a deployed server that refuses the fields would refuse the whole upload

@@ -51,5 +51,5 @@ Implementation design:
 
 ## Related
 
-- [Release checks in about 20 minutes on our runners](/quest/m0/ci/release-checks-speed.md) - covers `stable` release-check placement and runner targets
+- [Release checks in about 20 minutes on our runners](/quest/m1/release-checks-speed.md) - covers `stable` release-check placement and runner targets
 - [Support fast tailnet and loopback HTTP backend for quest test remote task cache](/quest/m0/task-cache-tailnet.md) - pairs zero-overhead warm startup with fast loopback/tailnet pass reuse

@@ -34,6 +34,16 @@ export interface QueryDependencies {
 	fetch: typeof fetch;
 }
 
+/** The query endpoint was unreachable or returned HTTP 5xx. */
+export class QueryUnavailableError extends Error {
+	readonly summary: string;
+
+	constructor(summary: string, detail?: string) {
+		super(detail === undefined ? summary : `${summary}: ${detail}`);
+		this.summary = summary;
+	}
+}
+
 /**
  * The visibility server's origin, failing when unset or on one that would send the token in clear. There is no
  * default: until the server is cut over, kixel.quest serves no /api/query.
@@ -76,25 +86,31 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 	if (Buffer.byteLength(sql) > QUERY_LIMIT) throw new Error(`the SQL is longer than ${QUERY_LIMIT} bytes`);
 	const { url, token } = queryTarget(deps.env);
 	const endpoint = `${url}${QUERY_PATH}?format=${format}`;
+	const headers = new Headers({
+		Authorization: `Bearer ${token}`,
+		"Content-Type": "text/plain; charset=utf-8",
+		"User-Agent": "quest",
+	});
+	const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+	const unavailable = (error: unknown): never => {
+		throw new QueryUnavailableError(`${endpoint} failed: ${describe(error)}`);
+	};
 	let response: Response;
-	let body: string;
 	try {
 		response = await deps.fetch(endpoint, {
 			method: "POST",
-			// The request carries the token, which is this server's alone, so it follows no redirect elsewhere.
-			redirect: "error",
+			// Keep the token on this origin and report a redirect's HTTP status.
+			redirect: "manual",
 			signal: AbortSignal.timeout(TIMEOUT),
-			headers: {
-				Authorization: `Bearer ${token}`,
-				"Content-Type": "text/plain; charset=utf-8",
-				"User-Agent": "quest",
-			},
+			headers,
 			body: sql,
 		});
-		body = await response.text();
 	} catch (error) {
-		throw new Error(`${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`);
+		return unavailable(error);
 	}
-	if (!response.ok) throw new Error(`${endpoint} answered HTTP ${response.status}: ${body.trim().slice(0, 2000)}`);
-	return body;
+	if (response.ok) return response.text().catch(unavailable);
+	const summary = `${endpoint} answered HTTP ${response.status}`;
+	const detail = (await response.text().catch(describe)).trim().slice(0, 2000);
+	if (response.status >= 500 && response.status < 600) throw new QueryUnavailableError(summary, detail);
+	throw new Error(`${summary}: ${detail}`);
 }
