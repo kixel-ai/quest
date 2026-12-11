@@ -2,7 +2,17 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -21,6 +31,7 @@ import {
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
+import { pathExecutable } from "./program";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
 const CARGO_PATH_KEYS = new Set([
@@ -314,7 +325,7 @@ const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
 const MARK = "\0quest-env\0";
 
 /** Schema version of cached dev-shell environment deltas; raise whenever the delta shape or semantics change. */
-export const DEV_SHELL_ENV_SCHEMA_VERSION = 1;
+export const DEV_SHELL_ENV_SCHEMA_VERSION = 2;
 
 /**
  * Stable non-secret caller variables passed to `nix develop` when capturing a dev shell's environment delta and
@@ -352,10 +363,8 @@ export const SHELL_STABLE_VARIABLES = [
 /** Path-list variables whose dev-shell additions prepend to the caller's live value rather than replacing it. */
 const PREPEND_VARIABLES = new Set(["PATH", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"]);
 
-/** Exact names of secret, session-ephemeral, or transient variables never persisted in a dev-shell env delta. */
-const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([
-	...SESSION,
-	...TRANSIENT,
+/** Live task variables excluded from disk-backed shell capture. */
+export const SHELL_LIVE_VARIABLES = [
 	"SSH_AUTH_SOCK",
 	"GH_TOKEN",
 	"GITHUB_TOKEN",
@@ -365,10 +374,15 @@ const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([
 	"XDG_RUNTIME_DIR",
 	"DBUS_SESSION_BUS_ADDRESS",
 	"TERM",
-]);
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+];
+
+const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([...SHELL_LIVE_VARIABLES, ...SESSION, ...TRANSIENT]);
 
 /** Prefixes of secret or session-ephemeral variables never persisted in a dev-shell env delta. */
-const SENSITIVE_OR_EPHEMERAL_PREFIXES = ["AWS_", "QUEST_GATE_", "MBX_"];
+export const SHELL_LIVE_PREFIXES = ["AWS_", "QUEST_GATE_", "MBX_"];
 
 /** Suffixes identifying credential or session variables never persisted to disk, even if a hook exports them. */
 const SENSITIVE_NAME_PATTERN =
@@ -377,8 +391,8 @@ const SENSITIVE_NAME_PATTERN =
 /** Whether `name` is a secret, session-ephemeral, or transient variable that must never be cached on disk. */
 export function isSensitiveOrEphemeralEnv(name: string): boolean {
 	const upper = name.toUpperCase();
-	if (SENSITIVE_OR_EPHEMERAL_NAMES.has(name) || SENSITIVE_OR_EPHEMERAL_NAMES.has(upper)) return true;
-	if (SENSITIVE_OR_EPHEMERAL_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
+	if (SENSITIVE_OR_EPHEMERAL_NAMES.has(upper) || SENSITIVE_OR_EPHEMERAL_NAMES.has(name)) return true;
+	if (SHELL_LIVE_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
 	return SENSITIVE_NAME_PATTERN.test(upper);
 }
 
@@ -391,6 +405,8 @@ export interface DevShellEnvDelta {
 	prepend: Record<string, string>;
 	/** Non-secret base variables explicitly unset by the dev shell. */
 	unset: string[];
+	/** The shim selected by Quest's stock hook, if it ran and found one. */
+	mbxShim: string | null;
 }
 
 function canonicalPath(path: string): string {
@@ -453,7 +469,7 @@ export function diffShellEnvironment(base: Record<string, string>, captured: Rec
 		if (isSensitiveOrEphemeralEnv(name)) continue;
 		if (!(name in captured)) unset.push(name);
 	}
-	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset };
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset, mbxShim: null };
 }
 
 /**
@@ -465,14 +481,9 @@ export function applyShellEnvironmentDelta(
 	delta: DevShellEnvDelta,
 ): Record<string, string> {
 	const merged: Record<string, string> = { ...liveCarried };
-	for (const name of delta.unset) {
-		if (!isSensitiveOrEphemeralEnv(name)) delete merged[name];
-	}
-	for (const [name, value] of Object.entries(delta.set)) {
-		if (!isSensitiveOrEphemeralEnv(name)) merged[name] = value;
-	}
+	for (const name of delta.unset) delete merged[name];
+	Object.assign(merged, delta.set);
 	for (const [name, prefix] of Object.entries(delta.prepend)) {
-		if (isSensitiveOrEphemeralEnv(name)) continue;
 		const current = merged[name];
 		merged[name] = current ? `${prefix}${delimiter}${current}` : prefix;
 	}
@@ -506,8 +517,10 @@ export function parseDevShellEnvDelta(value: unknown): DevShellEnvDelta | undefi
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 	const raw = value as Record<string, unknown>;
 	const keys = Object.keys(raw);
-	if (keys.length !== 4 || !["version", "set", "prepend", "unset"].every((key) => key in raw)) return undefined;
+	if (keys.length !== 5 || !["version", "set", "prepend", "unset", "mbxShim"].every((key) => key in raw))
+		return undefined;
 	if (raw.version !== DEV_SHELL_ENV_SCHEMA_VERSION) return undefined;
+	if (raw.mbxShim !== null && (typeof raw.mbxShim !== "string" || !isAbsolute(raw.mbxShim))) return undefined;
 	const readMap = (entry: unknown): Record<string, string> | undefined => {
 		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
 		const out: Record<string, string> = {};
@@ -525,7 +538,7 @@ export function parseDevShellEnvDelta(value: unknown): DevShellEnvDelta | undefi
 		if (typeof item !== "string" || item === "" || isSensitiveOrEphemeralEnv(item)) return undefined;
 		unset.push(item);
 	}
-	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset };
+	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, set, prepend, unset, mbxShim: raw.mbxShim };
 }
 
 /**
@@ -579,10 +592,30 @@ export function shellEnvironment(
 	return environment;
 }
 
-/**
- * Capture or reuse the sanitized non-secret dev-shell environment delta for `drvPath` at `top`, merging `liveCarried`
- * at runtime so live credentials and session variables never enter the capture subprocess or disk cache.
- */
+// The stock hook is exported by nix develop as part of shellHook, including in flakes pinned to earlier Quest.
+function usesMbxHook(env: Record<string, string>): boolean {
+	return env.shellHook?.includes("quest_mbx_shim=$(mbx setup --status ") ?? false;
+}
+
+// Match nix/mbx-shell-hook.sh: the first line names the shim, and the exit code can report unrelated setup problems.
+function installedMbxShim(top: string, env: Record<string, string>): string | null {
+	const mbx = pathExecutable("mbx", env, process.platform);
+	if (mbx === undefined) return null;
+	const status = spawnSync(mbx, ["setup", "--status"], { cwd: top, env, encoding: "utf8" });
+	if (status.error) throw status.error;
+	const line = status.stdout.split("\n", 1)[0]!;
+	const pathAt = line.indexOf(": /");
+	if (pathAt < 0) return null;
+	const shim = line.slice(pathAt + 2);
+	try {
+		accessSync(shim, constants.X_OK);
+		return shim;
+	} catch {
+		return null;
+	}
+}
+
+/** Reuse a sanitized shell delta when valid, or capture the shell with the appropriate carried inputs. */
 export async function cachedShellEnvironment(options: {
 	nix: string;
 	top: string;
@@ -592,38 +625,34 @@ export async function cachedShellEnvironment(options: {
 	useCache: boolean;
 	log?: NixLog;
 }): Promise<Record<string, string>> {
+	// Inline Nix config can contain credentials. Both opt-outs and inline config use the original in-memory capture.
+	const fresh = () => shellEnvironment(options.nix, options.top, options.liveCarried, options.log);
+	if (!options.useCache || options.env.NIX_CONFIG !== undefined) return fresh();
+
 	const sanitizedBase = sanitizeShellBase(options.env);
 	const { PATH: _path, ...liveCarried } = options.liveCarried;
 	if (sanitizedBase.PATH !== undefined) liveCarried.PATH = sanitizedBase.PATH;
-	// Inline Nix config can contain credentials. Nix still needs the config, so capture it without a disk cache.
-	const nixConfig = options.env.NIX_CONFIG;
-	const cache = options.useCache && !nixConfig ? devShellEnvCache(options.env) : null;
-	const key = cache === null ? null : devShellEnvKey(options.drvPath, options.top, sanitizedBase);
-	if (cache !== null && key !== null) {
-		const hit = await cache.get(key);
-		// Nix keeps the entire shell closure reachable from this store path. If GC removed it,
-		// realize the shell again before a task can fall through to a different toolchain.
-		if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT))
+	const cache = devShellEnvCache(options.env);
+	const key = devShellEnvKey(options.drvPath, options.top, sanitizedBase);
+	const hit = await cache.get(key);
+	// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
+	if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
+		const shell = applyShellEnvironmentDelta(sanitizedBase, hit);
+		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim)
 			return applyShellEnvironmentDelta(liveCarried, hit);
 	}
-	const captured = shellEnvironment(
-		options.nix,
-		options.top,
-		nixConfig ? { ...sanitizedBase, NIX_CONFIG: nixConfig } : sanitizedBase,
-		options.log,
-	);
+
+	const before = installedMbxShim(options.top, sanitizedBase);
+	const captured = shellEnvironment(options.nix, options.top, sanitizedBase, options.log);
+	// A hook exporting live-only values needs the original inputs and cannot share a disk entry.
+	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) return fresh();
+
 	const delta = diffShellEnvironment(sanitizedBase, captured);
-	// A hook can export sensitive settings itself. Use that capture for the current run only.
-	if (
-		cache !== null &&
-		key !== null &&
-		delta.set.NIX_GCROOT &&
-		!Object.keys(captured).some(isSensitiveOrEphemeralEnv)
-	)
-		await cache.set(key, delta);
-	const live = { ...liveCarried, ...captured };
-	for (const name of delta.unset) delete live[name];
-	return live;
+	const hasMbxHook = usesMbxHook(captured);
+	if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
+	// Setup may have changed during capture. Only record a stable answer from the stock hook.
+	if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim)) await cache.set(key, delta);
+	return applyShellEnvironmentDelta(liveCarried, delta);
 }
 
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */

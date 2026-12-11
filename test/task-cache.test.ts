@@ -586,6 +586,7 @@ test("dev-shell env delta excludes secrets and session variables and merges live
 			XDG_DATA_DIRS: "/nix/store/dev/share",
 		},
 		unset: ["USER"],
+		mbxShim: null,
 	});
 	const serialized = JSON.stringify(delta);
 	for (const forbidden of ["should-never-persist", "GH_TOKEN", "AWS_", "TMPDIR", "CUSTOM_API_TOKEN"])
@@ -634,7 +635,13 @@ test("dev-shell env cache key invalidates on drvPath or stable inputs and parser
 	expect(isSensitiveOrEphemeralEnv("IN_NIX_SHELL")).toBe(false);
 	expect(isSensitiveOrEphemeralEnv("CARGO_HOME")).toBe(false);
 
-	const valid = { version: DEV_SHELL_ENV_SCHEMA_VERSION, set: { A: "1" }, prepend: { PATH: "/nix/bin" }, unset: [] };
+	const valid = {
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		set: { A: "1" },
+		prepend: { PATH: "/nix/bin" },
+		unset: [],
+		mbxShim: null,
+	};
 	expect(parseDevShellEnvDelta(valid)).toEqual(valid);
 	expect(parseDevShellEnvDelta({ ...valid, version: 999 })).toBeUndefined();
 	expect(parseDevShellEnvDelta({ ...valid, extra: true })).toBeUndefined();
@@ -649,7 +656,13 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	const dir = join(cacheHome, "quest", "dev-shell-env");
 	expect(statSync(dir).mode & 0o777).toBe(0o700);
 	const key = "a".repeat(64);
-	const delta = { version: DEV_SHELL_ENV_SCHEMA_VERSION, set: { IN_NIX_SHELL: "impure" }, prepend: {}, unset: [] };
+	const delta = {
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		set: { IN_NIX_SHELL: "impure" },
+		prepend: {},
+		unset: [],
+		mbxShim: null,
+	};
 	await cache.set(key, delta);
 	const file = join(dir, key);
 	expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -659,10 +672,7 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	expect(await cache.get(key)).toBeUndefined();
 	expect(readdirSync(dir)).toEqual([]);
 	// Tampered file holding a secret variable name is also rejected and unlinked.
-	writeFileSync(
-		file,
-		JSON.stringify({ version: DEV_SHELL_ENV_SCHEMA_VERSION, set: { GH_TOKEN: "leaked" }, prepend: {}, unset: [] }),
-	);
+	writeFileSync(file, JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }));
 	expect(await cache.get(key)).toBeUndefined();
 	expect(readdirSync(dir)).toEqual([]);
 	// Group/world-writable directory is refused.

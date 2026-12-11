@@ -49,6 +49,8 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
+	SHELL_LIVE_PREFIXES,
+	SHELL_LIVE_VARIABLES,
 	SHELL_STABLE_VARIABLES,
 	type WorkspaceMember,
 	type WorkspaceUnit,
@@ -386,39 +388,10 @@ const KEYED_VARIABLES = [
 const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
 
 /**
- * Secret and session-ephemeral carried variables: merged live into keyed tasks from `io.env` at runtime, never
- * passed to `nix develop` during dev-shell capture, never hashed into the dev-shell env cache key, and never
- * persisted to disk.
- */
-const CARRIED_EPHEMERAL_VARIABLES = [
-	"SSH_AUTH_SOCK",
-	"GH_TOKEN",
-	"GITHUB_TOKEN",
-	"CLAUDE_CODE_SESSION_ID",
-	"CODEX_THREAD_ID",
-	"NIX_CONFIG",
-	"TERM",
-	"TMPDIR",
-	"XDG_RUNTIME_DIR",
-	"DBUS_SESSION_BUS_ADDRESS",
-	"TEMP",
-	"TMP",
-];
-
-/**
  * The caller's variables carried into keyed tasks unrecorded: where it runs, as whom, and how Nix, Quest's gate,
- * and mbx reach their state and credentials, none of which a passing result depends on. Only the stable non-secret
- * subset ({@link SHELL_STABLE_VARIABLES}) enters the dev-shell capture; secret and session-ephemeral variables are
- * merged live at runtime so separate sessions and CI jobs share the cached dev-shell delta without writing secrets
- * to disk.
+ * and mbx reach their state and credentials. Disk-backed capture receives only the stable non-secret subset.
  */
-const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...CARRIED_EPHEMERAL_VARIABLES];
-
-/**
- * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
- * credentials and profiles, such as mbx's remote reads.
- */
-const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
+const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
 /**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
@@ -600,7 +573,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
 	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
 	// (and `--no-cache` bypasses the cache altogether).
-	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
 	const useShellEnvCache = manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)

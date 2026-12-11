@@ -2038,6 +2038,10 @@ root, and stable non-secret inputs, and merges live carried credentials and
 session variables from the caller's environment at runtime. A repository whose
 custom `shellHook` reads mutable untracked files outside the derivation opts out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+those options capture fresh with the original carried inputs. Quest also captures
+fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
+shim changes. A capture that exports live-only variables, or receives an inline
+`NIX_CONFIG`, uses the original carried inputs and stays in memory.
 `--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
