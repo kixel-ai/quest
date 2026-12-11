@@ -307,7 +307,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
 				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
 				"also waits for available memory of its working set, and those queued ahead of it, on top of the working set of each " +
-				"command admitted in the last minute, and on Linux while memory pressure (PSI some avg10) is 10% or more, " +
+				"command but a light one admitted in the last minute, and on Linux while memory pressure (PSI some avg10) is 10% or more, " +
 				"unless it is that first command. A " +
 				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +

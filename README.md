@@ -1659,8 +1659,8 @@ light commands, however large its charge, so none waits forever.
 Working sets are not summed against a memory budget, since a command holds its
 peak only briefly. A command instead waits for available memory of its own
 working set and those of the commands ranked ahead of it, on top of the working
-set of each running command admitted in the last minute, whose memory may not
-show yet, so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and
+set of each running command but a light one admitted in the last minute, whose
+memory may not show yet, so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and
 a priority command, need at most one command's memory. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates. A command
@@ -1704,8 +1704,9 @@ the CPU budget beside every running command's, and the head of the queue must no
 beside the running commands that are not light.
 A head that would fit waits at most for the light commands already running,
 which end within 10 seconds, and no new one starts ahead of it. A light command
-still waits for memory, and its charge counts against everyone else's while it
-runs.
+still waits for available memory of its own working set, though not for those
+of commands ranked ahead of it, and its charge counts against everyone else's
+while it runs.
 
 A run cache that cannot be read only warns, and the command is charged as
 cold and waits in the queue. One that cannot be written after the command

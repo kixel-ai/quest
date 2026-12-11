@@ -794,28 +794,21 @@ export type Held = Charge & Pick<Admission, "light">;
 
 /**
  * Whether the CPU budget has room for a caller of `lane` charged `charge` beside the `admitted` commands, with `ahead`
- * the callers queued ahead of it in rank order (see `admit`): in its turn, as a light caller's `backfill` of room the
- * head of the queue cannot use, or not at all (undefined).
+ * the callers queued ahead of it in rank order (see `admit`).
  */
-export function room(
-	limits: Limits,
-	lane: Lane,
-	charge: Charge,
-	admitted: Held[],
-	ahead: Held[],
-): "turn" | "backfill" | undefined {
-	if (lane === "priority") return "turn";
+export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[], ahead: Held[]): boolean {
+	if (lane === "priority") return true;
 	const heavy = admitted.filter((entry) => !entry.light);
-	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return "turn";
-	if (lane === "queue") return undefined;
+	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return true;
+	if (lane === "queue") return false;
 	// A light caller also backfills what the head of the queue could not use even once the light commands running end.
 	const first = ahead[0];
-	return first !== undefined &&
+	return (
+		first !== undefined &&
 		heavy.length > 0 &&
 		!fits(limits, [...heavy, first]) &&
 		fits(limits, [...admitted, charge])
-		? "backfill"
-		: undefined;
+	);
 }
 
 /**
@@ -833,9 +826,10 @@ export function room(
  * the head by at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the CPU budget.
  * Every admission counts against the CPU budget for everyone else.
  *
- * Every caller then waits for available memory of its own memory charge, and one in its turn also for the charges of
- * those ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet,
- * so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and a priority caller,
+ * Every caller then waits for available memory of its own memory charge, and a queued one also for the charges of
+ * those ranked ahead, on top of the charge of each command but a light one admitted in the last RAMP_MS, whose memory
+ * may not show yet, so a burst cannot all start on one reading. A light caller, at most LIGHT_MEMORY for under LIGHT_MS,
+ * needs only its own memory, so it never waits behind a head waiting for memory. The head of the queue with nothing heavy running, and a priority caller,
  * need at most one command's memory. Every other caller also waits while memory pressure is at least PRESSURE.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
@@ -897,14 +891,13 @@ export async function admit(
 		const ahead = mine === undefined ? [] : queued.slice(0, queued.indexOf(mine));
 		// The head of the queue with nothing heavy running always has room, and needs at most one command's memory.
 		const head = lane !== "priority" && ahead.length === 0 && admitted.every((entry) => entry.light);
-		const fit = room(limits, lane, charge, admitted, ahead);
-		let reason: Waiting | null = fit === undefined ? "queue" : null;
+		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
 		if (reason === null) {
-			// A caller in its turn leaves those ranked ahead their memory; a backfill only uses room they cannot.
-			const reserve = sum(fit === "backfill" ? [charge] : [...ahead, charge], "memory");
+			const reserve = sum(lane === "queue" ? [...ahead, charge] : [charge], "memory");
+			// A light command ends within LIGHT_MS, so it holds back those ahead only while it shows in the reading.
 			const ramp = sum(
-				admitted.filter((entry) => entry.at > now - RAMP_MS),
+				admitted.filter((entry) => !entry.light && entry.at > now - RAMP_MS),
 				"memory",
 			);
 			// So does a priority caller, which no admission timeout ends, whatever its recorded peak.

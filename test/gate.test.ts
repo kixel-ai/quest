@@ -429,7 +429,7 @@ test("an idle queue's head and a priority caller need at most one command's memo
 	expect(await atOnce({ cpu: 64, memory: 64 * GiB }, idle, { charge: { cpu: 1, memory: 0 } })).toBe("memory");
 });
 
-test("a caller in its turn waits for the memory of every caller ranked ahead, as well as its own", async () => {
+test("a queued caller waits for the memory of every caller ranked ahead, as well as its own", async () => {
 	const state = { now: RAMP_MS, memory: GiB };
 	const host = testHost(tempDir(), state);
 	const limits = { cpu: 64, memory: 64 * GiB };
@@ -437,9 +437,13 @@ test("a caller in its turn waits for the memory of every caller ranked ahead, as
 	const build = { id: "build", at: 0, ...recorded, ...unit };
 	const ahead = { id: "ahead", at: 0, seen: RAMP_MS, ...me, ...unit, queued: "finish" as const };
 	expect(host.publish(host.ledger(), [build, ahead])).toBe(true);
-	// One GiB available is the caller ahead's, not this one's, even for a light caller the CPU budget fits in its turn.
+	// One GiB available is the caller ahead's, not this one's.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
-	expect(await atOnce(limits, host, { lane: "light", charge: unit })).toBe("memory");
+	// A light command needs only its own, and its admission claims no ramp from those ahead.
+	const check = { lane: "light" as const, charge: { cpu: 1, memory: GiB / 4 } };
+	state.memory = (5 * GiB) / 4;
+	expect(await atOnce(limits, host, check)).toBe("started");
+	expect(await atOnce(limits, host, check)).toBe("started");
 	state.memory = 2 * GiB;
 	expect(await atOnce(limits, host, { charge: unit })).toBe("started");
 });
