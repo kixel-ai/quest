@@ -2215,7 +2215,7 @@ describe("the Windows job stub", () => {
 
 test("the checkout's Bun config hands a gated command no .env files from its directory", () => {
 	// `bun run quest` reads bunfig.toml, which turns Bun's `.env` loading off. The built CLIs opt out
-	// in their shebang and compile flags, which scripts/lifecycle-check.sh covers.
+	// in their shebang and compile flags, which scripts/release/lifecycle-check.sh covers.
 	const dir = tempDir();
 	for (const file of [".env", ".env.development", ".env.local"]) writeFileSync(join(dir, file), "LEAK=1\n");
 	const script = "process.stdout.write(JSON.stringify(process.env))";

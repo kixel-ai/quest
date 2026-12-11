@@ -12,7 +12,7 @@ Decided 2026-12-10 (maintainer, `/quest-import` of [#1795](https://github.com/ki
 
 - ✅ Mint a real read-only B2 key under `auth: oidc` when explicit `mbx-write: false` is passed (rather than only lowering client `MBX_REMOTE_MODE=read-only` while holding a write-capable B2 key), refuse shallow checkouts only for effective writers, bound/jitter retries strictly on the setup probe, and defer throttle-vs-auth warning until upstream `mbx` supports it (rejected: client-mode-only narrowing; closing and keeping wrapper guards in `moq-dev/moq`).
 
-Implementation design (`.github/actions/setup-mbx/action.yml`, `.github/actions/setup-mbx/configure.sh`, `.github/workflows/platform.yml`, `packages/cache/src/mbx.ts`, `scripts/setup-mbx.test.sh`, `packages/cache/test/`, `README.md`):
+Implementation design (`.github/actions/setup-mbx/action.yml`, `.github/actions/setup-mbx/configure.sh`, `.github/workflows/platform.yml`, `packages/cache/src/mbx.ts`, `scripts/setup-mbx.test.ts`, `packages/cache/test/`, `README.md`):
 
 1. **OIDC `mbx-write: false` narrowing (expand-before-contract):**
    - Extend `POST /mbx/credentials` in `packages/cache/src/mbx.ts` to accept an optional `{ mode: "read-only" }` request field (ignoring or refusing any attempt to widen a non-writer OIDC claim to `read-write`) and mint a read-only B2 application key + `mode: "read-only"` when requested.
@@ -26,7 +26,7 @@ Implementation design (`.github/actions/setup-mbx/action.yml`, `.github/actions/
    - Add a `probe-retries` input (default e.g. `6`, passing `MBX_HTTP_RETRIES` strictly to the `Check the mbx cache` probe step and not exporting it globally into `GITHUB_ENV`).
 4. **Verification:**
    - Add Worker unit tests in `packages/cache` verifying OIDC writer narrowed to read-only mints a read-only key and OIDC reader requesting write is still read-only/rejected.
-   - Extend `scripts/setup-mbx.test.sh` for OIDC omitted `mbx-write` (preserves OIDC write), explicit OIDC `mbx-write: false` (narrows to read-only), OIDC `mbx-write: true` refusal, static omitted `mbx-write` (defaults to read-only), `path`-scoped shallow writer refusal vs shallow reader allowance, and probe-only retry env scoping; verify `actionlint`/`zizmor`/`shellcheck`.
+   - Extend `scripts/setup-mbx.test.ts` for OIDC omitted `mbx-write` (preserves OIDC write), explicit OIDC `mbx-write: false` (narrows to read-only), OIDC `mbx-write: true` refusal, static omitted `mbx-write` (defaults to read-only), `path`-scoped shallow writer refusal vs shallow reader allowance, and probe-only retry env scoping; verify `actionlint`/`zizmor`/`shellcheck`.
 
 ## Closes
 

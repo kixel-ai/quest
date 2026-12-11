@@ -37,7 +37,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 [tests.tsc]
 tier = "gate"
 phase = "fast"
-paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "scripts/**/*.ts", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc"
 
@@ -94,19 +94,17 @@ zizmor --offline .github
 [tests.shellcheck]
 tier = "gate"
 phase = "fast"
-paths = ["scripts/*.sh", ".github/actions/*/*.sh"]
-run = "shellcheck scripts/*.sh .github/actions/*/*.sh"
+paths = ["scripts/*/*.sh", ".github/actions/*/*.sh"]
+run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 
-[tests.shell-tests]
+# The release scripts and setup-mbx's configure step, run in real shells against mocked commands, apart from the
+# root suite so an edit to either runs only these. As in scripts/test.ts, the CPU budget bounds a test and the wall
+# timeout only catches a hang.
+[tests.test-scripts]
 tier = "gate"
-paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml", ".github/actions/*/*.sh"]
-inputs = ["package.json", "bun.lock"]
-run = """
-bash scripts/install-check.test.sh
-bash scripts/setup-mbx.test.sh
-bash scripts/installer.test.sh
-bash scripts/release-plan.test.sh
-"""
+paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
+inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
+run = "bun test --timeout 300000 ./scripts/"
 
 # test/rules.test.ts reads docs/context.md, test/skills.test.ts the installed skill stubs, and test/server-migrations.test.ts
 # the server's migrations; the rest of the suite runs the CLI from the workspace packages and assets/.
@@ -119,22 +117,22 @@ run = "bun run test"
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run build
-bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
+bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 """
 
 # `bun run compile` runs in the ignored dist/, where `bun build --compile` stages its `.*.bun-build` temporary file in
 # the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tests.lifecycle-bin]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run compile
-bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
+bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
@@ -178,7 +176,7 @@ run = "bun --no-env-file tsc -p packages/cache"
 tier = "gate"
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
-inputs = ["test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
+inputs = ["test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
@@ -205,5 +203,5 @@ after = ["windows-check"]
 run = """
 bun run test
 bun run build
-bun scripts/lifecycle-check.mjs dist/quest.js dev
+bun scripts/release/lifecycle-check.ts dist/quest.js dev
 """

@@ -2,7 +2,7 @@
 # Measure what a commit costs the flake's Nix builds, alternating two refs. Run it inside `nix develop`, through
 # `quest gate`:
 #
-#   scripts/nix-rebuild-bench.sh <before-ref> <after-ref> [runs]
+#   scripts/bench/nix-rebuild-bench.sh <before-ref> <after-ref> [runs]
 #
 # In a throwaway clone of each ref under .tmp/, builds the CLI and the server (and, on Linux, the server's ClickHouse
 # check), then for each of `runs` trials (default 5) and each ref in turn commits one edit per scenario and rebuilds:

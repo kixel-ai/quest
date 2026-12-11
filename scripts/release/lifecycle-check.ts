@@ -14,17 +14,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 
-const input = resolve(process.argv[2]);
 // The version the build embeds: a release's tag without its `v`, a flake build's commit, or `dev`.
-const expectedVersion = process.argv[3];
-if (!expectedVersion) throw new Error("usage: lifecycle-check.mjs <binary> <expected version>");
+const [binary, expectedVersion] = process.argv.slice(2);
+if (!binary || !expectedVersion) throw new Error("usage: lifecycle-check.ts <binary> <expected version>");
+const input = resolve(binary);
 const work = mkdtempSync(join(tmpdir(), "quest lifecycle "));
-const write = (root, path, text) => {
+const write = (root: string, path: string, text: string) => {
 	mkdirSync(dirname(join(root, path)), { recursive: true });
 	writeFileSync(join(root, path), text);
 };
-const read = (root, path) => readFileSync(join(root, path), "utf8");
-const assertFile = (root, path, expected) => assert.equal(read(root, path), expected, `user content changed: ${path}`);
+const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
+const assertFile = (root: string, path: string, expected: string) =>
+	assert.equal(read(root, path), expected, `user content changed: ${path}`);
 const skills = ["afk", "brainstorm", "finish", "import", "iterate", "merge", "plan", "review", "run", "start", "yolo"];
 const destinations = [".claude/skills", ".agents/skills"];
 try {
@@ -34,7 +35,7 @@ try {
 	const javascript = extname(input) === ".js";
 	const command = javascript ? process.execPath : input;
 	const prefix = javascript ? [input] : [];
-	const run = (root, ...args) =>
+	const run = (root: string, ...args: string[]) =>
 		execFileSync(command, [...prefix, "--root", root, ...args], {
 			cwd: root,
 			encoding: "utf8",
@@ -83,7 +84,7 @@ try {
 		for (const dir of destinations) {
 			assert(lstatSync(join(root, dir)).isDirectory(), `${dir} must not require symlink privileges`);
 			// Claude Code's stub inlines the skill; the one other agents read asks them to run it.
-			const call = (skill) =>
+			const call = (skill: string) =>
 				dir === ".claude/skills" ? `!\`quest skill ${skill}; echo "` : `Run \`quest skill ${skill}\``;
 			for (const skill of skills)
 				assert(read(root, `${dir}/quest-${skill}/SKILL.md`).includes(call(skill)), `${dir} stub of ${skill}`);
