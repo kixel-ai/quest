@@ -101,13 +101,9 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 type CargoConfig = [provenance: string, text: string, location: string[] | null];
 
 /** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
-export function cargoConfigs(
-	top: string,
-	env: NodeJS.ProcessEnv,
-	hashWorkspaceLock: boolean,
-): CargoConfig[] | { uncached: string } {
+export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
 	const overriddenLock = { uncached: "it uses a Cargo lockfile override" };
-	if (hashWorkspaceLock && env.CARGO_RESOLVER_LOCKFILE_PATH !== undefined) return overriddenLock;
+	if (env.CARGO_RESOLVER_LOCKFILE_PATH !== undefined) return overriddenLock;
 	const dirs: [string, string][] = [];
 	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
 		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
@@ -139,8 +135,7 @@ export function cargoConfigs(
 			}
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
-			if (hashWorkspaceLock && (config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined)
-				return overriddenLock;
+			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return overriddenLock;
 			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
 			if (origin !== "home") ancestorDirs.set(dir, canonical);

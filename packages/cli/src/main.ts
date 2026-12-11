@@ -426,8 +426,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
 				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
 				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
-				".config/nextest.toml, files outside the member crates its paths select, and inputs. A batch with a " +
-				"configured lockfile override runs uncached. A cached task " +
+				".config/nextest.toml, files outside the member crates its paths select, and inputs. A Cargo lockfile " +
+				"override leaves a keyed task uncached. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
 				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +

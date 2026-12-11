@@ -1647,6 +1647,57 @@ test.if(posix)("a Cargo lockfile override runs the selected batch uncached", asy
 	expect(ran(fromFile)).toEqual(["test | testing a"]);
 });
 
+for (const source of ["caller environment", "task environment", "Cargo config"] as const) {
+	test.if(posix)(`a Cargo lockfile override from the ${source} leaves an ordinary task uncached`, async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			".gitignore": "generated/\n",
+			"quest.toml":
+				'[tests.test]\ntier = "pr"\n' +
+				(source === "Cargo config"
+					? 'run = "cat generated/Cargo.lock"\n'
+					: `run = 'cat "$CARGO_RESOLVER_LOCKFILE_PATH"'\n`) +
+				(source === "task environment"
+					? 'environment = { CARGO_RESOLVER_LOCKFILE_PATH = "generated/Cargo.lock" }\n'
+					: ""),
+			...(source === "Cargo config"
+				? { ".cargo/config.toml": '[resolver]\nlockfile-path = "generated/Cargo.lock"\n' }
+				: {}),
+		});
+		const env = {
+			XDG_CACHE_HOME: tempDir(),
+			...(source === "caller environment" ? { CARGO_RESOLVER_LOCKFILE_PATH: "generated/Cargo.lock" } : {}),
+		};
+		const go = () => runIn(dir, { all: true, cache: true }, env);
+		write(dir, { "generated/Cargo.lock": "version = 3\n" });
+		const first = await go();
+		expect(first.code, first.stderr).toBe(0);
+		expect(ran(first)).toEqual(["test | version = 3"]);
+
+		write(dir, { "generated/Cargo.lock": "version = 4\n" });
+		const second = await go();
+		expect(second.code, second.stderr).toBe(0);
+		expect(ran(second)).toEqual(["test | version = 4"]);
+		expect(second.stderr).toContain("quest: test is not cached, since it uses a Cargo lockfile override\n");
+	});
+}
+
+test.if(posix)("a Cargo resolver variable other than the lockfile override is keyed", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "$CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS"'\n`,
+	});
+	const cache = { XDG_CACHE_HOME: tempDir() };
+	const go = (value: string) =>
+		runIn(dir, { all: true, cache: true }, { ...cache, CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: value });
+
+	expect(ran(await go("allow"))).toEqual(["test | allow"]);
+	expect((await go("allow")).stderr).toContain("quest: cached (hit) test\n");
+	const changed = await go("fallback");
+	expect(changed.code, changed.stderr).toBe(0);
+	expect(ran(changed)).toEqual(["test | fallback"]);
+});
+
 test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

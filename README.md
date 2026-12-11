@@ -2084,6 +2084,7 @@ The digest a pass is recorded under covers:
   home. Relative paths and opaque compiler flags can tie the key to the
   checkout and config directory.
   Unreadable configs and configs that include other files leave the task uncached.
+  A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -2151,10 +2152,9 @@ The batch digest reads:
 - the task's `inputs`
 - the digests of the tasks it runs `after`
 
-A batch runs uncached with a configured lockfile override, or if any selected
-crate's closure declares a path crate that `cargo metadata` lists nowhere,
-such as an optional one enabled only by a task's `--features` on a crate
-outside the workspace.
+A batch runs uncached if any selected crate's closure declares a path crate
+that `cargo metadata` lists nowhere, such as an optional one enabled only by
+a task's `--features` on a crate outside the workspace.
 
 A task with `workspace = "js"` selects and caches individual packages the root
 `package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,
