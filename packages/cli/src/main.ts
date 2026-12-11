@@ -359,14 +359,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
-				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
-				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
+				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
+				"requests it or a setup step that depends on it. Dependencies can be direct or through other tasks. " +
+				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
 				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
-				"runs after.\n\n" +
+				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +

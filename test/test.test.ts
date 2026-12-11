@@ -1256,30 +1256,86 @@ test.if(posix)(
 	},
 );
 
-test.if(posix)("a setup step runs uncached before its tests, and a change to its inputs reruns them", async () => {
+test.if(posix)("setup runs only for cache misses and explicit requests", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
-			'[tests.check]\ntier = "pr"\nrun = "cat out/gen"\nafter = ["gen"]\npaths = ["src/"]\n',
-			'[tests.alone]\ntier = "pr"\nrun = "echo alone"\npaths = ["src/"]\n',
-			'[setup.gen]\nrun = "mkdir -p out; cat schema/a > out/gen; echo generated"\ninputs = ["schema/"]\n',
+			'[tests.check]\ntier = "pr"\nrun = "cat out/gen src/check"\nafter = ["gen"]\npaths = ["src/check"]\n',
+			'[tests.other]\ntier = "pr"\nrun = "cat out/gen"\nafter = ["gen"]\npaths = ["src/other"]\n',
+			'[tests.alone]\ntier = "pr"\nrun = "echo alone"\npaths = ["src/alone"]\n',
+			'[setup.prepare]\nrun = "mkdir -p out; echo prepared"\n',
+			'[setup.gen]\nrun = "cat schema/a > out/gen; echo generated"\ninputs = ["schema/"]\nafter = ["prepare"]\n',
 		].join(""),
-		"src/a": "1",
-		"schema/a": "one",
+		"src/check": "first\n",
+		"src/other": "other\n",
+		"schema/a": "one\n",
+		".gitignore": "out/\n",
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (only: string[] | null = null) => runIn(dir, { all: true, cache: true, only }, env);
+	expect((await go()).code).toBe(0);
+	rmSync(join(dir, "out"), { recursive: true });
+
+	const warm = await go();
+	expect(warm.code).toBe(0);
+	expect(ran(warm)).toEqual([]);
+	expect(warm.stderr).toContain("quest: 3 passed (3 cached)\n");
+	expect(existsSync(join(dir, "out"))).toBe(false);
+
+	// Only check misses. Its command reads the output of both steps through the setup chain.
+	write(dir, { "src/check": "second\n" });
+	const miss = await go(["check", "other"]);
+	expect(miss.code).toBe(0);
+	expect(ran(miss)).toEqual(["check   | one", "check   | second", "gen     | generated", "prepare | prepared"]);
+	expect(miss.stderr).toContain("quest: cached (hit) other\n");
+	rmSync(join(dir, "out"), { recursive: true });
+
+	const explicit = await go(["check", "gen"]);
+	expect(explicit.code).toBe(0);
+	expect(ran(explicit)).toEqual(["gen     | generated", "prepare | prepared"]);
+	expect(explicit.stderr).toContain("quest: cached (hit) check\n");
+
+	// A cached consumer still waits for a retained prerequisite through a setup it can skip.
+	const ancestor = await go(["check", "prepare"]);
+	expect(ancestor.code).toBe(0);
+	expect(ran(ancestor)).toEqual(["prepare | prepared"]);
+	expect(ancestor.stderr).toMatch(/quest: prepare passed[^\n]*\nquest: check passed, cached/);
+
+	// A change to a setup input invalidates both consumers' passes.
+	write(dir, { "schema/a": "two\n" });
+	const changed = await go();
+	expect(changed.code).toBe(0);
+	expect(ran(changed)).toEqual([
+		"check   | second",
+		"check   | two",
+		"gen     | generated",
+		"other   | two",
+		"prepare | prepared",
+	]);
+	expect(changed.stderr).toContain("quest: cached (hit) alone\n");
+});
+
+test.if(posix)("a cache miss keeps setup behind a cached prerequisite test", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			'[tests.check]\ntier = "pr"\nrun = "cat out/generated"\nafter = ["gen"]\ncache = true\npaths = []\n',
+			'[tests.integration]\ntier = "pr"\nrun = "cat out/generated input"\nafter = ["check"]\npaths = ["input"]\n',
+			'[setup.gen]\nrun = "mkdir -p out; echo generated > out/generated"\n',
+		].join(""),
+		input: "first\n",
 		".gitignore": "out/\n",
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
 	const go = () => runIn(dir, { all: true, cache: true }, env);
-	expect(ran(await go())).toEqual(["alone | alone", "check | one", "gen   | generated"]);
-	// The step writes files, so it runs every time a test after it is picked; both tests' passes hold.
-	const second = await go();
-	expect(ran(second)).toEqual(["gen   | generated"]);
-	expect(second.stderr).toContain("quest: cached (hit) check\n");
-	// Its input is in check's digest, but not in alone's, which does not run after it.
-	write(dir, { "schema/a": "two" });
-	const third = await go();
-	expect(ran(third)).toEqual(["check | two", "gen   | generated"]);
-	expect(third.stderr).toContain("quest: cached (hit) alone\n");
+	expect((await go()).code).toBe(0);
+	rmSync(join(dir, "out"), { recursive: true });
+
+	write(dir, { input: "second\n" });
+	const miss = await go();
+	expect(miss.code).toBe(0);
+	expect(ran(miss)).toEqual(["integration | generated", "integration | second"]);
+	expect(miss.stderr).toContain("quest: cached (hit) check\n");
 });
 
 test.if(posix)(

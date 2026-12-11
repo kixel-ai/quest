@@ -1879,7 +1879,7 @@ run = "cargo build --target x86_64-pc-windows-msvc"
 nix = false                       # runs on the host's own tools
 os = ["windows"]
 
-# Uncached; runs only when a picked test runs after it, or --only names it.
+# Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
@@ -1897,7 +1897,7 @@ quest test --tier gate --query --os linux --os macos   # a runner's matrix
 
 `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
-`origin/` and `[repo] merge`. A test runs when a changed path matches one of
+`origin/` and `[repo] merge`. A changed path selects a test when it matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
 and none of its `exclude` patterns. A changed path can also select tests that
 depend on an affected test or setup step through `after`, as long as it
@@ -1905,10 +1905,10 @@ survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
 prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
-matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
-a path `[repo] shell` matches runs every Nix test and setup step, and what runs
-after them, though only those whose own `paths` or `inputs` match it read its
-bytes: the rest name the dev shell by its derivation, so a change that leaves
+matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
+a path `[repo] shell` matches selects every Nix test and tests that depend
+on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
+bytes. The rest name the dev shell by its derivation, so a change that leaves
 the shell alone takes their cached passes. So `[repo] shell` suits files the
 flake evaluates, whose effect reaches the derivation; a file the shell's hook
 reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
@@ -1918,12 +1918,12 @@ there.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
 prerequisite rather than a verification: it takes no `tier`, `paths`, or
-`cache`, runs only when a selected test runs `after` it (or `--only` names
-it), and runs uncached every time, since a reused pass would restore none of
-the files it writes. Its `inputs`, less its `exclude` patterns, select and key
-only the tests after it. A setup step runs after only other setup steps, and
-tests and setup steps share one name space, so each `after` entry names one.
-In this section, a task is either.
+`cache`. It runs when a selected test that depends on it needs to execute,
+or when `--only` requests it or a setup step that depends on it. These
+dependencies can be direct or through other tasks. Its `inputs`, less its
+`exclude` patterns, select and key only the tests after it. A setup step runs
+after only other setup steps. Tests and setup steps share one name space, so
+each `after` entry names one. In this section, a task is either.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
