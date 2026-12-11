@@ -231,7 +231,7 @@ describe("the verdict", () => {
 		expect(asked[0]!.tools).toBe("");
 	});
 
-	test("any other diff escalates even when Haiku says clean, and the stronger verdict stands", async () => {
+	test("any other diff goes straight to a stronger model, whose verdict stands", async () => {
 		const code = complete([doc("docs/a.md"), doc("build.rs")]);
 		const clear = asking({ [HAIKU]: RISK("clear"), [OPUS]: RISK("clear") });
 		expect(await decide(code, (patch) => patch, clear.ask, question)).toMatchObject({
@@ -239,7 +239,7 @@ describe("the verdict", () => {
 			by: { model: OPUS },
 			escalated: "it changes paths beyond docs and plans: build.rs",
 		});
-		expect(clear.models()).toEqual([HAIKU, OPUS]);
+		expect(clear.models()).toEqual([OPUS]);
 		const risk = asking({ [HAIKU]: RISK("clear"), [OPUS]: RISK() });
 		expect(await decide(code, (patch) => patch, risk.ask, question)).toMatchObject({
 			kind: "failed",
@@ -248,7 +248,7 @@ describe("the verdict", () => {
 		});
 	});
 
-	test("Haiku's flag escalates, and stands when no stronger model can run", async () => {
+	test("Haiku's flag escalates, and leaves the head un-cleared when no stronger model can run", async () => {
 		const docs = complete([doc("quest/m0/a.md")]);
 		const outranked = asking({ [HAIKU]: RISK(), [SOL]: RISK("clear") });
 		expect(await decide(docs, (patch) => patch, outranked.ask, question)).toMatchObject({
@@ -257,20 +257,20 @@ describe("the verdict", () => {
 			escalated: "Haiku flagged a risk",
 		});
 		const alone = asking({ [HAIKU]: RISK() });
-		expect(await decide(docs, (patch) => patch, alone.ask, question)).toMatchObject({
-			kind: "failed",
-			by: { model: HAIKU },
-			findings: [{ title: "Security pass: exfiltration" }],
+		expect(await decide(docs, (patch) => patch, alone.ask, question)).toEqual({
+			kind: "uncleared",
+			why: "Haiku flagged a risk, and no stronger model made the pass: no security checker could make the security pass: none can run",
 		});
 	});
 
 	test("leaves the head un-cleared when no verdict could be made", async () => {
-		// Haiku's clean pass of code, with no stronger model to make one.
+		// Code, which Haiku does not pass, with no stronger model to make one.
 		const unconfirmed = asking({ [HAIKU]: RISK("clear") });
 		expect(await decide(complete([doc("src/a.ts")]), (p) => p, unconfirmed.ask, question)).toEqual({
 			kind: "uncleared",
 			why: "it changes paths beyond docs and plans: src/a.ts, and no stronger model made the pass: no security checker could make the security pass: none can run",
 		});
+		expect(unconfirmed.models()).toEqual([]);
 		// Every model failing its turn.
 		const failing = asking({ [HAIKU]: new Error("socket hang up"), [OPUS]: new Error("socket hang up") });
 		expect(await decide(complete([doc("docs/a.md")]), (p) => p, failing.ask, question)).toMatchObject({
@@ -334,8 +334,12 @@ test("what a head's statuses already say decides whether a pass may be set", () 
 		oid: H,
 	});
 	expect(standing(counted({ state: "diff-identical", passed: true }), "D")).toEqual({ kind: "passed", oid: H });
-	// A failed pass of an edited body, or another commit's pass, settles nothing.
-	expect(standing(counted({ security: { body: "old", pass: "failed" } }), "D")).toEqual({ kind: "open" });
+	// A failed pass stands whatever the body says now, so an edit cannot reroll it; another commit's pass settles nothing.
+	expect(standing(counted({ security: { body: "old", pass: "failed" } }), "D")).toEqual({
+		kind: "settled",
+		pass: "failed",
+	});
+	expect(standing(counted({ security: { body: "old", pass: "clear" } }), "D")).toEqual({ kind: "open" });
 	expect(standing(counted({ state: "stale", passed: true }), "D")).toEqual({ kind: "open" });
 });
 
@@ -517,10 +521,13 @@ describe("quest security-check", () => {
 		expect(await contributorClearance(w.github, w.pr, w.head)).toMatchObject({
 			uncleared: expect.stringContaining("the security pass on"),
 		});
-		// A failed pass of this head and body stands against a later clear one, and asks no model.
+		// A failed pass of this head stands against a later clear one, even of an edited body, and asks no model.
 		const again = asking({ [HAIKU]: RISK("clear"), [OPUS]: RISK("clear") });
 		expect(await w.check(again.ask)).toEqual({ kind: "settled", head: w.head, pass: "failed" });
+		w.state.body = "Adds docs. ";
+		expect(await w.check(again.ask)).toEqual({ kind: "settled", head: w.head, pass: "failed" });
 		expect(again.models()).toEqual([]);
+		expect(w.state.statuses).toHaveLength(1);
 	});
 
 	test("rates the head high where the base's risk file does, so the land gate still holds it", async () => {

@@ -3144,22 +3144,21 @@ It fetches the head and the base's tip into a scratch bare repository,
 checking out and running nothing, and hands a model the whole diff from the
 merge base (`git --attr-source=<empty tree> diff --text`, so the head's
 `.gitattributes` hides no hunk), the commit messages, and the PR body, all as
-escaped data, with no tools. `claude-haiku-5-5` passes it first and alone clears
-only a diff whose every path is documentation or a quest plan
-(`quest/**/*.md`, `docs/**/*.md`, `README.md`, `CHANGELOG.md`) and no agent
-instructions, `docs/context.md` included. Any other diff, or one Haiku flags
-or cannot pass, escalates to `claude-opus-5-5` high, then `gpt-6.2-sol` xhigh,
-whose verdict stands; with neither able to run, Haiku's flag still fails the
-pass.
+escaped data, with no tools. `claude-haiku-5-5` alone passes a diff whose every
+path is documentation or a quest plan (`quest/**/*.md`, `docs/**/*.md`,
+`README.md`, `CHANGELOG.md`) and no agent instructions, `docs/context.md`
+included. Any other diff, or one Haiku flags or cannot pass, goes to
+`claude-opus-5-5` high, then `gpt-6.2-sol` xhigh, whose verdict stands.
 
 The verdict goes on the head's `quest review` status, always as a failure
 recording findings open, so nothing counts it as a passing review and
 `quest merge` still waits for one: `security clear` clears the head and the PR
 body read now to run (`quest status` prints `security-pass clear`), and
-`security failed` blocks it until a new commit or a `quest review` round. A
-push or a body edit ends the clearance. It sets nothing, exiting 1, when no
-verdict can be made: binary files, submodule updates, a diff that is not UTF-8
-or too large to read, or no model able to answer. It never replaces a status
+`security failed` blocks it, whatever the body says later, until a new commit
+or a `quest review` round. A push or a body edit ends the clearance. It sets
+nothing, exiting 1, when no verdict can be made: binary files, submodule
+updates, a diff that is not UTF-8 or too large to read, or no model able to
+give the verdict it needs. It never replaces a status
 that already attests a pass of the current body or a failed pass with a clear
 one, and leaves a head a passing review covers to `quest review`, running no
 model. The token must be a writer's own, as the land gate counts only a

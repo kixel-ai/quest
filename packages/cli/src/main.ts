@@ -3100,21 +3100,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Make a fast, read-only security pass over a contributor's PR")
 		.description(
 			"Make a security pass over the open PR of a contributor who cannot push to the base, so its head may run read-only " +
-				"PR CI before a full quest review (queueing it still takes quest merge after a full review passes): it fetches the head and the base's tip into a scratch bare " +
-				"repository, checking out and running nothing, and reads the whole diff from the merge base " +
+				"PR CI before a full quest review (queueing it still takes quest merge after a full review passes): it fetches the " +
+				"head and the base's tip into a scratch bare repository, checking out and running nothing, and reads the whole diff from the merge base " +
 				"(git --attr-source=<empty tree> diff --text, so the head's .gitattributes hides no hunk), the commit messages, " +
 				"and the PR body as data. " +
-				`${SECURITY_CHECK.fast.model} ${SECURITY_CHECK.fast.effort} passes it first, and alone clears only a diff whose every path is ` +
-				"documentation or a quest plan (quest/**/*.md, docs/**/*.md, README.md, CHANGELOG.md) and no agent " +
-				"instructions, docs/context.md included; any other diff, or one Haiku flags or cannot pass, escalates to the first of " +
-				`${SECURITY_CHECK.escalated.map((e) => `${e.model} ${e.effort}`).join(", then ")} that can run, whose verdict stands, ` +
-				"and Haiku's flag stands when none can.\n\n" +
+				`${SECURITY_CHECK.fast.model} ${SECURITY_CHECK.fast.effort} alone passes a diff whose every path is documentation or ` +
+				"a quest plan (quest/**/*.md, docs/**/*.md, README.md, CHANGELOG.md) and no agent instructions, docs/context.md " +
+				"included; any other diff, or one Haiku flags or cannot pass, goes to the first of " +
+				`${SECURITY_CHECK.escalated.map((e) => `${e.model} ${e.effort}`).join(", then ")} that can run, whose verdict stands.\n\n` +
 				"It sets the head's quest review status, as a failure recording findings open so no gate counts it as a passing " +
 				"review: 'Risk <tier>, risk file <id>, body <digest>, security clear: findings open', which clears the head and the " +
-				"PR body read now to run (quest status prints security-pass clear), or 'security failed', which blocks it until a " +
-				"new commit or a quest review round. The tier is high when the base's risk file holds a changed path high, else " +
+				"PR body read now to run (quest status prints security-pass clear), or 'security failed', which blocks it, whatever " +
+				"the body says later, until a new commit or a quest review round. The tier is high when the base's risk file holds a changed path high, else " +
 				"medium. It sets nothing, exiting 1, when no verdict could be made: binary files, submodule updates, a diff that is " +
-				"not UTF-8 or past what a pass reads, a body over 100,000 characters, or no model able to answer. It never " +
+				"not UTF-8 or past what a pass reads, a body over 100,000 characters, or no model able to give the verdict it needs. It never " +
 				"replaces a status that already attests a pass of the current body or a failed pass with a clear one, and leaves a " +
 				"head a passing review covers to quest review, running no model.\n\n" +
 				"Prints 'security clear <head>' or 'security failed <head>' with each finding, 'exempt' for a PR whose author " +

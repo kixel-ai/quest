@@ -268,10 +268,10 @@ export type Outcome =
 export type Ask = <T>(entries: readonly ReviewModel[], question: Question<T>) => Promise<Answer<T>>;
 
 /**
- * The pass over `evidence`: Haiku first, whose `clear` stands only for a complete docs/plan-only diff within its budget,
- * then the first stronger model that can run for every other diff, or a flag or failure of Haiku's, whose verdict
- * stands. When no stronger model can run, Haiku's risk still fails the pass, and anything else leaves it un-cleared,
- * as does a diff with no complete text or past every budget.
+ * The pass over `evidence`: Haiku for a complete docs/plan-only diff within its budget, whose `clear` stands, then the
+ * first stronger model that can run for every other diff, or a flag or failure of Haiku's, whose verdict stands. With
+ * no stronger model able to run, the pass leaves the head un-cleared, as does a diff with no complete text or past every
+ * budget.
  */
 export async function decide(
 	evidence: Evidence,
@@ -297,40 +297,25 @@ export async function decide(
 		failover: true,
 		parse: parseVerdict,
 	};
-	let fast: Verdict | null = null;
+	const others = nonDocs(evidence.changed);
 	let escalated: string;
-	if (text.length > DIFF_BUDGET) escalated = `its evidence is past Haiku's ${DIFF_BUDGET}-character budget`;
-	else {
+	if (others.length > 0) escalated = `it changes paths beyond docs and plans: ${others.join(", ")}`;
+	else if (text.length > DIFF_BUDGET) escalated = `its evidence is past Haiku's ${DIFF_BUDGET}-character budget`;
+	else
 		try {
-			fast = (await ask([SECURITY_CHECK.fast], asked)).value;
+			const fast = (await ask([SECURITY_CHECK.fast], asked)).value;
+			if (fast.verdict === "clear") return { kind: "clear", by: SECURITY_CHECK.fast, escalated: null };
+			escalated = `Haiku flagged ${fast.findings.length === 1 ? "a risk" : `${fast.findings.length} risks`}`;
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 			escalated = `Haiku made no pass: ${error.message}`;
 		}
-		const others = nonDocs(evidence.changed);
-		if (fast?.verdict === "clear" && others.length === 0)
-			return { kind: "clear", by: SECURITY_CHECK.fast, escalated: null };
-		escalated ??=
-			fast?.verdict === "risk"
-				? `Haiku flagged ${fast.findings.length === 1 ? "a risk" : `${fast.findings.length} risks`}`
-				: `it changes paths beyond docs and plans: ${others.join(", ")}`;
-	}
 	let strong: Answer<Verdict>;
 	try {
 		strong = await ask(SECURITY_CHECK.escalated, asked);
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
-		if (fast?.verdict === "risk")
-			return {
-				kind: "failed",
-				by: SECURITY_CHECK.fast,
-				escalated,
-				findings: fast.findings,
-			};
-		return {
-			kind: "uncleared",
-			why: `${escalated}, and no stronger model made the pass: ${error.message}`,
-		};
+		return { kind: "uncleared", why: `${escalated}, and no stronger model made the pass: ${error.message}` };
 	}
 	const { value, entry } = strong;
 	return value.verdict === "clear"
@@ -340,7 +325,8 @@ export async function decide(
 
 /**
  * What a writer's `quest review` statuses already say of `head` with PR body digest `digest`: `settled` when the head's
- * own status attests a pass of this body, which a new pass would only repeat; `passed` when a passing review covers the
+ * own status attests a pass of this body, which a new pass would only repeat, or a failed pass of any body, which only a
+ * new commit or a `quest review` round may lift, so a body edit cannot reroll it; `passed` when a passing review covers the
  * head, which a `security clear` status would replace with a failing one, so only `quest review` clears it; else `open`.
  */
 export function standing(
@@ -348,7 +334,8 @@ export function standing(
 	digest: string,
 ): { kind: "settled"; pass: "clear" | "failed" } | { kind: "passed"; oid: string } | { kind: "open" } {
 	const security = counted?.state === "current" ? counted.attested.security : undefined;
-	if (security !== undefined && security.body === digest) return { kind: "settled", pass: security.pass };
+	if (security !== undefined && (security.body === digest || security.pass === "failed"))
+		return { kind: "settled", pass: security.pass };
 	if (counted?.passed && (counted.state === "current" || counted.state === "diff-identical"))
 		return { kind: "passed", oid: counted.oid };
 	return { kind: "open" };
@@ -473,9 +460,12 @@ export async function securityCheck(pull: PullRequest, deps: SecurityCheckDepend
 			["-C", dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, tip, head],
 			gitHubAuth(deps.token),
 		);
-		const local = run(["-C", dir, "merge-base", tip, head]);
-		if (local !== from)
-			throw new Error(`GitHub's merge base of ${head} with ${base} is ${from}, but its commits give ${local}`);
+		// A criss-cross history has several merge bases, of which GitHub may name any.
+		const local = run(["-C", dir, "merge-base", "--all", tip, head]).split("\n");
+		if (!local.includes(from))
+			throw new Error(
+				`GitHub's merge base of ${head} with ${base} is ${from}, but its commits give ${local.join(", ")}`,
+			);
 		const risk = run(["-C", dir, "ls-tree", tip, "--", RISK_FILE]).split(/\s/)[2] ?? null;
 		const read = evidence(dir, from, head);
 		const riskText = risk === null ? null : run(["-C", dir, "cat-file", "blob", risk]);
