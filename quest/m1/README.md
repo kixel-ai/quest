@@ -6,4 +6,4 @@ Ship what doesn't block urgent breakage, `m0` CI/merge-queue/cache/gate velocity
 
 ## Plan
 
-m1 takes non-breakage, post-cutover quests, and measurement- or spike-gated velocity bets (such as `gate-slot-pool.md`, `daemon.md`, and `tia/`) ahead of its polish (urgent breakage, `visibility/`, and `ci/` plus immediate CI/merge-queue/cache/gate velocity quests stay in `m0`). It doesn't require m0, which refills with every filed regression; a quest that should wait for the current `m0` set requires `/quest/m0/README.md` itself, which holds it only until m0 first empties, since `quest check` then removes links to a finished milestone.
+m1 takes non-breakage, post-cutover quests, and measurement- or spike-gated velocity bets (such as `gate-slot-pool.md` and `daemon.md`) ahead of its polish (urgent breakage, `visibility/`, and `ci/` plus immediate CI/merge-queue/cache/gate velocity quests stay in `m0`). It doesn't require m0, which refills with every filed regression; a quest that should wait for the current `m0` set requires `/quest/m0/README.md` itself, which holds it only until m0 first empties, since `quest check` then removes links to a finished milestone.
