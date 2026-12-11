@@ -763,44 +763,12 @@ describe("Required links to a later milestone", () => {
 	});
 });
 
-describe("audits", () => {
-	const audit = (...names: string[]) => `\n## Audit\n\n${names.map((name) => `- ${name}\n`).join("")}`;
-	const skipped = (...items: string[]) => `\n## Skipped audits\n\n${items.map((item) => `- ${item}\n`).join("")}`;
-
-	test("a quest names one shipped audit, and the root skips others", () => {
+describe("removed audit headings", () => {
+	test("## Audit and ## Skipped audits are unknown headings", () => {
+		tree().append("quest/m0/epic/one.md", "\n## Audit\n\n- deps\n").rejects("one.md:7: unknown '## Audit'");
 		tree()
-			.append("quest/m0/epic/one.md", audit("deps"))
-			.append("quest/README.md", skipped("code - nothing to audit yet"))
-			.accepts();
-	});
-
-	test("an audit quest does not ship is rejected in either section", () => {
-		tree()
-			.append("quest/m0/epic/one.md", audit("dep"))
-			.rejects(
-				"one.md:9: '## Audit' item must be the name of an audit quest ships (deps, code, cost, ci, docs, instructions, invariants, brainstorm)",
-			);
-		tree()
-			.append("quest/README.md", skipped("perf - not shipped"))
-			.rejects("quest/README.md:9: '## Skipped audits' item must open with the name of an audit quest ships");
-	});
-
-	test("--no-stubs accepts an audit name this build does not ship, keeping the structure rules", () => {
-		const t = tree()
-			.append("quest/m0/epic/one.md", audit("perf"))
-			.append("quest/README.md", skipped("lint - not ours"));
-		expect(t.run("check", "--no-stubs").code).toBe(0);
-		t.append("quest/m0/epic/two.md", audit("perf", "lint"));
-		expect(t.run("check", "--no-stubs").stderr).toContain("'## Audit' names one audit");
-	});
-
-	test("an Audit section names one audit", () => {
-		tree().append("quest/m0/epic/one.md", audit("deps", "code")).rejects("'## Audit' names one audit");
-		tree().append("quest/m0/epic/one.md", "\n## Audit\n").rejects("'## Audit' is empty");
-	});
-
-	test("only the root README skips audits", () => {
-		tree().append("quest/m0/README.md", skipped("deps")).rejects("'## Skipped audits' belongs in quest/README.md");
+			.append("quest/README.md", "\n## Skipped audits\n\n- deps\n")
+			.rejects("quest/README.md:7: unknown '## Skipped audits'");
 	});
 });
 
@@ -809,7 +777,7 @@ describe("roles", () => {
 
 	test("a quest names code or advice, optionally with a reason", () => {
 		tree()
-			.append("quest/m0/epic/one.md", role("advice - recurring audit"))
+			.append("quest/m0/epic/one.md", role("advice - planning readout"))
 			.append("quest/m0/epic/two.md", role("code"))
 			.accepts();
 	});

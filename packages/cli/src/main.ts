@@ -11,7 +11,6 @@ import { description } from "../../../package.json";
 import {
 	SIZES,
 	type Size,
-	AUDITS,
 	type Blocker,
 	type Doc,
 	type RankedQuest,
@@ -97,7 +96,6 @@ import { attributeGitHubRequests } from "./github-requests";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { audit } from "./audits";
 import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
 import { requestRegate } from "./land-bump";
@@ -666,12 +664,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs, audit stubs, and opted-in managed configs with what " +
+				"A repository's own check also compares its skill stubs and opted-in managed configs with what " +
 				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
 				"--no-stubs skips those checks, " +
-				"accepts any audit name in ## Audit and ## Skipped audits, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs or configs follow the PR's own skills, audits, and templates, and also skips the quest.toml " +
+				"checks a PR whose stubs or configs follow the PR's own skills and templates, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
@@ -700,7 +697,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
 			"--no-stubs",
-			"Skip the comparison of skill stubs, audit stubs, and managed configs with this binary's, accept any audit name, and skip the quest.toml check",
+			"Skip the comparison of skill stubs and managed configs with this binary's, and skip the quest.toml check",
 		)
 		.option(
 			"--fix",
@@ -717,7 +714,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				for (const line of [...edited].sort()) print(line);
 			}
 			const tree = checkout(root(), warn);
-			const findings = check(tree.docs, tree.exists, { auditNames: options.stubs });
+			const findings = check(tree.docs, tree.exists);
 			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
@@ -837,7 +834,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
-				"(code by default, or advice from ## Role or ## Audit), models ranks the {harness, model, effort} " +
+				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of L/XL, 25% of M, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
@@ -2088,7 +2085,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
 				"); review (all listed seats run together: " +
 				reviewLevels +
-				"); advice (used by quest advise, audits, and thinking/planning quests: " +
+				"); advice (used by quest advise and thinking/planning quests: " +
 				advisorLevels +
 				"). A spawn starts a quest on the first entry of its role (code or advice) that can run, as quest unblocked --json lists them, and an " +
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
@@ -2446,8 +2443,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
-				`sessions queued for the first pass after the backoff, which starts at ${BACKOFF_START / 60_000} minute and doubles up to six hours. The next ` +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
+				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
+				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route, quest agent start --size, or quest review. At least 45 " +
@@ -3458,28 +3455,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const found = skill(name);
 			if (!found) throw new Error(`no skill named ${name} (have: ${SKILLS.map((s) => s.name).join(", ")})`);
 			out.stdout(found.instructions);
-		});
-
-	program
-		.command("audit")
-		.summary("Print a shipped audit's definition, or list the audits with no name")
-		.description(
-			"Print a shipped audit's definition, or list the audits with no name, each with the title its stub takes, size included.\n\n" +
-				"A quest whose ## Audit section names an audit runs it, and the pinned binary decides what the audit checks. " +
-				"It prints what to look for and what each finding becomes, then how the run plans the next one. " +
-				"`quest init` plants a stub for each audit no quest names, unless the root quest/README.md lists it under " +
-				"## Skipped audits.",
-		)
-		.argument("[name]", "Audit to print")
-		.action((name: string | undefined) => {
-			if (name === undefined) {
-				for (const a of AUDITS) print(`${a.name} - ${a.title}`);
-				return;
-			}
-			const text = audit(name);
-			if (text === undefined)
-				throw new Error(`no audit named ${name} (have: ${AUDITS.map((a) => a.name).join(", ")})`);
-			out.stdout(text);
 		});
 
 	const listed = (hooks: readonly HookEntry[]) =>

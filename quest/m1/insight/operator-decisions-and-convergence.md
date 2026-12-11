@@ -4,7 +4,7 @@
 
 Add a concise **Decision Convergence & Wasted Spend** section to the provisioned Grafana **Cost & Routing** dashboard (`packages/server/dashboards/`) and curated read-only ClickHouse SQL views (`quest query`), showing:
 
-- **Human vs AI decision convergence:** weekly agreement rate on agent-surfaced decisions (recommended vs alternate vs override) by category, asker, and `rulesVersion`, plus unasked (`Agent:`) decision share once [unasked-decisions.md](/quest/m0/telemetry/unasked-decisions.md) lands.
+- **Human vs AI decision convergence:** weekly agreement rate on agent-surfaced decisions (recommended vs alternate vs override) by category, asker, and `rulesVersion`, plus the unasked (`Agent:`) decision share, whose records `quest` sends as unasked `local-choice` decisions.
 - **Auto-merge outcomes vs `Ask first` exclusions:** track actual auto-merged PR volume and 7-day escape rates against PRs held by `Ask first` exclusions (`quest-plan/*`, `quest-import/*`, reviewer-flagged decisions, low-confidence/hand-back PRs), replacing pre-2026-12-08 counterfactual auto-merge simulation.
 - **Closed-unmerged wasted spend:** weekly per-repo and per-model dollar spend on PRs closed without merging alongside merged per-PR cost.
 
@@ -22,7 +22,3 @@ Tests: seeded ClickHouse + Grafana SQL tests in `packages/server/test/` verifyin
 ## Required
 
 - [Routing view: writer frontier, unified Reviewer ROI, active A/B cohorts, and coverage](/quest/m1/insight/routing-view.md) - establishes the Cost & Routing dashboard layout and shared cost/escape views
-
-## Related
-
-- [Unasked decision telemetry](/quest/m0/telemetry/unasked-decisions.md) - adds unasked `Agent:` entries to `decisions`

@@ -976,7 +976,6 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		["s-edit-agents-rule", ".agents/rules/style.md"],
 		["s-edit-repo-rule", ".agents/repo-rules/kixel.md"],
 		["s-edit-asset-skill", "assets/skills/run.md"],
-		["s-edit-asset-audit", "assets/audits/instructions.md"],
 	] as const) {
 		expect(JSON.parse(edit(file, { session_id }))).toEqual({
 			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },

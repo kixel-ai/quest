@@ -57,8 +57,7 @@ are **milestones**, priority buckets run in path order, each run of digits by
 value: `m0`, `m1`, ..., `m10`, or release names such as `0.22.0`, `0.22.x`,
 `0.23.0`. Names sort as text otherwise, so `backlog` comes before `m0`; pick
 names that sort in the order the work should run. Milestones gate nothing, a
-release included; they rank ready work and tell `quest init` where to plant
-audits.
+release included; they rank ready work.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
@@ -151,7 +150,7 @@ $ quest --root examples/export unblocked --json --limit 1
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role` or `## Audit`), its writer A/B `arm` and
+section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
@@ -198,77 +197,6 @@ leaves it out, `quest unblocked <path>` names the date, and `quest start`
 refuses it. On an epic or milestone README, the date holds back every quest
 under it. A past date no longer blocks. `quest check` rejects anything but one
 real `YYYY-MM-DD` date.
-
-## Run recurring audits
-
-Quest ships a pack of audits every repository runs once per milestone:
-
-```console
-$ quest audit
-deps - [M] Audit dependencies
-code - [L] Audit the code
-cost - [L] Audit build and CI cost
-ci - [M] Audit scheduled CI and cold builds
-docs - [M] Audit the docs
-instructions - [XL] Audit agent instructions
-invariants - [L] Audit invariants
-brainstorm - [L] Brainstorm simplifications and bold bets
-```
-
-`deps` reviews new releases, upstream health, held-back majors, and
-dependencies worth dropping; `code` deletes dead code, simplifies overbuilt
-code, and prunes stale lint suppressions; `cost` weighs each other CI job, gate
-step, test, build second, and artifact byte against what it earns; `ci` trims
-nightly, release-gate, and dispatched jobs to essential signal and fixes every
-cold build a cache should cover; `docs` checks claims, examples, links, and
-exports against the code; `invariants` checks the assumptions whose violation
-would cost the most; `instructions` cuts, consolidates, and rewrites the
-files agents load against each harness's and model's official guidance and how
-agents followed them; and `brainstorm` steps back across code, `quest/`, and
-telemetry to surface deletions, simplifications, undercut decisions, and bold
-spikes (like all `## Audit` quests, it runs on the `advice` ladder, Neon first). `quest audit <name>` prints
-what one checks, what each finding becomes, and how its run plans the next
-one.
-
-A quest runs an audit by naming it in an `## Audit` section, and holds only
-what the repository learned, such as its baseline and the scope it excludes:
-
-```markdown
-# [M] Audit dependencies
-
-## Goal
-
-Run the `deps` audit: `quest audit deps` prints what it checks, what each finding becomes, and how to plan its next run.
-
-## Audit
-
-- deps
-
-## Required
-
-- [m0](/quest/m0/README.md) - the audit runs after it
-```
-
-`quest init` plants this stub for each audit no quest names, in the milestone
-after the lowest one with work left, requiring it: after `mN` that is m(N+1),
-created when missing, and after any other name the next milestone in path
-order, or, with none after it, that milestone itself, with no `Required` of
-its own. With no work left, the stubs are ready at once. It never edits a
-stub afterwards. The run's PR deletes the stub and creates the next one a
-milestone later (or in the same one when none follows), titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
-repository on its next run. To opt out, list the audit in the root
-`quest/README.md`:
-
-```markdown
-## Skipped audits
-
-- deps - this repository vendors nothing and has no package manager
-```
-
-`quest check` rejects an audit name Quest does not ship in either section
-(unless `--no-stubs`; remove retired stubs via `quest rm` and drop their
-skip entries when upgrading Quest), a second name in one `## Audit`, and
-`## Skipped audits` outside the root.
 
 ## Find what waits on you
 
@@ -437,15 +365,14 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs, audit stubs, and
+`quest check` also compares the repository's skill stubs and
 opted-in managed configs with what its binary ships, reporting missing,
 outdated, or retired stubs and drifted or stale managed configs, so an upgrade
-that changes a skill, audit, or shared config asks for `quest init`. A job that
+that changes a skill or shared config asks for `quest init`. A job that
 checks a PR with a binary built from the base passes `--no-stubs`, since that
-binary's skills would reject a PR that changes a stub, its audit list one that
-ships a new audit with its stub, its managed-config templates one that updates
+binary's skills would reject a PR that changes a stub, its managed-config templates one that updates
 shared configs, and its manifest parser a `quest.toml` in a format it predates;
-with it, any audit name passes, managed configs and `quest.toml` go unchecked,
+with it, managed configs and `quest.toml` go unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
@@ -2668,7 +2595,7 @@ Sol behind that:
 | XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
-default, or `advice` for `## Audit` quests and quests with `## Role` naming
+default, or `advice` for quests with `## Role` naming
 `advice`) and ranked `models` from that role's list (`WRITERS` for `code`,
 `ADVICE` for `advice`). `/quest-run` starts a quest on the first entry that can
 run, and falls to the next when its CLI is missing or logged out or it reaches
@@ -3845,12 +3772,24 @@ heading no PR yet or where the session's repositories are unknown), and that PR'
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
 and cohort from its routing, and the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
-These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
-rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
-the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
-decisions not yet kept, before the group's records are posted, so a failed read backs the group off as any failed
-GitHub read does, with nothing sent twice. A forked Codex session
-leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
+Each `Agent:` entry a session introduced into a PR body it posted itself is one unasked `local-choice` decision,
+numbered apart from the asked ones in the order it posted them, read from its own transcript as its answers are. A
+post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
+forge tool's pull request create or update, that did not fail; it carries the entries of its inline body or of the
+tool calls that wrote its body file and that no later write removed. Where its output names the PR, as `gh pr create`
+prints its URL, that PR and repository count over the command's. An entry the session was given before it wrote it,
+in a tool's output or a prompt, is carried, not introduced, as is one rewording an entry it was given or wrote before
+(sharing 70% of its words or its first eight, or beginning it with at least three), so an entry counts once, for
+the session that first posted it, however many sessions rewrite the body, and one removed after it was posted still
+counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
+names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the
+session had asked on the PR by then. A session with no transcript, as an Antigravity writer, has none.
+These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, asked and unasked apart, so a resend
+after an upgrade rewrites none of them. No question's words, option labels, typed answer, or entry text leave the
+host: the title names only the category, and the recommended and picked labels are left empty. A pass reads GitHub's
+body history only for decisions not yet kept, before the group's records are posted, so a failed read backs the group
+off as any failed GitHub read does, with nothing sent twice. A forked Codex session
+leaves out the answers and posts it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
 as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
 transcript quest cannot read for decisions, drops them and is said once, without holding back the records or
 refusing the token. Kixel Quest keeps only the decisions of people who can push to their repository, and the next

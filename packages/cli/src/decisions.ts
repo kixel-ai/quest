@@ -1,7 +1,8 @@
-// The decisions a session put to a person, read from its own transcript on this host: each answer to a blocking
-// question becomes a `DecisionRecord`, saying who asked, what they recommended, what the person picked, and how long
-// the person took, for a records flush to post and `quest usage` to roll up, beside the escapes of the PRs they
-// were asked on. Unasked choices and dispute rulings are not read here.
+// The decisions a session made, read from its own transcript on this host, for a records flush to post and
+// `quest usage` to roll up, beside the escapes of the PRs they concern. Each answer to a blocking question is one asked
+// `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry the session
+// introduced into a PR body it posted is one unasked `local-choice`, as `postedEntries` finds them. Dispute rulings are
+// not read here.
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,8 +16,9 @@ import {
 	handBackWaits,
 } from "@kixel-ai/quest-core/core";
 import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
+import { FORK_COPY, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
-import { type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
 import { digest, readObject, writeObject } from "./user-config";
 import { type Pull, type Session, headedAt } from "./usage";
@@ -51,19 +53,37 @@ export function sessionAnswers(session: Session, repository: string): Asked[] | 
 	}
 }
 
+/**
+ * Each post of a PR body the local session made that introduced `Agent:` entries, in the order its transcript holds
+ * them, as `postedEntries` reads them, or null for a session whose posts cannot be indexed stably, as for
+ * `sessionAnswers`. A transcript deleted since token-max listed it has none.
+ */
+export function sessionPosts(session: Session, repository: string): Posted[] | null {
+	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
+		return null;
+	try {
+		return postedEntries(session.harness, session.id, session.files, repository);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
 /** A PR body as one edit left it, and when, epoch ms. */
 export interface BodyVersion {
 	at: number;
 	body: string;
 }
 
-/** What `askedDecisions` builds one session's decisions from. */
+/** What `sessionDecisions` builds one session's decisions from. */
 export interface DecisionSources {
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	session: Session;
 	record: SessionRecord;
 	answers: Asked[];
+	/** Its PR body posts that introduced `Agent:` entries, as `postedEntries` reads them. */
+	posts: Posted[];
 	/** The repository's PRs, for the branch each answer came on and the body its PR had then. */
 	pulls: Pull[];
 	/** Each PR's bodies, oldest first, as `bodyHistory` reads them; a PR without any reads as its current body. */
@@ -105,23 +125,32 @@ const defers = (text: string) =>
 	);
 
 /**
- * The session's decisions, one per answer in `sources.answers`, indexed from 1 so a resend replaces each in place.
- * Each names the PR its session's branch headed when the person answered, from the session's own repositories as
- * session attribution matches them, else the session's one PR where the session ran on no branch then, as a detached
- * reviewer does, and none on a branch that headed no PR yet or whose repositories are unknown. Its
- * `## Waiting` depth comes from that PR's body as it stood then, a writer's arm from its routing, and its prompts count the
- * session's answers on that PR up to it.
+ * The session's decisions: one asked per answer in `sources.answers`, then one unasked per entry its `sources.posts`
+ * introduced, each indexed from 1 apart so a resend replaces each in place. An answer names the PR its session's
+ * branch headed when the person answered, from the session's own repositories as session attribution matches them,
+ * else the session's one PR where the session ran on no branch then, as a detached reviewer does, and none on a branch
+ * that headed no PR yet or whose repositories are unknown. An entry names the PR its post names, else the one its
+ * branch headed then. Each `## Waiting` depth comes from that PR's body as it stood then, or as the post left it, a
+ * writer's arm from its routing, and its prompts count the session's answers on that PR up to it.
  */
-export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
-	const { repository, session, record, answers, pulls, history, start = null, known } = sources;
+export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
+	const { repository, session, record, answers, posts, pulls, history, start = null, known } = sources;
 	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
+	const writer = WRITING.includes(record.role) && record.routing?.arm ? record.routing : null;
+	const actor = {
+		role: record.role,
+		harness: session.harness,
+		model,
+		effort,
+		arm: writer?.arm ?? null,
+		cohort: writer?.cohort ?? null,
+	};
 	const prompts = new Map<number | null, number>();
-	return answers.map(({ answer: a, asked }, i) => {
+	const asked = answers.map(({ answer: a, asked }, i): DecisionRecord => {
 		const end = Date.parse(a.time);
 		const number = pullAt(session, start, known, record, pulls, end);
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
-		const writer = WRITING.includes(record.role) && record.routing?.arm ? record.routing : null;
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
 		const picked = pickedOptions(a);
 		return {
@@ -132,14 +161,7 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			at: a.time,
 			// Only what a decision was about leaves the host, never the question's words or its option labels.
 			title: `${category(a)} question`,
-			actor: {
-				role: record.role,
-				harness: session.harness,
-				model,
-				effort,
-				arm: writer?.arm ?? null,
-				cohort: writer?.cohort ?? null,
-			},
+			actor,
 			category: category(a),
 			surfaced: true,
 			recommended: null,
@@ -153,6 +175,36 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			rulesVersion: record.rulesVersion,
 		};
 	});
+	const unasked = posts.flatMap((post) => {
+		// A number the transcript names counts only as one of the repository's PRs, as a mistyped or failed edit may name
+		// an issue, which GitHub has no body history for.
+		const named = pulls.some((p) => p.number === post.number) ? post.number : null;
+		const number = named ?? pullAt(session, start, known, record, pulls, post.at);
+		// The post's own edit lands just after its call.
+		const body = number === null ? null : bodyAt(number, pulls, history, post.at + CLOCK_SKEW);
+		const before = asked.filter((d) => d.number === number && Date.parse(d.at) <= post.at).length;
+		return post.entries.map(() => ({ number, at: new Date(post.at).toISOString(), before, body }));
+	});
+	return [
+		...asked,
+		...unasked.map(({ number, at, before, body }, i): DecisionRecord => ({
+			repository,
+			number,
+			session: session.id!,
+			index: i + 1,
+			at,
+			// Only that an entry was made leaves the host, never its words.
+			title: "local-choice entry",
+			actor,
+			category: "local-choice",
+			surfaced: false,
+			recommended: null,
+			picked: null,
+			answer: null,
+			load: { prompts: before, waiting: body === null ? 0 : handBackWaits(body).length, answerMs: null },
+			rulesVersion: record.rulesVersion,
+		})),
+	];
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */
@@ -163,7 +215,7 @@ function branchAt(session: Session, start: Started | null, at: number): { name: 
 	return begun[0] ?? null;
 }
 
-/** The PR an answer at `at` concerns, as `askedDecisions` says. */
+/** The PR a decision at `at` concerns, as `sessionDecisions` says of an answer. */
 function pullAt(
 	session: Session,
 	start: Started | null,
@@ -246,9 +298,6 @@ function readAnswers(harness: string, id: string, files: string[], repository: s
 	});
 }
 
-/** How long after a fork's first instant Codex may still be stamping the history it copied from its parent. */
-const FORK_COPY = 1_000;
-
 /**
  * When a forked Codex rollout began, epoch ms, or null for one that is no fork. A fork copies its parent's history,
  * answers included, stamped with the fork's own instant, so those answers are its parent's to count.
@@ -285,6 +334,9 @@ interface FirstSent {
 const firstSentPath = (dir: string, decision: DecisionRecord) =>
 	join(dir, `${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`);
 
+/** Where `firstSent` keeps a decision: an asked one by its index, an unasked one apart, so neither reads as the other. */
+const slot = (d: DecisionRecord) => (d.surfaced ? String(d.index) : `u${d.index}`);
+
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
 
@@ -300,7 +352,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 	const kept = readObject(path) as Record<string, FirstSent>;
 	let added = false;
 	const out = decisions.map((d) => {
-		let was = kept[d.index];
+		let was = kept[slot(d)];
 		if (!was) {
 			was = {
 				number: d.number,
@@ -310,7 +362,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 				cohort: d.actor.cohort,
 				rulesVersion: d.rulesVersion,
 			};
-			kept[d.index] = was;
+			kept[slot(d)] = was;
 			added = true;
 		}
 		return {
@@ -345,7 +397,7 @@ export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord
 	const first = decisions[0];
 	if (!first) return [];
 	const kept = readObject(firstSentPath(dir, first));
-	return decisions.filter((d) => !kept[d.index]);
+	return decisions.filter((d) => !kept[slot(d)]);
 }
 
 /** An option's label without the `(Recommended)` mark, so a pick and its recommendation compare alike. */

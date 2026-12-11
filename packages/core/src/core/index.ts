@@ -47,7 +47,6 @@ export {
 	size,
 	storedSize,
 } from "./doc";
-export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
@@ -167,7 +166,6 @@ export {
 	installedStubs,
 	lines,
 	newline,
-	planAudits,
 	planInit,
 } from "./init";
 export {

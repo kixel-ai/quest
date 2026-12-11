@@ -79,7 +79,7 @@ person.
 
 ## High
 
-- `assets/` - the rules, guide, skills, and audits every repository's
+- `assets/` - the rules, guide, and skills every repository's
   agents load from `quest`, including when they may write remotely or merge
 - `SETUP.md` - the install steps agents follow from `main` when a skill
   stub finds no `quest`
