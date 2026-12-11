@@ -34,8 +34,8 @@ export const AGENT_POLL_MS = 5000;
 export interface AdmissionDependencies {
 	/** The memory one more agent's work needs (see `commandMemory`). */
 	need: number;
-	/** The host's available memory, as the gate reads it. */
-	gate: Pick<Host, "memory">;
+	/** The host's available memory, as the gate reads it, and whether the first agent waits for it. */
+	gate: Pick<Host, "memory" | "idleFloor">;
 	/** The agents' ledger; only its clock, ledger, liveness, and sleep are used. */
 	agents: Host<Entry>;
 	/** A line for the user. */
@@ -47,7 +47,8 @@ export interface AdmissionDependencies {
 /**
  * Wait until the host can carry one more agent, then record it. The host has room while its available memory leaves
  * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
- * one, still runs. The gate's queue does not count, so agents keep thinking and editing while builds wait their turn.
+ * one, still runs. With none pending, the agent starts at once where `gate.idleFloor` is false, as on macOS. The
+ * gate's queue does not count, so agents keep thinking and editing while builds wait their turn.
  *
  * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
@@ -70,7 +71,10 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 				continue;
 			}
 			const pending = pendingAgents(deps.agents, ledger, now);
-			if (deps.gate.memory() - pending.length * deps.need >= deps.need) {
+			if (
+				(pending.length === 0 && !deps.gate.idleFloor) ||
+				deps.gate.memory() - pending.length * deps.need >= deps.need
+			) {
 				const entry: Entry = { id: randomUUID(), at: now, ...holder };
 				if (deps.agents.publish(ledger, [...pending, entry])) return;
 				continue;

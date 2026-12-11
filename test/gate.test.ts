@@ -189,7 +189,10 @@ test("commands fill the budgets at once, and the next caller starts within a pol
 	const third = await admitted(limits, host, events, { charge });
 	expect(events).toEqual(["queue", `sleep ${POLL_MS}`]);
 	expect(third.waited).toEqual({ queue: POLL_MS, memory: 0 });
-	expect(host.ledger().admissions.map((entry) => entry.id)).toEqual([expect.not.stringMatching(first.id), third.id]);
+	const running = host.ledger().admissions.map((entry) => entry.id);
+	expect(running).toHaveLength(2);
+	expect(running).not.toContain(first.id);
+	expect(running).toContain(third.id);
 });
 
 test("a command's charge frees as soon as its gate ends, however recently it was admitted", async () => {
@@ -427,6 +430,16 @@ test("an idle queue's head and a priority caller need at most one command's memo
 	expect(await atOnce({ cpu: 64, memory: 64 * GiB }, idle, { charge: { cpu: 1, memory: 0 } })).toBe("memory");
 });
 
+test("where the host has no idle floor, as on macOS, an idle queue's head starts whatever memory reads", async () => {
+	const limits = { cpu: 64, memory: 64 * GiB };
+	const host = { ...testHost(tempDir(), { now: 0, memory: 0 }), idleFloor: false };
+	expect(await atOnce(limits, host, { charge: unit })).toBe("started");
+	// With a command running, the next one still waits for its memory.
+	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
+	// A host with the floor holds even its idle head.
+	expect(await atOnce(limits, testHost(tempDir(), { now: 0, memory: 0 }), { charge: unit })).toBe("memory");
+});
+
 test("a queued caller waits for the memory of every caller ranked ahead, as well as its own", async () => {
 	const state = { now: RAMP_MS, memory: GiB };
 	const host = testHost(tempDir(), state);
@@ -437,13 +450,30 @@ test("a queued caller waits for the memory of every caller ranked ahead, as well
 	expect(host.publish(host.ledger(), [build, ahead])).toBe(true);
 	// One GiB available is the caller ahead's, not this one's.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
-	// A light command needs only its own, and its admission claims no ramp from those ahead.
+	// A light command needs only its own, beside the one light command just admitted.
 	const check = { lane: "light" as const, charge: { cpu: 1, memory: GiB / 4 } };
-	state.memory = (5 * GiB) / 4;
+	state.memory = GiB / 2;
 	expect(await atOnce(limits, host, check)).toBe("started");
 	expect(await atOnce(limits, host, check)).toBe("started");
+	// Its admission claims its memory from those ahead for LIGHT_MS, not RAMP_MS.
 	state.memory = 2 * GiB;
+	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
+	state.now += LIGHT_MS;
 	expect(await atOnce(limits, host, { charge: unit })).toBe("started");
+});
+
+test("a burst of light commands cannot all start on one reading of available memory", async () => {
+	const state = { now: 0, memory: 2 * GiB };
+	const host = testHost(tempDir(), state);
+	const limits = { cpu: 64, memory: 64 * GiB };
+	const check = { lane: "light" as const, charge: { cpu: 1, memory: LIGHT_MEMORY } };
+	const started: string[] = [];
+	for (let i = 0; i < 5; i++) started.push(await atOnce(limits, host, check));
+	// 2 GiB holds four of them, each claiming its memory until it shows in the reading.
+	expect(started).toEqual([...Array(4).fill("started"), "memory"]);
+	// Each ends within LIGHT_MS, so it claims its memory only that long.
+	state.now += LIGHT_MS;
+	expect(await atOnce(limits, host, check)).toBe("started");
 });
 
 test("a caller with room waits for its memory floor", async () => {

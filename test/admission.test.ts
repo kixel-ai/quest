@@ -75,6 +75,15 @@ test("a fan-out fills the host's memory, and each agent frees its share once it 
 	);
 });
 
+test("where the host has no idle floor, as on macOS, the first agent starts whatever memory reads", async () => {
+	const { state, deps, atOnce } = host();
+	state.memory = 0;
+	expect(await atOnce()).toBe(false);
+	deps.gate = { ...deps.gate, idleFloor: false };
+	// With none pending, one starts, and the next waits.
+	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
+});
+
 test("each agent not yet building takes one command's memory", async () => {
 	const { state, atOnce } = host();
 	state.memory = 9 * GiB;

@@ -1659,9 +1659,12 @@ light commands, however large its charge, so none waits forever.
 Working sets are not summed against a memory budget, since a command holds its
 peak only briefly. A command instead waits for available memory of its own
 working set and those of the commands ranked ahead of it, on top of the working
-set of each running command but a light one admitted in the last minute, whose
-memory may not show yet, so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and
-a priority command, need at most one command's memory. On Linux, every other
+set of each running command admitted in the last minute, or the last 10 seconds
+for a light one, whose memory may not show yet, so a burst cannot all start on
+one reading. The head of the queue with nothing heavy running, and a priority
+command, need at most one command's memory; on macOS that head starts whatever
+memory `vm_stat` reports, since macOS compresses and swaps rather than kill
+processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates. A command
 holds its charge until it exits, and waiting commands check again every
@@ -1702,11 +1705,13 @@ CPU and 512 MiB, waits in the queue like any other, but may also start ahead
 of its turn on room the head of the queue cannot use: its CPU charge must fit
 the CPU budget beside every running command's, and the head of the queue must not fit
 beside the running commands that are not light.
-A head that would fit waits at most for the light commands already running,
-which end within 10 seconds, and no new one starts ahead of it. A light command
-still waits for available memory of its own working set, though not for those
-of commands ranked ahead of it, and its charge counts against everyone else's
-while it runs.
+A head that would fit the CPU budget waits at most for the light commands
+already running, which end within 10 seconds, and no new one starts ahead of
+it. A light command still waits for available memory of its own working set,
+though not for those of commands ranked ahead of it, so a head waiting for
+memory may see light commands start ahead of it, each holding back its memory
+for 10 seconds. A light command's charge counts against everyone else's while
+it runs.
 
 A run cache that cannot be read only warns, and the command is charged as
 cold and waits in the queue. One that cannot be written after the command
@@ -4036,7 +4041,8 @@ sub-agent, before each start or resume of a delegated or native sub-agent. The h
 its available memory, as `quest gate` reads it, still leaves one command's
 budget after taking one budget for every agent admitted in the last 5 minutes:
 an agent adds no gated work until its first build, and three quarters of those
-that build at all reach it by then. An agent `start` or `resume` runs stops
+that build at all reach it by then. On macOS, with no such agent, the next one
+starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent `start` or `resume` runs stops
 counting when its turn ends. On Linux, where the gate runs commands in the
 user's `background.slice`, that slice counts too, so a slice at its cap holds
 agents back however much memory the host has free. The gate's admissions

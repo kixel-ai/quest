@@ -309,13 +309,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
 				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
 				"also waits for available memory of its working set, and those queued ahead of it, on top of the working set of each " +
-				"command but a light one admitted in the last minute, and on Linux while memory pressure (PSI some avg10) is 10% or more, " +
-				"unless it is that first command. A " +
+				"command admitted in the last minute (10 seconds for a light one), and on Linux while memory pressure (PSI some " +
+				"avg10) is 10% or more, unless it is that first command, which on macOS also skips the memory wait. A " +
 				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
 				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
-				"8 runs each took under 10 seconds on at most 1 CPU and 512 MiB also starts ahead of its turn on room the " +
-				"first queued command cannot use. Gate by CPU, not run time: leave " +
+				"8 runs each took under 10 seconds on at most 1 CPU and 512 MiB also starts ahead of its turn on CPU room the " +
+				"first queued command cannot use, and waits only for its own memory. Gate by CPU, not run time: leave " +
 				"model calls, such as quest review, long-running servers, and quick tools such as formatters out of the " +
 				"gate. Nested gate calls run immediately and only have a deadline if given --timeout. Limits come from " +
 				"the host; there is no configuration.\n\n" +
@@ -1995,7 +1995,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while its available memory, including on Linux the cap of the user's background.slice where gated " +
 				"commands run in it, leaves min(4 GiB, RAM/4) after taking that much " +
 				`for every agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work ` +
-				"until its first build; an agent start or resume runs counts only until its turn ends. The admissions " +
+				"until its first build; an agent start or resume runs counts only until its turn ends. On macOS, with no " +
+				"such agent, the next starts whatever memory vm_stat reports. The admissions " +
 				"and queue of quest gate do not count. Agents already running are never paused.\n\n" +
 				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
 		)
