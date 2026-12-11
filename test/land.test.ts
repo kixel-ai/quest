@@ -10,14 +10,21 @@ import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } f
 import { pin } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
 import {
+	ACTIVE_MAX_DELAY,
+	ACTIVE_MIN_DELAY,
+	activePollDelay,
 	apiDependencies,
 	daemonLoop,
 	defaultState,
 	excerpt,
+	IDLE_DELAY,
 	installationToken,
 	keyPath,
 	lockCheckout,
 	lockRepository,
+	type PassState,
+	type RateLimit,
+	recordRateLimit,
 	startDaemon,
 } from "../packages/cli/src/land-daemon";
 import { generateKeyPairSync } from "node:crypto";
@@ -511,7 +518,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			async () => {
 				attempts++;
 				if (attempts < 3) throw new Error(attempts === 1 ? "GitHub HTTP 503" : "landing push failed");
-				return false;
+				return "idle";
 			},
 			{
 				sleep: async (delay) => {
@@ -523,8 +530,66 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			},
 			() => attempts === 3,
 		);
-		expect(delays).toEqual([1000, 2000, 60000]);
+		expect(delays).toEqual([1000, 2000, IDLE_DELAY]);
 		expect(warnings).toHaveLength(2);
+	});
+
+	test("sleeps by structured pass state and adapts active polling to remaining rate-limit budget", async () => {
+		const states: PassState[] = ["immediate", "active", "active", "active", "active", "idle"];
+		const limits = new Map<string, RateLimit>();
+		let clock = 1_000_000;
+		let index = 0;
+		const delays: number[] = [];
+		await daemonLoop(
+			async () => {
+				const state = states[index++]!;
+				if (index === 2) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "core",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "4000",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 3) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "core",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "1000",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 4) {
+					recordRateLimit(
+						limits,
+						new Headers({
+							"x-ratelimit-resource": "graphql",
+							"x-ratelimit-limit": "5000",
+							"x-ratelimit-remaining": "200",
+							"x-ratelimit-reset": String(Math.floor((clock + 3600_000) / 1000)),
+						}),
+					);
+				} else if (index === 5) {
+					// Once reset passes, stale low limits are ignored and polling returns to 5s.
+					clock += 3601_000;
+				}
+				return state;
+			},
+			{
+				sleep: async (delay) => {
+					delays.push(delay);
+					clock += delay;
+				},
+				warn: () => {},
+			},
+			() => index >= states.length,
+			() => activePollDelay(limits.values(), clock),
+		);
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, IDLE_DELAY, ACTIVE_MIN_DELAY, IDLE_DELAY]);
 	});
 
 	test("holds one OS lock per checkout and releases it", async () => {

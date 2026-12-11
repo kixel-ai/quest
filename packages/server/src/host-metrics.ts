@@ -49,6 +49,10 @@ export function hostMetrics(
 				estimated_cpu_ms: provenance === null ? null : unit.savedCpuMs,
 				estimated_wall_seconds: provenance === null ? null : unit.savedSeconds,
 				saved_ms: provenance === null ? 0 : whole((unit.savedSeconds ?? 0) * 1000),
+				digest: unit.digest ?? null,
+				passed: unit.passed ?? null,
+				looked_up_at: unit.lookedUpAt ?? null,
+				finished_at: unit.finishedAt ?? null,
 			});
 		}
 		for (const { task, cpuMs, seconds } of cargoBaselines ?? [])

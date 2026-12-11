@@ -870,32 +870,73 @@ export function fakeGitHub(world: World) {
 				.find((item) => item.id === Number(jobLog[1]));
 			return job?.log === undefined ? notFound() : new Response(job.log);
 		}
+		const conditionalJson = (payload: unknown) => {
+			const encoded = JSON.stringify(payload);
+			const etag = `W/"${sha1(encoded)}"`;
+			if (request.headers.get("if-none-match") === etag)
+				return new Response(null, { status: 304, headers: { ETag: etag } });
+			return new Response(encoded, {
+				status: 200,
+				headers: { "Content-Type": "application/json", ETag: etag },
+			});
+		};
 		const runs = tail.match(/^\/commits\/([0-9a-f]{40})\/check-runs$/);
 		if (runs && method === "GET") {
 			if (!scope.permissions.checks) return forbidden();
 			const name = url.searchParams.get("check_name");
 			const app = url.searchParams.get("app_id");
+			const toRest = (run: NonNullable<Pull["runs"]>[number]) => ({
+				name: run.name,
+				head_sha: runs[1],
+				status: run.conclusion === "PENDING" ? "in_progress" : "completed",
+				conclusion: run.conclusion === "PENDING" ? null : run.conclusion.toLowerCase(),
+				details_url: run.url,
+				app: { id: run.app ?? ACTIONS_APP },
+				check_suite: run.suite !== undefined ? { id: run.suite } : null,
+			});
+			const commitFound = (repo.commitRuns?.[runs[1]] ?? []).filter((run) => !run.context).map(toRest);
 			const found = repo.pulls.flatMap((pull) =>
 				(pull.runs ?? [])
 					.filter((run) => !run.context && (run.commit ?? headOf(repo, pull)) === runs[1])
-					.map((run) => ({
-						name: run.name,
-						head_sha: runs[1],
-						status: "completed",
-						conclusion: run.conclusion.toLowerCase(),
-						app: { id: run.app ?? ACTIONS_APP },
-					})),
+					.map(toRest),
 			);
 			// The App's own runs, newest first as `filter=latest` keeps one per name.
 			const written = (repo.checkRuns ?? [])
 				.filter((run) => run.head_sha === runs[1])
 				.reverse()
 				.filter((run, i, all) => all.findIndex((other) => other.name === run.name) === i)
-				.map((run) => ({ ...run, status: run.status ?? "completed", app: { id: run.app } }));
-			const check_runs = [...written, ...found].filter(
-				(run) => (!name || run.name === name) && (!app || String(run.app.id) === app),
-			);
-			return json({ total_count: check_runs.length, check_runs });
+				.map((run) => ({
+					...run,
+					status: run.status ?? "completed",
+					app: { id: run.app },
+				}));
+			const check_runs = [...written, ...commitFound, ...found]
+				.map((run, index) => ({ ...run, id: index + 1 }))
+				.filter((run) => (!name || run.name === name) && (!app || String(run.app.id) === app));
+			return conditionalJson({ total_count: check_runs.length, check_runs });
+		}
+		const commitStatus = tail.match(/^\/commits\/([0-9a-f]{40})\/status$/);
+		if (commitStatus && method === "GET") {
+			if (!scope.permissions.statuses) return forbidden();
+			const all = [
+				...(repo.commitRuns?.[commitStatus[1]] ?? []),
+				...repo.pulls.flatMap((pull) =>
+					(pull.runs ?? []).filter((run) => (run.commit ?? headOf(repo, pull)) === commitStatus[1]),
+				),
+			]
+				.filter((run) => run.context)
+				.map((run) => ({
+					context: run.name,
+					state: run.conclusion.toLowerCase(),
+					target_url: run.url,
+					created_at: updatedAt,
+				}));
+			const state = all.some((item) => item.state === "failure" || item.state === "error")
+				? "failure"
+				: all.length === 0 || all.some((item) => item.state === "pending")
+					? "pending"
+					: "success";
+			return conditionalJson({ state, statuses: all });
 		}
 		if (tail === `/rules/branches${trunk}` && method === "GET") {
 			const contexts = (repo.required ?? []).map((context) => ({ context }));

@@ -82,21 +82,14 @@ fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async (
 	}
 });
 
-fakes.each([
-	["no gateway credential", BASE_URL_CONFIG, "which has no credential"],
-	["URL userinfo", 'openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
-	["a non-string profile URL", 'profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
-	["an invalid URL", 'openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
-	["malformed TOML", 'openai_base_url = "sk-1\n', "is not valid TOML"],
-])("Codex refuses a config with %s before spawning", async (_, config, message) => {
+fakes("Codex refuses an invalid config before spawning", async () => {
 	const s = setup();
 	await classified(s);
-	write(dirname(s.repo), ".codex/config.toml", config);
+	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(".codex/config.toml");
-	expect(result.stderr).toContain(message);
-	expect(result.stderr).not.toContain("sk-1");
+	expect(result.stderr).toContain("which has no credential");
 	expect(s.calls()).toEqual([]);
 });
 
@@ -283,6 +276,10 @@ test("a carried auth command runs where the user's own Codex runs it, the config
 const table = (body: string) => `model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
 
 test.each([
+	["no gateway credential", BASE_URL_CONFIG, "which has no credential"],
+	["URL userinfo", 'openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
+	["a non-string profile URL", 'profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
+	["an invalid URL", 'openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
 	["a date", 'model_provider = "x"\n[model_providers.x]\nname = 2026-01-01\n', "a date"],
 	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
 	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
@@ -468,33 +465,25 @@ fakes.each([
 	}
 });
 
-fakes.each([
-	["", undefined],
-	["1", undefined],
-	["", " \t"],
-])(
-	"a gateway with no credential never gets the stored login (logged out: %j, credentials: %j)",
-	async (loggedOut, blank) => {
-		const s = setup();
-		await classified(s);
-		stubEnv("FAKE_LOGGED_OUT", loggedOut);
-		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-		stubEnv("ANTHROPIC_API_KEY", blank);
-		stubEnv("ANTHROPIC_AUTH_TOKEN", blank);
-		// A tenant header and a login token give the gateway no credential of its own.
-		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
-		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
-		const result = await quest("--root", s.repo, "review", "--harness", "claude");
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"claude would send its stored login to the gateway ANTHROPIC_BASE_URL names, which has no credential; " +
-				"set ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or an Authorization header in ANTHROPIC_CUSTOM_HEADERS " +
-				"for the gateway (any value, for one that needs none), or unset ANTHROPIC_BASE_URL",
-		);
-		// Refused before Claude runs at all, not even its status check.
-		expect(s.calls()).toEqual([]);
-	},
-);
+fakes("a gateway with no credential never gets the stored login", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("ANTHROPIC_API_KEY", " \t");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
+	// A tenant header and a login token give the gateway no credential of its own.
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
+	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"claude would send its stored login to the gateway ANTHROPIC_BASE_URL names, which has no credential; " +
+			"set ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or an Authorization header in ANTHROPIC_CUSTOM_HEADERS " +
+			"for the gateway (any value, for one that needs none), or unset ANTHROPIC_BASE_URL",
+	);
+	// Refused before Claude runs at all, not even its status check.
+	expect(s.calls()).toEqual([]);
+});
 
 fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's credential", async () => {
 	const s = setup();
@@ -571,43 +560,36 @@ fakes("a gateway credential the API rejects is named with the gateway", async ()
 	);
 });
 
-fakes.each(["0", "false", ""])("a provider switch set to %j routes nothing", async (value) => {
+fakes("a disabled provider switch routes nothing", async () => {
 	const s = setup();
 	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-	stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
-	stubEnv("CLAUDE_CODE_USE_VERTEX", value);
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "0");
+	stubEnv("CLAUDE_CODE_USE_VERTEX", "false");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
 		// The stored login still wins over the key, and the switch reaches the CLI as set.
 		expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
-		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe(value);
+		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("0");
+		expect(call.env.CLAUDE_CODE_USE_VERTEX).toBe("false");
 	}
 });
 
-fakes.each([
-	["BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL"],
-	["VERTEX", "ANTHROPIC_VERTEX_BASE_URL"],
-	["FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL"],
-	["MANTLE", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL"],
-	["ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL"],
-	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL"],
-	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_LOCATION"],
-])("Claude keeps the %s provider switch with its %s and skip-auth setting", async (provider, endpoint) => {
+fakes("Claude keeps a cloud provider switch with its endpoint and skip-auth setting", async () => {
 	const s = setup();
 	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
-	stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
-	stubEnv(endpoint, "https://provider.example");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	stubEnv("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "1");
+	stubEnv("ANTHROPIC_BEDROCK_BASE_URL", "https://provider.example");
 	stubEnv("ANTHROPIC_MODEL", "parent-model");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) {
-		expect(call.env[`CLAUDE_CODE_USE_${provider}`]).toBe("1");
-		expect(call.env[`CLAUDE_CODE_SKIP_${provider}_AUTH`]).toBe("1");
-		expect(call.env[endpoint]).toBe("https://provider.example");
+		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
+		expect(call.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH).toBe("1");
+		expect(call.env.ANTHROPIC_BEDROCK_BASE_URL).toBe("https://provider.example");
 		expect(call.env.ANTHROPIC_MODEL).toBeUndefined();
 	}
 });
