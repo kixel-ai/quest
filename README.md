@@ -3935,6 +3935,11 @@ escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 their price is complete), and `v_session_pulls`. A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+The `transcripts` table holds the session transcripts hosts upload, one line
+per row, which every query token can read and which never expire. A session
+can outgrow those limits, so read it a page at a time by `(file,
+byte_offset)`, and bound a search by `repository_id` and `session`, as the
+table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest

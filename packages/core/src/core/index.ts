@@ -413,4 +413,5 @@ export {
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";
