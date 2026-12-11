@@ -1,6 +1,6 @@
 // What each gated command recently used, kept per command and working context in this user's cache: how long it ran,
 // how many CPUs it kept busy, and its peak working set. The gate charges a command the most its recent runs used
-// against the host's CPU and memory budgets (see `charge`), and lets a proven short and light one backfill (see `light`).
+// against the host's CPU budget and available memory (see `charge`), and lets a proven short and light one backfill (see `light`).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";

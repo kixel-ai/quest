@@ -1644,22 +1644,23 @@ started with. Quest never loads the working directory's `.env` files, as Bun
 otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
-Admission is sized from the host, with no configuration. The host has two
-budgets: its logical CPUs, and its usable memory, which is RAM capped by any
-container limit and, on Linux, by the user manager's `background.slice` that
-gated commands run in. Each command is charged what it is expected to hold:
-the most CPUs it kept busy on average and the largest working set of its
-recent runs (see below), or 4 CPUs and one command's memory, 4 GiB or a
-quarter of RAM on smaller hosts, for a command with none. A command starts
-once its charge, the charges of every running command, and those of every
-command ranked ahead of it all fit both budgets. The command at the head of
-the queue starts once nothing else runs but light commands, however large its
-charge, so none waits forever.
+Admission is sized from the host, with no configuration. Each command is
+charged what it is expected to hold: the most CPUs it kept busy on average and
+the largest working set of its recent runs (see below), or 4 CPUs and one
+command's memory, 4 GiB or a quarter of usable memory on smaller hosts, for a
+command with none. Usable memory is RAM capped by any container limit and, on
+Linux, by the user manager's `background.slice` that gated commands run in. A
+command starts once its CPU charge, those of every running command, and those
+of every command ranked ahead of it fit the CPU budget, twice the host's
+logical CPUs, since a charge is a run's average and commands idle between
+phases. The command at the head of the queue starts once nothing else runs but
+light commands, however large its charge, so none waits forever.
 
-A command then also waits for available memory of its own charge and those of
-the commands ranked ahead of it, on top of the charge of each running command
-admitted in the last minute, whose memory may not show yet, so a burst cannot
-all start on one reading. The head of the queue with nothing heavy running, and
+Working sets are not summed against a memory budget, since a command holds its
+peak only briefly. A command instead waits for available memory of its own
+working set and those of the commands ranked ahead of it, on top of the working
+set of each running command admitted in the last minute, whose memory may not
+show yet, so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and
 a priority command, need at most one command's memory. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates. A command
@@ -1694,12 +1695,12 @@ largest resident set otherwise. Runs are kept per host, as the ledger is, under
 `$XDG_CACHE_HOME/quest/gate/runs/<hostname>`, keyed by the command's arguments, the
 `QUEST_UNITS` that `quest test` selected, and its directory within the
 repository, which every worktree of the repository shares. A command is
-charged the most its last 8 runs in the last 7 days used, at most each budget.
+charged the most its last 8 runs in the last 7 days used.
 
 A light command, one with 8 recorded runs, each under 10 seconds on at most 1
 CPU and 512 MiB, waits in the queue like any other, but may also start ahead
-of its turn on room the head of the queue cannot use: its charge must fit the
-budgets beside every running command's, and the head of the queue must not fit
+of its turn on room the head of the queue cannot use: its CPU charge must fit
+the CPU budget beside every running command's, and the head of the queue must not fit
 beside the running commands that are not light.
 A head that would fit waits at most for the light commands already running,
 which end within 10 seconds, and no new one starts ahead of it. A light command
@@ -1712,7 +1713,7 @@ exits only warns, and leaves the command's charge as it was.
 
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
 `quest usage`) also records `waited`: the milliseconds its admission waited in
-the queue for room in the budgets (`queue`) and, once there was room, for
+the queue for room in the CPU budget (`queue`) and, once there was room, for
 `memory`. It stays on the host and is left out of session records.
 
 A user's admissions on one host are recorded under
@@ -1728,7 +1729,7 @@ only its UID can write it. `quest agent` keeps its admissions beside them, in
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
 its environment, every gate inside the check starts past the queue and the
-budgets, waiting only for available memory of its charge, at most one
+CPU budget, waiting only for available memory of its working set, at most one
 command's, and its command gets
 `MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
 [mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
@@ -1743,7 +1744,7 @@ gate started, and holds its charge until the gate releases it once its command
 exits, or the gate process exits. On Windows, which reads no start, the gate
 refreshes its admission or place in the queue while it runs or waits, and an
 entry frees a minute after its last refresh, so a reused process ID cannot hold
-room in the budgets or a place in the queue. The gate holds no lock while the
+room in the CPU budget or a place in the queue. The gate holds no lock while the
 command runs, and it owns the
 command's descendants. Once the command exits, any descendant still running is
 killed, so a build or test run leaves nothing behind.

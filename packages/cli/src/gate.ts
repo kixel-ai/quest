@@ -1,7 +1,8 @@
 // Host-wide command admission, sized from the host itself: each command is charged the CPUs and working set its recent
-// runs used, and waiting callers start in rank order while the running commands' charges and theirs fit the host's
-// CPUs and memory, once available memory shows room. Proven short and light commands backfill what the head of the
-// queue cannot use. The gate then owns the command's descendants until they stop, and holds nothing else while it runs.
+// runs used, and waiting callers start in rank order while the running commands' CPU charges and theirs fit the host's
+// CPU budget, once available memory shows room for their working sets. Proven short and light commands backfill what
+// the head of the queue cannot use. The gate then owns the command's descendants until they stop, and holds nothing
+// else while it runs.
 import { CString, dlopen, FFIType, ptr, read } from "bun:ffi";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -61,9 +62,9 @@ export interface Entry {
 }
 
 /**
- * One entry in the gate's ledger, with the charge its command holds against the host's budgets. One with `queued` is
- * a caller of that tier still waiting, as of `at`; one without is an admitted command, which holds its charge until its
- * gate releases it or ends. `light` marks a backfilled admission (see `admit`).
+ * One entry in the gate's ledger, with the charge its command holds against the CPU budget and available memory. One
+ * with `queued` is a caller of that tier still waiting, as of `at`; one without is an admitted command, which holds its
+ * charge until its gate releases it or ends. `light` marks a backfilled admission (see `admit`).
  */
 export interface Admission extends Entry, Charge {
 	queued?: Tier;
@@ -99,18 +100,22 @@ export interface Host<T extends Entry = Admission> {
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 }
 
-/** The host's budgets, which the charges of its running and admitted commands share. */
+/**
+ * What admission sizes from the host: the CPU budget the running and admitted commands' CPU charges share, and usable
+ * memory, which sizes one command's memory (see `commandMemory`). Memory charges are not summed against it: a command's
+ * peak lasts a moment, so peaks rarely coincide, and available memory guards what they do hold (see `admit`).
+ */
 export interface Limits {
-	/** The CPUs gated commands may keep busy together: the host's logical CPUs. */
+	/** The CPUs gated commands may be charged together: CPU_BUDGET per logical CPU. */
 	cpu: number;
-	/** The working set gated commands may hold together: usable memory (see `usableMemory`). */
+	/** Usable memory (see `usableMemory`). */
 	memory: number;
 }
 
-/** Why a gated command waits: in the queue for room in the budgets (`queue`), or for available memory. */
+/** Why a gated command waits: in the queue for room in the CPU budget (`queue`), or for available memory. */
 export type Waiting = Exclude<WaitReason, "load">;
 
-/** Milliseconds a caller waited in the queue, and for available memory once the budgets had room for it. */
+/** Milliseconds a caller waited in the queue, and for available memory once the CPU budget had room for it. */
 export type Waited = Record<Waiting, number>;
 
 /** How often a waiting caller reads the ledger again, which bounds how long freed room stays unused. */
@@ -141,6 +146,12 @@ export const COMMAND_MEMORY = 4 * 2 ** 30;
 export const COLD_CPU = 4;
 
 /**
+ * The CPUs of charge each logical CPU budgets. A charge is a run's mean, and commands idle on I/O and between phases,
+ * so twice the CPUs keeps the host busy, while the kernel shares the excess fairly within `background.slice`.
+ */
+export const CPU_BUDGET = 2;
+
+/**
  * The Linux memory pressure (see `Host.pressure`) at which every admission but a priority one waits: the working
  * sets the gate charges are estimates, and stalls this long say the host is already short of memory.
  */
@@ -157,25 +168,20 @@ export function usableMemory(uid?: number): number {
 }
 
 /**
- * Derive the budgets from the host: no configuration. Every host CPU, including ones outside this process's affinity,
- * and all usable memory.
+ * Derive the limits from the host: no configuration. CPU_BUDGET per host CPU, counting ones outside this process's
+ * affinity, and all usable memory.
  */
 export function hostLimits(
 	processors = Math.max(availableParallelism(), cpus().length),
 	memory = usableMemory(),
 ): Limits {
-	return { cpu: processors, memory };
+	return { cpu: CPU_BUDGET * processors, memory };
 }
 
 /** One command's memory on a host of `usable` memory: COMMAND_MEMORY, though never more than a quarter of it. */
 export const commandMemory = (usable: number) => Math.min(COMMAND_MEMORY, usable / 4);
 
-/** `charge`, at most each budget. */
-export function clamp(charge: Charge, limits: Limits): Charge {
-	return { cpu: Math.min(charge.cpu, limits.cpu), memory: Math.min(charge.memory, limits.memory) };
-}
-
-/** The charge of a command with no recorded runs: COLD_CPU, and one command's memory, each within the budgets. */
+/** The charge of a command with no recorded runs: COLD_CPU within the CPU budget, and one command's memory. */
 export function coldCharge(limits: Limits): Charge {
 	return { cpu: Math.min(COLD_CPU, limits.cpu), memory: commandMemory(limits.memory) };
 }
@@ -768,7 +774,7 @@ export async function hold(host: Host, admission: Admission, signal: AbortSignal
 /**
  * How a caller is admitted: `queue` waits its turn in rank order; `light`, a proven short and light command (see
  * gate-runs.ts), also waits its turn but may backfill room the head of the queue cannot use; `priority`, a check that
- * lands PRs, skips the queue and the budgets.
+ * lands PRs, skips the queue and the CPU budget.
  */
 export type Lane = "queue" | "light" | "priority";
 
@@ -780,29 +786,21 @@ export interface AdmitOptions {
 	lane?: Lane;
 	/** Which callers a queued one waits behind (see `rank`); `start` when omitted. */
 	tier?: Tier;
-	/** What the command is charged against the budgets; `coldCharge(limits)` when omitted. */
+	/** What the command is charged; `coldCharge(limits)` when omitted. */
 	charge?: Charge;
 }
 
-/** The sum of `charges`. */
-function total(charges: Charge[]): Charge {
-	return charges.reduce((sum, { cpu, memory }) => ({ cpu: sum.cpu + cpu, memory: sum.memory + memory }), {
-		cpu: 0,
-		memory: 0,
-	});
-}
+/** The sum of `charges`' `key`. */
+const sum = (charges: Charge[], key: keyof Charge) => charges.reduce((total, charge) => total + charge[key], 0);
 
-/** Whether `charges` fit the budgets together. */
-function fits(limits: Limits, charges: Charge[]): boolean {
-	const { cpu, memory } = total(charges);
-	return cpu <= limits.cpu && memory <= limits.memory;
-}
+/** Whether `charges` fit the CPU budget together. */
+const fits = (limits: Limits, charges: Charge[]) => sum(charges, "cpu") <= limits.cpu;
 
-/** A charge held in the budgets, marked when a light command backfilled it. */
+/** A charge held against the CPU budget, marked when a light command backfilled it. */
 export type Held = Charge & Pick<Admission, "light">;
 
 /**
- * Whether the budgets have room for a caller of `lane` charged `charge` beside the `admitted` commands, with `ahead`
+ * Whether the CPU budget has room for a caller of `lane` charged `charge` beside the `admitted` commands, with `ahead`
  * the callers queued ahead of it in rank order (see `admit`).
  */
 export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[], ahead: Held[]): boolean {
@@ -826,26 +824,26 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
  *
  * A queued or light caller records its place, with its charge, when it starts waiting. Waiting callers start in rank
  * order: every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its
- * arrival, so it never waits behind finish work that arrived more than that after it. A caller starts once the charges
- * of every admitted command, every caller ranked ahead, and its own fit both budgets; the head of the queue starts with
- * no other command running but light ones, however large its charge, so none waits forever.
+ * arrival, so it never waits behind finish work that arrived more than that after it. A caller starts once the CPU
+ * charges of every admitted command, every caller ranked ahead, and its own fit the CPU budget; the head of the queue
+ * starts with no other command running but light ones, however large its charge, so none waits forever.
  *
- * A `light` caller may also start ahead of its turn once its charge fits the budgets beside every admitted command's,
- * and the head of the queue could not start even once the light commands running end, so backfill delays the head by
- * at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the budgets. Every admission
- * counts against the budgets for everyone else.
+ * A `light` caller may also start ahead of its turn once its charge fits the CPU budget beside every admitted
+ * command's, and the head of the queue could not start even once the light commands running end, so backfill delays
+ * the head by at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the CPU budget.
+ * Every admission counts against the CPU budget for everyone else.
  *
- * Every caller then waits for available memory of its own charge, and a queued one also for the charges of those
- * ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet, so a
- * burst cannot all start on one reading. The head of the queue with nothing heavy running, and a priority caller, need
- * at most one command's memory. Every other caller also waits while memory pressure is at least PRESSURE.
+ * Every caller then waits for available memory of its own memory charge, and a queued one also for the charges of
+ * those ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet,
+ * so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and a priority caller,
+ * need at most one command's memory. Every other caller also waits while memory pressure is at least PRESSURE.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
  * refresh. Such a gate's admission is refreshed the same way while its command runs (see `hold`).
  *
  * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never overcommit the
- * budgets. There is no admission timeout. Resolves with the admission, what it waited on, and whether the admission
+ * CPU budget. There is no admission timeout. Resolves with the admission, what it waited on, and whether the admission
  * recorded no start, so it expires unless `hold` refreshes it.
  */
 export async function admit(
@@ -902,8 +900,11 @@ export async function admit(
 		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
 		if (reason === null) {
-			const reserve = total(lane === "queue" ? [...ahead, charge] : [charge]).memory;
-			const ramp = total(admitted.filter((entry) => entry.at > now - RAMP_MS)).memory;
+			const reserve = sum(lane === "queue" ? [...ahead, charge] : [charge], "memory");
+			const ramp = sum(
+				admitted.filter((entry) => entry.at > now - RAMP_MS),
+				"memory",
+			);
 			// So does a priority caller, which no admission timeout ends, whatever its recorded peak.
 			const need = head || lane === "priority" ? Math.min(reserve, commandMemory(limits.memory)) : reserve;
 			const available = host.memory();
@@ -1328,7 +1329,7 @@ export function sliceUser(unit: string | undefined): number | undefined {
 
 const notices: Record<Waiting, string> = {
 	memory: "quest gate: waiting for free memory",
-	queue: "quest gate: waiting for room in the host's CPU and memory budgets",
+	queue: "quest gate: waiting for room in the host's CPU budget",
 };
 
 /**
@@ -1517,8 +1518,7 @@ async function gated(
 				waiting: notice,
 				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
-				// A charge recorded on a larger host sharing this home, or by a runaway run, is held to the budgets.
-				charge: clamp(charge(recent, coldCharge(limits)), limits),
+				charge: charge(recent, coldCharge(limits)),
 			});
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();

@@ -106,13 +106,25 @@ const recorded = Object.fromEntries(Object.entries(me).filter(([, value]) => val
 
 afterEach(() => unstubAllEnvs());
 
-test("the budgets are the host's CPUs and usable memory, and an unknown command is charged as cold", () => {
+test("the CPU budget is twice the host's CPUs, and an unknown command is charged as cold", () => {
 	// Every host CPU counts, rather than the process's affinity, and all of a background.slice's cap.
-	expect(hostLimits(32, 24 * GiB)).toEqual({ cpu: 32, memory: 24 * GiB });
-	expect(hostLimits().cpu).toBeGreaterThanOrEqual(1);
-	expect(coldCharge({ cpu: 32, memory: 64 * GiB })).toEqual({ cpu: COLD_CPU, memory: COMMAND_MEMORY });
-	// A small host still charges within its budgets: at most its CPUs and a quarter of its memory.
+	expect(hostLimits(32, 24 * GiB)).toEqual({ cpu: 2 * 32, memory: 24 * GiB });
+	expect(hostLimits().cpu).toBeGreaterThanOrEqual(2);
+	expect(coldCharge({ cpu: 64, memory: 64 * GiB })).toEqual({ cpu: COLD_CPU, memory: COMMAND_MEMORY });
+	// A small host still charges within its CPU budget, and a quarter of its memory.
 	expect(coldCharge({ cpu: 2, memory: 2 * GiB })).toEqual({ cpu: 2, memory: GiB / 2 });
+});
+
+test("working sets never queue a command: available memory alone bounds them", async () => {
+	// Two commands each charged more than the host's usable memory start side by side while memory is available.
+	const host = testHost(tempDir(), { now: 0, memory: Infinity });
+	const limits = { cpu: 4, memory: 16 * GiB };
+	const heavy = { cpu: 1, memory: 32 * GiB };
+	expect(await atOnce(limits, host, { charge: heavy })).toBe("started");
+	expect(await atOnce(limits, host, { charge: heavy })).toBe("started");
+	// Once available memory runs short, the next one waits for memory, not in the queue.
+	host.memory = () => 63 * GiB;
+	expect(await atOnce(limits, host, { charge: heavy })).toBe("memory");
 });
 
 /** A charge of one CPU and one GiB. */
