@@ -6,55 +6,25 @@ import { promisify } from "node:util";
 import { isQuest } from "@kixel-ai/quest-core/core";
 import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
-import { appJwt, appKey } from "../../../cache/src/shared/app-key";
+import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { identity } from "./repositories";
 
 const run = promisify(execFile);
 
+/** What the server's installation tokens may do. */
+const SCOPE = {
+	// Checks read lets claim reads verify a landing receipt by its watcher App's queue check runs.
+	permissions: { contents: "read", pull_requests: "read", checks: "read" },
+} as const;
+
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
 export async function github(id: number, pem: string) {
-	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub App ID");
-	const key = await appKey(pem);
-	async function request(
-		path: string,
-		method: string,
-		token: string,
-		body?: object,
-		redirect: "manual" | "error" = "error",
-	) {
-		const url = new URL(path, "https://api.github.com");
-		if (url.origin !== "https://api.github.com") throw new Error("invalid GitHub API origin");
-		return fetch(url, {
-			method,
-			body: body ? JSON.stringify(body) : undefined,
-			redirect,
-			signal: AbortSignal.timeout(30_000),
-			headers: {
-				Accept: "application/vnd.github+json",
-				Authorization: `Bearer ${token}`,
-				"User-Agent": "quest-server",
-				"X-GitHub-Api-Version": "2022-11-28",
-				...(body && { "Content-Type": "application/json" }),
-			},
-		});
-	}
-	const app = async (path: string, method: string, body?: object) =>
-		request(path, method, await appJwt(id, key, Date.now()), body);
-	const credentials = new Map<number, { value: string; expires: number }>();
-	/** An installation token, cached until a minute before it expires unless `fresh`. */
-	async function token(installation: number, fresh = false) {
-		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
-		const cached = credentials.get(installation);
-		if (!fresh && cached && cached.expires > Date.now() + 60_000) return cached.value;
-		const response = await app(`/app/installations/${installation}/access_tokens`, "POST", {
-			permissions: { contents: "read", pull_requests: "read" },
-		});
-		if (!response.ok) throw new Error(`installation token: HTTP ${response.status}`);
-		const minted = object(await response.json());
-		const value = string(minted.token);
-		credentials.set(installation, { value, expires: Date.parse(string(minted.expires_at)) });
-		return value;
-	}
+	const client = await githubApp({ id, pem, userAgent: "quest-server" });
+	const request = (path: string, method: string, token: string, body?: object) =>
+		client.request(path, token, { method, body });
+	const app = async (path: string, method: string, body?: object) => request(path, method, await client.jwt(), body);
+	/** An installation token, cached until shortly before it expires unless `fresh`. */
+	const token = (installation: number, fresh = false) => client.token(installation, SCOPE, fresh);
 	async function get(path: string, credential: string) {
 		const response = await request(path, "GET", credential);
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
@@ -111,7 +81,7 @@ export async function github(id: number, pem: string) {
 	 * one would answer 404 for a private repository transferred in since.
 	 */
 	async function resolve(name: string, installation: number) {
-		const response = await request(`/repos/${name}`, "GET", await token(installation, true), undefined, "manual");
+		const response = await request(`/repos/${name}`, "GET", await token(installation, true));
 		if (response.status === 404) return null;
 		if (response.status === 301) {
 			await response.body?.cancel();
@@ -124,7 +94,7 @@ export async function github(id: number, pem: string) {
 		return identity(await response.json()).id;
 	}
 	const listing = {
-		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
+		installations: async () => list("/app/installations?per_page=100", await client.jwt()),
 		// A token lists only the repositories its installation held when it was minted, so one created in or transferred
 		// into an installation on all repositories since needs a new one.
 		repositories: async (installation: number) =>

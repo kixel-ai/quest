@@ -1,0 +1,10 @@
+{
+	// Shared by the cache Worker, the server, and the CLI: Worker types only, so a stray `process`, `Buffer`, or `node:`
+	// import fails to type-check.
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"lib": ["ES2022", "WebWorker"],
+		"types": []
+	},
+	"include": ["src"]
+}

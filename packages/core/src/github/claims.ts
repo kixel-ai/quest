@@ -10,7 +10,8 @@ import {
 	handedBack,
 	landed,
 } from "../core";
-import { type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { QUEUE_CHECK } from "./land";
 
 /** The permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
@@ -167,27 +168,89 @@ export const landedComment = (base: string, commit: string, tested: string, url:
 export const landedMarker = (commit: string, tested: string) => `<!-- quest land: landed ${commit} ${tested} -->`;
 
 /**
- * The heads at which the PR `row`, as REST returns it, landed in `repository`, none when it did not: its head when
- * GitHub marked it merged, or, when it is closed and Kixel Quest's queue, which closes a PR whose head it cannot move,
- * commented that it landed it, both the head the queue tested and the commit that landed, provided the PR's head is
- * still one of them and that commit is on its base. A PR pushed to after the queue's comment holds work that did not
- * land, and a comment someone edited since is not the queue's word.
+ * The commit and tested head each unedited landing comment on PR `number` names, from Kixel Quest's queue, or from
+ * another App whose own queue check is on the head the comment names, as a `quest land watch` running as that App
+ * posts on each head it tests. A `[bot]` login names one App, and only that App can post a check run as itself.
  */
-export async function landedHeads(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<string[]> {
-	if (typeof row.merged_at === "string") return [string(object(row.head).sha)];
-	if (row.state !== "closed") return [];
-	const comments = await github.all(`${repositoryPath(repository)}/issues/${row.number}/comments?per_page=100`);
+async function receipts(
+	github: GitHubReader,
+	repository: Repository,
+	number: number,
+): Promise<{ commit: string; tested: string }[]> {
+	const path = repositoryPath(repository);
+	const comments = await github.all(`${path}/issues/${number}/comments?per_page=100`);
+	const found: { commit: string; tested: string }[] = [];
 	for (const comment of comments) {
-		if (comment.user == null || object(comment.user).login !== QUEUE_APP) continue;
-		if (comment.updated_at !== comment.created_at) continue;
+		if (comment.user == null || comment.updated_at !== comment.created_at) continue;
 		const marker = LANDED.exec(String(comment.body ?? ""));
 		if (marker === null) continue;
-		const [, commit, tested] = marker as unknown as [string, string, string];
-		const head = string(object(row.head).sha);
-		if (head !== commit && head !== tested) continue;
+		const receipt = { commit: marker[1]!, tested: marker[2]! };
+		const app = comment.performed_via_github_app == null ? null : object(comment.performed_via_github_app).id;
+		if (object(comment.user).login === QUEUE_APP) found.push(receipt);
+		else if (typeof app === "number" && string(object(comment.user).login).endsWith("[bot]")) {
+			const query = new URLSearchParams({ check_name: QUEUE_CHECK, app_id: String(app), per_page: "1" });
+			const response = await github.request(`${path}/commits/${receipt.tested}/check-runs?${query}`);
+			if (Number(object(await response.json()).total_count) > 0) found.push(receipt);
+		}
+	}
+	return found;
+}
+
+/**
+ * The heads at which the PR `row`, as REST returns it, landed in `repository`, none when it did not: its head when
+ * GitHub marked it merged, with the head Kixel Quest's queue tested when the queue moved its branch to the squash
+ * commit that landed; or, when it is closed and the queue, which closes a PR whose head it cannot move, commented that
+ * it landed it, both the head the queue tested and the commit that landed, provided the PR's head is still one of them
+ * and that commit is on its base. A PR pushed to after the queue's comment holds work that did not land, and a comment
+ * someone edited since is not the queue's word.
+ */
+export async function landedHeads(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<string[]> {
+	const head = () => string(object(row.head).sha);
+	if (typeof row.merged_at === "string") {
+		// GitHub's merge made a commit of its own, so no queue moved the branch to the commit that landed.
+		if (typeof row.merge_commit_sha === "string" && row.merge_commit_sha !== head()) return [head()];
+		const moved = (await receipts(github, repository, Number(row.number))).find(({ commit }) => commit === head());
+		return moved && moved.tested !== head() ? [moved.tested, head()] : [head()];
+	}
+	if (row.state !== "closed") return [];
+	for (const { commit, tested } of await receipts(github, repository, Number(row.number))) {
+		if (head() !== commit && head() !== tested) continue;
 		if (await reaches(github, repository, commit, string(object(row.base).ref))) return [tested, commit];
 	}
 	return [];
+}
+
+/**
+ * Whether a merged PR in `repository` had `commit` as its head or below it, as when `quest land` merged the base into
+ * the head before squashing, or landed at `commit` as {@link landedHeads} reads it, as when Kixel Quest's queue
+ * squashed a head and moved the branch past it or closed its PR; false for a commit GitHub does not have.
+ */
+export async function mergedHolds(github: GitHubReader, repository: Repository, commit: string): Promise<boolean> {
+	const data = await github.graphql(
+		"query($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { " +
+			"object(oid: $oid) { ... on Commit { associatedPullRequests(first: 100) { nodes { number state merged headRefOid mergeCommit { oid } } } } } } }",
+		{ owner: repository.owner, name: repository.repo, oid: commit },
+	);
+	const found = object(data.repository).object;
+	const pulls = found === null || found === undefined ? undefined : object(found).associatedPullRequests;
+	if (pulls === null || pulls === undefined) return false; // Unknown, or not a commit.
+	const path = repositoryPath(repository);
+	for (const pull of array(object(pulls).nodes)) {
+		if (pull.merged !== true && pull.state !== "CLOSED") continue;
+		const head = string(pull.headRefOid);
+		if (pull.merged === true) {
+			if (head === commit) return true;
+			// Association alone is no proof the merged head still reaches the commit, such as after a force push.
+			// Comparing from the head leaves no commits or files to send when it does.
+			const response = await github.request(`${path}/compare/${head}...${commit}`, { allow: [404] });
+			if (response.ok && Number(object(await response.json()).ahead_by) === 0) return true;
+			// GitHub's merge made a commit of its own, so no queue moved the branch, and no receipt names another head.
+			if (pull.mergeCommit != null && object(pull.mergeCommit).oid !== head) continue;
+		}
+		const row = object(await (await github.request(`${path}/pulls/${Number(pull.number)}`)).json());
+		if ((await landedHeads(github, repository, row)).includes(commit)) return true;
+	}
+	return false;
 }
 
 /** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */

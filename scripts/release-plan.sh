@@ -22,7 +22,7 @@ usage() {
 # build, check, and publish it, and the shared action and workflows other
 # repositories call at a release.
 ships() {
-    local pattern='^(packages/(cli|core)/(src/|package\.json$)|packages/(server|cache)/src/shared/|assets/|nix/|scripts/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)'
+    local pattern='^(packages/(cli|core|protocol)/(src/|package\.json$)|packages/server/src/shared/|assets/|nix/|scripts/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)'
     if (($# == 0)); then pattern+='|^bun\.lock$'; fi
     grep -E "$pattern" >/dev/null
 }

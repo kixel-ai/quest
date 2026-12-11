@@ -1,5 +1,6 @@
 import {
 	TASK_CACHE_EVENTS_PATH,
+	TASK_STORAGE,
 	parseTaskLookup,
 	parseTaskUpload,
 	type TaskCacheEvent,
@@ -9,19 +10,18 @@ import {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
-	unitNameSegment,
-} from "@kixel-ai/quest-core/core";
+	taskCacheTrusted,
+	taskObjectPath,
+} from "@kixel-ai/quest-protocol/task-cache";
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
-import { amzDate, client, discard, ENDPOINT, each } from "./b2";
+import { amzDate, client, discard, each } from "./b2";
 import { json, logError, parseJson } from "./response";
-import type * as oidc from "./oidc";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
 
-/** Where to store passes after admission. */
+/** Where to store passes after admission: the bucket of the scope's repository's visibility. */
 interface Bucket {
-	prefix: string;
 	visibility: TaskVisibility;
 }
 
@@ -52,10 +52,8 @@ function writer(env: Env, visibility: TaskVisibility): AwsClient {
 }
 
 /** Where one unit's pass lives in its repository's bucket. */
-function objectUrl(visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit): string {
-	// Keep the key's percent escapes literal when S3 decodes the request URL.
-	const segment = encodeURIComponent(unitNameSegment(unit.crate ?? "-"));
-	return `${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${segment}/${unit.digest}.json`;
+function objectUrl(visibility: TaskVisibility, scope: TaskScope, unit: TaskUnit): string {
+	return `${TASK_STORAGE}${taskObjectPath(visibility, scope, unit)}`;
 }
 
 /** B2 could not answer now; the caller retries rather than run everything. */
@@ -101,7 +99,7 @@ export async function fetchPasses(
 	const datetime = amzDate(now);
 	return storage(async () => {
 		const results = await each(asked.units, async (unit): Promise<TaskHit | null> => {
-			const url = objectUrl(found.visibility, found.prefix, asked, unit);
+			const url = objectUrl(found.visibility, asked, unit);
 			const res = await send(found.visibility, b2, url, { method: "HEAD" });
 			await discard(res);
 			if (res.status === 404) return null;
@@ -157,7 +155,7 @@ export async function storePass(env: Env, found: Bucket, sent: TaskUpload): Prom
 		const res = await send(
 			found.visibility,
 			writer(env, found.visibility),
-			objectUrl(found.visibility, found.prefix, sent, unit),
+			objectUrl(found.visibility, sent, unit),
 			{
 				method: "PUT",
 				headers: { "Content-Type": "application/json", [SECONDS]: String(result.seconds) },
@@ -168,14 +166,6 @@ export async function storePass(env: Env, found: Bucket, sent: TaskUpload): Prom
 		if (res.status !== 200) throw failed(found.visibility, res.status, `PUT ${unit.task}/${unit.digest}`);
 		return json({ stored: true });
 	});
-}
-
-/** The protected branches whose reviewed runs may record passes. */
-const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
-const EVENTS = new Set(["push", "schedule"]);
-
-function trusted(claims: oidc.Claims): boolean {
-	return claims.protected && BRANCHES.has(claims.ref) && EVENTS.has(claims.event);
 }
 
 /** Authorizes the single bucket a caller may use for this request. */
@@ -191,7 +181,7 @@ function admit(
 	if (owner === undefined) return unknown();
 	if (who.kind === "runner") {
 		if (visibility === undefined) return json({ error: "Runner requests require visibility." }, 400);
-		return { prefix: repository, visibility };
+		return { visibility };
 	}
 	if (who.kind === "job") {
 		const { claims } = who;
@@ -202,7 +192,7 @@ function admit(
 		if (visibility !== undefined && visibility !== signed) {
 			return json({ error: `Request visibility does not match the Actions token for ${repository}.` }, 409);
 		}
-		if ((write || signed === "private") && !trusted(claims)) {
+		if ((write || signed === "private") && !taskCacheTrusted(claims)) {
 			return json(
 				{
 					error: "Only a protected main, nightly, or stable push or schedule may write or read private passes with OIDC.",
@@ -210,12 +200,12 @@ function admit(
 				403,
 			);
 		}
-		return { prefix: repository, visibility: signed };
+		return { visibility: signed };
 	}
 	if (visibility === "private") {
-		return who.kind === "reader" && who.orgs.has(owner) ? { prefix: repository, visibility } : unknown();
+		return who.kind === "reader" && who.orgs.has(owner) ? { visibility } : unknown();
 	}
-	return { prefix: repository, visibility: "public" };
+	return { visibility: "public" };
 }
 
 /** Looks up version-pinned download URLs for this caller's requested passes. */
@@ -226,7 +216,7 @@ export async function lookup(
 	now: number,
 	ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
-	const who = await identify(env, authorization, now);
+	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
 	const asked = parseJson(text, parseTaskLookup);
 	if (asked instanceof Response) return asked;
@@ -250,7 +240,7 @@ export async function upload(
 	text: string,
 	now: number,
 ): Promise<Response> {
-	const who = await identify(env, authorization, now);
+	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
 	if (who.kind === "reader") return json({ error: "Organization tokens may read passes only." }, 403);
 	if (who.kind === "anonymous") return json({ error: "Recording a pass requires an Actions or runner token." }, 401);

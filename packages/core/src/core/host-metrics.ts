@@ -1,8 +1,8 @@
 import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
-import { parser } from "./parse";
-import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
-import { isPackageUnitName } from "./unit-name";
+import { parser } from "@kixel-ai/quest-protocol/parse";
+import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "@kixel-ai/quest-protocol/task-cache";
+import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 
 // An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, and what
 // caching saved it. Hardware specs, resource rollups, and cache scrapes stay in the body for hosts on an older `quest`;

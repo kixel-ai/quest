@@ -94,6 +94,8 @@ person.
 - `justfile` - the production deploy entry point the workflow runs
 - `packages/cache/wrangler.jsonc` - sets the cache Worker's routes, owner allowlist, and credential bindings
 - `packages/cache/src/` - admits cache readers and writers, mints storage credentials, and signs Nix paths
+- `packages/protocol/src/` - verifies the GitHub Actions tokens the cache and server trust, and mints the GitHub App's
+  installation tokens
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations
 - `packages/web/migrations/` - D1 schema changes apply on deploy and do not roll back
 - `packages/web/wrangler.jsonc` - the bindings, routes, crons, and Durable Object migrations the deploy ships

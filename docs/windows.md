@@ -16,14 +16,11 @@ Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
 
 ## Install
 
-If your repository maintains its mise `[tools]` table by hand, pin a release with
+If your repository uses mise, pin a release with
 `mise use github:kixel-ai/quest@<tag>` and confirm `quest --version`.
 [The GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
 selects the matching release asset. Its Windows install is checked separately
 from the manual archive path after publishing.
-
-If `quest mise` generates the project's `[tools]`, use the archive below or,
-with consent, install Quest with `mise use --global github:kixel-ai/quest@<tag>`.
 
 To install an archive manually, replace the tag below with a release that
 contains Windows assets, then run this in PowerShell. It verifies the archive

@@ -1,214 +1,274 @@
-// `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
-
-import { renameSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+// The own queue's batch-and-bisect landing, against the shared fake GitHub and local git repositories standing in for
+// github.com (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
 
 import { GitHub } from "../packages/core/src/github/client";
 import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
-import type {} from "../packages/cli/src/land-watch-fix";
-import {
-	REPOSITORY,
-	git,
-	QUEST,
-	LAUNCH,
-	Forge,
-	queued,
-	report,
-	shown,
-	queueSetup,
-	behind,
-	questOnPath,
-} from "./land-shared";
+import { readRemoval } from "../packages/cli/src/land-watch-fix";
+import { run } from "./fixture";
+import { type Pull } from "./github";
+import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 
 questOnPath();
 
-describe("the watcher's own queue", () => {
-	const setup = queueSetup;
-	// moq-dev/quest#342: GitHub already showed the queue's base merge as the head, but still called it
-	// conflicting from the pin's mergeability.
-	test.each(["false", "dirty"])(
-		"a prepared head's stale conflict report (mergeable %s) is retried rather than dropped",
-		async (mode) => {
-			const context = setup();
-			const { forge, pass, pauses } = context;
-			const pull = await behind(context);
-			const pin = pull.head;
-			pull.mergeRefusals = [{ status: 405, message: "Pull Request has merge conflicts" }];
-			let attempts = 0;
-			forge.beforeMerge = () => {
-				attempts++;
-				// GitHub settles by the second attempt.
-				pull.mergeable = attempts === 1 && mode === "false" ? false : undefined;
-				pull.mergeableState = attempts === 1 && mode === "dirty" ? "dirty" : undefined;
-			};
-			expect(await pass()).toEqual(["landed 1"]);
-			// Both attempts merge the queue's merge, which GitHub already showed, never the pin.
-			expect(forge.merges.map(({ body }) => body.sha)).toEqual([pull.head, pull.head]);
-			expect(pull.head).not.toBe(pin);
-			expect(pauses).toEqual([500]);
-			expect(forge.comment(1)).toBeUndefined();
+type Context = ReturnType<typeof queueSetup>;
+
+/** A runner's log for a job that failed before any of its steps ran, as a full disk fails it. */
+const BROKEN_RUNNER = "Runner name: 'ci-2'\nwrite /home/runner/_diag: No space left on device";
+
+/**
+ * Run passes until the queue is idle, reporting each candidate's build as CI would: failing when its tree holds a
+ * `culprit` file, or as `outcome` says for the build's index. Returns each build's picks and how it ended.
+ */
+async function drain(
+	{ forge, pass }: Context,
+	culprits: string[],
+	outcome: (build: number) => "SUCCESS" | "FAILURE" | undefined = () => undefined,
+) {
+	const builds: { picks: number[]; result: string }[] = [];
+	const lines: string[] = [];
+	let reported: string | null = null;
+	for (let round = 0; round < 100; round++) {
+		const passed = await pass();
+		lines.push(...passed);
+		const tip = queued(forge);
+		if (tip === null && passed.length === 0) return { builds, lines };
+		if (tip === null || tip === reported) continue;
+		const files = git(forge.origin, "ls-tree", "-r", "--name-only", tip).split("\n");
+		const result =
+			outcome(builds.length) ?? (culprits.some((culprit) => files.includes(culprit)) ? "FAILURE" : "SUCCESS");
+		builds.push({ picks: members(forge), result });
+		report(forge, result as "SUCCESS" | "FAILURE", result === "FAILURE" ? "FAIL gate check\n" : "");
+		reported = tip;
+	}
+	throw new Error("the queue never settled");
+}
+
+/** `count` PRs, each adding its own file, the even ones from a fork that refuses maintainer pushes. */
+function picks(forge: Forge, count: number): Pull[] {
+	return Array.from({ length: count }, (_, index) =>
+		forge.pull(
+			`Pick ${index + 1}`,
+			{ [`pick-${index + 1}.txt`]: `${index + 1}\n` },
+			index % 2 === 1 ? { contributor: "friend", edits: false } : {},
+		),
+	);
+}
+
+describe("the watcher's own batch-and-bisect queue", () => {
+	test.each([4, 8])("a clean batch of %i lands in one build and one fast-forward, as the tested tree", async (n) => {
+		const context = queueSetup({ batch: n });
+		const { forge, pass } = context;
+		const pulls = picks(forge, n);
+		const pins = pulls.map((pull) => pull.head!);
+		const base = forge.main();
+		expect(await pass()).toEqual([`building ${pulls.map((pull) => pull.number).join(",")}`]);
+		const tested = queued(forge)!;
+		expect(shown(forge)[1]).toBe(`in_progress Building batch of ${n} on main`);
+		// One single-parent squash commit per pick, in pick order on the base, as queue-build.yml requires.
+		const chain = git(forge.origin, "rev-list", "--reverse", "--parents", `${base}..${tested}`).split("\n");
+		expect(chain.map((line) => line.split(" ").length)).toEqual(pulls.map(() => 2));
+		expect(chain[0].split(" ")[1]).toBe(base);
+		expect(git(forge.origin, "log", "--reverse", "--format=%s", `${base}..${tested}`).split("\n")).toEqual(
+			pulls.map((pull) => `${pull.title} (#${pull.number})`),
+		);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(pulls.map((pull) => `landed ${pull.number}`));
+		expect(forge.main()).toBe(tested);
+		expect(forge.merges).toEqual([]);
+		expect(queued(forge)).toBeNull();
+		for (const [index, pull] of pulls.entries()) {
+			expect(forge.comment(pull.number)).toContain(" -->");
+			expect(forge.comment(pull.number)).toContain(`${pins[index]} -->`);
+			if (pull.contributor) expect([pull.closed, pull.merged, pull.head]).toEqual([true, undefined, pins[index]]);
+			else
+				expect([pull.merged, git(forge.origin, "merge-base", "--is-ancestor", pull.head!, "main")]).toEqual([
+					true,
+					"",
+				]);
+			expect(shown(forge)[pull.number]).toBe("success Landed");
+		}
+		expect(await pass()).toEqual([]);
+	});
+
+	test.each([
+		[4, 3, [[1, 2, 3, 4], [1, 2], [3], [4]]],
+		[8, 6, [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [5, 6], [5], [6], [7, 8]]],
+		[8, 1, [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [1, 2], [1], [2], [3, 4, 5, 6, 7, 8]]],
+	])(
+		"a batch of %i bisects to its one culprit, #%i, which alone is dropped after failing alone",
+		async (n, culprit, sequence) => {
+			const context = queueSetup({ batch: n });
+			const pulls = picks(context.forge, n);
+			const { builds, lines } = await drain(context, [`pick-${culprit}.txt`]);
+			expect(builds.map(({ picks }) => picks)).toEqual(sequence);
+			// The culprit is dropped only by a build of it alone, and no implied-failing remainder is rebuilt whole.
+			expect(builds.filter(({ result }) => result === "FAILURE").at(-1)!.picks).toEqual([culprit]);
+			expect(lines.filter((line) => line.startsWith("removed "))).toEqual([`removed ${culprit}`]);
+			for (const pull of pulls) {
+				const removal = readRemoval(context.queue.state, pull.number);
+				if (pull.number === culprit) {
+					expect(removal!.reason).toBe("failed_checks");
+					expect(pull.landing).toBe(false);
+				} else {
+					expect(removal).toBeUndefined();
+					expect(pull.closed).toBe(true);
+				}
+			}
+			expect(git(context.forge.origin, "log", "--format=%s", "main")).not.toContain(`(#${culprit})`);
 		},
 	);
 
-	// GitHub can refuse the merge while recomputing mergeability for a newly prepared head.
-	test("a prepared head's 405 not mergeable while GitHub recomputes is retried until it merges", async () => {
-		const context = setup();
-		const { forge, pass, pauses } = context;
-		const pull = await behind(context);
-		pull.mergeRefusals = [
-			{ status: 405, message: "Pull Request is not mergeable" },
-			{ status: 405, message: "Pull Request is not mergeable" },
-		];
-		expect(await pass()).toEqual(["landed 1"]);
-		expect(pauses).toEqual([500, 1000]);
-		expect(forge.comment(1)).toBeUndefined();
+	// The queue's CI cost on an 8-PR backlog: every build is serial, so builds also count its wall-clock drain.
+	test.each([
+		[1, null, 8],
+		[4, null, 2],
+		[8, null, 1],
+		[1, 6, 8],
+		[4, 6, 6],
+		[8, 6, 6],
+	])("an 8-PR backlog at --batch-size %i with culprit %p drains in %i builds", async (batch, culprit, count) => {
+		const context = queueSetup({ batch });
+		const pulls = picks(context.forge, 8);
+		const { builds } = await drain(context, culprit === null ? [] : [`pick-${culprit}.txt`]);
+		expect(builds.length).toBe(count);
+		expect(pulls.filter((pull) => pull.closed).length).toBe(culprit === null ? 8 : 7);
 	});
 
-	test("a prepared head's 405 not mergeable that persists is ejected with what GitHub reported", async () => {
-		const context = setup();
-		const { forge, pass, pauses } = context;
-		const pull = await behind(context);
-		pull.mergeRefusals = Array.from({ length: 6 }, () => ({
-			status: 405 as const,
-			message: "Pull Request is not mergeable",
-		}));
-		expect(await pass()).toEqual(["refused 1"]);
-		expect(pauses).toEqual([500, 1000, 2000, 4000, 8000]);
-		expect(forge.comment(1)).toContain("mergeable true, mergeable_state clean");
-		expect(pull.merged).toBeFalsy();
+	test("a flaky failure bisects, and every suspect lands with none dropped", async () => {
+		const context = queueSetup({ batch: 4 });
+		const pulls = picks(context.forge, 4);
+		const { builds, lines } = await drain(context, [], (build) => (build === 0 ? "FAILURE" : undefined));
+		expect(builds.map(({ picks }) => picks)).toEqual([[1, 2, 3, 4], [1, 2], [3], [4]]);
+		expect(lines.some((line) => line.startsWith("removed "))).toBe(false);
+		expect(pulls.every((pull) => pull.closed)).toBe(true);
 	});
 
-	test("a 405 not mergeable with no gate push is ejected without a retry", async () => {
-		const { forge, pass, pauses } = setup();
-		const pull = forge.pull("One", { "one.txt": "1\n" });
+	test("suspects build before later picks, which land in pick order once the bisection ends", async () => {
+		const context = queueSetup({ batch: 2 });
+		const { forge, pass } = context;
+		picks(forge, 2);
 		await pass();
-		report(forge, 1, "SUCCESS");
-		pull.mergeRefusals = [{ status: 405, message: "Pull Request is not mergeable" }];
-		expect(await pass()).toEqual(["refused 1"]);
-		expect(pauses).toEqual([]);
+		report(forge, "FAILURE", "FAIL\n");
+		// A third pick arrives while the first two are bisected.
+		forge.pull("Later", { "later.txt": "l\n" });
+		expect(await pass()).toEqual(["bisecting 1,2", "building 1"]);
+		expect(shown(forge)).toMatchObject({
+			1: "in_progress Bisecting: 1 suspect on main",
+			2: "queued Bisecting",
+			3: "queued Position 2 of 2",
+		});
+		const { builds } = await drain(context, []);
+		expect(builds.map(({ picks }) => picks)).toEqual([[1], [2], [3]]);
 	});
 
-	test("a prepared head GitHub keeps calling conflicting stays queued, and the next pass lands it", async () => {
-		const context = setup();
-		const { forge, pass, pauses } = context;
-		const pull = await behind(context);
-		pull.mergeRefusals = Array.from({ length: 6 }, () => ({
-			status: 405 as const,
-			message: "Pull Request has merge conflicts",
-		}));
-		pull.mergeable = false;
-		await expect(pass()).rejects.toThrow("mergeability did not settle");
-		expect(pauses).toEqual([500, 1000, 2000, 4000, 8000]);
-		expect(forge.comment(1)).toBeUndefined();
-		expect(pull.landing).toBe(true);
-		// Once GitHub settles, the next pass accepts the queue's recorded merge and lands it.
-		pull.mergeable = undefined;
-		expect(await pass()).toEqual(["landed 1"]);
-		expect(pull.merged).toBe(true);
-	});
-
-	test("a squash tree mismatch logs CRITICAL, stays merged, and the next pick builds on it", async () => {
-		const { forge, pass, warnings } = setup();
-		const one = forge.pull("One", { "one.txt": "1\n" });
-		forge.pull("Two", { "two.txt": "2\n" });
-		forge.mismatch = 1;
+	test("a runner that fails before the candidate's code runs gets one intact retry with new commits, then a bisection", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		picks(forge, 2);
 		await pass();
-		report(forge, 1, "SUCCESS");
-		expect(await pass()).toEqual(["landed 1"]);
-		expect(one.merged).toBe(true);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("CRITICAL");
-		expect(warnings[0]).toContain("but the tested one is");
-		expect(forge.comment(1)).toBeUndefined();
-		forge.mismatch = undefined;
-		expect(await pass()).toEqual(["building 2"]);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(one.squash);
-	});
-
-	test("a merge commit with another second parent logs CRITICAL and stays merged", async () => {
-		const { forge, pass, warnings } = setup({ method: "merge" });
-		const one = forge.pull("One", { "one.txt": "1\n" });
-		forge.stranger = 1;
-		await pass();
-		report(forge, 1, "SUCCESS");
-		expect(await pass()).toEqual(["landed 1"]);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("CRITICAL: GitHub merge #1");
-		expect(warnings[0]).toContain(`its second parent must be the landed head ${one.head}`);
-		expect(one.merged).toBe(true);
-	});
-
-	test("a prepared tree mismatch logs CRITICAL and ejects tree_mismatch, and the next pick still builds", async () => {
-		const { forge, pass, warnings } = setup();
-		// The PR and the base both edit the epic, so preparing the PR's merge runs the quest merge driver.
-		const one = forge.pull("Add b", { "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
-		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "c"]), "quest/m0/c.md": QUEST("C") });
-		const pin = one.head;
-		forge.pull("Two", { "two.txt": "2\n" });
-		await pass();
-		report(forge, 1, "SUCCESS");
-		// After the build, the driver resolves differently than it did for the build.
-		const quest = join(process.env.PATH!.split(delimiter)[0], "quest");
-		renameSync(quest, `${quest}.real`);
-		writeFileSync(
-			quest,
-			`#!/bin/sh\n'${quest}.real' "$@" || exit\nif [ "$1" = resolve ]; then echo drift >> "$2"; fi\n`,
-			{
-				mode: 0o755,
-			},
+		const first = queued(forge)!;
+		report(forge, "FAILURE", BROKEN_RUNNER);
+		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
+		const second = queued(forge)!;
+		expect(second).not.toBe(first);
+		expect(git(forge.origin, "rev-parse", `${second}^{tree}`)).toBe(
+			git(forge.origin, "rev-parse", `${first}^{tree}`),
 		);
-		try {
-			expect(await pass()).toEqual(["refused 1"]);
-		} finally {
-			renameSync(`${quest}.real`, quest);
-		}
-		expect(forge.merges).toEqual([]);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("CRITICAL");
-		expect(forge.comment(1)).toContain("differs from tested");
-		expect(forge.comment(1)).toContain("<!-- quest land: tree_mismatch -->");
-		expect(one.head).toBe(pin);
-		expect(one.landing).toBeFalsy();
-		expect(shown(forge)[1]).toBe("failure Removed from the queue");
-		expect(await pass()).toEqual(["building 2"]);
+		report(forge, "FAILURE", BROKEN_RUNNER);
+		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
 	});
 
-	test("scopes each merge token to workflows only when its PR changes one", async () => {
-		const { forge, pass, scopes } = setup({}, true);
+	test("a timed-out batch is bisected, and a timed-out pick alone is dropped", async () => {
+		const { forge, queue, pass } = queueSetup({ batch: 2, timeout: 30 });
+		picks(forge, 2);
+		await pass();
+		report(forge, null);
+		expect(await pass(30)).toEqual(["bisecting 1,2", "building 1"]);
+		report(forge, null);
+		expect(await pass(60)).toEqual(["removed 1", "building 2"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+		expect(readRemoval(queue.state, 2)).toBeUndefined();
+	});
+
+	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick waits", async () => {
+		const { forge, queue, pass } = queueSetup({ batch: 4 });
+		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		forge.pull("Ours", { "code.txt": "one\n2\n3\n" });
+		forge.pull("Theirs", { "code.txt": "one\n2\nthird\n" });
+		forge.pull("After", { "after.txt": "a\n" });
+		expect(await pass()).toEqual(["removed 1", "building 2"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		// #3 conflicts with #2 only, so the candidate ends before it with no blame.
+		expect(members(forge)).toEqual([2]);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2"]);
+		expect(readRemoval(queue.state, 3)).toBeUndefined();
+		// On the base #2 landed on, #3 conflicts with the base itself.
+		expect(await pass()).toEqual(["removed 3", "building 4"]);
+		expect(readRemoval(queue.state, 3)!.reason).toBe("merge_conflict");
+	});
+
+	test("a member leaving mid-build rebuilds the rest, and a check newly required mid-build must pass on the tip", async () => {
+		const { forge, pass } = queueSetup({ batch: 3 });
+		const [, two] = picks(forge, 3);
+		await pass();
+		report(forge, null);
+		two.landing = false;
+		delete two.autoMerge;
+		expect(await pass()).toEqual(["left 2", "building 1,3"]);
+		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+		// Each pick's own head passes `lint` already, so only the candidate waits for it.
+		for (const pull of forge.repo.pulls) pull.runs!.push({ name: "lint", conclusion: "SUCCESS", url: "u" });
+		forge.repo.required!.push("lint");
+		report(forge, "SUCCESS");
+		// `test` passed, but `lint` is now required too.
+		expect(await pass()).toEqual([]);
+		const tip = queued(forge)!;
+		forge.repo.commitRuns![tip]!.push({ name: "lint", conclusion: "SUCCESS", url: "https://ci.test/lint" });
+		expect(await pass()).toEqual(["landed 1", "landed 3"]);
+		expect(two.closed).toBeFalsy();
+	});
+
+	test("a title's CI-skip marker is unbracketed, so the queue workflow still builds the candidate", async () => {
+		const { forge, pass } = queueSetup();
+		forge.pull("Docs [skip ci]", { "docs.txt": "d\n" });
+		await pass();
+		expect(git(forge.origin, "show", "-s", "--format=%s", queued(forge)!)).toBe("Docs (skip ci) (#1)");
+	});
+
+	test("asks for a workflows token for a candidate, the fast-forward, and a branch move only when they change one", async () => {
+		const { forge, pass, hooks } = queueSetup({}, true);
+		const grants: boolean[] = [];
+		hooks.token = (workflows) => void grants.push(workflows);
 		forge.pull("Code", { "code.txt": "two" });
 		forge.pull("Workflow", { ".github/workflows/one.yml": "one" });
-		for (const number of [1, 2]) {
-			expect(await pass()).toEqual([`building ${number}`]);
-			report(forge, number, "SUCCESS");
-			expect(await pass()).toEqual([`landed ${number}`]);
-		}
-		expect(scopes).toEqual([false, true]);
-	});
-
-	test("scopes the merge token to workflows when the queue's own base merge brings a workflow change", async () => {
-		const { forge, pass, scopes } = setup({}, true);
-		forge.pull("Behind", { "code.txt": "one" });
-		// The base changes a workflow after the PR branched, so the queue merges it into the PR's head.
-		forge.advance({ ".github/workflows/ci.yml": "on: push\n" });
-		await pass();
-		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
-		// The squash changes no workflow, but GitHub refuses an App's merge of a PR whose commits do.
-		expect(scopes).toEqual([true]);
+		expect(grants.includes(true)).toBe(false);
+		expect(await pass()).toEqual(["building 2"]);
+		expect(grants).toContain(true);
+		report(forge, "SUCCESS");
+		grants.length = 0;
+		expect(await pass()).toEqual(["landed 2"]);
+		// The fast-forward and the PR branch's move both carry the workflow change.
+		expect(grants.filter(Boolean).length).toBeGreaterThanOrEqual(2);
 	});
+});
 
-	test("scopes the merge token to workflows when the author's own base merge brought a workflow change", async () => {
-		const { forge, pass, scopes } = setup({}, true);
-		forge.pull("Merged main", { "code.txt": "one" });
-		forge.advance({ ".github/workflows/ci.yml": "on: push\n" });
-		// The head is up to date, so the queue merges nothing; the workflow change is in the PR's own commits.
-		forge.mergeMain(1);
-		await pass();
-		report(forge, 1, "SUCCESS");
-		expect(await pass()).toEqual(["landed 1"]);
-		expect(scopes).toEqual([true]);
+describe("quest land watch --batch-size", () => {
+	test("takes a positive integer, and above 1 only with --method squash", () => {
+		const merge = run("land", "watch", "--app-id", "1", "--batch-size", "2", "--method", "merge");
+		expect([merge.code, merge.stderr]).toEqual([2, "error: --batch-size above 1 needs --method squash\n"]);
+		const zero = run("land", "watch", "--app-id", "1", "--batch-size", "0");
+		expect(zero.code).toBe(2);
+		expect(zero.stderr).toContain("batch-size must be a positive safe integer");
+		// --method merge defaults to 1, and --method squash to 8.
+		expect(run("land", "watch", "--help").stdout.replace(/\s+/g, " ")).toContain(
+			"(default: 8 with --method squash, 1 with --method merge)",
+		);
 	});
 });
 
@@ -219,5 +279,6 @@ test("the watcher picks its queue from the base's rules each pass", async () => 
 	forge.repo.rules = [{ type: "merge_queue", parameters: {} }];
 	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(false);
 	expect(watchPermissions(false, true).api).toMatchObject({ checks: "write", actions: "write" });
+	expect(watchPermissions(false, true).api).not.toHaveProperty("administration");
 	expect(watchPermissions(true).api).not.toHaveProperty("checks", "write");
 });

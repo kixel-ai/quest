@@ -14,10 +14,12 @@ test("each repository listing and name lookup mints its own installation token, 
 	});
 	let minted = 0;
 	const used: string[] = [];
+	const scopes: unknown[] = [];
 	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
 		const path = new URL(input).pathname;
 		if (path === "/app/installations/5/access_tokens") {
 			minted++;
+			scopes.push(JSON.parse(String(init?.body)).permissions);
 			return Response.json({ token: `t${minted}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
 		}
 		used.push(`${path} ${new Headers(init?.headers).get("authorization")}`);
@@ -38,6 +40,8 @@ test("each repository listing and name lookup mints its own installation token, 
 		"/repos/old/name Bearer t4",
 		"/repositories/7/git/ref/heads/main Bearer t4",
 	]);
+	// Reading claims checks a landing receipt from a watcher App by its queue check runs.
+	expect(scopes[0]).toEqual({ contents: "read", pull_requests: "read", checks: "read" });
 });
 
 test("a name resolves to the repository GitHub serves it as, by a moved repository's redirect without following it", async () => {

@@ -13,19 +13,23 @@ export interface DiskCache<T> {
  * or a damaged entry is only a miss. Writes rename a finished file into place, so concurrent processes never read a
  * partial entry. Each process sums the directory on its first write, whenever its writes since would pass `limit`,
  * and after every eighth of `limit` it writes, so other processes' writes are counted too, evicting the least
- * recently used down to three quarters of `limit` once past it. Concurrent writers can each pass `limit` by up to an
- * eighth of it until the next sum; summing on every write would hold it exactly, at about 100 ms a write for a full
- * directory. An entry over an eighth of `limit` is not kept.
+ * recently used down to three quarters of `limit` once past it; one process's concurrent writes share a sum under
+ * way. Concurrent writers can each pass `limit` by up to an eighth of it until the next sum; summing on every write
+ * would hold it exactly, at about 100 ms a write for a full directory. An entry over an eighth of `limit` is not kept.
  */
 export function diskCache<T>(directory: string, parse: (value: unknown) => T | undefined, limit: number): DiskCache<T> {
 	/** The directory's size at this process's last sum, undefined before the first, and bytes written since. */
 	let summed: number | undefined;
 	let written = 0;
+	/** The sum under way, which writes finishing meanwhile share rather than each scanning the directory again. */
+	let summing: Promise<void> | undefined;
 	const path = (key: string) => {
 		if (!/^[0-9a-f]{64}$/.test(key)) throw new Error(`invalid cache key: ${key}`);
 		return join(directory, key);
 	};
 	const evict = async () => {
+		// Bytes written once the scan starts may be missed by it, so they stay counted for the next sum.
+		const counted = written;
 		const entries: { file: string; size: number; used: number }[] = [];
 		for (const name of await readdir(directory)) {
 			const file = join(directory, name);
@@ -42,7 +46,7 @@ export function diskCache<T>(directory: string, parse: (value: unknown) => T | u
 			}
 		}
 		summed = total;
-		written = 0;
+		written -= counted;
 	};
 	return {
 		async get(key) {
@@ -79,7 +83,8 @@ export function diskCache<T>(directory: string, parse: (value: unknown) => T | u
 				missing(error);
 			});
 			written += size;
-			if (summed === undefined || summed + written > limit || written > limit / 8) await evict();
+			if (summed === undefined || summed + written > limit || written > limit / 8)
+				await (summing ??= evict().finally(() => (summing = undefined)));
 		},
 	};
 }

@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A CI post, `POST /ingest/ci`: one job's outcome in a run attempt, its JUnit results, and its benchmark points, which
 // the job uploads itself, so the server downloads no artifacts.

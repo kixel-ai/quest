@@ -24,7 +24,7 @@
     "packages/cache": {
       "name": "@kixel-ai/quest-cache",
       "dependencies": {
-        "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
         "aws4fetch": "1.0.20",
         "hono": "^4.13.23",
       },
@@ -38,6 +38,7 @@
       "name": "@kixel-ai/quest-cli",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
         "commander": "15.1.0",
         "smol-toml": "1.9.1",
       },
@@ -45,6 +46,7 @@
     "packages/core": {
       "name": "@kixel-ai/quest-core",
       "dependencies": {
+        "@kixel-ai/quest-protocol": "workspace:*",
         "@noble/hashes": "2.5.0",
         "mdast-util-from-markdown": "2.1.0",
         "mdast-util-gfm-strikethrough": "2.0.1",
@@ -55,10 +57,14 @@
         "smol-toml": "1.9.1",
       },
     },
+    "packages/protocol": {
+      "name": "@kixel-ai/quest-protocol",
+    },
     "packages/server": {
       "name": "@kixel-ai/quest-server",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
         "jose": "6.2.19",
       },
     },
@@ -66,6 +72,7 @@
       "name": "@kixel-ai/quest-web",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
         "@noble/hashes": "2.5.0",
         "aws4fetch": "1.0.20",
         "hono": "^4.13.23",
@@ -258,6 +265,8 @@
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
+
+    "@kixel-ai/quest-protocol": ["@kixel-ai/quest-protocol@workspace:packages/protocol"],
 
     "@kixel-ai/quest-server": ["@kixel-ai/quest-server@workspace:packages/server"],
 

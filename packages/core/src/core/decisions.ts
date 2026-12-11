@@ -1,5 +1,5 @@
 import type { Seat } from "./breakage";
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 import { ROLES, type Role } from "./record";
 
 // A decision an agent made or surfaced, and how it landed, as `quest` sends it to Kixel Quest's raw log beside the

@@ -48,15 +48,20 @@ import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { decode, junitReport, reportProblem } from "./reports";
 import { missedOwner, questScope } from "./supervise";
 import {
+	type CargoConfigs,
 	type CargoCrate,
 	type CargoWorkspace,
+	DEV_SHELL,
 	DIRTY,
 	SHELL_LIVE_PREFIXES,
 	SHELL_LIVE_VARIABLES,
 	SHELL_STABLE_VARIABLES,
+	type ShellEnvironment,
+	type Tree,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 	type TreeFile,
+	applyShellEnvironmentDelta,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
@@ -64,9 +69,11 @@ import {
 	digest,
 	inputFiles,
 	shellVariables,
+	stamp,
 	taskCache,
 	treeFiles,
 	unitSelected,
+	unshimmed,
 } from "./task-cache";
 import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import { type RemoteHit, remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
@@ -369,12 +376,6 @@ export function manifestProblems(read: (path: string) => RootFile): string[] {
 }
 
 /**
- * The variable a repository's dev shell sets to its root. `IN_NIX_SHELL` alone cannot tell this repository's dev
- * shell from another's, whose toolchain would then run the task.
- */
-export const DEV_SHELL = "QUEST_DEV_SHELL";
-
-/**
  * The caller's variables a keyed unit gets over the dev shell's, each recorded in its digest by value, as is the
  * shell's own where the caller sets none: the locale and time zone, `CI`, which test frameworks such as insta read,
  * and the flags Cargo, rustc, and nextest build and test with. Every variable neither these, the carried ones, nor the
@@ -595,9 +596,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// an entry, since another same-user job may have written it.
 	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
 	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
-	let captured: Record<string, string> | null = null;
+	let shellEnv: ShellEnvironment | null = null;
 	if (shell !== null)
-		[captured, devShellCaptureMs] = await timedAsync(() =>
+		[shellEnv, devShellCaptureMs] = await timedAsync(() =>
 			cachedShellEnvironment({
 				nix: nix!,
 				top,
@@ -609,41 +610,44 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			}),
 		);
 	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
-	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
-		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
+	const shimFirst = (env: Record<string, string>): Record<string, string> =>
+		io.env.MBX_CARGO_SHIM_DIR ? { ...env, PATH: `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${env.PATH ?? ""}` } : env;
 	const keyedEnv: NodeJS.ProcessEnv | null =
-		captured === null
+		shellEnv === null
 			? null
 			: {
-					...captured,
+					...shimFirst(shellEnv.keyed),
 					...Object.fromEntries(variables(taskEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
 				};
 	const keyedEffective =
 		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
-	// This repository's dev shell, already entered with the toolchain its flake now evaluates to (checked against the
-	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
-	// in the captured environment, the shell its digest names.
-	const direct =
-		tasks.some((task) => task.nix) && inDevShell(taskEnv, top, shell ?? undefined, nixStats ?? undefined);
+	// The caller's environment, which every unit the cache keys none of runs in.
+	const callers: NodeJS.ProcessEnv = { ...taskEnv };
+	delete callers.QUEST_BASE;
+	// What `nix develop` would run a Nix task in, from the captured shell's delta over the caller's whole environment,
+	// so a task the cache keys none of enters the shell without Nix evaluating it again.
+	const shelledEnv =
+		shellEnv === null || shellEnv.delta === null
+			? null
+			: shimFirst(applyShellEnvironmentDelta(unshimmed(callers), shellEnv.delta, top));
+	// Whether this repository's dev shell is already entered with the toolchain its flake now evaluates to (checked
+	// against the fingerprint's evaluation when the cache made one), asked only once a task would run in it directly.
+	let entered: boolean | undefined;
+	const direct = () => (entered ??= inDevShell(taskEnv, top, shell ?? undefined, nixStats ?? undefined));
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;
 	const [gateExe, ...gatePrefix] = own ? questExecutable(io.entry!) : [requireProgram("quest", io.env)];
-	const programs = {
-		bash: requireProgram("bash", io.env),
-		nix: nix ?? (!direct && tasks.some((task) => task.nix) ? requireProgram("nix", io.env) : null),
-	};
-	// Sets the environment of a task run outside `nix develop`, whose dev shell has its own `env`. It runs by name,
-	// since a multi-call coreutils, which its resolved path can be, picks the tool by the name it runs as.
-	if (tasks.some((task) => Object.keys(task.environment).length > 0 && (!task.nix || direct)))
-		requireProgram("env", io.env);
+	const bash = requireProgram("bash", io.env);
+	let nixExe: string | undefined;
+	const nixProgram = () => (nixExe ??= nix ?? requireProgram("nix", io.env));
 	// After the subcommand, where `quest gate` still unwraps `nix develop ... --command` to name the task's command.
 	const nixFlags = nixStats === null ? [] : NIX_JSON_LOG;
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (argv: string[]): string[] =>
 		io.env.MBX_CARGO_SHIM_DIR
-			? [programs.nix!, "develop", ...nixFlags, top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
-			: [programs.nix!, "develop", ...nixFlags, top, "--command", ...argv];
+			? [nixProgram(), "develop", ...nixFlags, top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
+			: [nixProgram(), "develop", ...nixFlags, top, "--command", ...argv];
 
 	// A Cargo workspace task's units are its crates, read with the dev shell's Cargo for a Nix task. Every feature is
 	// on, so each crate's closure holds the optional dependencies a task's own feature flags may build.
@@ -661,7 +665,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			),
 		);
 		const keyedMetadata = cargo.nix && keyedEnv !== null;
-		const shelled = cargo.nix && keyedEnv === null && !direct;
+		const shelled = cargo.nix && keyedEnv === null && !direct();
 		const env = shelled
 			? taskEnv
 			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : taskEnv), ...cargo.environment };
@@ -766,7 +770,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// The build key is shared, while the cache still stores each crate's report and metrics individually.
 	const cacheKey = (unit: Unit) =>
 		unit.task.workspace === "cargo" ? digest([unit.digest, unit.member!.name]) : unit.digest!;
-	/** The digest of everything a cache group reads, including the digests of the groups it runs after. */
+	/**
+	 * The digest of everything a cache group reads in `files`, including the digests of the groups it runs after. For
+	 * any listing but the run's start, as when checking a pass against what changed since, the Cargo configuration is
+	 * read again rather than taken from the start.
+	 */
 	let digestOf:
 		| ((
 				group: Unit[],
@@ -774,9 +782,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				prior: Map<Unit, string | null>,
 		  ) => { digest: string } | { uncached: string })
 		| null = null;
+	/** The working tree as the run read it at its start, which every digest names. */
+	let tree: Tree | null = null;
 	if (caching) {
 		const cargoFiles = workspace === null ? [] : ["Cargo.lock", ...workspace.manifests];
 		const cargoInputs = new WeakMap<TreeFile[], string>();
+		const cargoHomes = new Map<string, CargoConfigs>();
 		digestOf = (group, files, prior) => {
 			const { task, member } = group[0]!;
 			const isCargo = task.workspace === "cargo";
@@ -808,7 +819,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				...Object.fromEntries(variables(taskEnv, task.pass)),
 				...task.environment,
 			};
-			const cargoConfig = cargoConfigs(top, effective);
+			const cargoConfig = cargoConfigs(top, effective, files === tree!.files ? cargoHomes : undefined);
 			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
@@ -842,10 +853,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			});
 			return { digest: key };
 		};
-		const files = treeFiles(top);
+		tree = treeFiles(top);
 		const digests = new Map<Unit, string | null>();
+		const cached: Unit[][] = [];
 		for (const group of cacheGroups) {
-			const key = digestOf(group, files, digests);
+			const key = digestOf(group, tree.files, digests);
 			for (const unit of group) {
 				unit.digest = "digest" in key ? key.digest : null;
 				digests.set(unit, unit.digest);
@@ -855,15 +867,17 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of group) io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
 				continue;
 			}
-			const found = new Map<Unit, TaskResult>();
-			if (cache !== null)
-				for (const unit of group) {
-					const hit = await cache.get(cacheKey(unit));
-					if (hit === undefined || !validLocalJunit(hit)) break;
-					found.set(unit, hit);
-				}
-			if (found.size === group.length) {
-				for (const [unit, hit] of found) hits.set(unit, { result: hit, latencyMs: null });
+			cached.push(group);
+		}
+		// Every disk lookup at once, each group's units included.
+		const found =
+			cache === null
+				? null
+				: await Promise.all(cached.map((group) => Promise.all(group.map((unit) => cache.get(cacheKey(unit))))));
+		for (const [index, group] of cached.entries()) {
+			const results = found?.[index];
+			if (results?.every((hit) => hit !== undefined && validLocalJunit(hit))) {
+				for (const [at, unit] of group.entries()) hits.set(unit, { result: results[at]!, latencyMs: null });
 				continue;
 			}
 			if (!remote) continue;
@@ -921,9 +935,27 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			(unit.task.cache || [...keyed].some((each) => each.task.after.includes(unit.task.name)))
 		)
 			keyed.add(unit);
-	// A keyed unit runs the dev shell's Bash, and `env` when it has an environment table, found before any task starts.
+	// How a Nix task the cache keys none of enters the dev shell: directly when the caller already entered it, else in
+	// the captured shell's environment, else through `nix develop`.
+	const enters = !units.some((unit) => unit.task.nix && !keyed.has(unit) && !omitSetup(unit))
+		? null
+		: direct()
+			? "direct"
+			: shelledEnv !== null
+				? "shelled"
+				: "develop";
+	// A keyed unit, or one in the captured shell, runs the dev shell's Bash, found before any task starts.
 	const keyedBash = keyedEnv === null ? null : requireProgram("bash", keyedEnv);
-	if ([...keyed].some((unit) => Object.keys(unit.task.environment).length > 0)) requireProgram("env", keyedEnv!);
+	const shelledBash = enters === "shelled" ? requireProgram("bash", shelledEnv!) : null;
+	if (enters === "develop") nixProgram();
+	// A unit with an environment table starts its command with `env`, which runs by name, since a multi-call coreutils,
+	// which its resolved path can be, picks the tool by the name it runs as; `nix develop`'s shell has its own.
+	for (const unit of units) {
+		if (Object.keys(unit.task.environment).length === 0) continue;
+		if (keyed.has(unit)) requireProgram("env", keyedEnv!);
+		else if (!unit.task.nix || enters === "direct") requireProgram("env", io.env);
+		else if (enters === "shelled") requireProgram("env", shelledEnv!);
+	}
 	// A directory this run creates, so no other run's or earlier run's report passes for this one's, and nothing
 	// else is touched; creating it is atomic, so two runs cannot share it.
 	const report = options.report === undefined ? null : resolve(options.report);
@@ -941,8 +973,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
 	if (capture) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	const callers: NodeJS.ProcessEnv = { ...taskEnv };
-	delete callers.QUEST_BASE;
 	const nested = io.env.QUEST_GATE_ADMITTED === "1";
 	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
 	// signal. Task gates register their separate command groups with it. In an enclosing cgroup, each
@@ -957,7 +987,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(taskEnv, task.pass)) } : callers),
+			...(batchKeyed(batch)
+				? { ...keyedEnv, ...Object.fromEntries(variables(taskEnv, task.pass)) }
+				: task.nix && enters === "shelled"
+					? shelledEnv
+					: callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
@@ -981,8 +1015,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
 		if (batchKeyed(batch)) return [...launch, keyedBash!, ...script];
-		if (task.nix && !direct) return inShell([...launch, "bash", ...script]);
-		return [...launch, programs.bash, ...script];
+		if (task.nix && enters === "shelled") return [...launch, shelledBash!, ...script];
+		if (task.nix && enters === "develop") return inShell([...launch, "bash", ...script]);
+		return [...launch, bash, ...script];
 	};
 
 	const outcomes = new Map<Unit, Outcome>();
@@ -1175,6 +1210,43 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					);
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
+			/**
+			 * The working tree as it stands, for checking a batch's passes against the digests the run's start read: each
+			 * file then listed, hashed again only once its stamp moved, and each one since added, which may be read.
+			 */
+			const current = (): TreeFile[] => {
+				const start = tree!;
+				// A submodule's commit can move with no stamp changing, so a tree holding one is read again whole.
+				if (start.files.some((file) => file.mode === "160000")) return treeFiles(top).files;
+				const moved: { file: TreeFile; was: string }[] = [];
+				const files = start.files.map((file) => {
+					if (stamp(top, file.path) === start.stamps.get(file.path)) return file;
+					const again = { ...file, oid: CHANGED };
+					moved.push({ file: again, was: file.oid });
+					return again;
+				});
+				// A file rewritten with the same bytes and mode, such as by a generator, keeps its id.
+				const rehash = moved.filter(({ file }) => {
+					if (!file.mode.startsWith("100") || file.path.includes("\n")) return false;
+					const info = lstatSync(join(top, file.path), { throwIfNoEntry: false });
+					return info?.isFile() === true && (info.mode & 0o100 ? "100755" : "100644") === file.mode;
+				});
+				if (rehash.length > 0) {
+					const paths = rehash.map(({ file }) => file.path).join("\n");
+					const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
+					rehash.forEach(({ file, was }, index) => {
+						if (oids[index] === was) file.oid = was;
+					});
+				}
+				// Each file added since, staged or not, and each tracked one deleted when the run started, then restored.
+				const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0");
+				for (const path of listed)
+					if (path !== "" && !path.endsWith("/") && !start.stamps.has(path))
+						files.push({ path, mode: "100644", oid: CHANGED });
+				for (const [path, was] of start.stamps)
+					if (was === null && stamp(top, path) !== null) files.push({ path, mode: "100644", oid: CHANGED });
+				return files;
+			};
 			/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
 			const rediscovered = new WeakMap<TreeFile[], JsWorkspace>();
 			/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
@@ -1192,7 +1264,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
 				// A JS package's digest names the lock packages discovery resolved, which an install meanwhile may
 				// have changed under its tests.
-				if (unit.task.workspace === "js") {
+				if (unit.task.workspace === "js" && stamp(top, "bun.lock") !== tree!.stamps.get("bun.lock")) {
 					let workspace = rediscovered.get(files);
 					if (workspace === undefined) {
 						workspace = jsWorkspace(
@@ -1247,7 +1319,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
 				// Nix's JSON log of a unit run through `nix develop`, tallied and printed as its text. A task's own Nix
 				// logging JSON to the same stderr counts too, its lines printed as text.
-				const nixLine = nixStats !== null && command(batch)[0] === programs.nix ? nixStats.stream() : undefined;
+				const nixLine = nixStats !== null && command(batch)[0] === nixExe ? nixStats.stream() : undefined;
 				const lines = [
 					prefixed(prefix, child.stdout!, io.stdout),
 					prefixed(prefix, child.stderr!, io.stderr, nixLine),
@@ -1341,7 +1413,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						let files: TreeFile[] | string | null = null;
 						if (batch.some(record))
 							try {
-								files = treeFiles(top);
+								files = current();
 							} catch (error) {
 								files = `its inputs could not be read again: ${(error as Error).message}`;
 							}
@@ -1432,6 +1504,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (cancel.signal.aborted) return cancelled(cancel.signal);
 	return counts.has("failed") || counts.has("cancelled") || refused.length > 0 ? 1 : 0;
 }
+
+/** The id of a file changed or added since the run read the tree, which no digest names. */
+const CHANGED = "changed";
 
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
