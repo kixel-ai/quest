@@ -165,6 +165,13 @@ work or `/quest-import` to bring in open GitHub issues.
 
 ## Remove
 
+Releases before `quest records flush` ran a resident session-record sender. On
+a host where `quest records install` set one up, remove it before or after
+upgrading, as [README's Session records](README.md#session-records) says: run
+`quest records uninstall` with the old release, or remove the systemd user unit
+`quest-records.service`, the launchd agent `dev.moq.quest.records`, or the
+Windows scheduled task `Quest Records <SID>` by hand.
+
 1. Run `quest uninstall`. It removes only unmodified stubs of any version, the
    `Quests: ` line, and the merge driver, and never deletes the quest tree.
 2. Remove the pin added above: the mise entry, or the flake input and dev

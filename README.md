@@ -3662,14 +3662,16 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record, and
 `quest review`, `quest advise`, and agent turns, then starts `quest records flush`
-in the background at low priority, which sends the queue once and exits. A
-turn's stop starts none while the last pass began under 15 minutes ago, since a
-pass runs token-max and reads GitHub; `SessionEnd` and the commands always start
-one. Each pass scans transcripts at most once per queued destination, from its
-earliest eligible session start. One flush runs per user at a time, under an OS
-file lock, so passes never overlap and a session's uploads reach the store in
-order; a flush that finds another running leaves it the request, and the running
-one passes again before it exits:
+in the background at low priority. Passes start at least 15 minutes apart, since
+a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
+until when. Each pass scans transcripts at most once per queued destination,
+from its earliest eligible session start. One flush runs per user at a time,
+under an OS file lock, so passes never overlap and a session's uploads reach the
+store in order; a flush that finds another running leaves it the request, which
+the running one takes up. The running one exits once no stop queued since its
+last pass, resend, or unfinished transcript asks for another pass and no failing
+group's backoff ends after it, so a queued record waits at most 15 minutes, or
+its backoff, with no other trigger:
 
 ```console
 $ quest records flush
@@ -3680,7 +3682,18 @@ $ quest records flush
 No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,
 run `quest records flush` from an hourly OS timer. A killed flush abandons only
-its current pass, which the next one repeats.
+its current pass, which the next one repeats. A flush that fails outside a pass,
+as when it cannot take its lock, leaves the failure for the next stop to say.
+
+Releases before `quest records flush` ran a resident sender that
+`quest records install` set up. Before upgrading a host that installed it, run
+`quest records uninstall` with the old release, or remove it by hand: the
+systemd user unit `quest-records.service` (`systemctl --user disable --now
+quest-records.service`), the launchd agent `dev.moq.quest.records`
+(`launchctl bootout gui/$(id -u)/dev.moq.quest.records`), or the Windows
+scheduled task `Quest Records <SID>`. Left in place, it fails each minute on the
+missing `records sender` command, or, pinned to an old binary, keeps sending
+beside the new flushes.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.
@@ -3695,7 +3708,8 @@ or 403 stops records and heartbeats until `quest login` signs in again.
 A flush uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
 `GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
-with the preceding UTC hour's direct API attempts from Quest's account client,
+with a completed UTC hour's direct API attempts from Quest's account client, one
+for each hour since the last upload up to a week back, its `at` the next hour's start,
 including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
 are outside the count. A flush marks the first hour as partial if it started

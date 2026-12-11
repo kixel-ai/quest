@@ -278,6 +278,16 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): void {
 	writeObject(join(stateDirectory(env), "pending", `${pending.queued}.json`), pending);
+	requestFlush(env);
+}
+
+/** The marker asking for another records pass, which the flush holding the lock takes up (see flush.ts). */
+export const flushRequest = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush", "requested");
+
+/** Ask for another records pass, as every queued stop does, so none waits on an unrelated trigger. */
+export function requestFlush(env: NodeJS.ProcessEnv): void {
+	mkdirSync(dirname(flushRequest(env)), { recursive: true, mode: 0o700 });
+	writeFileSync(flushRequest(env), "");
 }
 
 type PendingFile = Pending & { retriedRead?: boolean };
@@ -963,6 +973,7 @@ async function sendTo(
 							read: from,
 							retriedRead: true,
 						} satisfies PendingFile);
+						requestFlush(deps.env);
 						continue;
 					}
 					exhausted.add(unread);
@@ -1418,6 +1429,18 @@ function backOff(deps: SendDependencies, id: string): number {
 
 function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 	rmSync(backoffPath(env, id), { force: true });
+}
+
+/** The earliest deadline after `after`, epoch ms, at which a failing group is tried again, or null when none is. */
+export function nextRetry(env: NodeJS.ProcessEnv, after: number): number | null {
+	const dir = join(stateDirectory(env), "backoff");
+	if (!existsSync(dir)) return null;
+	let next: number | null = null;
+	for (const name of readdirSync(dir)) {
+		const at = (readObject(join(dir, name)) as Partial<Backoff>).next;
+		if (typeof at === "number" && at > after && (next === null || at < next)) next = at;
+	}
+	return next;
 }
 
 /**

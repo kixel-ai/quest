@@ -114,8 +114,12 @@ queue's land daemon still runs on Linux or macOS.
 ## Update or remove
 
 Agent hooks queue session records and start `quest records flush` in the
-background, which sends them once and exits, so no service or scheduled task
-runs. Run `quest records flush` yourself to send the queue now.
+background, so no service or scheduled task runs. Run `quest records flush`
+yourself to send the queue. A release before `quest records flush` ran a
+scheduled task named `Quest Records <SID>`; before upgrading such a host, run
+`quest records uninstall` with that release, or delete the task with
+`Unregister-ScheduledTask -TaskName 'Quest Records <SID>'`, giving the user's
+SID.
 
 For mise, update or remove the Quest entry where you installed it, in the
 repository or in the global mise config. For an archive install, stop active

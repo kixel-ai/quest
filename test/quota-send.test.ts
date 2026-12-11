@@ -4,11 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
-import {
-	attributeGitHubRequests,
-	countGitHubRequests,
-	previousGitHubRequests,
-} from "../packages/cli/src/github-requests";
+import { attributeGitHubRequests, countGitHubRequests, gitHubRequests } from "../packages/cli/src/github-requests";
 import { GitHub } from "../packages/core/src/github/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
@@ -26,7 +22,8 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
 	writeTokens(env, { [URL_]: "secret" });
 	const clock = { now: Date.parse("2026-11-30T12:00:00Z"), github: true };
-	if (observed) previousGitHubRequests(env, clock.now - HOUR);
+	// Counting began before the previous hour, so it is whole.
+	if (observed) gitHubRequests(env, 0, clock.now - HOUR);
 	const posted: { token: string; body: unknown; at: number }[] = [];
 	const counts: QuotaUpload[] = [];
 	const lookups: string[] = [];
@@ -227,6 +224,32 @@ test("the first partial hour reports recorded attempts and leaves an unobserved 
 	h.clock.now = first;
 	await quotaPass(h.deps);
 	expect(h.counts).toEqual([{ host: "fedora", at: first / 1000, samples: [], requests: 1, partial: true }]);
+});
+
+test("a pass hours after the last counts every hour completed between, back a week", async () => {
+	const h = host(Array.from({ length: 3 }, () => ok));
+	const first = h.clock.now;
+	await quotaPass(h.deps);
+	const count = countGitHubRequests((async () => Response.json({})) as typeof fetch, h.env, h.deps.now, () => {});
+	// Attempts in the first hour and the third, then no pass until three hours after the first.
+	h.clock.now = first + HOUR / 2;
+	await count("https://api.github.com/user");
+	h.clock.now = first + 2 * HOUR + HOUR / 2;
+	await count("https://api.github.com/user");
+	await count("https://api.github.com/user");
+	h.clock.now = first + 3 * HOUR + MINUTE;
+	await quotaPass(h.deps);
+	const hours = (from: number, n: number) => Array.from({ length: n }, (_, i) => from / 1000 + 3600 * (i + 1));
+	expect(h.counts.map((p) => p.at)).toEqual([first / 1000, ...hours(first, 3)]);
+	expect(h.counts.map((p) => p.requests)).toEqual([0, 1, 0, 2]);
+	// After more than a week idle, only the hours Kixel Quest still takes, each once.
+	h.counts.length = 0;
+	h.clock.now += 2 * QUOTA_AGE;
+	await quotaPass(h.deps);
+	expect(h.counts).toHaveLength(QUOTA_AGE / HOUR);
+	expect(h.counts[0]!.at * 1000).toBeGreaterThan(h.clock.now - QUOTA_AGE);
+	expect(h.counts.at(-1)!.at * 1000).toBe(Math.floor(h.clock.now / HOUR) * HOUR);
+	expect(h.queuedCounts()).toEqual([]);
 });
 
 test("a sample queued through an outage posts later with its original at, oldest first", async () => {

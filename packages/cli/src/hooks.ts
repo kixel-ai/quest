@@ -383,11 +383,8 @@ export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
 	/** Whether Codex runs the hook (`quest hook --codex`), which loads no rule files itself. */
 	codex?: boolean;
-	/**
-	 * Start a records flush in the background once a stop queued a record, `throttled` for a turn's stop (see
-	 * `startFlush`); absent under test.
-	 */
-	flush?: (throttled: boolean) => void;
+	/** Start a records flush in the background once a stop queued a record; absent under test. */
+	flush?: () => void;
 }
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
@@ -657,7 +654,7 @@ function agyLifecycle(
 	} catch (error) {
 		noted = error;
 	}
-	if (queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true }).queued) flush?.(true);
+	if (queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true }).queued) flush?.();
 	if (noted !== null) throw noted;
 }
 
@@ -796,7 +793,7 @@ export function startContext(head: string, rules: readonly Rule[]): string {
 }
 
 /**
- * Queue the session's record and start a flush, throttled but for SessionEnd. Claude Code's SubagentStop queues the
+ * Queue the session's record and start a flush. Claude Code's SubagentStop queues the
  * parent so its children are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
@@ -816,7 +813,7 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	try {
 		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet });
 		notices = queued.notices;
-		if (queued.queued) deps.flush?.(!quiet);
+		if (queued.queued) deps.flush?.();
 	} catch (error) {
 		if (quiet) throw error;
 		notices = [

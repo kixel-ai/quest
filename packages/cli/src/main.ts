@@ -212,8 +212,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		out.stderr(`quest: ${line}\n`);
 	};
 	// Only the installed CLI starts a flush of itself; under test nothing runs one.
-	const flushRecords = (throttled: boolean): void => {
-		if (out.entry) startFlush(process.env, out.entry, throttled);
+	const flushRecords = (): void => {
+		if (out.entry) startFlush(process.env, out.entry);
 	};
 	const withQuestions = async <T>(
 		run: (ask: (question: string) => Promise<string | null>) => Promise<T>,
@@ -1917,7 +1917,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const agentDependencies = () =>
 		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
 			try {
-				if (queue(stopped, process.env, { quiet: true }).queued) flushRecords(true);
+				if (queue(stopped, process.env, { quiet: true }).queued) flushRecords();
 			} catch {
 				// Record queuing must never fail a finished agent turn.
 			}
@@ -2424,10 +2424,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("flush")
 		.summary("Send queued session records, heartbeats, quota, and host metrics once, then exit")
 		.description(
-			"Run one flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
-				"in the background after queuing a record: a turn's stop starts none while the last pass began under " +
-				`${RECORDS_INTERVAL / 60_000} minutes ago. One flush runs per user at a time; one that finds another running exits at once, and ` +
-				"the running one passes again before it ends. Hosts that should report while no agent runs, such as always-on servers, run it " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
+				"in the background after queuing a record. Passes start at least " +
+				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One flush runs per user at a time; one that finds another running exits at once, and ` +
+				"the running one passes again for it. The running one stays until no queued stop asks for another pass and no failing group's " +
+				"backoff ends after its last, so a record waits at most that interval, or its backoff, without another trigger. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
 				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
@@ -2452,7 +2453,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
-				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
+				"attempts in each completed hour since its last, up to a week back, to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
@@ -2475,6 +2476,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						interval: BACKOFF_START,
 						host: hostname(),
 						lock: lockFile,
+						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 					},
 					log,
 				),
@@ -2935,7 +2937,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							);
 						}
 					}
-					if (any) flushRecords(false);
+					if (any) flushRecords();
 				};
 				// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 				const own = runsFromCheckout(root(), out.entry);
@@ -3146,7 +3148,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					try {
 						const queued = queue(session, process.env);
 						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-						if (queued.queued) flushRecords(false);
+						if (queued.queued) flushRecords();
 					} catch (error) {
 						warn(
 							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
@@ -3572,13 +3574,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
-				`a turn's stop only once ${RECORDS_INTERVAL / 60_000} minutes have passed since the last flush began. Claude Code's and Codex's Stop and SubagentStop ` +
+				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
 				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
 				"write_file, edit_file, and ask_question calls get the same checks, with no context or routing; " +
 				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
-				"SessionStart keeps where the conversation started, and Stop notes its branch, queues its record, and starts a throttled flush.",
+				"SessionStart keeps where the conversation started, and Stop notes its branch, queues its record, and starts a flush.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.option("--agy", "The event is Antigravity's")

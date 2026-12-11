@@ -27,7 +27,7 @@ import {
 	parseWorkerUpload,
 } from "../packages/core/src/core";
 import { agyHook, hook } from "../packages/cli/src/hooks";
-import { type FlushDependencies, RECORDS_INTERVAL, flush, flushDue } from "../packages/cli/src/flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
 	HEARTBEAT_INTERVAL,
 	type Pending,
@@ -1107,29 +1107,39 @@ test.each([false, true])("SessionEnd leaves flush notices for the next visible s
 	expect(hook(stop, deps)).toBe("");
 });
 
-test.each([false, true])("a stop that queues starts a flush, throttled but at SessionEnd (Codex: %s)", (codex) => {
+test.each([false, true])("every stop that queues starts a flush (Codex: %s)", (codex) => {
 	const env = home();
 	const cwd = checkout();
-	const started: boolean[] = [];
-	const deps = { env, codex, flush: (throttled: boolean) => started.push(throttled) };
+	let started = 0;
+	const deps = { env, codex, flush: () => started++ };
 	const base = { cwd, session_id: "s1", transcript_path: transcript() };
 	hook({ ...base, hook_event_name: "Stop", background_tasks: [], ...(codex && { turn_id: "t1" }) }, deps);
 	hook({ ...base, hook_event_name: "SessionEnd" }, deps);
-	expect(started).toEqual([true, false]);
+	expect(started).toBe(2);
 	// Nothing queued, as for a user signed in nowhere, starts nothing.
 	const signedOut = { ...deps, env: home(null) };
 	hook({ ...base, hook_event_name: "SessionEnd" }, signedOut);
-	expect(started).toEqual([true, false]);
+	expect(started).toBe(2);
 	const agyTranscript = join(tempDir(), "transcript.jsonl");
 	writeFileSync(agyTranscript, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
 	const agy = JSON.stringify({ hookEventName: "Stop", cwd, conversationId: "c1", transcriptPath: agyTranscript });
 	agyHook(agy, env, deps.flush);
-	expect(started).toEqual([true, false, true]);
+	expect(started).toBe(3);
 });
 
-/** Flush dependencies over `sender`'s, with a lock held by at most one flush at a time. */
-function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () => {}) {
+/**
+ * Flush dependencies over `sender`'s, with a lock held by at most one flush at a time and a sleep that moves the
+ * sender's clock, noting each wait and, from the flush's own stamp, each pass's start.
+ */
+function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () => {}, onSleep: () => void = () => {}) {
 	const lock = { held: false };
+	const passes: number[] = [];
+	const waits: number[] = [];
+	const stamp = join(sent.deps.env.XDG_STATE_HOME!, "quest", "records", "flush", "passed");
+	const note = () => {
+		const at = existsSync(stamp) ? Number(readFileSync(stamp, "utf8")) : null;
+		if (at !== null && at !== passes.at(-1)) passes.push(at);
+	};
 	const deps: FlushDependencies = {
 		...sent.deps,
 		host: "laptop",
@@ -1141,36 +1151,69 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 				lock.held = false;
 			};
 		},
+		sleep: async (ms) => {
+			note();
+			waits.push(ms);
+			sent.clock.now += ms;
+			onSleep();
+		},
 	};
 	const log: string[] = [];
-	return { deps, lock, log, run: () => flush(deps, (line) => log.push(line)) };
+	const run = async (with_: FlushDependencies = deps) => {
+		try {
+			return await flush(with_, (line) => log.push(line));
+		} finally {
+			note();
+		}
+	};
+	return { deps, lock, log, passes, waits, run };
 }
 
-test("a flush retries a failed group once its backoff passes, and beats naming its session", async () => {
+test("a flush retries a failed group itself, a full interval after the failed pass, and beats naming its session", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	let status = 500;
-	const sent = sender(env, () => status, [session("s1", "quest/m0/a")]);
-	const { run, log } = flushing(sent);
+	const sent = sender(env, () => (sent.uploads.length < 2 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	const { run, log, passes, waits } = flushing(sent);
+	const start = sent.clock.now;
 	expect(await run()).toBe(false);
 	expect(log[0]).toContain("tried again by the first flush after 1 minute");
 	expect(log[1]).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
-	expect(pending(env)).toHaveLength(1);
-	status = 200;
-	// Still backing off, so nothing is sent and nothing fails.
-	expect(await run()).toBe(true);
-	expect(sent.uploads).toHaveLength(1);
-	sent.clock.now += 60_000;
-	expect(await run()).toBe(true);
+	// Its one-minute backoff ends well before the interval, which holds the next pass off.
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([RECORDS_INTERVAL]);
 	expect(sent.uploads).toHaveLength(2);
 	expect(log.at(-1)).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
 	expect(pending(env)).toEqual([]);
-	// The heartbeat went out on the first flush and is not due again within the interval.
+	// The heartbeat went out on the first pass and is not due again within the interval.
 	expect(sent.beats).toHaveLength(1);
 });
 
-test("a flush that finds another running leaves it the request, which it takes up before ending", async () => {
+test("a flush waits out a long backoff in steps, passing for a stop queued meanwhile, never sooner than the interval", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	// Kixel Quest recovers by the second upload.
+	const sent = sender(env, () => (sent.uploads.length < 2 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	sent.deps.interval = 40 * 60_000;
+	const { run, passes, waits } = flushing(
+		sent,
+		() => {},
+		() => {
+			// A turn ends during the first wait.
+			if (waits.length === 1) queue(stopped(root), env);
+		},
+	);
+	const start = sent.clock.now;
+	expect(await run()).toBe(false);
+	// The request is taken up once the interval passes, though its group still backs off and sits that pass out;
+	// the backoff's end brings the pass that sends both stops.
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL, start + 40 * 60_000]);
+	expect(waits).toEqual([RECORDS_INTERVAL, RECORDS_INTERVAL, 40 * 60_000 - 2 * RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -1182,11 +1225,12 @@ test("a flush that finds another running leaves it the request, which it takes u
 		second = other.run();
 	});
 	const first = flushing(sent);
-	const other = { run: () => flush({ ...first.deps }, (line) => first.log.push(line)) };
+	const other = { run: () => first.run({ ...first.deps }) };
+	const start = sent.clock.now;
 	expect(await first.run()).toBe(true);
 	expect(await second).toBe(true);
 	expect(first.log).toContain("another flush is running, which takes up this request");
-	expect(sent.windows).toHaveLength(2);
+	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
 	expect(pending(env)).toEqual([]);
 	expect(first.lock.held).toBe(false);
 });
@@ -1208,16 +1252,33 @@ test("a request made as the running flush releases its lock is taken up, not str
 	expect(pending(env)).toEqual([]);
 });
 
-test("a turn's stop starts a flush only once the last pass began fifteen minutes ago", async () => {
+test("a flush started within the interval of the last pass waits for it, and a clock set back waits for nothing", async () => {
 	const env = home();
 	const sent = sender(env, 200, []);
 	const start = sent.clock.now;
-	expect(flushDue(env, start)).toBe(true);
-	await flushing(sent).run();
-	expect(flushDue(env, start + RECORDS_INTERVAL - 1)).toBe(false);
-	expect(flushDue(env, start + RECORDS_INTERVAL)).toBe(true);
-	// A clock set back never stops flushes for good.
-	expect(flushDue(env, start - 1)).toBe(true);
+	const { run, passes, waits, log } = flushing(sent);
+	await run();
+	sent.clock.now += 5 * 60_000;
+	await run();
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 5 * 60_000]);
+	expect(log).toContain(`waiting until ${new Date(start + RECORDS_INTERVAL).toISOString()} for the next pass`);
+	sent.clock.now = start - 60_000;
+	await run();
+	expect(passes.at(-1)).toBe(start - 60_000);
+	expect(waits).toHaveLength(1);
+});
+
+test("a flush that fails outside its steps leaves the failure for the next stop hook", async () => {
+	const env = home();
+	const { deps, run } = flushing(sender(env, 200, []));
+	deps.lock = async () => {
+		throw new Error("flock is not installed");
+	};
+	await expect(run()).rejects.toThrow("flock is not installed");
+	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toBe(
+		"a records flush failed, so queued records wait: flock is not installed\n",
+	);
 });
 
 test("a stop queued while its earlier record uploads stays queued", async () => {
@@ -1394,6 +1455,24 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	expect(pending(env)).toEqual([]);
 	// s2 stays remembered, as main heads no PR either.
 	expect(remembered(env)).toEqual(["s2"]);
+});
+
+test("a flush sends the resend its own pass queues, an interval later, with no other trigger", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	await sendPass(sender(env, 200, [first]).deps);
+	const s2 = later(env, root, "s2");
+	const next = sender(env, 200, [first, s2], () => {}, [opened(9, "fix/x", "2026-11-06T13:30:00Z")]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const { run, passes } = flushing(next);
+	await run();
+	expect(
+		next.uploads.map((upload) => parseWorkerUpload(upload.body).records.map((r) => [r.session, r.pulls])),
+	).toEqual([[["s2", []]], [["s1", [9]]]]);
+	expect(passes).toEqual([Date.parse("2026-11-06T14:00:00Z"), Date.parse("2026-11-06T14:00:00Z") + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a session whose checkout is deleted names the repository and PR it started on", async () => {
