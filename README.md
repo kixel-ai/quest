@@ -1686,8 +1686,8 @@ command kept busy over one sample in the last minute. While gated commands run,
 the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Commands start only while that, plus recent and
-queued admissions, stays under the load limit. Its
+ended counts for nothing. That counts as load like any other: commands start at
+once only while it, plus recent and queued admissions, stays under the limit. Its
 memory can lull the same way, so on Linux with cgroup v2 memory accounting the
 gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
