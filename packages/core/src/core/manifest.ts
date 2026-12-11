@@ -86,6 +86,11 @@ export interface ManifestRepo {
 	 * one, as to those two, selects every Nix task, while its digest names the shell by its derivation, not their bytes.
 	 */
 	shell: string[];
+	/**
+	 * Whether `quest test` caches the sanitized non-secret dev-shell environment delta on disk keyed by its derivation.
+	 * Set false when a custom `shellHook` reads mutable untracked files outside the derivation.
+	 */
+	shellEnvCache: boolean;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -93,7 +98,7 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
 
 /**
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
- * prerequisite that runs only when a picked test runs after it, or `--only` names it.
+ * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
 export interface ManifestTask {
 	name: string;
@@ -157,7 +162,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell"];
+const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell", "shell_env_cache"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -308,7 +313,14 @@ export function parseQuestManifest(text: string): ParsedManifest {
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {
-	const repo: ManifestRepo = { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] };
+	const repo: ManifestRepo = {
+		merge: "main",
+		release: null,
+		cache: [],
+		invalidateAll: [],
+		shell: [],
+		shellEnvCache: true,
+	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
 		return repo;
@@ -320,6 +332,8 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.invalidate_all !== undefined)
 		repo.invalidateAll = read.patterns("[repo] invalidate_all", table.invalidate_all);
 	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);
+	if (table.shell_env_cache !== undefined)
+		repo.shellEnvCache = read.boolean("[repo] shell_env_cache", table.shell_env_cache) ?? repo.shellEnvCache;
 	return repo;
 }
 

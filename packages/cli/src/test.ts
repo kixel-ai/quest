@@ -49,15 +49,18 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
+	SHELL_LIVE_PREFIXES,
+	SHELL_LIVE_VARIABLES,
+	SHELL_STABLE_VARIABLES,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 	type TreeFile,
+	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
 	inputFiles,
-	shellEnvironment,
 	shellVariables,
 	taskCache,
 	treeFiles,
@@ -384,57 +387,10 @@ const KEYED_VARIABLES = [
 const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARGO_RESOLVER_", "NEXTEST_"];
 
 /**
- * The caller's variables the dev shell's captured environment starts from, unrecorded: where it runs, as whom, and how
- * Nix, Quest's gate, and mbx reach their state and credentials, none of which a passing result depends on. A location
- * varies by session, such as `TMPDIR`, so keying it would miss every time. `PATH` differs between a host's sessions
- * while a keyed task takes its tools from the dev shell, which puts its own first. Windows needs its own to start any
- * program.
+ * The caller's variables carried into keyed tasks unrecorded: where it runs, as whom, and how Nix, Quest's gate,
+ * and mbx reach their state and credentials. Disk-backed capture receives only the stable non-secret subset.
  */
-const CARRIED_VARIABLES = [
-	"PATH",
-	"HOME",
-	"CARGO_HOME",
-	"CARGO_TARGET_DIR",
-	"CARGO_BUILD_TARGET_DIR",
-	"CARGO_BUILD_JOBS",
-	"SSH_AUTH_SOCK",
-	"GH_TOKEN",
-	"GITHUB_TOKEN",
-	"CLAUDE_CODE_SESSION_ID",
-	"CODEX_THREAD_ID",
-	"NIX_USER_CONF_FILES",
-	"XDG_CONFIG_DIRS",
-	"XDG_DATA_DIRS",
-	"USER",
-	"LOGNAME",
-	"TERM",
-	"TMPDIR",
-	"XDG_CACHE_HOME",
-	"XDG_CONFIG_HOME",
-	"XDG_DATA_HOME",
-	"XDG_STATE_HOME",
-	"XDG_RUNTIME_DIR",
-	"DBUS_SESSION_BUS_ADDRESS",
-	"NIX_CONFIG",
-	"NIX_REMOTE",
-	"NIX_SSL_CERT_FILE",
-	"SSL_CERT_FILE",
-	"SYSTEMROOT",
-	"WINDIR",
-	"COMSPEC",
-	"PATHEXT",
-	"USERPROFILE",
-	"APPDATA",
-	"LOCALAPPDATA",
-	"TEMP",
-	"TMP",
-];
-
-/**
- * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
- * credentials and profiles, such as mbx's remote reads.
- */
-const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
+const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
 /**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
@@ -603,16 +559,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const value = action();
 		return [value, io.now() - begun];
 	};
+	const timedAsync = async <T>(action: () => Promise<T>): Promise<[T, number]> => {
+		const begun = io.now();
+		const value = await action();
+		return [value, io.now() - begun];
+	};
 	let shell: ReturnType<typeof devShell> | null = null;
 	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, io.env, nixStats ?? undefined));
-	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
-	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
-	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
-	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
-	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
+	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
+	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
+	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
+	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
+	// (and `--no-cache` bypasses the cache altogether).
+	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
+	const useShellEnvCache = manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
-		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
+		[captured, devShellCaptureMs] = await timedAsync(() =>
+			cachedShellEnvironment({
+				nix: nix!,
+				top,
+				drvPath: shell!,
+				env: io.env,
+				liveCarried: carried,
+				useCache: useShellEnvCache,
+				log: nixStats ?? undefined,
+			}),
+		);
 	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
@@ -871,6 +845,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			if (found.size === group.length) for (const [unit, hit] of found) hits.set(unit, hit);
 		}
 	}
+	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
+	// writes, even when the test in between replays a cached pass.
+	const needed = new Set<string>();
+	for (const unit of units) if (unit.task.kind === "test" && !hits.has(unit)) needed.add(unit.task.name);
+	for (const task of [...tasks].reverse()) {
+		if (task.kind === "setup" && options.only?.includes(task.name)) needed.add(task.name);
+		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
+	}
+	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
 	// `after`, since what it writes under that digest must not vary either. Units come after those they run after.
 	const keyed = new Set<Unit>();
@@ -1024,6 +1007,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						outcomes.set(unit, "skipped");
 						io.stderr(`quest: ${unit.name} skipped, since ${blocker.task.name} did not pass\n`);
 					} else if (!stopping && before.every((each) => outcomes.get(each) === "passed")) {
+						// Preserve ordering through omitted steps when an earlier setup is still needed elsewhere.
+						if (omitSetup(unit)) {
+							outcomes.set(unit, "passed");
+							continue;
+						}
 						// A workspace task's hits replay and its misses run together, sharing its reports.
 						// A Cargo task has either all hits or all misses, preserving its package selection.
 						if (task.workspace !== null && !clearReports(unit)) continue;
@@ -1325,6 +1313,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	const counts = new Map<Outcome, number>();
 	for (const unit of units) {
+		if (omitSetup(unit)) continue;
 		const outcome = outcomes.get(unit) ?? "skipped";
 		counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
 		const result = results.get(unit);
