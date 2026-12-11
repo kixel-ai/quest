@@ -903,7 +903,6 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 /** A transcript chunk of `text` from `offset` in kixel-ai/transcripts' session `t1`. */
 const chunk = (text: string, offset: number, fields: Record<string, unknown> = {}) => ({
 	repositoryId: repositoryId("kixel-ai/transcripts"),
-	repository: "kixel-ai/transcripts",
 	harness: "claude",
 	session: "t1",
 	file: "t1.jsonl",
@@ -1027,10 +1026,10 @@ test("a transcript chunk without an ingest token, for an unadmitted repository, 
 		(await post(INGEST.transcripts.path, body, token)).status;
 	expect(await status(chunk(text, 0, { session: "refused" }), null)).toBe(401);
 	expect(await status(chunk(text, 0, { session: "refused" }), QUERY_TOKEN)).toBe(401);
-	const elsewhere = { repositoryId: repositoryId("kixel-ai/elsewhere"), repository: "kixel-ai/elsewhere" };
+	const elsewhere = { repositoryId: repositoryId("kixel-ai/elsewhere") };
 	expect(await status(chunk(text, 0, { session: "refused", ...elsewhere }))).toBe(403);
 	// An App removal withdraws the repository, as the seed records one.
-	const withdrawn = { repositoryId: repositoryId("kixel-ai/withdrawn"), repository: "kixel-ai/withdrawn" };
+	const withdrawn = { repositoryId: repositoryId("kixel-ai/withdrawn") };
 	expect(await status(chunk(text, 0, { session: "withdrawn", ...withdrawn }))).toBe(200);
 	await insert(db, "app_repositories", [
 		{ repository_id: withdrawn.repositoryId, installation: 1, admitted: false, at: iso(Date.now()) },
@@ -1052,10 +1051,9 @@ test("a transcript chunk without an ingest token, for an unadmitted repository, 
 	expect(await status(chunk('{"n":1}', 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(`${text}\ud800\n`, 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(text, -1, { session: "refused" }))).toBe(400);
-	// Many short lines or a long repository name would expand a small post into far more row data.
+	// Many short lines would expand a small post into far more row data.
 	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT + 1), 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT), 0, { session: "refused", ...elsewhere }))).toBe(403);
-	expect(await status(chunk(text, 0, { session: "refused", repository: `kixel-ai/${"r".repeat(101)}` }))).toBe(400);
 	expect(await status({ ...chunk(text, 0, { session: "refused" }), path: "/home/me/t1.jsonl" })).toBe(400);
 	// Whole lines, but over the limit, refused before any is read.
 	const over = '{"n":1}\n'.repeat(Math.ceil(INGEST.transcripts.limit / 8));

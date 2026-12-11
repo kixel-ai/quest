@@ -9,8 +9,6 @@ import { parser } from "./parse";
  */
 export interface TranscriptUpload {
 	repositoryId: number;
-	/** The repository as lowercase `owner/repo`. */
-	repository: string;
 	/** The CLI that ran the session, as its record names it. */
 	harness: string;
 	/** The harness's session ID, as its record names it. */
@@ -23,13 +21,13 @@ export interface TranscriptUpload {
 	text: string;
 }
 
-const { fail, isObject, text, exact, whole, pull, repository } = parser("transcript post");
+const { fail, isObject, text, exact, whole, pull } = parser("transcript post");
 
 /** The longest harness, session, or file name a post keeps, in characters; each is part of the table's sort key. */
 export const TRANSCRIPT_NAME_LIMIT = 256;
 
 /**
- * The most lines a post holds. Each becomes a row repeating the post's names, so this bounds what a post of many short
+ * The most lines a post holds. Each becomes a row repeating the post's key, so this bounds what a post of many short
  * lines expands to; a sender splits a longer run of lines across posts.
  */
 export const TRANSCRIPT_LINE_LIMIT = 10_000;
@@ -49,7 +47,7 @@ const name = (value: unknown, field: string): string => {
  */
 export function parseTranscript(value: unknown): TranscriptUpload {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repositoryId", "repository", "harness", "session", "file", "offset", "text"], "the post");
+	exact(value, ["repositoryId", "harness", "session", "file", "offset", "text"], "the post");
 	const file = name(value.file, "the file");
 	if (/[/\\\0]/.test(file) || file === "." || file === "..") fail("the file is not a file name");
 	const body = text(value.text, "the text");
@@ -61,7 +59,6 @@ export function parseTranscript(value: unknown): TranscriptUpload {
 	if (/\p{Surrogate}/u.test(body)) fail("the text is not well-formed Unicode");
 	return {
 		repositoryId: pull(value.repositoryId, "the repository ID"),
-		repository: repository(value.repository, "the repository"),
 		harness: name(value.harness, "the harness"),
 		session: name(value.session, "the session"),
 		file,

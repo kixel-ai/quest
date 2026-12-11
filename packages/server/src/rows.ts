@@ -427,7 +427,6 @@ export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
 					...key,
 					byte_offset: u64(offset, "a line's offset"),
 					line,
-					repository: upload.repository,
 					host: sender.host,
 				};
 				offset += Buffer.byteLength(line) + 1;

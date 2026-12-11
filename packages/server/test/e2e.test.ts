@@ -138,7 +138,6 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	// No sender posts transcripts yet (wire.ts's `Unposted`), so the endpoint lands a chunk of its own.
 	const transcript = {
 		repositoryId: REPOSITORY_ID,
-		repository: "kixel-ai/quest",
 		harness: "claude",
 		session: "s1",
 		file: "s1.jsonl",
