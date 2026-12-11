@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 
 import { PR_DETAIL, dashboards } from "../dashboards/dashboards";
 import { type Connection, rows } from "../src/shared/clickhouse";
-import { sharedClickHouse } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
 import { ALL, type Value, interpolate } from "./grafana";
 
@@ -10,14 +10,7 @@ let grafana: Connection;
 
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	await populate(clickhouse.db, 0.25, {
-		days: 16,
-		treesPerRepoDay: 1,
-		questsPerTree: 15,
-		junitPerRun: 10,
-		taskDays: 4,
-		quotaPerHour: 1,
-	});
+	await populate(clickhouse.db, 0.25, 16);
 	grafana = clickhouse.grafana;
 });
 
@@ -65,24 +58,20 @@ for (const dashboard of dashboards) {
 				values.slice(0, 3).map((value) => ({ ...selected, [name]: value })),
 			),
 		];
-		await Promise.all(
-			dashboard.panels.map(async (panel) => {
-				if (!panel.targets) return;
-				const results = await Promise.all(
-					settings.map((variables) =>
-						read(interpolate(panel.targets![0]!.rawSql, variables)).catch((error: unknown) => {
-							throw new Error(
-								`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`,
-							);
-						}),
-					),
-				);
-				if (dashboard.uid !== PR_DETAIL)
-					expect(
-						results.some((result) => result.length > 0),
-						`${dashboard.uid}: ${panel.title}`,
-					).toBe(true);
-			}),
+		const tasks = dashboard.panels.flatMap((panel) =>
+			panel.targets ? settings.map((variables) => ({ panel, variables })) : [],
 		);
+		const filled = new Set<string>();
+		await concurrent(tasks, 4, async ({ panel, variables }) => {
+			const result = await read(interpolate(panel.targets![0]!.rawSql, variables)).catch((error: unknown) => {
+				throw new Error(`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`);
+			});
+			if (result.length > 0) filled.add(panel.title);
+		});
+		if (dashboard.uid !== PR_DETAIL) {
+			for (const panel of dashboard.panels) {
+				if (panel.targets) expect(filled.has(panel.title), `${dashboard.uid}: ${panel.title}`).toBe(true);
+			}
+		}
 	});
 }

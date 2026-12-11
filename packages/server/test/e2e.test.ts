@@ -18,7 +18,7 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { type Endpoint, PATHS } from "../src/wire";
-import { sharedClickHouse } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
@@ -184,23 +184,21 @@ test("every curated view runs as the read-only user over the landed rows", async
 	);
 	expect(views.length).toBeGreaterThan(50);
 	const failures: string[] = [];
-	await Promise.all(
-		views.map(async ({ name, query }) => {
-			// A parameterized view takes each of its parameters; every one the schema has is a Bool.
-			const params = [
-				...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`)),
-			];
-			const unknown = params.filter((param) => !param.endsWith(":Bool"));
-			if (unknown.length > 0)
-				throw new Error(`${name} takes parameters this test cannot fill: ${unknown.join(", ")}`);
-			const args = params.map((param) => `${param.split(":")[0]} = true`).join(", ");
-			try {
-				await read(`SELECT * FROM ${name}${params.length > 0 ? `(${args})` : ""} LIMIT 1`);
-			} catch (error) {
-				failures.push(`${name}: ${(error as Error).message.split("\n")[0]}`);
-			}
-		}),
-	);
+	await concurrent(views, 4, async ({ name, query }) => {
+		// A parameterized view takes each of its parameters; every one the schema has is a Bool.
+		const params = [
+			...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`)),
+		];
+		const unknown = params.filter((param) => !param.endsWith(":Bool"));
+		if (unknown.length > 0)
+			throw new Error(`${name} takes parameters this test cannot fill: ${unknown.join(", ")}`);
+		const args = params.map((param) => `${param.split(":")[0]} = true`).join(", ");
+		try {
+			await read(`SELECT * FROM ${name}${params.length > 0 ? `(${args})` : ""} LIMIT 1`);
+		} catch (error) {
+			failures.push(`${name}: ${(error as Error).message.split("\n")[0]}`);
+		}
+	});
 	expect(failures).toEqual([]);
 });
 

@@ -204,3 +204,17 @@ export async function sharedClickHouse(): Promise<SharedClickHouse> {
 	await exec(shared.connections.db, "SYSTEM DROP QUERY CACHE");
 	return shared.connections;
 }
+
+/** Run `work` over `items` with at most `limit` in flight at once, keeping ClickHouse under its 10s query cap on loaded hosts. */
+export async function concurrent<T>(
+	items: readonly T[],
+	limit: number,
+	work: (item: T) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, async () => {
+			while (next < items.length) await work(items[next++]!);
+		}),
+	);
+}

@@ -113,11 +113,6 @@ dev *args:
     {{wrangler}} d1 migrations apply DB --local
     {{wrangler}} dev {{args}}
 
-# Serve the Worker with seeded test data and a fake GitHub.
-[working-directory: "packages/web"]
-preview port="8799":
-    bun scripts/preview.ts {{port}}
-
 # Deploy from the repository root, where the script can verify the commit history.
 deploy:
     bun packages/web/scripts/deploy.ts

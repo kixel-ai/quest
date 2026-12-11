@@ -12,7 +12,7 @@ import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { sharedClickHouse } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
@@ -95,15 +95,13 @@ afterAll(async () => {
 test("every panel's query handles an empty store", async () => {
 	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
 	const filled = ["spend", "escapes", "rework", "queue"];
-	await Promise.all(
-		(Object.keys(queries) as QueryId[]).map(async (id) => {
-			const result = await data(
-				id,
-				id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
-			);
-			expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
-		}),
-	);
+	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
+		const result = await data(
+			id,
+			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
+		);
+		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
+	});
 });
 
 test("remote cache events roll up by UTC day and show weighted hit rates and saved time on the caches dashboard", async () => {

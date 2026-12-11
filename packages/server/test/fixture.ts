@@ -11,23 +11,14 @@ const ids = `[${names.map(repositoryId).join(", ")}]`;
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
 /** Quest builds, `unknown` standing for a post that named none. */
 const BUILDS = "['quest 1.0.0', 'quest 1.1.0', 'unknown']";
-export interface FixtureOptions {
-	days?: number;
-	treesPerRepoDay?: number;
-	questsPerTree?: number;
-	junitPerRun?: number;
-	taskDays?: number;
-	quotaPerHour?: number;
-}
-
-/** Insert the populated fixture, its instants relative to now. */
-export async function populate(db: Connection, scale = 1, options: FixtureOptions = {}): Promise<void> {
-	const days = options.days ?? 90;
-	const treesPerRepoDay = options.treesPerRepoDay ?? 4;
-	const questsPerTree = options.questsPerTree ?? 150;
-	const junitPerRun = options.junitPerRun ?? 200;
-	const taskDays = options.taskDays ?? 31;
-	const quotaPerHour = options.quotaPerHour ?? 12;
+/** Insert the populated fixture, its instants relative to now. `scale` scales per-day volume across tables. */
+export async function populate(db: Connection, scale = 1, days = 90): Promise<void> {
+	const treesPerRepoDay = Math.max(1, Math.round(4 * scale));
+	const questsPerTree = Math.max(15, Math.round(150 * scale));
+	const junitPerRun = Math.max(10, Math.round(200 * scale));
+	const taskDays = Math.min(31, days);
+	const taskHoursPerDay = Math.max(1, Math.round(24 * scale));
+	const quotaPerHour = Math.max(1, Math.round(12 * scale));
 	const pick = (list: string, n: string) => `${list}[(${n}) % length(${list}) + 1]`;
 	// One instant for every statement, so rows that must match across tables (a tree and its quests) do.
 	const now = Date.now();
@@ -134,10 +125,10 @@ export async function populate(db: Connection, scale = 1, options: FixtureOption
 			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
 		FROM numbers(${8 * 24 * days})`,
 		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
-		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40))),
+		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40) * ${Math.floor(24 / taskHoursPerDay)})),
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
 			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
-		FROM numbers(${40 * 24 * taskDays})`,
+		FROM numbers(${40 * taskHoursPerDay * taskDays})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
 			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(number, 8) * ${Math.floor(60 / quotaPerHour)}), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
