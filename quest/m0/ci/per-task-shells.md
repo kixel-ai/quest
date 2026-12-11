@@ -15,19 +15,20 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit):
 Implementation design (`nix/mk-flake.nix`, `packages/core/src/core/manifest.ts`, `packages/cli/src/test.ts`, `packages/cli/src/task-cache.ts`, `quest.toml`, `flake.nix`, `README.md`):
 
 1. **Per-language shells in `nix/mk-flake.nix`:**
-   - Export language-scoped dev shells derived from the existing auto-detected/configured presets alongside `devShells.<system>.default` (for example `rust`, `js`, `py`, `lint`/`shell`), plus allow `perSystem` to declare repo-specific named shells (such as `server` for ClickHouse) that compose cleanly without pulling interactive tools (`gh`, `direnv`, `quest`, `token-max`) into language derivations.
+   - Export language-scoped dev shells derived from the existing auto-detected/configured presets alongside `devShells.<system>.default` (for example `rust`, `js`, `py`, `lint`), composing cleanly with repo-specific named shells already supported via `perSystem`'s `own.devShells` (`mk-flake.nix:232`, such as `server` for ClickHouse) without pulling interactive tools (`gh`, `direnv`, `quest`, `token-max`) into language derivations.
    - Keep `devShells.<system>.default` as the union of all enabled shells + interactive tools so `nix develop` remains unchanged for humans and agents.
    - Verify drvPath invariance in `flake.nix`'s `checks.mk-flake`: bumping a Rust-only input or an interactive CLI must not change `devShells.<system>.js.drvPath`.
 2. **Optional `shell` key in `quest.toml` (`manifest.ts`, `test.ts`, `task-cache.ts`):**
    - Accept optional `shell = "<name>"` (valid flake attr name, default `"default"`) on `[tests.<name>]` and `[setup.<name>]`. Reject `shell` when `nix = false`.
    - Resolve `nix path-info --derivation .#devShells.${system}.${shell}` lazily only for the unique shell names referenced by selected tasks (caching each shell's captured environment independently by `drvPath`).
-   - Key each task's pass digest on its own resolved shell `drvPath` (and inherit prerequisite setup shells only when setup runs into the task's inputs).
-   - Ensure `[repo].cache` in `quest.toml` / `quest cache push` can publish the named shells declared by `quest.toml` to `nix.kixel.quest` so CI runners substitute them without building.
+   - Key each task's pass digest on its own resolved shell `drvPath`; existing `after` digest composition continues propagating prerequisite setup/task shell changes transitively into downstream consumers.
+   - Ensure `[repo].cache` in `quest.toml` / `quest cache push` publishes the named shells declared by `quest.toml` to `nix.kixel.quest` so CI runners substitute them without building.
 3. **Dogfood & verify:**
    - Adopt per-language `shell` entries in `quest`'s own `quest.toml` (e.g., `js` for `tsc`/`test`/`format`, `server` for ClickHouse tests, `lint` for `actionlint`/`shellcheck`).
-   - Add manifest, `test.test.ts`, and `checks.mk-flake` tests verifying that changing one named shell invalidates only tasks referencing that shell.
+   - Add manifest, `test.test.ts`, and `checks.mk-flake` tests verifying both that changing one named shell leaves independent tasks (with no direct or transitive `after` dependency on it) cached AND that changing a prerequisite setup shell invalidates dependent consumers.
    - Document `shell` in `README.md`.
 
 ## Required
 
-- [Eliminate quest test, gate, and mkFlake per-run CPU overhead](/quest/m0/ci/engine-overhead.md) - fixes multi-system `mkFlake` evaluation and worktree-shared dev-shell env caching that multi-shell resolution builds on
+- [Eliminate quest test hashing, parsing, and worktree env-cache overhead](/quest/m0/ci/test-engine-overhead.md) - establishes the worktree-safe per-`drvPath` dev-shell env caching that multi-shell resolution builds on
+- [Eliminate multi-system mkFlake evaluation and redundant Nix rebuilds](/quest/m0/ci/nix-eval-overhead.md) - fixes single-system `mkFlake` evaluation before adding per-language dev-shell outputs

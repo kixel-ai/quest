@@ -4,13 +4,13 @@
 
 Extend `quest daemon` with opt-in, repo-declared warm service pools (such as pre-migrated ClickHouse, PostgreSQL, `workerd`/Miniflare, or headless Chromium contexts) leased to tests over the local Unix socket and cleanly reset/truncated between runs, cutting integration-test startup CPU 5–10× without leaking state or orphan processes.
 
-Non-goals: bundling service pools into `quest daemon` v1 (explicitly deferred until core file-hash + event-driven gate + task-cache HTTP ship), sharing mutable state across concurrent tests without explicit per-lease isolation, or replacing dedicated migration/DDL schema tests that require fresh instances.
+Non-goals: building this if [Conditionally implement quest daemon if residual overhead justifies it](/quest/m1/daemon.md)'s post-fix measurement decides not to ship `quest daemon`, sharing mutable state across concurrent tests without explicit per-lease isolation, or replacing dedicated migration/DDL schema tests that require fresh instances.
 
 ## Plan
 
-Decided 2026-12-10 (maintainer, CPU-velocity audit):
+Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker recommendation):
 
-- ✅ Defer warm DB/browser service pools to `m2` after `quest daemon` v1 proves out its core inotify tree cache, event-driven gate admission, and loopback/tailnet task-cache server (rejected: bundling service pools into `quest daemon` v1).
+- ✅ Defer warm DB/browser service pools to `m2` behind [Conditionally implement quest daemon if residual overhead justifies it](/quest/m1/daemon.md) (dropped if that measurement gate closes without shipping `quest daemon`; rejected: bundling service pools into `quest daemon` v1).
 
 Implementation outline:
 
@@ -23,4 +23,4 @@ Implementation outline:
 
 ## Required
 
-- [Implement quest daemon for in-memory tree hashing and event-driven gate admission](/quest/m1/daemon/core.md) - provides the `quest daemon` Unix-socket lifecycle and client disconnect tracking
+- [Conditionally implement quest daemon if residual overhead justifies it](/quest/m1/daemon.md) - provides the `quest daemon` Unix-socket lifecycle and go/no-go decision this builds on
