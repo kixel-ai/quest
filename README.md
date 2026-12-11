@@ -3689,9 +3689,11 @@ Releases before `quest records flush` ran a resident sender that
 `quest records install` set up. Before upgrading a host that installed it, run
 `quest records uninstall` with the old release, or remove it by hand: the
 systemd user unit `quest-records.service` (`systemctl --user disable --now
-quest-records.service`), the launchd agent `dev.moq.quest.records`
-(`launchctl bootout gui/$(id -u)/dev.moq.quest.records`), or the Windows
-scheduled task `Quest Records <SID>`. Left in place, it fails each minute on the
+quest-records.service`, then delete its file under `~/.config/systemd/user`), the
+launchd agent `dev.moq.quest.records` (`launchctl bootout
+gui/$(id -u)/dev.moq.quest.records`, then delete
+`~/Library/LaunchAgents/dev.moq.quest.records.plist`, which loads it again at the
+next login), or the Windows scheduled task `Quest Records <SID>`. Left in place, it fails each minute on the
 missing `records sender` command, or, pinned to an old binary, keeps sending
 beside the new flushes.
 

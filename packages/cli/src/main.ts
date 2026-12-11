@@ -160,7 +160,7 @@ import {
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
-import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
+import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
 import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
@@ -1915,13 +1915,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
 	};
 	const agentDependencies = () =>
-		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
-			try {
-				if (queue(stopped, process.env, { quiet: true }).queued) flushRecords();
-			} catch {
-				// Record queuing must never fail a finished agent turn.
-			}
-		});
+		processDependencies(
+			{ stdout: out.stdout, stderr: out.stderr },
+			out.entry,
+			(stopped) => {
+				try {
+					queue(stopped, process.env, { quiet: true });
+				} catch {
+					// Record queuing must never fail a finished agent turn.
+				}
+			},
+			() => {
+				if (existsSync(flushRequest(process.env))) flushRecords();
+			},
+		);
 	const agentFailure = (error: unknown) => {
 		if (error instanceof AgentInputError) {
 			out.stderr(`error: ${error.message}\n`);
@@ -2422,7 +2429,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 	recordsCommand
 		.command("flush")
-		.summary("Send queued session records, heartbeats, quota, and host metrics once, then exit")
+		.summary(
+			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
+		)
 		.description(
 			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
 				"in the background after queuing a record. Passes start at least " +

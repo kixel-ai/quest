@@ -605,17 +605,21 @@ export interface AgentDependencies {
 		branch: string;
 		untracked: SavedAgySession["untracked"];
 	}): void;
+	/** Starts a records flush if one is requested, as a hook's may have been killed with the turn; must not throw. */
+	flush?(): void;
 }
 
 export const processDependencies = (
 	out: Pick<AgentDependencies, "stdout" | "stderr">,
 	entry?: string[],
 	queue?: AgentDependencies["queue"],
+	flush?: AgentDependencies["flush"],
 ): AgentDependencies => ({
 	env: process.env,
 	base: agentDirectory(),
 	entry,
 	...(queue && { queue }),
+	...(flush && { flush }),
 	...out,
 	// A launch strips the gate's marks from the agent's environment (see `strippedEnvironment`), so its builds
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
@@ -1056,6 +1060,9 @@ export async function runAgent(
 				deps.stderr(`quest: cannot keep agy session usage: ${(error as Error).message}\n`);
 			}
 		}
+		// From outside the turn's process scope, whose teardown kills a flush its hooks started while it waited out
+		// the interval between passes.
+		deps.flush?.();
 		if (dropped > 0) {
 			deps.stderr(`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`);
 		}
