@@ -3,8 +3,7 @@
 // default-branch runs are left to the store, which reads them from the forge itself.
 import { SIZES, type Size } from "./doc";
 import { parser } from "./parse";
-import { SEVERITIES, type Severity } from "./reviews";
-import { TIERS, type Tier } from "./risk";
+import { SEVERITIES, type Severity, TIERS, type Tier } from "./reviews";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
 export const FINDERS = ["check", "reviewer", "queue", "canary", "person", "customer"] as const;
@@ -22,7 +21,7 @@ export interface Culprit {
 	number: number;
 	/** When it merged, ISO 8601 UTC; null when it never did, as a closed PR whose commits landed elsewhere. */
 	merged: string | null;
-	/** Its risk tier, from its `## Review` record; null when it records none or one this version cannot read. */
+	/** Its risk tier, which only an older `quest` read from its `## Review` record; null otherwise. */
 	tier: Tier | null;
 	/** Its size, from its `## Models` record. */
 	size: Size | null;

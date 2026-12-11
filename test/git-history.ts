@@ -271,7 +271,12 @@ export function gitRoutes(
 			base_commit: { sha: from },
 			// Git picks one of several, as on a criss-cross merge.
 			merge_base_commit: { sha: bases.length === 1 ? bases[0] : git(dir, "merge-base", from, to) },
-			files: [],
+			files: execFileSync("git", ["-C", dir, "diff", "--name-only", "--no-renames", "-z", `${from}...${to}`], {
+				encoding: "utf8",
+			})
+				.split("\0")
+				.filter(Boolean)
+				.map((filename) => ({ filename })),
 		});
 	};
 }

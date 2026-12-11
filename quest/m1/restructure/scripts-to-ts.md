@@ -15,6 +15,6 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ consolidate `scripts/` onto 
   - `scripts/bench/`: `gate-bench.sh`, `nix-rebuild-bench.sh`, `phase-bench.sh`.
   - Keep `scripts/test.ts` at `scripts/test.ts` (until co-located package tests simplify or retire it).
 - Replace `scripts/install-check.test.sh`, `scripts/installer.test.sh`, `scripts/release-plan.test.sh`, and `scripts/setup-mbx.test.sh` with `bun test` suites that exercise `release-plan.ts` directly and spawn real `/bin/sh` / `bash` (guarded with `test.skipIf(process.platform === "win32")`) for `installer.sh`, `install-check.sh`, and `.github/actions/setup-mbx/configure.sh`.
-- Update all references in `package.json`, `tsconfig.json`, `quest.toml`, `justfile`, `.github/workflows/{release,platform,install-check}.yml`, `CONTRIBUTING.md`, and (if still present before `/quest/m1/delete-risk-classification.md`) `RISK.md` `## High` paths (`scripts/installer.sh`, `scripts/installer-release.sh`, `scripts/release-plan.sh`, `scripts/release-lock.ts` -> `scripts/release/...`).
+- Update all references in `package.json`, `tsconfig.json`, `quest.toml`, `justfile`, `.github/workflows/{release,platform,install-check}.yml`, and `CONTRIBUTING.md`.
 - Remove `[tests.shell-tests]` from `quest.toml` once `bun test` covers all four suites, keeping `[tests.shellcheck]` covering remaining `*.sh` files under `scripts/` and `.github/actions/`.
 - Verification: `just check`, `just test`, and `actionlint` / `shellcheck` pass.

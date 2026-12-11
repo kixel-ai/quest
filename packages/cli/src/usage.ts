@@ -4,23 +4,12 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
-	addsPlans,
 	breakageKey,
-	type ChangedFile,
-	changedPaths,
 	type BreakageRecord,
 	type DecisionRecord,
 	handedBack,
-	heldHigh,
-	lowCovering,
-	lowPaths,
-	parseRiskFile,
 	questBranch,
-	type RecordedRisk,
-	recordedRisk,
 	type Repository,
-	RISK_FILE,
-	type RiskFile,
 	type Role,
 	ROLES,
 	type Seat,
@@ -31,9 +20,6 @@ import {
 	sessionTiming,
 	type Size,
 	SIZES,
-	type Tier,
-	riskier,
-	TIERS,
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
@@ -66,7 +52,6 @@ import {
 	type Counts,
 	HARNESSES,
 	type ReviewSummary,
-	classifierSessions,
 	findingsText,
 	parseReview,
 	reviewSessions,
@@ -147,13 +132,11 @@ interface PullRow {
 	/** Each reviewer its posted runs, else its body's `## Review` record, name, with its latest round and its tally. */
 	review: ReviewSummary[];
 	/**
-	 * Whether `review` and `risk` come from the runs `quest review` posted to Kixel Quest, which hold only this PR's
-	 * rounds, rather than its body's record, whose tallies span every PR from its branch.
+	 * Whether `review` comes from the runs `quest review` posted to Kixel Quest, which hold only this PR's rounds, rather
+	 * than its body's record, whose tallies span every PR from its branch.
 	 */
 	posted: boolean;
-	/** The risk tier the record names for its head, null when it names none. */
-	risk: RecordedRisk | null;
-	/** Why part of its `## Review` record could not be read: its reviewers, its tier, or both, which it then lacks. */
+	/** Why its `## Review` record's reviewers could not be read, which it then lacks. */
 	unreadReview: string | null;
 	/** Who made each mechanical fix the land fixer recorded, or `quest land watch` for a base merge it made alone. */
 	landFixes: string[];
@@ -266,43 +249,6 @@ interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	mergedSpend: Pick<Spend, "pulls" | "cost" | "complete">;
 }
 
-/**
- * The PRs of one risk tier, or of none (`tier` null): how many merged, how many a reviewer raised, how many the
- * maintainer overrode, how many were later fixed, and how long they waited on a person.
- */
-interface TierRow {
-	tier: Tier | null;
-	pulls: number;
-	merged: number;
-	/** PRs a reviewer judged riskier than the classifier did. */
-	raised: number;
-	/** PRs whose tier the maintainer overrode, a reading of how often the tier is wrong. */
-	overridden: number;
-	/**
-	 * PRs whose posted runs name a tier other than the classifier's, which a reviewer or the maintainer set: a posted
-	 * run names only the tier after any override, so neither `raised` nor `overridden` counts them.
-	 */
-	changed: number;
-	/** PRs a later PR names under `## Caused by`. */
-	culprits: number;
-	/** Milliseconds their sessions waited on a person's answer, a shared session's in its share. */
-	person: number;
-}
-
-/**
- * The merged PRs whose every changed path the base's low paths, built in or its risk file's `## Low` list, cover, by a
- * pattern naming one of their paths: how many merged, how many were low and so needed no pick, how many were later
- * fixed, and how long they waited on a person, the numbers that argue for or against listing the pattern.
- */
-interface LowRow {
-	pattern: string;
-	merged: number;
-	/** Those whose tier is low, so they landed without a pick. */
-	low: number;
-	culprits: number;
-	person: number;
-}
-
 /** One online reviewer over the merged PRs reported. */
 interface OnlineRow {
 	reviewer: string;
@@ -329,10 +275,6 @@ export interface Usage {
 	reviewers: ReviewerRow[];
 	/** The writer A/B's arms, while it runs. */
 	arms: ArmRow[];
-	tiers: TierRow[];
-	low: LowRow[];
-	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
-	unreadPaths: number[];
 	online: OnlineRow[];
 	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
 	decisions: DecisionRow[];
@@ -1081,9 +1023,7 @@ function pullRow(
 	posted: PostedReview | undefined,
 ): PullRow {
 	const own = recorded(each.body);
-	const { review, risk, unreadReview } = posted
-		? { review: posted.review, risk: posted.risk, unreadReview: null }
-		: bodyReview(each);
+	const { review, unreadReview } = posted ? { review: posted.review, unreadReview: null } : bodyReview(each);
 	return {
 		number: each.number,
 		url: each.url,
@@ -1101,7 +1041,6 @@ function pullRow(
 		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
 		review,
 		posted: posted !== undefined,
-		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
 		fixedBy: (fixedBy.get(each.number) ?? []).sort((a, b) => a - b),
@@ -1114,10 +1053,9 @@ function pullRow(
 
 /**
  * What `each`'s body's `## Review` record says. It is its writer's text, at times edited by hand, so one this version
- * cannot read is reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart,
- * so a garbled line in one keeps the other.
+ * cannot read is reported on its PR instead of stopping every other PR's.
  */
-function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview"> {
+function bodyReview(each: Pull): Pick<PullRow, "review" | "unreadReview"> {
 	const unread: string[] = [];
 	let review: PullRow["review"] = [];
 	try {
@@ -1125,10 +1063,7 @@ function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview
 	} catch (error) {
 		unread.push(error instanceof Error ? error.message : String(error));
 	}
-	const named = recordedRisk(each.body);
-	if (named !== null && "malformed" in named) unread.push(named.malformed);
-	const risk = named === null || "malformed" in named ? null : named;
-	return { review, risk, unreadReview: unread.length ? unread.join("; ") : null };
+	return { review, unreadReview: unread.length ? unread.join("; ") : null };
 }
 
 const add = (to: Tokens, from: Tokens) => {
@@ -1221,7 +1156,7 @@ export interface Reviewed {
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role?: "classifying" | "reviewing" | "advising";
+	role?: "reviewing" | "advising";
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -1406,7 +1341,7 @@ export interface RecordSources {
 
 /**
  * Each session's record, attributed to the PRs in the window, whose posted reviews, else review records, name their
- * reviewers and classifier.
+ * reviewers.
  */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
 	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, rulesVersion, started } =
@@ -1419,18 +1354,12 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 			(pull) => posted.get(pull.number)?.reviewers.map((each) => each.session) ?? reviewSessions(pull.body),
 		),
 	);
-	const classifiers = new Set(
-		pulls.flatMap(
-			(pull) => posted.get(pull.number)?.classifiers.map((each) => each.session) ?? classifierSessions(pull.body),
-		),
-	);
 	return buildRecords({
 		repository,
 		sessions,
 		...attribute(sessions, evidence, pulls, pins, started),
 		pins,
 		reviewers,
-		classifiers,
 		waits,
 		calls,
 		emit,
@@ -1442,28 +1371,20 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 }
 
 /**
- * Pins for the sessions the window's posted runs name as reviewing or classifying one PR, so a review run from a
+ * Pins for the sessions the window's posted runs name as reviewing one PR, so a review run from a
  * detached checkout, whose branch token-max never saw, still counts on its PR. A session posted on several PRs, as
  * when one branch had several, stays to the branch it reached.
  */
 function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins {
-	const named = new Map<string, { pull: Pull; role: "reviewing" | "classifying" }[]>();
-	for (const pull of pulls) {
-		const review = posted.get(pull.number);
-		if (review === undefined) continue;
-		for (const [sessions, role] of [
-			[review.reviewers, "reviewing"],
-			[review.classifiers, "classifying"],
-		] as const)
-			for (const { harness, session } of sessions) {
-				const id = `${harness}\0${session}`;
-				named.set(id, [...(named.get(id) ?? []), { pull, role }]);
-			}
-	}
+	const named = new Map<string, Pull[]>();
+	for (const pull of pulls)
+		for (const { harness, session } of posted.get(pull.number)?.reviewers ?? []) {
+			const id = `${harness}\0${session}`;
+			named.set(id, [...(named.get(id) ?? []), pull]);
+		}
 	const pins: Pins = new Map();
 	for (const [id, on] of named)
-		if (on.length === 1)
-			pins.set(id, { pull: on[0]!.pull.url, branch: on[0]!.pull.branch, role: on[0]!.role, origin });
+		if (on.length === 1) pins.set(id, { pull: on[0]!.url, branch: on[0]!.branch, role: "reviewing", origin });
 	return pins;
 }
 
@@ -1918,125 +1839,6 @@ function sessionsOn<Row extends { sessions: number; spend: Tokens }>(
 	}
 }
 
-/** One row per risk tier among `pulls`, lowest first, and PRs with none last. */
-function tierRows(pulls: PullRow[]): TierRow[] {
-	return [...TIERS, null].flatMap((tier) => {
-		const rows = pulls.filter((each) => (each.risk?.tier ?? null) === tier);
-		if (rows.length === 0) return [];
-		return [
-			{
-				tier,
-				pulls: rows.length,
-				merged: rows.filter((each) => each.state === "merged").length,
-				raised: rows.filter(
-					(each) =>
-						!each.posted &&
-						each.risk !== null &&
-						riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
-				).length,
-				overridden: rows.filter((each) => each.risk?.overridden != null).length,
-				changed: rows.filter(
-					(each) => each.posted && each.risk !== null && each.risk.tier !== each.risk.classified,
-				).length,
-				culprits: rows.filter((each) => each.fixedBy.length > 0).length,
-				person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
-			},
-		];
-	});
-}
-
-/** How many changed files GitHub lists for a PR at most, so a list that long may be cut short. */
-const PULL_FILES = 3000;
-
-/** The risk file on `repository`'s default branch, or null where it has none; one that cannot be read fails. */
-async function defaultRisk(client: GitHub, repository: Repository): Promise<RiskFile | null> {
-	const response = await client.request(`${repositoryPath(repository)}/contents/${RISK_FILE}`, { allow: [404] });
-	if (response.status === 404) return null;
-	const content = object(await response.json()).content;
-	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
-	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
-	if (file.problems.length > 0)
-		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
-	return file;
-}
-
-/** Each of PRs `numbers`' changed files, or null where GitHub may have cut the list short. */
-async function changedFiles(
-	client: GitHub,
-	repository: Repository,
-	numbers: number[],
-): Promise<Map<number, ChangedFile[] | null>> {
-	const read = new Map<number, ChangedFile[] | null>();
-	for (let start = 0; start < numbers.length; start += 8)
-		await Promise.all(
-			numbers.slice(start, start + 8).map(async (number) => {
-				const files: ChangedFile[] = [];
-				let next: string | undefined = `${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
-				while (next) {
-					const page = await client.list(next);
-					for (const row of page.rows)
-						files.push({
-							filename: String(row.filename),
-							...(typeof row.previous_filename === "string"
-								? { previous_filename: row.previous_filename }
-								: {}),
-							status: String(row.status),
-							additions: Number(row.additions),
-							deletions: Number(row.deletions),
-						});
-					next = link(page.response, "next");
-				}
-				read.set(number, files.length >= PULL_FILES ? null : files);
-			}),
-		);
-	return read;
-}
-
-/**
- * One row per low path of `file`, built in first, over the merged PRs among `pulls` adding nothing to plans whose every
- * path in `files` the low paths cover, as the land gate judges it, and that the row's pattern names one path of.
- */
-export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<number, ChangedFile[] | null>): LowRow[] {
-	const low = lowPaths(file);
-	const covered = pulls.flatMap((pull) => {
-		const changed = pull.state === "merged" ? files.get(pull.number) : null;
-		// One adding to plans never lands on its tier alone, as the land gate judges it.
-		const by = changed && !addsPlans(changed) ? lowCovering(low, heldHigh(file), changedPaths(changed)) : null;
-		return by === null ? [] : [{ pull, patterns: by.map((each) => each.pattern) }];
-	});
-	return [...new Set(low.map((each) => each.pattern))].map((pattern) => {
-		const rows = covered.filter((each) => each.patterns.includes(pattern)).map((each) => each.pull);
-		return {
-			pattern,
-			merged: rows.length,
-			low: rows.filter((each) => each.risk?.tier === "low").length,
-			culprits: rows.filter((each) => each.fixedBy.length > 0).length,
-			person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
-		};
-	});
-}
-
-/**
- * How a record's tier came to differ from its classifier's: a reviewer's raise, the maintainer's override, or both; or,
- * from `posted` runs, which name only the tier after any override, a change by either.
- */
-function riskNote(risk: RecordedRisk, posted: boolean): string {
-	if (posted)
-		return risk.tier === risk.classified ? "" : `; changed from ${risk.classified} by a reviewer or the maintainer`;
-	const reviewed = risk.overridden ?? risk.tier;
-	return [
-		...(reviewed === risk.classified ? [] : [`raised from ${risk.classified} by a reviewer`]),
-		...(risk.overridden === null ? [] : [`overridden from ${risk.overridden} by the maintainer`]),
-	]
-		.map((note) => `; ${note}`)
-		.join("");
-}
-
-/** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
-function personWait(sessions: SessionRow[]): number {
-	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
-}
-
 /** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
 function benchmark(sessions: SessionRow[]) {
 	const spend = zero();
@@ -2346,12 +2148,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
-	const risk = await defaultRisk(client, repository);
-	const files = await changedFiles(
-		client,
-		repository,
-		rows.filter((row) => row.state === "merged").map((row) => row.number),
-	);
 	const breakages = await fixBreakages(attribution, repository, readCulprit, only, posted);
 	return {
 		repository: key(repository),
@@ -2373,9 +2169,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			),
 			unreadFixes,
 		),
-		tiers: tierRows(rows),
-		low: lowRows(rows, risk, files),
-		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		decisions,
 		unreadDecisions,
@@ -2426,9 +2219,7 @@ export type Breakage = BreakageRecord & { reviewer: string | null; severity: Sev
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
-	// The severity sits beside the tier, so a reader compares the blast radius predicted at review with the one that resulted.
 	const made = [
-		`tier ${c.tier ?? "unrecorded"}`,
 		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
 		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
@@ -2478,11 +2269,7 @@ export function usageLines(report: Usage): string[] {
 	};
 	for (const row of report.pulls) {
 		const state = `${row.state}${row.draft ? (row.handedBack ? " draft, handed back" : " draft") : ""}`;
-		lines.push(
-			"",
-			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
-		);
-		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`);
+		lines.push("", `#${row.number} ${row.size ?? "-"} ${state}: ${row.title} (${row.branch})`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2602,29 +2389,6 @@ export function usageLines(report: Usage): string[] {
 				`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}; ${a.offArm} continued off the arm`,
 			];
 		}),
-	);
-	section(
-		"By risk tier:",
-		table(
-			report.tiers.map((t) => [
-				" ",
-				t.tier ?? "-",
-				`${t.pulls} PRs, ${t.merged} merged, ${t.raised} raised by a reviewer, ${t.overridden} overridden, ${t.changed ? `${t.changed} changed by a reviewer or the maintainer, ` : ""}${t.culprits} later fixed; waited on a person ${duration(t.person)}`,
-			]),
-		),
-	);
-	section(
-		"By low path, over merged PRs it covers:",
-		table(
-			report.low.map((l) => [
-				" ",
-				l.pattern,
-				`${l.merged} merged, ${l.low} low, ${l.culprits} later fixed; waited on a person ${duration(l.person)}`,
-			]),
-		),
-		report.unreadPaths.length
-			? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
-			: [],
 	);
 	section(
 		"Online reviewers over merged PRs:",

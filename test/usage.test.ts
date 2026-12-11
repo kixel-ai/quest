@@ -7,8 +7,8 @@ import { describe, expect, test } from "bun:test";
 import { implementer } from "../packages/cli/src/models-record";
 import { ranModel } from "../packages/cli/src/land-fix";
 import { fixes } from "../packages/cli/src/land-fixer";
-import type { Risk, Round, Tally } from "../packages/cli/src/review";
-import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
+import type { Round, Tally } from "../packages/cli/src/review";
+import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
@@ -575,12 +575,6 @@ describe("PR records", () => {
 		fixed,
 		refuted,
 	});
-	const reason = "It changes what the library returns.";
-	const risk: Risk = {
-		tier: "medium",
-		reason,
-		classified: { tier: "medium", reason, by: { kind: "paths" }, riskFile: null, usage: [] },
-	};
 	const at = {
 		branch: round.branch,
 		head: round.head,
@@ -602,7 +596,7 @@ describe("PR records", () => {
 	};
 
 	test("reads back each reviewer's round and tally quest review records, after the land fixer's lines", () => {
-		const body = `Summary.\n\n## Review\n\nmechanical fix by codex, gpt-6.2-sol, medium effort: \`merged\` (head ${"d".repeat(40)})\n\n${reviewRecord({ ...at, rounds: [round, second], tallies, risk, skipped: [SKIP] })}\n\n## Models\n\n- Size: L\n`;
+		const body = `Summary.\n\n## Review\n\nmechanical fix by codex, gpt-6.2-sol, medium effort: \`merged\` (head ${"d".repeat(40)})\n\n${reviewRecord({ ...at, rounds: [round, second], tallies, skipped: [SKIP] })}\n\n## Models\n\n- Size: L\n`;
 		expect(body).toContain(
 			"\n- Rounds: 3; first round 2 (high 1, low 1); findings 4 (high 1, medium 1, low 2): fixed 2, refuted 1, open 1\n",
 		);
@@ -674,9 +668,9 @@ describe("PR records", () => {
 		expect(body).not.toContain("b".repeat(40));
 		// Claude's left-out tally still holds an open finding, which keeps it short too.
 		const clean = [{ ...round, findings: [] }, second];
-		expect(reviewRecord({ ...at, rounds: clean, tallies, risk, skipped: [] })).not.toContain("b".repeat(40));
+		expect(reviewRecord({ ...at, rounds: clean, tallies, skipped: [] })).not.toContain("b".repeat(40));
 		const settledAll = [tally("codex", 3, { high: 1, medium: 1, low: 2 }, 3, 1), tallies[1]!];
-		expect(reviewRecord({ ...at, rounds: clean, tallies: settledAll, risk, skipped: [] })).toContain(
+		expect(reviewRecord({ ...at, rounds: clean, tallies: settledAll, skipped: [] })).toContain(
 			`- Head: ${"b".repeat(40)}\n`,
 		);
 		expect(fixes(body)).toEqual(["codex, gpt-6.2-sol, medium effort"]);
@@ -684,27 +678,11 @@ describe("PR records", () => {
 		const newer = body.replace(/^- Rounds: 3;/m, "- Rounds: 3; first round 1 (medium 1);");
 		expect(() => parseReview(newer)).toThrow("Rounds line is malformed");
 		expect(reviewSessions(newer)).toEqual([THREAD, "thread-2", CLAUDE]);
-		expect(classifierSessions(body)).toEqual([]);
-		const classified = reviewRecord({
-			...at,
-			rounds: [round],
-			tallies,
-			skipped: [],
-			risk: {
-				...risk,
-				classified: {
-					...risk.classified,
-					by: { kind: "model", harness: "codex", model: "gpt-6.2-sol", effort: "low", session: "k1" },
-				},
-			},
-		});
-		expect(classifierSessions(`## Review\n\n${classified}\n`)).toEqual(["k1"]);
 		// Findings the maintainer accepted read back as settled, with the head named in full.
 		const accepted = reviewRecord({
 			...at,
 			rounds: [round, second],
 			tallies,
-			risk,
 			skipped: [],
 			accepted: "Kept.",
 		});
@@ -717,7 +695,7 @@ describe("PR records", () => {
 	});
 
 	test("a record written before tallies has none, and a Rounds line that does not add up fails", () => {
-		const record = reviewRecord({ ...at, rounds: [second], tallies: [tallies[1]!], risk, skipped: [] });
+		const record = reviewRecord({ ...at, rounds: [second], tallies: [tallies[1]!], skipped: [] });
 		const older = `## Review\n\n${record.replace(/^- Rounds: .*\n/m, "")}\n`;
 		expect(parseReview(older)[0]!.tally).toBeNull();
 		// The settled count `quest usage` prints reads back.
@@ -966,10 +944,6 @@ function postedQuery(posted: Posted, queries: string[] = []) {
 }
 
 describe("usage", () => {
-	const RISK = [
-		"- Risk: high, `It rewrites the wire format.`",
-		`- Classified: medium by Claude Code, claude-haiku-5-5, low effort, session \`${OWNED}\``,
-	].join("\n");
 	const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 	const pr = (number: number, branch: string, body: string, created: string, extra: object = {}) => ({
 		number,
@@ -1081,8 +1055,6 @@ describe("usage", () => {
 			"",
 			`- Head: ${"b".repeat(40)}`,
 			`- Base: origin/main at ${"a".repeat(12)}`,
-			// A reviewer raised the classifier's tier; the classifier's session counts as classifying.
-			RISK,
 			"",
 			"- Reviewer: Codex, gpt-6.2-sol, high effort",
 			`- Session: \`${THREAD}\`, round 2`,
@@ -1106,8 +1078,8 @@ describe("usage", () => {
 			"- Reviewer: Codex, openai/gpt-6.2-sol, medium effort, shadow",
 			"- Rounds: 1; findings 3 (high 3): fixed 2, refuted 1, open 0",
 		].join("\n");
-		// #9's record and #10's tally the same branch, so the rollup counts the tally once, from #10. Only #10 has a tier.
-		const unrated = body10.slice(body10.indexOf("## Review")).replace(`${RISK}\n`, "");
+		// #9's record and #10's tally the same branch, so the rollup counts the tally once, from #10.
+		const unrated = body10.slice(body10.indexOf("## Review"));
 		const body9 = `${unrated}\n\n## Models\n\n- Size: L\n- Implementer: Claude Code, claude-opus-5-5, high effort\n`;
 		const fork13 = unrated.replaceAll(THREAD, "thread-fork");
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
@@ -1299,10 +1271,6 @@ describe("usage", () => {
 			// A transferred repository: GitHub redirects its former name to the current one.
 			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });
 			if (url.pathname === "/repos/acme/proj/pulls") return json(pulls);
-			if (url.pathname === "/repos/acme/proj/contents/RISK.md")
-				return json({
-					content: Buffer.from("# Risk\n\n## Low\n\n- `test/` - only tests\n").toString("base64"),
-				});
 			const files = /^\/repos\/acme\/proj\/pulls\/(\d+)\/files$/.exec(url.pathname);
 			if (files) {
 				const number = Number(files[1]);
@@ -1835,7 +1803,7 @@ exec sh -c "$*"
 			[null, "claude", CLAUDE, "implementing", "high"],
 			[null, "codex", THREAD, "reviewing", "high"],
 			[null, "codex", ITERATE, "iterating", "high"],
-			[null, "claude", OWNED, "classifying", "unknown"],
+			[null, "claude", OWNED, "iterating", "unknown"],
 			[null, "claude", HELPER, "implementing", "low"],
 			[null, "codex", CHECKER, "reviewing", "high"],
 		]);
@@ -1888,9 +1856,9 @@ exec sh -c "$*"
 		expect(report.spend.map((s) => [s.size, s.role, s.harness, s.cost])).toEqual([
 			["L", "implementing", "claude", 0.5],
 			["L", "implementing", "claude", 5],
+			["L", "iterating", "claude", 7],
 			["L", "iterating", "codex", 2],
 			["L", "reviewing", "codex", 1.25],
-			["L", "classifying", "claude", 7],
 		]);
 		const tally = {
 			rounds: 2,
@@ -1919,14 +1887,14 @@ exec sh -c "$*"
 			["L", "claude-opus-5-5", 7, 5, 85, five, 1],
 		]);
 		// #10's writing spend: the iterate's Sol session to its own line though the efforts differ, and the Haiku
-		// sub-agent, which no line names, to the PR's main writer; the risk classifier's session is not writing. Its
+		// sub-agent and the session on its branch, which no line names, to the PR's main writer. Its
 		// other reviewers record no first round, so no PR counts toward the writers' first rounds.
 		// Only #10's earlier body hands it back, which counts for both of its writers.
 		expect(report.pulls.filter((p) => p.handedBack).map((p) => p.number)).toEqual([10]);
 		expect(report.accuracy.map((a) => a.handedBack)).toEqual([1, 1]);
 		expect(report.accuracy.map((a) => [a.spent.pulls, a.spent.cost, a.firstRounds.pulls])).toEqual([
 			[1, 2, 0],
-			[1, 5.5, 0],
+			[1, 12.5, 0],
 		]);
 		// The routed Sol reviewer over #10, #5, #6, #3, and the unsized #13, each branch's latest record, at no level,
 		// since a body's record names none, with its first rounds; its session and sub-agent price it on #10.
@@ -1997,9 +1965,9 @@ exec sh -c "$*"
 			"  review: Codex, openai/gpt-6.2-sol, medium effort, shadow; not in the latest run; rounds 1, findings 3 (high 3): fixed 2, refuted 1, open 0\n",
 		);
 		expect(text).toContain(
-			"#10 L high merged: PR 10 (quest/m0/a)\n  risk: high, It rewrites the wire format.; raised from medium by a reviewer\n",
+			"#10 L merged: PR 10 (quest/m0/a)\n  implementer: Claude Code, claude-opus-5-5, high effort\n",
 		);
-		expect(text).toContain("#11 - - merged: PR 11 (fix/a)\n");
+		expect(text).toContain("#11 - merged: PR 11 (fix/a)\n");
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
 		expect(report.unreadCauses).toEqual([99]);
 		expect(text).toContain("Culprit PRs unread: #99.");
@@ -2019,32 +1987,11 @@ exec sh -c "$*"
 			writers: [{ harness: "Codex", model: "gpt-6.2-sol", effort: "low" }],
 			reviewers: [],
 		});
-		expect(report.breakages[0]!.culprit).toMatchObject({ tier: "high", size: "L" });
+		expect(report.breakages[0]!.culprit).toMatchObject({ tier: null, size: "L" });
 		expect(text).toContain(
 			"Breakages, by the merged fix naming its culprit under ## Caused by:\n" +
-				"   #10  tier high, severity unrecorded, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
-				"   #2   tier unrecorded, severity high, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
-		);
-		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.
-		expect(report.tiers).toEqual([
-			{ tier: "high", pulls: 1, merged: 1, raised: 1, overridden: 0, changed: 0, culprits: 1, person: 0 },
-			{ tier: null, pulls: 9, merged: 3, raised: 0, overridden: 0, changed: 0, culprits: 0, person: 0 },
-		]);
-		expect(text).toContain(
-			"By risk tier:\n   high  1 PRs, 1 merged, 1 raised by a reviewer, 0 overridden, 1 later fixed; waited on a person 0s\n   -     9 PRs, 3 merged, 0 raised by a reviewer, 0 overridden, 0 later fixed; waited on a person 0s",
-		);
-		// #10 changed only tests, which the base's ## Low list covers, though its high tier kept it from landing without
-		// a pick; #5 changed a path no low path names, and #11's list GitHub cut short.
-		expect(report.low).toEqual([
-			{ pattern: "quest/", merged: 0, low: 0, culprits: 0, person: 0 },
-			{ pattern: "test/", merged: 1, low: 0, culprits: 1, person: 0 },
-		]);
-		expect(report.unreadPaths).toEqual([11]);
-		expect(text).toContain(
-			"By low path, over merged PRs it covers:\n" +
-				"   quest/  0 merged, 0 low, 0 later fixed; waited on a person 0s\n" +
-				"   test/   1 merged, 0 low, 1 later fixed; waited on a person 0s\n" +
-				"  paths cut short, counted under none: #11\n",
+				"   #10  severity unrecorded, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
+				"   #2   severity high, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
 		);
 		expect(text).toContain("findings 2 (high 1, low 1): fixed 1, refuted 0, settled 1, open 0\n");
 		expect(text).toContain(
@@ -2071,7 +2018,6 @@ exec sh -c "$*"
 	test("reads posted reviews over body records, for the window's PRs and the culprits its fixes name", async () => {
 		const REVIEWER = "55555555-0000-4000-8000-000000000001";
 		const THIRD = "55555555-0000-4000-8000-000000000002";
-		const CLASSIFIER = "55555555-0000-4000-8000-000000000003";
 		const branch = (name: string) => ({
 			branches: [{ name, first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:01:00Z" }],
 			start: "2026-11-06T12:00:00Z",
@@ -2081,12 +2027,6 @@ exec sh -c "$*"
 			run: `codex:r${number}:1`,
 			head: "c".repeat(40),
 			level: null,
-			tier: "high",
-			classified: "medium",
-			reason: "It moves money.",
-			riskFile: null,
-			classifier: null,
-			classifierHarness: null,
 			carried: 0,
 			...fields,
 		});
@@ -2123,20 +2063,14 @@ exec sh -c "$*"
 			sessions: [
 				exported(REVIEWER, "gpt-6.2-sol", "high", 1, branch("quest/m0/p")),
 				exported(THIRD, "claude-opus-5-5", "high", 1, detached),
-				exported(CLASSIFIER, "claude-haiku-5-5", "low", 1, detached),
 			],
 			posted: {
 				runs: [
-					run(40, {
-						level: "XL",
-						classifier: CLASSIFIER,
-						classifierHarness: "claude",
-						riskFile: "0123456789ab",
-					}),
+					run(40, { level: "XL" }),
 					// #10's posted run stands over its body's record.
-					run(10, { tier: "low", classified: "low" }),
+					run(10),
 					// #2, a culprit older than the window, was reviewed after posts began.
-					run(2, { tier: "medium", classified: "medium" }),
+					run(2),
 				],
 				rounds: [
 					round(40, "codex", REVIEWER, "pick"),
@@ -2156,7 +2090,6 @@ exec sh -c "$*"
 		});
 		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		const forty = report.pulls.find((p) => p.number === 40)!;
-		expect(forty.risk).toMatchObject({ tier: "high", classified: "medium", session: CLASSIFIER });
 		expect(forty.review).toEqual([
 			{
 				harness: "Codex",
@@ -2183,28 +2116,20 @@ exec sh -c "$*"
 				tally: expect.objectContaining({ findings: { high: 0, medium: 1, low: 0 }, settled: 1, open: 0 }),
 			}),
 		]);
-		// The posted runs name the reviewers and the classifier, which no body names, and pin those that reached no branch.
+		// The posted runs name the reviewers, which no body names, and pin those that reached no branch.
 		const role = (id: string) => forty.sessions.find((s) => s.session === id)?.role;
-		expect([role(REVIEWER), role(THIRD), role(CLASSIFIER)]).toEqual(["reviewing", "reviewing", "classifying"]);
+		expect([role(REVIEWER), role(THIRD)]).toEqual(["reviewing", "reviewing"]);
 		// The third seat counts in the reviewer rollup.
 		const third = report.reviewers.find((r) => r.level === "XL" && r.seat === "third")!;
 		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
-		// A posted run names only the tier after any override, so its change has no known source.
-		const high = report.tiers.find((t) => t.tier === "high")!;
-		expect([high.pulls, high.raised, high.overridden, high.changed]).toEqual([1, 0, 0, 1]);
-		expect(usageLines(report).join("\n")).toContain(
-			"  risk: high, It moves money.; changed from medium by a reviewer or the maintainer\n",
-		);
 		const ten = report.pulls.find((p) => p.number === 10)!;
-		expect([ten.posted, ten.risk?.tier, ten.review.map((r) => r.score)]).toEqual([true, "low", [10]]);
+		expect([ten.posted, ten.review.map((r) => r.score)]).toEqual([true, [10]]);
 		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);
-		// The out-of-window culprit's tier and reviewers come from its posted run, its body's garbled record aside.
+		// The out-of-window culprit's reviewers come from its posted run, its body's garbled record aside.
 		expect(report.breakages.find((b) => b.culprit?.number === 2)!.culprit).toMatchObject({
-			tier: "medium",
 			reviewers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "high" }],
 		});
-		// Its tier, predicted at review, reads beside the severity its fix's line says resulted.
-		expect(usageLines(report).join("\n")).toMatch(/ {3}#2 {3}tier medium, severity high, XS, /);
+		expect(usageLines(report).join("\n")).toMatch(/ {3}#2 {3}severity high, XS, /);
 		expect(queries).toHaveLength(3);
 		for (const sql of queries)
 			expect(sql).toMatch(/\(id = 1001 OR unresolved = 'acme\/proj'\) AND number IN \([^)]*\b2\b/);
@@ -2227,12 +2152,6 @@ exec sh -c "$*"
 			run,
 			head: head.repeat(40),
 			level,
-			tier: "medium",
-			classified: "medium",
-			reason: "r",
-			riskFile: null,
-			classifier: null,
-			classifierHarness: null,
 			carried: 0,
 		});
 		const round = (run: string, session: string, round: number, model: string, effort: string, seat: string) => ({
@@ -2332,9 +2251,9 @@ exec sh -c "$*"
 			["## Review", "", "Rewritten by `quest review` after each round.", "", ...lines, ""].join("\n");
 		const head = `- Head: ${"a".repeat(40)}`;
 		const reviewer = "- Reviewer: Codex, gpt-6.2-sol, high effort";
-		// #30's tier survives its garbled Rounds line, and #31's reviewer its garbled Risk line.
-		const garbledRounds = record(head, RISK, reviewer, "- Rounds: garbled");
-		const garbledRisk = record(
+		// #31's reviewer survives the Risk line an older quest wrote, which nothing reads now.
+		const garbledRounds = record(head, reviewer, "- Rounds: garbled");
+		const olderRisk = record(
 			head,
 			"- Risk: garbled",
 			reviewer,
@@ -2343,18 +2262,16 @@ exec sh -c "$*"
 		const { root, deps, sessions } = setup({
 			pulls: [
 				pr(30, "quest/m0/bad", garbledRounds, "2026-11-06T00:00:00Z", { updated_at: "2026-11-07T00:00:00Z" }),
-				pr(31, "quest/m0/worse", garbledRisk, "2026-11-06T00:00:00Z", { updated_at: "2026-11-07T00:00:00Z" }),
+				pr(31, "quest/m0/worse", olderRisk, "2026-11-06T00:00:00Z", { updated_at: "2026-11-07T00:00:00Z" }),
 			],
 		});
 		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		const rounds = report.pulls.find((p) => p.number === 30)!;
 		expect(rounds.review).toEqual([]);
-		expect(rounds.risk?.tier).toBe("high");
 		expect(rounds.unreadReview).toBe("the ## Review record's Rounds line is malformed: garbled");
-		const risk = report.pulls.find((p) => p.number === 31)!;
-		expect(risk.review.map((r) => r.model)).toEqual(["gpt-6.2-sol"]);
-		expect(risk.risk).toBeNull();
-		expect(risk.unreadReview).toBe("the ## Review record's risk is malformed: garbled");
+		const older = report.pulls.find((p) => p.number === 31)!;
+		expect(older.review.map((r) => r.model)).toEqual(["gpt-6.2-sol"]);
+		expect(older.unreadReview).toBeNull();
 		expect(report.pulls.find((p) => p.number === 10)!.unreadReview).toBeNull();
 		expect(usageLines(report).join("\n")).toContain(
 			"  unread review: the ## Review record's Rounds line is malformed: garbled",
@@ -2811,9 +2728,9 @@ exec sh -c "$*"
 			copies: 1,
 			hosts: ["box"],
 		});
-		// #10's record names this session as its risk classifier.
+		// On #10's branch, the session counts as writing it.
 		expect(report.pulls[0]!.sessions.map((s) => [s.host, s.session, s.role])).toEqual([
-			["box", OWNED, "classifying"],
+			["box", OWNED, "iterating"],
 		]);
 		expect(usageLines(report).join("\n")).toContain("~$7.00 or more");
 	});

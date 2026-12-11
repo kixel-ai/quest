@@ -5,7 +5,7 @@ import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
-import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -17,7 +17,6 @@ fakes.each([
 	["CODEX_ACCESS_TOKEN", "gateway-token"],
 ])("a gateway's %s wins over Codex's stored login, which its status check never needs", async (name, value) => {
 	const s = setup();
-	await classified(s);
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv(name, value);
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
@@ -49,7 +48,6 @@ fakes.each([
 	],
 ])("Codex carries a %s gateway to review and resume", async (_, config, credential, url) => {
 	const s = setup();
-	await classified(s);
 	const home = join(dirname(s.repo), "codex-home");
 	write(home, "config.toml", config);
 	stubEnv("CODEX_HOME", home);
@@ -70,7 +68,6 @@ fakes.each([
 
 fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async () => {
 	const s = setup();
-	await classified(s);
 	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
 	stubEnv("OPENAI_BASE_URL", "https://env.invalid/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
@@ -84,7 +81,6 @@ fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async (
 
 fakes("Codex refuses an invalid config before spawning", async () => {
 	const s = setup();
-	await classified(s);
 	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code).toBe(3);
@@ -124,7 +120,6 @@ fakes.each([
 	["custom provider", GATEWAY_CONFIG],
 ])("a configured Codex %s's first given-up 429 is the pool's usage limit, ending the turn", async (_, config) => {
 	const s = setup();
-	await classified(s);
 	write(dirname(s.repo), ".codex/config.toml", config);
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_LIMITED", "retried");
@@ -137,14 +132,13 @@ fakes(
 	"a Codex provider that refuses connections fails its seat as an outage once Codex's retries run out",
 	async () => {
 		const s = setup();
-		await classified(s);
 		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
 		const queued: { harness: string; session: string }[] = [];
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
 			review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }),
-		).rejects.toThrow("too few level S reviewers could run: gpt-6.2-sol high (codex failed: Connection failed");
+		).rejects.toThrow("too few level M reviewers could run: gpt-6.2-sol xhigh (codex failed: Connection failed");
 		expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
 		// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
 		expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
@@ -152,7 +146,6 @@ fakes(
 		// The CLI reports the outage, exiting 3, on the one reviewer --harness names too.
 		stubEnv("FAKE_UNREACHABLE", "");
 		const t = setup();
-		await classified(t);
 		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
 		const only = await quest("--root", t.repo, "review", "--harness", "codex");
@@ -165,7 +158,6 @@ fakes(
 	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",
 	async () => {
 		const s = setup();
-		await classified(s);
 		write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG + GATEWAY_CONFIG);
 		// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
 		stubEnv("FAKE_LOGGED_OUT", "1");
@@ -190,7 +182,6 @@ fakes(
 
 		// OPENAI_BASE_URL still wins over the configured provider.
 		const t = setup();
-		await classified(t);
 		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 		stubEnv("CODEX_API_KEY", "gateway-key");
@@ -207,7 +198,6 @@ fakes(
 
 fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
 	const s = setup();
-	await classified(s);
 	write(
 		dirname(s.repo),
 		".codex/config.toml",
@@ -324,7 +314,6 @@ test.each([
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_REJECTED", "turn");
@@ -339,7 +328,6 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 
 fakes("a reviewer with no stored login reviews with the credential its CLI reads from the environment", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "codex-key");
 	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
@@ -354,7 +342,6 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	}
 
 	const t = setup();
-	await classified(t);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
 	stubEnv("CODEX_API_KEY", "codex-key");
@@ -393,7 +380,6 @@ fakes("a stored login wins over an environment credential, so a shell's key neve
 
 fakes("an environment credential the API rejects is named in the error", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "codex-key");
 	stubEnv("FAKE_REJECTED", "turn");
@@ -404,7 +390,6 @@ fakes("an environment credential the API rejects is named in the error", async (
 
 fakes("a stored login the API rejects names the credential quest review strips beside it", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
 	stubEnv("FAKE_REJECTED", "status");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
@@ -442,10 +427,9 @@ fakes.each([
 	expect(secondRound.round).toBe(2);
 	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
 	const calls = s.calls();
-	// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
+	// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login first.
 	expect(at(calls, "medium").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
-	expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
-	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);
+	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(2);
 	for (const call of calls) {
 		expect(call.env).toMatchObject({
 			ANTHROPIC_AUTH_TOKEN: "gateway-token",
@@ -467,7 +451,6 @@ fakes.each([
 
 fakes("a gateway with no credential never gets the stored login", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
 	stubEnv("ANTHROPIC_API_KEY", " \t");
 	stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
@@ -532,7 +515,6 @@ fakes("a host-managed provider is dropped, and the review runs on the stored log
 
 fakes("a host-managed provider with no stored login fails as logged out", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
 	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
@@ -549,7 +531,6 @@ fakes("a host-managed provider with no stored login fails as logged out", async 
 
 fakes("a gateway credential the API rejects is named with the gateway", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
 	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
 	stubEnv("FAKE_REJECTED", "status");

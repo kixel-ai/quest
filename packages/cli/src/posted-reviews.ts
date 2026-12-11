@@ -2,7 +2,6 @@
 // the way a PR body's `## Review` record summed them before runs were posted.
 
 import {
-	type RecordedRisk,
 	type Repository,
 	SEATS,
 	SETTLED,
@@ -10,8 +9,6 @@ import {
 	type SeatRole,
 	type Settled,
 	type Size,
-	TIERS,
-	type Tier,
 	storedSize,
 } from "@kixel-ai/quest-core/core";
 import { canonicalModel } from "./models-record";
@@ -25,12 +22,8 @@ export interface PostedReview {
 	review: ReviewSummary[];
 	/** Each seat's rounds split by the level that seated them and the model and effort that ran them. */
 	cells: ReviewCell[];
-	/** The latest run's risk. */
-	risk: RecordedRisk;
 	/** Every reviewing session the PR's rounds name. */
 	reviewers: PostedSession[];
-	/** Every classifier session its runs name. */
-	classifiers: PostedSession[];
 }
 
 /**
@@ -73,11 +66,6 @@ interface RunRow {
 	head: string;
 	/** Null on a run an older release posted. */
 	level: Size | null;
-	tier: Tier;
-	classified: Tier;
-	reason: string;
-	riskFile: string | null;
-	classifier: PostedSession | null;
 	carried: boolean;
 }
 
@@ -135,8 +123,7 @@ function where(repository: PostedRepository, numbers: readonly number[]): string
 export function postedSql(repository: PostedRepository, numbers: readonly number[]) {
 	const at = where(repository, numbers);
 	return {
-		runs: `SELECT number, run, head, level, tier, classified, risk_reason AS reason, risk_file AS riskFile,
-	classifier_harness AS classifierHarness, classifier_session AS classifier, carried_from IS NOT NULL AS carried
+		runs: `SELECT number, run, head, level, carried_from IS NOT NULL AS carried
 FROM v_review_runs WHERE ${at} ORDER BY number, ingested_at, run`,
 		rounds: `SELECT number, run, harness, session, round, model, effort, seat, score
 FROM v_review_rounds WHERE ${at} ORDER BY number, ingested_at, harness, session, round`,
@@ -163,7 +150,6 @@ const text = (value: unknown, what: string): string => {
 	if (typeof value !== "string") throw new Error(`a posted review row's ${what} is not a string`);
 	return value;
 };
-const optional = (value: unknown, what: string): string | null => (value === null ? null : text(value, what));
 const count = (value: unknown, what: string): number => {
 	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
 		throw new Error(`a posted review row's ${what} is not a count`);
@@ -182,17 +168,6 @@ export const parseRuns = (json: string): RunRow[] =>
 		run: text(field("run"), "run"),
 		head: text(field("head"), "head"),
 		level: field("level") === null ? null : one(SIZES, storedSize(field("level")), "level"),
-		tier: one(TIERS, field("tier"), "tier"),
-		classified: one(TIERS, field("classified"), "classified tier"),
-		reason: text(field("reason"), "risk reason"),
-		riskFile: optional(field("riskFile"), "risk file"),
-		classifier: (() => {
-			const session = optional(field("classifier"), "classifier session");
-			const harness = optional(field("classifierHarness"), "classifier harness");
-			if ((session === null) !== (harness === null))
-				throw new Error("a posted review row names a classifier session without its harness");
-			return session === null ? null : { harness: harness!, session };
-		})(),
 		carried: field("carried") === true || field("carried") === 1,
 	}));
 
@@ -300,7 +275,6 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 	for (const number of new Set(runs.map((run) => run.number))) {
 		const own = runs.filter((run) => run.number === number);
 		const byId = new Map(own.map((run) => [run.run, run]));
-		const latest = own.at(-1)!;
 		const reviewed = own.filter((run) => !run.carried).at(-1);
 		const posted = rounds.filter((round) => round.number === number);
 		const runOf = (round: RoundRow) => {
@@ -372,19 +346,7 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 		result.set(number, {
 			review,
 			cells,
-			risk: {
-				tier: latest.tier,
-				reason: latest.reason,
-				classified: latest.classified,
-				by: latest.classifier === null ? "paths" : "model",
-				session: latest.classifier?.session ?? null,
-				head: latest.head,
-				// A posted run names only the tier after any override, so a change from the classifier's has no known source.
-				overridden: null,
-				riskFile: latest.riskFile ?? "none",
-			},
 			reviewers: distinct(posted),
-			classifiers: distinct(own.flatMap((run) => (run.classifier === null ? [] : [run.classifier]))),
 		});
 	}
 	return result;

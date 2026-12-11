@@ -135,7 +135,6 @@ function followUp() {
 fakes("a review floors its size at the largest quest the change plans, unless --size names one", async () => {
 	const s = followUp();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans work." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);

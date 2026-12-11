@@ -1,4 +1,3 @@
-import { BUILT_IN_LOW, type LowPath, lowCovering, TIERS } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
 import * as coverage from "./coverage";
@@ -21,6 +20,7 @@ import {
 	type Writer,
 } from "./records";
 import { covering, type Rules, returning } from "./risk";
+import { BUILT_IN_LOW, type LowPath, lowCovering, TIERS } from "./risk-file";
 import { type GivenUp, gaveUp } from "./runs";
 import { WAIT_KINDS } from "./schema";
 import { itemPath } from "./slugs";

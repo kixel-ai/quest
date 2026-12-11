@@ -375,9 +375,7 @@ binary's skills would reject a PR that changes a stub, its managed-config templa
 shared configs, and its manifest parser a `quest.toml` in a format it predates;
 with it, managed configs and `quest.toml` go unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
-checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
-if any, and reports each `## High` or `## Low` item it cannot read,
-which would otherwise fail the next `quest review` on a branch from it.
+checks `quest.toml` itself, below.
 
 `quest check` also reads each `QUEST_TAG` and `QUEST_SHA256` pair in
 `.github/workflows/`, the explicit release pin a job without Nix installs
@@ -638,8 +636,7 @@ comes last, and a missing value prints as `-`:
 | `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
-| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
-| `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
+| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`). |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
@@ -874,15 +871,13 @@ online reviewer's that a ruleset requires (GitHub's review decision is
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
-naming each. A head is high when a `quest review`
-status on any of its commits rates it high, or when its change from its merge
-base with the base touches a path the base's `RISK.md` holds high, as
-[Risk tiers](#risk-tiers) says, or reaches GitHub's 300-file compare limit. A
-high head lands only once the newest `quest review` status, by when it was set,
-that a user with write access set on that head or on another of the PR's
-commits with an identical diff from the base, its target the diff from the head's merge base, passes and
-names the base's current `RISK.md`. So any push after the last review that changes the diff, a person's or a
-helper's, and any change to the base's `RISK.md` since, waits for a new round.
+naming each. A head is protected when its change from its merge base with the
+base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
+compare limit. A protected head lands only once the newest `quest review`
+status, by when it was set, that a user with write access set on that head or on
+another of the PR's commits with an identical diff from the base, its target the
+diff from the head's merge base, passes. So any push after the last review that
+changes the diff, a person's or a helper's, waits for a new round.
 It enables auto-merge bound to that SHA, or merges at once when nothing is
 left to wait for. `--squash` or `--rebase` picks the method, and it refuses one
 the repository disallows; otherwise it uses the only method the repository
@@ -1293,13 +1288,11 @@ toward the fixer's stop rules nor as a land fix in `quest usage`.
 
 A high head the watcher wrote from a validated pass needs no new review: its
 own record of the pass, never the commit, lets the dropped head's passing
-`quest review` cover it, at any tier, even where the regenerated files are
-high paths, since only the base's command derived them from the reviewed tree
+`quest review` cover it, even where the regenerated files are
+protected paths, since only the base's command derived them from the reviewed tree
 and the merged base; the queue's build still checks them. That holds through
 a chain of passes, as when the base moves again and the watcher regenerates its
-own regeneration. A PR can still change what the command reads, so hold the
-generator's sources, such as its script and the inputs it evaluates, high in
-[`RISK.md`](#risk-tiers), so such a change gets a high review before it lands.
+own regeneration.
 A contributor's head still goes back for a security pass, as any head the
 watcher moves does.
 
@@ -1496,12 +1489,12 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    the watcher last pushed, is left as it is with a comment, since that work is
    its author's to land. Auto-merge on the open PR is disarmed
    before the push. The PR body links the comparison and states the bump's
-   review requirement: it classifies the diff against `ALWAYS_HIGH` and the
-   base's `RISK.md` `## High` list as `quest merge` does, and says it lands
-   with no review only when the diff touches no high path. Its title and body name the release.
+   review requirement: it checks the diff against the
+   [protected paths](#protected-paths) as `quest merge` does, and says it lands
+   with no review only when the diff touches none. Its title and body name the release.
 5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
-   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A high
-   diff opens it ready, since GitHub Free's private repositories have no drafts,
+   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A
+   protected diff opens it ready, since GitHub Free's private repositories have no drafts,
    with a `## Waiting` item for a `quest review` round and a maintainer's pick;
    the watcher never lands it. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
@@ -1935,8 +1928,9 @@ quest test --tier gate --query --os linux --os macos   # a runner's matrix
 `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A changed path selects a test when it matches one of
-its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
-and none of its `exclude` patterns. A changed path can also select tests that
+its `paths` or `inputs`, each a path from the root where `*` and `?` stay within
+one segment, a whole `**` segment spans any number, and a matched directory
+covers everything under it, and none of its `exclude` patterns. A changed path can also select tests that
 depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
@@ -2608,7 +2602,7 @@ nix = false
 
 `quest new <directory>` bootstraps a fresh repository wired directly to
 `quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
-`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
+`.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
 with starter manifests for `--rust`, `--ts`, and `--python`, and runs
 `quest init --configs`:
 
@@ -2737,20 +2731,18 @@ report.
 
 `quest review` has a model no weaker than the PR's writers review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from its review level: the PR's size, one step down for `low` risk
-and one up for `high`, held within `XS`..`XL`. To measure the rungs beside each
+and effort from its review level: the PR's size. To measure the rungs beside each
 one, a quarter of PRs review one rung lower and another quarter one rung higher,
 held within `XS`..`XL`:
 the first byte of `sha256("review:<owner/repo>#<number>")` below 64 moves down, 64
 to 127 up, so every round and host of a PR draws the same, and the report names
 the move on an `explored -1` or `explored +1` line. A branch with no PR yet draws
 none. Readouts credit each round to the level it posts, so no field goes on the
-wire. A PR's level never lowers: a later head that
-classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
+wire. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
-`.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
+`.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
 before it; `--accept` runs no diff and is exempt. Every level seats two
 reviewers of different families, one Codex and one Claude Code, with no
@@ -3003,10 +2995,8 @@ change cannot instruct its own reviewer. Quest's shared review rules always come
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 
-It prints the size and its source, base, and head; the head's `risk` tier and
-reason, then `classified` with the classifier's tier, how it was set (`model`
-or `paths`), and reason, and for a model a `classifier` line with its
-harness, model, effort, and session, and its `usage` line; then for each reviewer its
+It prints the size and its source, base, and head; the `level`, and an
+`explored` line when the draw moved it; then for each reviewer its
 harness, model, and effort, session, round,
 an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
@@ -3023,7 +3013,7 @@ findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
-branch's rounds, `risk`, the head's tier with its classification, `skipped`,
+branch's rounds, `skipped`,
 `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
@@ -3041,18 +3031,17 @@ checked-out `HEAD` contains, as in a maintainer's checkout of a contributor's
 fork PR. On GitHub it first sets the `quest review` commit status on the head,
 on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first: `failure`, which a run with no finding open sets to `success`
-only once the post below is stored. Its description names the head's risk tier,
-risk file, and outcome. A pass or acceptance awaiting its post and success status
-ends with `, unrecorded`, as in `Risk low, risk file 3f9c2a7b1e04: passed, unrecorded`.
+only once the post below is stored. Its description names the outcome, as in
+`Review: passed`. A pass or acceptance awaiting its post and success status
+ends with `, unrecorded`, as in `Review: passed, unrecorded`. The land gate still
+reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any
 failed check does. A token that cannot push sets none, printing `; status
 skipped: <why>` after the record's URL.
 
 It then posts the run to Kixel Quest's `POST /reviews` and prints `record
-<url>`: the PR, its head, base branch, and merge base, the head's risk tier and
-reason, the tier its classifier set, and the classifier model and
-session, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
+<url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. The interim status's node ID lets
@@ -3100,7 +3089,7 @@ post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
-seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
+seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
 rejected, at its usage limit, or unable to run on this host, and 1 for other
 failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
@@ -3115,138 +3104,37 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
-### Risk tiers
+### Protected paths
 
-Each head also gets a risk tier, `low`, `medium`, or `high`: its blast radius,
-who is hurt if the change is wrong and whether anything catches it first, set
-from the change and never from who wrote it. Reviewers never judge it. The tier scales the PR's review and approval, never its CI: every
-tier runs the checks its diff reaches, and the next commit's CI or the nightly
-run catches what those miss.
+Every head gets the same review whatever it changes: its level comes from the
+PR's size alone. A change to `.github/workflows/` or `.github/actions/`, on
+either side of a rename, is protected, since workflows and actions run on a PR's
+branch with the repository's secrets, where a mistake can leak them before any
+check catches it. The land gate holds a protected head until a `quest review` of
+its own diff passes; no other path is held, and no repository file changes the
+list.
 
-| Tier | Local review | Lands on (hosted lane) |
-|---|---|---|
-| Low | Level `XS`–`L`, two seats | Its own once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
-| Medium | Level `XS`–`XL`, two seats | The maintainer's pick |
-| High | Level `S`–`XL`, two seats | The maintainer's pick, with the full brief |
+In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access PRs auto-merge without a pick unless they hit an `Ask first` exclusion; `/quest-run` carries active picks and prompts for everything else.
 
-Exploration moves a quarter of PRs one rung below these levels and a quarter one above.
-
-In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access PRs at any tier auto-merge without a pick unless they hit an `Ask first` exclusion; `/quest-run` carries active picks and prompts for everything else.
-
-A change is `high`, with no model, when a changed path on either side of a
-rename matches a pattern held high: `RISK.md` itself, `.github/workflows/` and
-`.github/actions/`, which run on a PR's branch with the repository's secrets,
-and each pattern in the `## High` list of the base's `RISK.md`, at the
-repository's root:
-
-````markdown
-# Risk
-
-Customers run the relay and the player; the CLI is for contributors.
-
-## Low
-
-- `docs/**` - only documentation no other repository reads
-- `**/*.test.ts` - only tests, which run before anything ships
-
-## High
-
-- `src/billing/` - charges customers, and refunds are manual
-- `**/*.proto` - peers on older releases read the wire format
-````
-
-Each item is a backticked path from the root, where `*` and `?` stay within one
-segment, a whole `**` segment spans any number, and a matched directory covers
-everything under it, then ` - ` and why changing it is high. The rest of the
-file is prose for the classifier, such as what is customer-facing, except
-`## Low`, whose items take the same form, ending with why a low change there
-needs no pick (see [Low paths](#low-paths)). Each section appears at most once. `quest review` reads the file
-from the base's tip, so a change cannot lower its own tier, and fails on one
-it cannot read, which the repository's own `quest check`
-reports first.
-
-A change that adds or changes a line under `quest/`, a new quest or a move
-included, is at least `medium` in every repository, whatever its `RISK.md` says:
-agents start a quest's work with no person reading it first, so a plan that
-lands unreviewed cascades into everything built from it. The classifier is
-told which plans it adds and may answer only `medium` or `high`. A change
-that only removes plan text, such as finishing a quest or dropping a link,
-keeps the tier the rest of the diff earns. Likewise, any change to agent
-instructions (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `REVIEW.md`, or
-`SKILL.md` at any depth, `.claude/settings.json` or `.claude/settings.local.json`
-at any depth, or anything under a `.claude/` or `.agents/` `rules`,
-`repo-rules`, `skills`, `agents`, or `commands` directory), a deletion or either side of a rename
-included, is at least `medium`, since agents load them in every later session,
-and no `## Low` pattern lets it land on its tier alone. `RISK.md` is optional: a base with
-none classifies a change as an empty one would, by the always-high paths and
-the classifier's own scale.
-
-Otherwise a classifier reads the diff and the base's `RISK.md`, if any, in one read-only
-turn and replies with a tier and one sentence on why. Once the base's
-`RISK.md` changes, the land gate counts no review of a high head until a
-review classifies the head again. It runs as Claude Code
-`claude-haiku-5-5` at low effort, then Codex `gpt-6.2-sol` at low when Claude Code is
-missing, logged out, has its login rejected, or hits its usage limit. When none can
-run, the review fails on the limit that resets first if every one whose CLI is
-installed hit its own, as an outage naming why each failed when none could run, and otherwise as a usage error naming why each failed. Its diff ignores the head's
-`.gitattributes` and treats every file as text, so a head cannot hide hunks by
-marking them binary. A diff past 200,000 characters, or one holding a NUL byte or bytes that are not
-UTF-8, gives it only the stat and a file of the whole diff in a scratch directory, which Claude Code is
-let read and which is removed once it answers. The tier is kept with the reviewers'
-sessions, so a later round on the same head, base `RISK.md`, and built-in
-defaults reuses it, and `--new` classifies again. The post names the
-classifier model and session, or none when the always-high paths set the
-tier; the status names the base's `RISK.md` the tier was set against by its
-blob's first 12 characters, or `none`, which a status without it names too.
-
-#### Low paths
-
-A low head lands on its tier alone through the hosted control plane, with no
-maintainer session or pick, when its author can push to the base and every path
-it changes, both sides of a rename, is a low path: one a pattern in the base's
-`RISK.md` `## Low` list names, or the built-in `quest/`, for a change that only
-removes or cuts plans, since one adding to them is never low. A low pattern
-names a whole path, so `**/*.md` never covers `notes.md/run.ts`, and covers a
-directory's contents only when it ends in `/` or `/**`. No path `RISK.md`, under
-`.github/`, or a `CODEOWNERS` GitHub reads (at the root or in `docs/`), whose
-rules and workflows decide what merges, no agent-instruction path, nor any path
-held high, is ever low, and neither is a change adding to plans, whatever tier
-an override records: only a removed plan, or one GitHub counts as cutting lines
-and adding none, adds nothing. In the hosted control plane, any other head waits
-for the maintainer's pick, dependency and pin bumps included (an interactive
-`/quest-run` session has its own broader auto-merge rule for clean write-access
-PRs, unless `CONTRIBUTING.md` opts out). The land gate reads the list from the
-base's tip, so a change cannot widen its own.
-The factory page counts each pattern's merged low PRs
-that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
-item, naming any other item that still covers the same paths.
-
-Every tier runs a local review, and every level runs two reviewers. The seat past the first is marked `second` (or `third` in historical
+Every level runs two reviewers. The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own that reviews every head, and a seat whose
 model changes starts a new review session that settles the earlier one's findings.
 `--model` and `--effort` override the entry they name (the first unless
 `--model` names the other's), which takes the first seat beside the level's other
 model, and the one reviewer `--harness` names runs alone.
 
-`--override <tier> --reason <text>` records the maintainer's tier for the
-branch in place of the reviewed one, posted as the run's tier and reason beside
-the classifier's own tier. It holds across heads until
-the reviewed tier grows riskier than the one overridden, other than to the
-override's own tier, which agrees with it, and `quest usage`
-counts overrides as a reading of the tier's accuracy.
-
 `--accept <reason>` records the maintainer's acceptance of the findings the
 head's last rounds left open, as when they side with the author against a
 reviewer that keeps a finding, or at a `next decide`. It needs the
 `QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
 a usage error without it. It
-runs no reviewer and no classifier: it repeats each reviewer's last round of
+runs no reviewer: it repeats each reviewer's last round of
 the same head, base, and merge base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
 post is stored sets the status to `success`, described `findings accepted`. It is a usage error when no round
-classified and reviewed that diff, when a level lacks its second reviewer's
+reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
@@ -3257,28 +3145,29 @@ requirement.
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-`--carry <reviewed-sha> --reason <why>` carries only a high review: a passing
-high review, to a head whose commits since are trivial, such as formatting, typos, comment wording, a
-one-line mechanical fix, or `quest check --fix`, running no reviewer or
-classifier:
+`--carry <reviewed-sha> --reason <why>` carries a passing review of a
+protected head to a later head whose commits since are trivial, such as
+formatting, typos, comment wording, a one-line mechanical fix, or
+`quest check --fix`, running no reviewer:
 
 ```console
 $ quest review --carry 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a --reason "fix a typo in a comment"
 carried 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a to 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f: fix a typo in a comment
-risk high, passed
+outcome passed
 record https://github.com/acme/widget/pull/7
 next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a
 ```
 
 The reviewed commit must be an ancestor of `HEAD` whose diff a writer's passing
-`quest review` status covers against the base's current `RISK.md`, as the land
-gate counts it. Only a writer carries, on a PR into the base repository whose
-author can push too, so a contributor's head always gets its own security pass.
-It refuses a `low` or `medium` review, since the land gate holds only `high`
-heads and no edit can raise a tier above `high`. It sets the head's
-`quest review` status with the reviewed tier and outcome and `, carried from
-<12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest
-stores a run with no rounds naming the carried head and reason, then success.
+`quest review` status covers, as the land gate counts it. Only a writer carries,
+on a PR into the base repository whose author can push too, so a contributor's
+head always gets its own security pass. It refuses a head whose diff touches no
+[protected path](#protected-paths), since the land gate holds none of its heads,
+and one where a protected path changed since the reviewed commit, since such an
+edit is never trivial. It sets the head's `quest review` status with the
+reviewed outcome and `, carried from <12 characters of reviewed-sha>`, failing
+and unrecorded until Kixel Quest stores a run with no rounds naming the carried
+head and reason, then success.
 
 ## Ask for advice
 
@@ -3379,8 +3268,7 @@ This report is of a PR merged before Sol 6.2, so it names the models that ran.
 $ quest usage --pr 569
 kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) estimate API list prices
 
-#569 S medium merged: quest: finish model routing (quest/m0/model-routing/README)
-  risk: medium, It changes which model reviews each PR size.
+#569 S merged: quest: finish model routing (quest/m0/model-routing/README)
   implementer: Claude Code, claude-opus-5-5, unknown effort
   review: Codex, gpt-6.1-sol, medium effort; round 1, score 10/10; rounds 1, findings 0: fixed 0, refuted 0, open 0
   online review: review (OpenAI), not at the final head; 0 findings: 0 accepted, 0 declined, 0 unclassified, 0 unanswered
@@ -3388,7 +3276,6 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
   sessions:
      implementing  local  claude  claude-opus-5-5   low     in 50, cache 36.2k written 1.1M read, out 6.1k, ~$0.63
      reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
-     classifying   local  claude  claude-haiku-5-5  low     in 9.2k, cache 0 written 0 read, out 38, ~$0.00
   total: in 23.9k, cache 36.2k written 1.1M read, out 6.6k, ~$0.67, observed CPU 8m
   time: active 19m, timed waits 16m, unknown remainder 5m
   waits by kind (may overlap): gate-run 4m, pull 12m
@@ -3398,7 +3285,7 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
 prices the sessions, at each model's API list price, which subscriptions do
 not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
 spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. A reviewer or classifier session
+carries its own cost, not its coordinator's. A reviewer session
 that the window's posted review runs name on exactly one PR belongs to that PR in
 that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
 Code, Codex, or Antigravity (token-max's `antigravity`, quest's `agy`) session to the PR whose head branch it last names, from the
@@ -3420,17 +3307,14 @@ another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
 [`quest records sender`](#session-records) would send, and its role comes from
-it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size, its risk tier and
-whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
+it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
 seat, with its latest round and score and its tally of
-findings across every round, marked `shadow`, `second`, or `third` for those seats. The tier, seats, and the
-reviewer and classifier sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
+findings across every round, marked `shadow`, `second`, or `third` for those seats. The seats and the
+reviewer sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
 read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
 them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
 the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
-only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch,
-and a posted tier that differs from the classifier's reads as changed by a reviewer or the maintainer, since a
-post names only the tier after any override. A PR reviewed before
+only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch. A PR reviewed before
 runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
@@ -3496,20 +3380,11 @@ posted before runs named their level, and `## Review` records, count at no
 level. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose
 sessions no record names, is split evenly among them and reported as `split`.
-Each risk tier's PRs, how many merged,
-how many a reviewer raised, how many the maintainer overrode, how many a later
-PR's `## Caused by` names, and how long they waited on a person show whether
-the tiers predict what breaks and what each costs. Each [low path](#low-paths)
-of the default branch's `RISK.md`, built in first, counts the merged PRs whose
-every changed path, either side of a rename, the low paths cover and that it
-names one path of: how many merged, how many were low, how many a later PR
-fixed, and how long they waited on a person, to argue for or against listing
-it. A PR whose file list GitHub cuts short, at 3,000 files, counts under none
-and is named. A local reviewer
-row marked `second` shows what the high tier's second review catches. Each breakage a merged PR in the
+A local reviewer
+row marked `second` shows what the second review catches. Each breakage a merged PR in the
 window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the culprit's tier with the
-breakage's severity beside it, its size, writers, and local reviewers, who found it and the incident it closes when
+older than the window, which is read from GitHub: the breakage's severity, the
+culprit's size, writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
 `(found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)` as the
 rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
@@ -3580,9 +3455,8 @@ latest upload, since one sender sends a session's uploads in order. The type is
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
-- `role` is classifying when `quest review` ran it as the
-  [risk classifier](#risk-tiers) or an earlier PR's `## Review` record names it
-  so, reviewing when it ran it as a reviewer, such a record names it so, or
+- `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
+  `## Review` record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
@@ -3680,13 +3554,12 @@ its own environment names, so one queue can serve several Kixel Quests; it drops
 host signed out of that Kixel Quest or it refused the token.
 
 No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts
-the same way, its classifier's and each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
+the same way, each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
 beside the writer's. A round that reuses its sessions runs no turn and queues nothing; each later round starts a
 fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.
-Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which the
+Each carries the PR the round recorded on, the branch it reviewed, and its role, reviewing, which the
 sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
-fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
-counted as one. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
+fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. An `agy` session's

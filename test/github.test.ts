@@ -571,15 +571,15 @@ describe("batched PR reads", () => {
 					query: string;
 					variables: Record<string, unknown>;
 				};
-				if (query.includes("query ReviewTiers(")) {
-					calls.push(`ReviewTiers #${variables.number} before ${variables.before}`);
+				if (query.includes("query ReviewStatuses(")) {
+					calls.push(`ReviewStatuses #${variables.number} before ${variables.before}`);
 					const commits = {
 						pageInfo: { hasPreviousPage: false },
 						nodes: [status("a1", "2026-01-01T00:00:00Z")],
 					};
 					return json({ data: { repository: { pullRequest: { commits } } } });
 				}
-				calls.push("ReviewTierPages");
+				calls.push("ReviewStatusPages");
 				const commits = (more: boolean, nodes: unknown[]) => ({
 					commits: { pageInfo: { hasPreviousPage: more, startCursor: more ? "older" : null }, nodes },
 				});
@@ -602,6 +602,6 @@ describe("batched PR reads", () => {
 		]);
 		expect(first!.map((each) => each.oid)).toEqual(["a2", "a1"]);
 		expect(second!.map((each) => each.oid)).toEqual(["b1"]);
-		expect(calls).toEqual(["ReviewTierPages", "ReviewTiers #1 before older"]);
+		expect(calls).toEqual(["ReviewStatusPages", "ReviewStatuses #1 before older"]);
 	});
 });

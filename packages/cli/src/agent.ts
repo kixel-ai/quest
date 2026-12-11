@@ -68,7 +68,7 @@ import {
 	worktreePath,
 } from "./worktree";
 
-/** The CLIs that review and classify PRs; Antigravity never reviews. */
+/** The CLIs that review PRs; Antigravity never reviews. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 

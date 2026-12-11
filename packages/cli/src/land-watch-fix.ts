@@ -13,7 +13,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
-import { contributorClearance, type Regeneration, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { contributorClearance, type Regeneration, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	type GenerateOutcome,
 	GenerateRefusal,
@@ -1415,12 +1415,12 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new FixerRefusal("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	let unreviewed = held.signals.length > 0 ? null : await unreviewedHigh(github, pr, head);
+	let unreviewed = held.signals.length > 0 ? null : await unreviewedProtected(github, pr, head);
 	if (unreviewed !== null && regenerate !== undefined) {
 		const replayed = regenerate();
 		if ("not" in replayed) unreviewed = `${unreviewed}; ${replayed.not}`;
 		else {
-			unreviewed = await unreviewedHigh(github, pr, head, replayed);
+			unreviewed = await unreviewedProtected(github, pr, head, replayed);
 			if (unreviewed === null) covered?.(replayed);
 		}
 	}

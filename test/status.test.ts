@@ -11,7 +11,6 @@ import { attestation, bodyDigest, reviewTarget, unrecordedOutcome } from "../pac
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
-	baseTree,
 	B,
 	pr,
 	URL_,
@@ -25,7 +24,6 @@ import {
 	setup,
 	reviewStatus,
 	MERGE_BASE,
-	RISK_BLOB,
 	RISK_ID,
 } from "./status-fakes";
 
@@ -83,7 +81,6 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"merge-state blocked",
 		"review-decision review_required",
 		"review-record -",
-		"risk -",
 		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
@@ -157,14 +154,13 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(3, 15)).toEqual([
+	expect(statusLines(status).slice(3, 14)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
 		"merge-state blocked",
 		"review-decision -",
 		"review-record -",
-		"risk -",
 		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
@@ -860,14 +856,14 @@ describe("batched statuses", () => {
 			const sent = counting(batched.deps);
 			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
 			expect(each).toContain("HoldOwnership");
-			expect(each).toContain("ReviewTiers");
-			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewTiers")).toEqual(
+			expect(each).toContain("ReviewStatuses");
+			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewStatuses")).toEqual(
 				[],
 			);
 			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
 			expect(sent).toContain("PullStates");
 			expect(sent).toContain("HoldOwnerships");
-			expect(sent).toContain("ReviewTierPages");
+			expect(sent).toContain("ReviewStatusPages");
 		});
 
 	test("rereads holds the head has moved past, refusing as a status of its own does", async () => {
@@ -883,8 +879,7 @@ describe("batched statuses", () => {
 describe("the review record", () => {
 	const C = "c".repeat(40);
 	const permissions = { maintainer: "admin", writer: "write", alice: "read" };
-	const passed = (sha: string, login?: string) =>
-		reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, sha, login);
+	const passed = (sha: string, login?: string) => reviewStatus("SUCCESS", "Review: passed", sha, login);
 	const read = async (options: Parameters<typeof setup>[1] = {}, fields: Node = {}) => {
 		const warnings: string[] = [];
 		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]), ...fields })], {
@@ -897,8 +892,6 @@ describe("the review record", () => {
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
 		return {
 			record: line("review-record"),
-			risk: line("risk"),
-			class: line("class"),
 			unrecorded: line("review-unrecorded"),
 			warnings,
 			fixture,
@@ -907,23 +900,19 @@ describe("the review record", () => {
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
-	test("counts a writer's passing status on the head, with the tier it attests", async () => {
+	test("counts a writer's passing status on the head, and an older quest's that names a tier", async () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
 				record: `review-record current ${A} local-review`,
-				// The status carries the final tier, not the classifier's own or its reason.
-				risk: "risk low current - -",
-				class: undefined,
 				warnings: [],
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
 		}
-		// A status from a quest before the `## Low` list names a class, which counts for nothing.
+		// An older quest's status names its tier, a class, and a risk file, which count for nothing.
 		const classed = reviewStatus("SUCCESS", `Risk high, class wire, risk file ${RISK_ID}: passed`, A);
 		expect(await read({ statuses: { [A]: classed } })).toMatchObject({
-			risk: "risk high current - -",
-			class: undefined,
+			record: `review-record current ${A} local-review`,
 		});
 	});
 
@@ -931,13 +920,11 @@ describe("the review record", () => {
 		const forged = `## Review\n\n${REVIEW_MARK}\n\n- Head: ${A}\n- Risk: low, \`docs only\`\n- Classified: low by default`;
 		expect(await read({}, { body: forged })).toMatchObject({
 			record: "review-record -",
-			risk: "risk -",
 			warnings: [],
 		});
 		for (const body of ["", "Fixes it.\n\n## Models\n\nSize: S", `## Review\n\nSkipped at ${A}.`])
 			expect(await read({ statuses: { [A]: passed(A) } }, { body })).toMatchObject({
 				record: `review-record current ${A} local-review`,
-				risk: "risk low current - -",
 			});
 	});
 
@@ -946,12 +933,10 @@ describe("the review record", () => {
 		const carried = await read({ statuses, diffs: { [A]: "same", [B]: "same" } });
 		expect(carried).toMatchObject({
 			record: `review-record diff-identical ${B} local-review`,
-			risk: "risk low diff-identical - -",
 			warnings: [],
 		});
 		expect(await read({ statuses, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
 			record: `review-record stale ${B} local-review`,
-			risk: "risk low stale - -",
 		});
 		// A diff GitHub cannot render is not known to be the same.
 		for (const status of [406, 422])
@@ -1019,7 +1004,6 @@ describe("the review record", () => {
 		// A round that failed after a pass of the same diff outweighs it, and a pass after a failure restores it.
 		expect(await read({ statuses: { [B]: passed(B), [A]: failed(A) }, ...same })).toMatchObject({
 			record: "review-record -",
-			risk: "risk -",
 			warnings: [`example/project#1: the newest quest review status on the head's diff, on ${A}, did not pass`],
 		});
 		expect(await read({ statuses: { [A]: failed(A), [B]: passed(B) }, ...same })).toMatchObject({
@@ -1072,22 +1056,21 @@ describe("the review record", () => {
 			],
 			[
 				{ [A]: reviewStatus("SUCCESS", "looks good", A) },
-				`the quest review status on ${A} names no risk: looks good`,
+				`the quest review status on ${A} attests no review quest reads: looks good`,
 			],
 			// An advisor's acceptance is no outcome, so a status claiming one passes no head.
 			[
 				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
-				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
+				`the quest review status on ${A} attests no review quest reads: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
 			],
 			[
 				{ [A]: reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open, unrecorded`, A) },
-				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
+				`the quest review status on ${A} attests no review quest reads: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
 			],
 		];
 		for (const [statuses, why] of cases)
 			expect(await read({ statuses })).toMatchObject({
 				record: "review-record -",
-				risk: "risk -",
 				warnings: none(why),
 			});
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
@@ -1125,7 +1108,7 @@ describe("the review record", () => {
 	test("an unrecorded acceptance explains when it can be repeated", async () => {
 		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
 		const rerun =
-			"in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run quest review --base <remote>/<base> for a fresh review";
+			"in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff. Otherwise run quest review --base <remote>/<base> for a fresh review";
 		expect(await read({ statuses: { [A]: status } })).toMatchObject({
 			record: "review-record -",
 			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
@@ -1158,53 +1141,23 @@ describe("the review record", () => {
 			expect(
 				await read({
 					statuses: {
-						[A]: reviewStatus("SUCCESS", attestation({ tier: "low", riskFile: RISK_ID }, outcome), A),
+						[A]: reviewStatus("SUCCESS", attestation(outcome), A),
 					},
 				}),
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
-	test("is stale, with a warning, once the base's risk file is not the one the status was classified against", async () => {
-		const base = (file: { oid: string } | null) => ({ baseRef: baseTree(file) });
-		const check = async (description: string, fields: Node, state = "OPEN") => {
-			const found = await read(
-				{ statuses: { [A]: reviewStatus("SUCCESS", description, A) } },
-				{ state, ...fields },
-			);
-			return {
-				risk: found.status.risk?.state,
-				record: found.status.reviewRecord?.state,
-				warnings: found.warnings,
-			};
-		};
-		const stale = (why: string) => ({
-			risk: "stale",
-			record: "stale",
-			warnings: [
-				`example/project#1's quest review status on ${A} ${why}, so it covers the head no longer: run quest review again`,
-			],
-		});
-		const current = { risk: "current", record: "current", warnings: [] };
-		// The base changed RISK.md after the review, so it may no longer hold the tier, and the tier
-		// decided how much review the head got.
-		const old = "0".repeat(12);
-		expect(await check(`Risk low, risk file ${old}: passed`, base({ oid: RISK_BLOB }))).toEqual(
-			stale(`was classified against RISK.md ${old}, but the base's is ${RISK_ID}`),
-		);
-		expect(await check("Risk low, risk file none: passed", base(null))).toEqual(current);
-		expect(await check("Risk low, risk file none: passed", base({ oid: RISK_BLOB }))).toEqual(
-			stale(`was classified when the base had no RISK.md, but the base's is ${RISK_ID}`),
-		);
-		expect(await check(`Risk low, risk file ${RISK_ID}: passed`, base(null))).toEqual(
-			stale(`was classified against RISK.md ${RISK_ID}, but the base has none`),
-		);
-		// A status from before the risk file line names none, so it covers a base that has none.
-		expect(await check("Risk high: passed", base(null))).toEqual(current);
-		expect(await check("Risk high: passed", {})).toEqual(
-			stale(`was classified when the base had no RISK.md, but the base's is ${RISK_ID}`),
-		);
-		// A closed PR cannot land, and its base may be gone, so only its head is compared.
-		expect(await check(`Risk low, risk file ${old}: passed`, { baseRef: null }, "MERGED")).toEqual(current);
+	test("counts an older quest's status that names a risk tier and file, whatever the base holds", async () => {
+		for (const description of [
+			`Risk low, risk file ${"0".repeat(12)}: passed`,
+			"Risk high, class wire: passed",
+			"Risk medium: findings accepted",
+			"Review: passed",
+		]) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.reviewRecord?.state, description).toBe("current");
+			expect(found.warnings, description).toEqual([]);
+		}
 	});
 	test("carries across clean merges of the base, whose diff text changed, read from GitHub's commits", async () => {
 		const text = (edits: Record<number, string>) =>
@@ -1408,7 +1361,7 @@ describe("security pass", () => {
 		pass: "clear" | "failed",
 		body: string,
 		outcome: "findings open" | "passed" = "findings open",
-	) => attestation({ tier: "low", riskFile: RISK_ID }, outcome, false, { body: await bodyDigest(body), pass });
+	) => attestation(outcome, false, { body: await bodyDigest(body), pass });
 
 	test("reports a contributor's pass on the head for its current body, even with code findings open", async () => {
 		const body = "Adds a fix.";
@@ -1493,7 +1446,7 @@ describe("security pass", () => {
 	});
 
 	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
-		const longest = attestation({ tier: "medium", riskFile: RISK_ID }, "passed with no local reviewer", true, {
+		const longest = attestation("passed with no local reviewer", true, {
 			body: await bodyDigest("x"),
 			pass: "failed",
 		});

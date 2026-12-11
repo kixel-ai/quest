@@ -1,6 +1,5 @@
 import { SIZES, type Size, storedSize } from "./doc";
 import { parser } from "./parse";
-import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
 // of its findings as later rounds settle them. Kixel Quest imports this shape and parser, so sender and store agree.
@@ -97,7 +96,14 @@ export interface PostedDispute {
 	ruling: PostedRuling | null;
 }
 
-/** The head's risk tier before and after review, and the model that classified it, null when a path or default set it. */
+/** The risk tiers an older `quest` classified heads at, from least risk to most, which Kixel Quest still reads. */
+export const TIERS = ["low", "medium", "high"] as const;
+export type Tier = (typeof TIERS)[number];
+
+/**
+ * The head's risk tier before and after review, and the model that classified it, null when a path or default set it,
+ * as an older `quest` posted it.
+ */
 export interface PostedRisk {
 	tier: Tier;
 	reason: string;
@@ -105,7 +111,7 @@ export interface PostedRisk {
 	classified: Tier;
 	classifier: { harness: string; model: string; effort: string; session: string } | null;
 	/**
-	 * The base's risk file the classifier read, as {@link riskFileId} names it: 12 hex characters of its blob, or `none`.
+	 * The base's risk file the classifier read: 12 hex characters of its blob, or `none`.
 	 * Null where a run does not say, which Kixel Quest counts as it always has; the post may leave the field out.
 	 */
 	riskFile: string | null;
@@ -118,7 +124,8 @@ interface RunFields {
 	head: string;
 	/** The base branch, and the merge base the run diffed the head from. */
 	base: { ref: string; sha: string };
-	risk: PostedRisk;
+	/** Present only on a run an older `quest` posted, since `quest` classifies no risk tier. */
+	risk?: PostedRisk;
 	outcome: RunOutcome;
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
@@ -136,7 +143,7 @@ interface RunFields {
 	status?: string;
 }
 
-/** A run whose seats reviewed its head: its classification, and each seat's round (empty only on older low-tier runs). */
+/** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
 export interface ReviewedRun extends RunFields {
 	rounds: PostedRound[];
 	/** The level the run reviewed at. */
@@ -372,13 +379,13 @@ function reviewRun(value: unknown): ReviewRun {
 		number: pull(value.number, "a run's number"),
 		head: sha(value.head, "a run's head"),
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
-		risk: postedRisk(value.risk),
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
-	if (fields.outcome === "passed with no local reviewer" && fields.risk.tier !== "low")
+	if (fields.outcome === "passed with no local reviewer" && fields.risk?.tier !== "low")
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };

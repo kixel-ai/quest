@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
-import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
 
@@ -26,7 +26,6 @@ fakes("Claude gets no provider key over a stored login with no gateway or provid
 
 fakes("a provider's keys alone are no login, so the review stops before it starts", async () => {
 	const s = setup();
-	await classified(s);
 	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
@@ -47,7 +46,6 @@ fakes("Claude gets a provider's keys while the provider is set", async () => {
 
 fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a stored login", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
 	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(0);
@@ -57,7 +55,6 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	}
 
 	const t = setup();
-	await classified(t);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
@@ -122,7 +119,7 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	expect(round.stderr).toBe("");
 	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
 	expect(round.stdout).not.toContain("session thread-1\n");
-	expect(at(s.calls(), "high").filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	expect(at(s.calls(), "xhigh").filter((c) => c.argv[1] === "review")).toHaveLength(1);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -130,11 +127,10 @@ fakes("a detached checkout queues each session with the branch --branch names an
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes one constant." }));
 	git(s.repo, "checkout", "-q", "--detach");
 	const queued: Started[] = [];
 	await review({ root: s.repo, branch: "feature" }, { env: process.env, queue: (session) => queued.push(session) });
-	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["classifying", "reviewing"]));
+	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["reviewing"]));
 	expect(queued.every((each) => each.branch === "feature")).toBe(true);
 });
 
@@ -182,7 +178,7 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const [first, second] = at(s.calls(), harness === "codex" ? "high" : "medium");
+		const [first, second] = at(s.calls(), harness === "codex" ? "xhigh" : "medium");
 		if (harness === "codex") {
 			expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 			expect(first.argv.at(-1)).toBe("-");
@@ -200,18 +196,14 @@ fakes.each(["codex", "claude"] as const)(
 
 fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
-	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	git(s.repo, "commit", "-qam", "instruct");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const base = git(s.repo, "rev-parse", "origin/main");
-	// The fixture's base has no RISK.md, which Haiku classifies against as it would an empty one.
-	const [classifier] = at(s.calls(), "low");
-	const session = classifier!.argv[classifier!.argv.indexOf("--session-id") + 1];
 	const [opus] = at(s.calls(), "medium");
 	const opusSession = opus!.argv[opus!.argv.indexOf("--session-id") + 1];
 	expect(result.stdout).toBe(
@@ -219,10 +211,6 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"size M default",
 			`base ${base} origin/main`,
 			`head ${head}`,
-			"risk medium It changes the instructions.",
-			"classified medium model It changes the instructions.",
-			`classifier claude claude-haiku-5-5 low ${session}`,
-			"usage classify input 40 cached 0 output 3",
 			"level M",
 			"",
 			"reviewer codex gpt-6.2-sol xhigh",
@@ -288,8 +276,6 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 	expect(second.stdin).not.toContain("BASE-REVIEW rule");
 	expect(second.stdin).toContain("Read no files and run no commands");
 	expect(second.stdin).toContain(head);
-	// The reviewer judges no tier, so neither turn names the classifier's.
-	for (const call of [first, second]) expect(call.stdin).not.toContain("classified");
 	expect(second.stdin).toContain("then the fix you recommend");
 	const schema = second.argv[second.argv.indexOf("--output-schema") + 1];
 	// A first round settles nothing, so its own review turn's findings never land in `earlier`.
@@ -313,7 +299,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	const result = await quest("--root", s.repo, "review", "--base", "origin/release");
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
-	const [first] = at(s.calls(), "high");
+	const [first] = at(s.calls(), "xhigh");
 	expect(first.stdin).toContain(`\`${base}..`);
 	const instructions = first.argv.find((arg) => arg.startsWith("developer_instructions="))!;
 	expect(instructions).toContain("RELEASE-ROOT rule");
@@ -428,7 +414,7 @@ fakes(
 			expect(over.stderr).toContain(
 				"stranger's PR body is 100001 characters, over the security pass's limit of 100000, so no reviewer ran",
 			);
-			// Not even the classifier spent a turn, and nothing was attested.
+			// No reviewer spent a turn, and nothing was attested.
 			expect(s.calls()).toEqual([]);
 			expect(writes.statuses).toEqual([]);
 			expect(writes.posts).toEqual([]);
@@ -472,7 +458,7 @@ fakes(
 			const code = await quest("--root", s.repo, "review");
 			expect(code.code, code.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toMatch(
-				new RegExp(`^Risk \\w+, risk file none, body ${body}, security clear: findings open$`),
+				new RegExp(`^Review, body ${body}, security clear: findings open$`),
 			);
 
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
@@ -526,11 +512,9 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
 	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
-	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	git(s.repo, "commit", "-qam", "instruct");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
-	await classified(s);
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);
 	expect(result.code).toBe(0);
@@ -613,7 +597,7 @@ fakes(
 		expect(later.stdout).toContain(
 			`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
 		);
-		const calls = at(s.calls(), "high");
+		const calls = at(s.calls(), "xhigh");
 		const fresh = calls.at(-1)!;
 		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 		expect(fresh.argv).not.toContain("resume");
@@ -665,7 +649,7 @@ function moveNext(repo: string, edit: () => void): string[] {
 }
 
 fakes.each([
-	["another effort", (_: string) => ["--effort", "xhigh"]],
+	["another effort", (_: string) => ["--effort", "high"]],
 	["a changed REVIEW.md", (repo: string) => moveNext(repo, () => write(repo, "REVIEW.md", "NEW rule\n"))],
 	["a removed REVIEW.md", (repo: string) => moveNext(repo, () => git(repo, "rm", "-q", "REVIEW.md"))],
 	["an older base", (_: string) => ["--base", "origin/main"]],
@@ -692,7 +676,7 @@ fakes.each([
 		// --effort moves only the first seat's reviewer, so only its session starts over.
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
-		const effort = flags.includes("--effort") ? "xhigh" : "high";
+		const effort = flags.includes("--effort") ? "high" : "xhigh";
 		expect(at(s.calls(), effort).at(-2)!.argv[1]).toBe("review");
 	},
 );

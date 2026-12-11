@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 
 import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
 import { gitRoutes } from "./git-history";
-import { KIXEL, type Call, git } from "./review-fakes";
+import { KIXEL, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
 // Codex prints its reset in the local time zone, which this process shares.
@@ -208,18 +208,10 @@ export function onGitHub(
 				? json({ message: "Resource not accessible by integration" }, 403)
 				: json({ permission: found });
 		}
-		// The land gate's reads: the base's risk file, and each commit's newest `quest review` status, set by `setter`.
+		// The land gate's reads: each commit's newest `quest review` status, set by `setter`.
 		if (url.pathname === "/graphql") {
 			const { query } = JSON.parse(String(init?.body)) as { query: string };
-			if (query.includes("query BaseRisk(")) {
-				const oid = git(repo, "ls-tree", "origin/main", "--", "RISK.md").split(/\s/)[2];
-				const object =
-					oid === undefined
-						? null
-						: { oid, isBinary: false, isTruncated: false, text: git(repo, "cat-file", "blob", oid) };
-				return json({ data: { repository: { object } } });
-			}
-			if (query.includes("query ReviewTiers(")) {
+			if (query.includes("query ReviewStatuses(")) {
 				const newest = new Map<string, Record<string, unknown>>();
 				writes.statuses.forEach((status, i) =>
 					newest.set(status.sha, {
@@ -259,22 +251,6 @@ export function onGitHub(
 	});
 	return writes;
 }
-
-/** A risk file whose `## High` list holds `high`, after a line of prose the classifier reads. */
-export const riskFile = (high: string[]) =>
-	[
-		"# Risk",
-		"",
-		"CUSTOMER-PROSE: the averaging library ships to paying customers.",
-		"",
-		"## High",
-		"",
-		...high,
-		"",
-	].join("\n");
-
-/** The turns that ran the classifier, Haiku, rather than a reviewer. */
-export const classifying = (calls: Call[]) => calls.filter((call) => call.argv.includes("claude-haiku-5-5"));
 
 export const reviewersOf = (out: string) => out.split("\n").filter((line) => line.startsWith("reviewer "));
 

@@ -7,7 +7,7 @@ import { diffLines, raiseOversized } from "../packages/cli/src/oversized";
 import { tempDir } from "./fixture";
 import { fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
-import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -130,31 +130,13 @@ test("a path with a tab or newline keeps its whole name, and the report quotes i
 	);
 });
 
-fakes("an oversized diff raises the review one size, and excluding it never lowers a path's high risk", async () => {
+fakes("an oversized diff raises the review one size", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "Ordinary." }));
 	write(s.repo, "src/big.ts", lines(400));
 	git(s.repo, "add", ".");
 	git(s.repo, "commit", "-qm", "grow");
 	const raised = await quest("--root", s.repo, "review", "--size", "S");
 	expect(raised.code, raised.stderr).toBe(0);
 	expect(raised.stdout).toMatch(/^size M --size raised from S \(402 changed lines over S's 300\)\n[^]*\nlevel M\n/);
-
-	// A workflow the base marks generated adds no lines, yet its path still holds the change high.
-	const t = setup();
-	onGitHub(t.repo, [{ number: 8, body: "" }]);
-	git(t.repo, "checkout", "-q", "main");
-	write(t.repo, ".gitattributes", ".github/workflows/** linguist-generated\n");
-	git(t.repo, "add", ".");
-	git(t.repo, "commit", "-qm", "attributes");
-	git(t.repo, "push", "-q", "origin", "main");
-	git(t.repo, "checkout", "-q", "feature");
-	git(t.repo, "rebase", "-q", "main");
-	write(t.repo, ".github/workflows/ci.yml", lines(1000));
-	git(t.repo, "add", ".");
-	git(t.repo, "commit", "-qm", "workflow");
-	const high = await quest("--root", t.repo, "review", "--size", "S");
-	expect(high.code, high.stderr).toBe(0);
-	expect(high.stdout).toMatch(/^size S --size\n[^]*\nrisk high [^]*\nlevel M\n/);
 });

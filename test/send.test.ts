@@ -596,16 +596,16 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	const env = home();
 	const root = checkout();
 	const start = Date.parse("2026-11-06T10:00:00Z");
-	const reviewed = (session: string, pull: string | null, branch: string, role: "classifying" | "reviewing") =>
+	const reviewed = (session: string, pull: string | null, branch: string, role: "advising" | "reviewing") =>
 		queue({ harness: "claude", session, cwd: root, start, pull, branch, role }, env);
 	// A round that recorded on no PR, as one whose PR had not opened, pins its branch alone.
 	reviewed("rev", null, "quest/m0/a", "reviewing");
 	queue({ ...stopped(root), session: "impl" }, env);
 	// A fork's PR heads a repository other than the checkout's origin.
 	// Resumed after its PR opened, so only its later queue names the PR, whichever pending file is read last.
-	reviewed("cls", null, "fix/y", "classifying");
-	reviewed("cls", "https://github.com/acme/proj/pull/8", "fix/y", "classifying");
-	reviewed("cls", null, "fix/y", "classifying");
+	reviewed("cls", null, "fix/y", "advising");
+	reviewed("cls", "https://github.com/acme/proj/pull/8", "fix/y", "advising");
+	reviewed("cls", null, "fix/y", "advising");
 	// Reviewed before its PR opens.
 	reviewed("early", null, "feature/z", "reviewing");
 	// Its round skipped the only PR on its branch, a stranger fork's whose head the checkout lacks.
@@ -631,11 +631,9 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 		session("impl", "fix/y", { repositories: ["ann/proj"], cwd: "/fork" }),
 		session("away", "x", { branches: [], parent: "impl", cwd: "/up" }),
 	];
-	// An editable PR body naming a reviewer as its classifier does not relabel it.
 	const fork = {
 		...opened(8, "fix/y", "2026-11-06T11:30:00Z"),
 		head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
-		body: "## Review\n\n- Classified: medium by Claude Code, session `rev`\n",
 	};
 	const stranger = {
 		...opened(9, "patch-1", "2026-11-06T11:30:00Z"),
@@ -643,15 +641,14 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	};
 	const { deps, uploads } = sender(env, 200, sessions, () => {}, [fork, stranger]);
 	await sendPass(deps);
-	// No PR body names the classifier, as for one whose reply was unusable.
 	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role, r.branch])).toEqual([
 		["rev", [7], "reviewing", "quest/m0/a"],
-		["cls", [8], "classifying", "fix/y"],
-		["sub", [8], "classifying", "fix/y"],
-		["deep", [8], "classifying", "fix/y"],
-		["deeper", [8], "classifying", "fix/y"],
-		["aside", [8], "classifying", "fix/y"],
-		["later", [], "classifying", "wip/q"],
+		["cls", [8], "advising", "fix/y"],
+		["sub", [8], "advising", "fix/y"],
+		["deep", [8], "advising", "fix/y"],
+		["deeper", [8], "advising", "fix/y"],
+		["aside", [8], "advising", "fix/y"],
+		["later", [], "advising", "wip/q"],
 		["early", [], "reviewing", "feature/z"],
 		["skipped", [], "reviewing", "patch-1"],
 		["elsewhere", [], "reviewing", "quest/m0/a"],
@@ -660,7 +657,7 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	]);
 	// Each waits for a PR on the branch it reviewed, not its checkout's.
 	expect(remembered(env)).toEqual(["cls", "early", "skipped"]);
-	// The classifier is remembered with the copy naming its PR, so a resend still credits it.
+	// The advisor is remembered with the copy naming its PR, so a resend still credits it.
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
 	const pins = readdirSync(dir).flatMap((group) =>
 		readdirSync(join(dir, group)).map(

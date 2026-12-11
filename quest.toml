@@ -65,7 +65,7 @@ inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/github"
 
 # This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
-# such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
+# such as quest.toml and flake.nix, and what the CLI plants, so any change runs it (0.5s).
 [tests.quest-check]
 tier = "gate"
 phase = "fast"
