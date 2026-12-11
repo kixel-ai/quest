@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { tokenDigests } from "../src/auth";
-import { type Health, type HealthConfig, MIN_LOOKUPS } from "../src/health";
+import { type Health, type HealthConfig, handleHealth, MIN_LOOKUPS } from "../src/health";
 import { routes } from "../src/main";
 import { recovery } from "../src/redelivery";
 import { type Connection, exec, insert } from "../src/shared/clickhouse";
@@ -223,6 +223,31 @@ test("a failed heartbeat read degrades only when hosts are expected", async () =
 	};
 	expect((await body([])).checks.heartbeats).toMatchObject({ ok: true, error: expect.any(String) });
 	expect((await body(["always"])).checks.heartbeats).toMatchObject({ ok: false, error: expect.any(String) });
+	expect((await body([])).checks.queue).toMatchObject({ ok: false, error: expect.any(String) });
+});
+
+test("the queue threshold applies to time in state, independently of the heartbeat override", async () => {
+	const now = Date.now();
+	await insert(db, "queue_snapshots", [
+		{
+			repository_id: 1,
+			repository: "org/repo",
+			base: "main",
+			at: new Date(now).toISOString(),
+			entries: [{ number: 7, enqueued_at: new Date(now - 15 * 60_000).toISOString(), testing_since: null }],
+		},
+	]);
+	const check = (at: number) =>
+		handleHealth(
+			new Request("http://server/api/health?stale=120", {
+				headers: { Authorization: `Bearer ${TOKEN}` },
+			}),
+			{ readonly, tokens },
+			{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured },
+			() => at,
+		);
+	expect((await check(now)).status).toBe(200);
+	expect((await check(now + 1)).status).toBe(503);
 });
 
 test("a sharp cache hit-rate drop degrades only above the minimum lookup floor", async () => {

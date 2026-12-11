@@ -93,10 +93,22 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if(number % 4 = 1, 'shadow', NULL), ${ago(`number * 37 * ${Math.floor((days * day) / pulls)} - ${day}`)}
 		FROM numbers(${Math.floor(pulls / 37)})`,
 		`INSERT INTO queue_events (repository, repository_id, base, number, candidate, state, at, duration_ms, reason, host)
-		SELECT ${pick(repos, "intDiv(number, 3)")}, ${pick(ids, "intDiv(number, 3)")}, 'main', intDiv(number, 3) + 1, leftPad(toString(number), 40, '0'),
-			${pick("['testing', 'landed', 'dropped']", "number")}, ${ago(`intDiv(number, 3) * ${Math.floor((days * day) / pulls)}`)},
-			if(number % 3 = 0, 60000, NULL), if(number % 3 = 2, 'failed', NULL), 'build'
-		FROM numbers(${3 * pulls})`,
+		SELECT ${pick(repos, "pr")}, ${pick(ids, "pr")}, 'main', pr + 1, leftPad(toString(pr), 40, '0'),
+			multiIf(step = 0, 'queued', step = 1, 'testing', pr % 5 = 0, 'dropped', 'landed'),
+			${ago(`pr * ${Math.floor((days * day) / pulls)} + (2 - step) * 60000`)},
+			if(step = 0, NULL, 60000), if(step = 2 AND pr % 5 = 0, 'failed', NULL), 'build'
+		FROM (SELECT intDiv(number, 3) AS pr, number % 3 AS step FROM numbers(${3 * pulls}))`,
+		`INSERT INTO queue_snapshots (repository, repository_id, base, at, entries)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, 'main', ${ago("0")}, [(1, ${ago("120000")}, NULL), (2, ${ago("900000")}, ${ago("600000")})]
+		FROM numbers(4)`,
+		`INSERT INTO ci_runs (repository, run_id, attempt, workflow, job, status, started_at, ended_at, cpu_ms, peak_memory_bytes,
+			nix_built_paths, nix_substituted_paths)
+		SELECT ${pick(repos, "number")}, number, 1, 'queue', 'build', 'success',
+			${ago(`number * ${Math.floor((days * day) / pulls)} + 60000`)}, ${ago(`number * ${Math.floor((days * day) / pulls)}`)},
+			120000, 2000000000, if(number % 11 = 0, 8, 0), 40
+		FROM numbers(${pulls})`,
+		`INSERT INTO ci_stages (repository, run_id, attempt, workflow, job, started_at, stage, status, wall_ms, cpu_ms)
+		SELECT repository, run_id, attempt, workflow, job, started_at, 'test', status, 30000, 45000 FROM ci_runs`,
 		`INSERT INTO junit_results (repository, run_id, attempt, started_at, branch, commit, task, suite, test, status)
 		SELECT ${pick(repos, `intDiv(number, ${junitPerRun})`)}, intDiv(number, ${junitPerRun}), 1, ${ago(`intDiv(number, ${junitPerRun}) * ${Math.floor((days * day) / (20 * days * scale))}`)},
 			'main', leftPad('0', 40, '0'), 'ci', 'unit', concat('test', toString(number % ${junitPerRun})),

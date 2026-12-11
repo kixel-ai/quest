@@ -24,6 +24,7 @@ export const STATE_COLORS = {
 	high: "red",
 	active: "green",
 	stale: "red",
+	regression: "red",
 	"no heartbeat": "orange",
 	unattributed: "text",
 } as const;

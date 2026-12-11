@@ -390,23 +390,50 @@ export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
 	};
 }
 
-/** A queue post's events, in the repository its ID names. */
-export function queue(upload: QueueUpload, sender: Sender): Rows {
+/** A queue post's events and, for a land daemon, landing evidence and the latest poll. */
+export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Rows {
 	const repositoryId = u64(upload.repositoryId, "the repository ID");
-	return {
-		queue_events: upload.events.map((e) => ({
-			repository: e.repository,
-			repository_id: repositoryId,
-			base: e.base,
-			number: u32(e.number, "an event's number"),
-			candidate: e.candidate,
-			state: e.state,
-			at: instant(e.at, "an event's time"),
-			duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
-			reason: e.reason,
-			host: sender.host,
-		})),
-	};
+	const events = upload.events.map((e) => ({
+		repository: e.repository,
+		repository_id: repositoryId,
+		base: e.base,
+		number: u32(e.number, "an event's number"),
+		candidate: e.candidate,
+		state: e.state,
+		at: instant(e.at, "an event's time"),
+		duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
+		reason: e.reason,
+		host: sender.host,
+	}));
+	const rows: Rows = { queue_events: events };
+	if (!trusted) return rows;
+	rows.queue_landings = events
+		.filter((e) => e.state === "landed")
+		.map(({ repository, repository_id, base, number, candidate, at }) => ({
+			repository,
+			repository_id,
+			base,
+			number,
+			candidate,
+			at,
+		}));
+	const { snapshot } = upload;
+	if (snapshot)
+		rows.queue_snapshots = [
+			{
+				repository_id: repositoryId,
+				repository: snapshot.repository,
+				base: snapshot.base,
+				at: instant(snapshot.at, "the snapshot's time"),
+				entries: snapshot.entries.map((entry) => ({
+					number: u32(entry.number, "a queue entry's number"),
+					enqueued_at: instant(entry.enqueuedAt, "a queue entry's enqueue time"),
+					testing_since:
+						entry.state === "testing" ? instant(entry.testingSince, "a queue entry's test start") : null,
+				})),
+			},
+		];
+	return rows;
 }
 
 /** A transcript chunk's lines, one row each, keyed by the line's byte offset so a resent line replaces its row. */
@@ -435,7 +462,7 @@ export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's job, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, stages, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
@@ -445,7 +472,7 @@ export function ci(upload: CiUpload, host: string): Rows {
 		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
-	return {
+	const result: Rows = {
 		ci_runs: [
 			{
 				...key,
@@ -457,6 +484,16 @@ export function ci(upload: CiUpload, host: string): Rows {
 				status: run.status,
 				started_at: startedAt,
 				ended_at: instant(run.endedAt, "the run's end"),
+				cpu_ms: run.cpuMs ?? null,
+				peak_memory_bytes: run.peakMemoryBytes ?? null,
+				io_read_bytes: run.ioReadBytes ?? null,
+				io_write_bytes: run.ioWriteBytes ?? null,
+				psi_cpu_ms: run.psiCpuMs ?? null,
+				psi_memory_ms: run.psiMemoryMs ?? null,
+				psi_io_ms: run.psiIoMs ?? null,
+				nix_built_paths: run.nixBuiltPaths ?? null,
+				nix_substituted_paths: run.nixSubstitutedPaths ?? null,
+				nix_downloaded_bytes: run.nixDownloadedBytes ?? null,
 				host,
 			},
 		],
@@ -486,4 +523,17 @@ export function ci(upload: CiUpload, host: string): Rows {
 			upper: b.upper,
 		})),
 	};
+	if (upload.stages)
+		result.ci_stages = upload.stages.map((s) => ({
+			...key,
+			workflow: run.workflow,
+			started_at: startedAt,
+			stage: s.name,
+			status: s.status,
+			wall_ms: s.wallMs,
+			cpu_ms: s.cpuMs ?? null,
+			peak_memory_bytes: s.peakMemoryBytes ?? null,
+			nix_built_paths: s.nixBuiltPaths ?? null,
+		}));
+	return result;
 }
