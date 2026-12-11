@@ -540,16 +540,40 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 			copies.set(id, [...(copies.get(id) ?? []), q]);
 		}
 	}
+	const prepared: Prepared[] = [];
 	for (const [url, records] of queued) {
 		try {
 			const ready = await prepare(deps, { target, current }, url, records, out);
-			if (ready) {
-				due = true;
-				await sendTo(deps, dir, ready, out, copies);
-			}
+			if (ready) prepared.push(ready);
 		} catch (error) {
 			// One Kixel Quest's failure never holds back another's records.
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	// Queues routed to one destination and token, as a cutover's backlog and the new queue are, post as one upload
+	// would, from their earliest cutoff. A distinct destination keeps its own, since token-max prices a session from
+	// its cutoff, and only an identical one shares an export.
+	const destination = (ready: Prepared) => JSON.stringify([ready.url, ready.token]);
+	const earliest = new Map<string, number>();
+	for (const ready of prepared)
+		earliest.set(destination(ready), Math.min(earliest.get(destination(ready)) ?? Infinity, ready.since));
+	const exports = new Map<number, Session[] | null>();
+	const sessions = (since: Date) => {
+		if (!exports.has(since.getTime())) exports.set(since.getTime(), deps.sessions(since));
+		return exports.get(since.getTime())!;
+	};
+	for (const ready of prepared) {
+		try {
+			// A group an earlier queue's upload just backed off sits out the rest of the pass, as `prepare` holds it.
+			const groups = new Map(
+				[...ready.groups].filter(([id]) => !((readBackoff(deps.env, id)?.next ?? 0) > deps.now())),
+			);
+			if (groups.size === 0) continue;
+			due = true;
+			const since = earliest.get(destination(ready))!;
+			await sendTo({ ...deps, sessions }, dir, { ...ready, groups, since }, out, copies);
+		} catch (error) {
+			out.failures.push(`${ready.queuedFor}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.

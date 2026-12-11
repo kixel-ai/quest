@@ -1827,7 +1827,9 @@ test("a resumed session's uploaded cost is independent of another destination's 
 	const recent = session("resumed", "quest/m0/a");
 	const { deps, uploads, clock } = sender(env, 200, []);
 	viaHosts(deps);
+	const cutoffs: number[] = [];
 	deps.sessions = (since) => {
+		cutoffs.push(since.getTime());
 		if (since.getTime() >= cutoff) return [recent];
 		// token-max aggregates both requests at the wider cutoff, with the same session end.
 		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
@@ -1842,6 +1844,27 @@ test("a resumed session's uploaded cost is independent of another destination's 
 		.filter((upload) => upload.token === "Bearer two")
 		.flatMap((upload) => parseWorkerUpload(upload.body).records.map((record) => record.models[0]?.cost));
 	expect(costs).toEqual([2, 2]);
+	// Distinct destinations with different cutoffs each run token-max, from their own cutoff.
+	expect(cutoffs.slice(0, 2).sort()).toEqual([Date.parse("2026-11-06T10:00:00Z"), cutoff]);
+});
+
+test("distinct destinations with the same cutoff share one token-max export in a pass", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue({ ...stopped(root), session: "s1" }, env);
+	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	viaHosts(deps);
+	const exported: string[] = [];
+	const sessions = deps.sessions;
+	deps.sessions = (since) => (exported.push(since.toISOString()), sessions(since));
+	expect(await sendPass(deps)).toHaveLength(2);
+	expect(exported).toEqual(["2026-11-06T10:00:00.000Z"]);
+	expect(uploads.map((u) => parseWorkerUpload(u.body).records.map((r) => r.session)).sort()).toEqual([
+		["s1"],
+		["s2"],
+	]);
 });
 
 test("a Kixel Quest that refuses its token drops only its own records", async () => {
@@ -2792,7 +2815,9 @@ test.each([
 		);
 		const [unpinned] = pending(env);
 		const hooks = { ...env, QUEST_INGEST_URL: ingest, QUEST_INGEST_TOKEN: "static" };
-		expect(queue({ ...reviewed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
+		// Resumed later, so the ingest queue's own cutoff is later than the backlog's.
+		const resumed = { ...reviewed, start: start + 30 * 60_000 };
+		expect(queue({ ...resumed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
 			true,
 		);
 		const [pinned] = pending(env).filter((name) => name !== unpinned);
@@ -2804,6 +2829,10 @@ test.each([
 		env.QUEST_INGEST_TOKEN = "static";
 		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
 		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
+		// Both queues post to the one ingest, so they share its earliest cutoff and one token-max export.
+		const exported: string[] = [];
+		const sessions = deps.sessions;
+		deps.sessions = (since) => (exported.push(since.toISOString()), sessions(since));
 		const uploads: RecordUpload[] = [];
 		deps.fetch = (async (input, init) => {
 			const url = String(input);
@@ -2814,6 +2843,7 @@ test.each([
 			return Response.json({ rows: {} });
 		}) as typeof fetch;
 		await sendPass(deps);
+		expect(exported).toEqual(["2026-11-06T10:00:00.000Z"]);
 		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([
 			[["rev", [8]]],
 			[["rev", [8]]],
