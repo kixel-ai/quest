@@ -575,7 +575,7 @@ export function members(forge: Forge): number[] {
 }
 
 /** The queue workflow's run on the candidate branch, reporting the required `test` check on its tip. */
-export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | null, log = "") {
+export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | "SKIPPED" | "NEUTRAL" | null, log = "") {
 	const sha = queued(forge)!;
 	if (conclusion)
 		forge.repo.commitRuns = {

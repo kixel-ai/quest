@@ -484,7 +484,8 @@ export async function contexts(
 /**
  * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
  * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
- * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it, and only a successful
+ * check run passes there: a pick that edits a candidate workflow's `if:` to skip a required check must not land.
  */
 export async function requiredChecks(
 	github: GitHub,
@@ -497,7 +498,7 @@ export async function requiredChecks(
 		const name = classifyCheck(context).check.name;
 		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
-	return { ...checks(current, { checks: required, workflows: [] }), reported };
+	return { ...checks(current, { checks: required, workflows: [] }, [], current, true), reported };
 }
 
 /**
@@ -506,13 +507,15 @@ export async function requiredChecks(
  * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest status`
  * reads only the jobs. Only the head's current checks count, from {@link currentChecks}: each check's latest run, as
  * for GitHub's mergeability, so a rerun supersedes a cancelled or failed run, without a cancelled run a newer
- * one replaced.
+ * one replaced. With `strict`, as on a queue build's commit, a required check run that concluded neutral or skipped
+ * fails rather than passes.
  */
 function checks(
 	latest: ObjectValue[],
 	required: Needs,
 	runs: WorkflowRun[] = [],
 	all: ObjectValue[] = latest,
+	strict = false,
 ): { failing: string[]; pending: string[] } {
 	const failing: string[] = [];
 	const pending: string[] = [];
@@ -543,15 +546,24 @@ function checks(
 	for (const need of required.checks) {
 		let result: "passed" | "failing" | "pending" = "pending";
 		let reported = false;
+		let unsuccessful: string | undefined;
 		for (const context of latest) {
-			const { check, outcome } = classifyCheck(context);
+			const { check, outcome: classified } = classifyCheck(context);
+			let outcome = classified;
 			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
+			if (strict && outcome === "passed" && context.__typename === "CheckRun") {
+				const conclusion = String(context.conclusion).toUpperCase();
+				if (conclusion !== "SUCCESS") {
+					outcome = "failing";
+					unsuccessful = conclusion.toLowerCase();
+				}
+			}
 			// A name reported by more than one app, or as both a run and a status, counts only once every report passes.
 			if (!reported || result === "passed") result = outcome;
 			reported = true;
 		}
 		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
-		if (result === "failing") failing.push(name);
+		if (result === "failing") failing.push(unsuccessful ? `${name} (${unsuccessful}, not success)` : name);
 		else if (result === "pending") pending.push(name);
 	}
 	return { failing: failing.sort(), pending: pending.sort() };
