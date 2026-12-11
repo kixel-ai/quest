@@ -395,8 +395,10 @@ export const IDLE_MS = 60 * 60 * 1000;
 /** A checkout that stopped being prunable before its removal. */
 class Ineligible extends Error {}
 
-/** The canonical working directories of this user's processes. Linux reads /proc, macOS asks lsof; other hosts, or a failed lsof, cannot tell. */
-function processDirectories(): Set<string> | undefined {
+/** The canonical working directories of this user's processes, or `undefined` where the host cannot tell. */
+export type Processes = () => Set<string> | undefined;
+/** Linux reads /proc, macOS asks lsof; other hosts, or a failed lsof, cannot tell. */
+export const processDirectories: Processes = () => {
 	const found = new Set<string>();
 	if (process.platform === "linux") {
 		for (const pid of readdirSync("/proc")) {
@@ -419,11 +421,13 @@ function processDirectories(): Set<string> | undefined {
 			// This process always matches, so any failure, exit 1 included, leaves the listing incomplete.
 			return undefined;
 		}
-		for (const line of listing.split("\n")) if (line.startsWith("n")) found.add(canonical(line.slice(1)));
+		// The kernel reports each cwd already resolved. Resolving it again would touch other apps' directories, where
+		// macOS privacy protection fails or blocks the call, such as under ~/Library/Containers.
+		for (const line of listing.split("\n")) if (line.startsWith("n")) found.add(line.slice(1));
 		return found;
 	}
 	return undefined;
-}
+};
 /** The first working directory at or under `path`. */
 function within(directories: Set<string>, path: string): string | undefined {
 	return [...directories].find((cwd) => cwd === path || cwd.startsWith(path + sep));
@@ -633,10 +637,12 @@ export class Worktrees {
 	private readonly merged: Merged;
 	private readonly space: Space;
 	private readonly inUse: (path: string) => boolean;
+	private readonly processes: Processes;
 	private readonly now: () => number;
 	/**
 	 * `merged` lets pruning reclaim squash-merged checkouts, `inUse` names checkouts another tool still uses, such
-	 * as one a `quest agent` turn ran in, `space` reads free disk space, and `now` the clock.
+	 * as one a `quest agent` turn ran in, `processes` lists where this user's processes work, `space` reads free disk
+	 * space, and `now` the clock.
 	 */
 	constructor(
 		home = worktreeHome(process.env),
@@ -644,14 +650,22 @@ export class Worktrees {
 		{
 			merged = async () => false,
 			inUse = () => false,
+			processes = processDirectories,
 			space = statfsSpace,
 			now = Date.now,
-		}: { merged?: Merged; inUse?: (path: string) => boolean; space?: Space; now?: () => number } = {},
+		}: {
+			merged?: Merged;
+			inUse?: (path: string) => boolean;
+			processes?: Processes;
+			space?: Space;
+			now?: () => number;
+		} = {},
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		this.home = realpathSync(home);
 		this.merged = merged;
 		this.inUse = inUse;
+		this.processes = processes;
 		this.space = space;
 		this.now = now;
 	}
@@ -1038,7 +1052,7 @@ export class Worktrees {
 	async prune(all?: { repository: string }): Promise<Pruned> {
 		const removed: string[] = [];
 		const kept: Kept[] = [];
-		const busy = processDirectories();
+		const busy = this.processes();
 		// A host that cannot tell which processes use a checkout prunes none automatically.
 		const candidates =
 			busy === undefined
@@ -1052,7 +1066,7 @@ export class Worktrees {
 			try {
 				await waiting(() =>
 					this.removal(id, this.merged, (record) => {
-						const busy = processDirectories();
+						const busy = this.processes();
 						if (busy === undefined || !this.reclaimable(record, busy)) throw new Ineligible();
 						// A checkout deleted by hand has no operation left; its record still drops.
 						if (existsSync(record.path)) notMidOperation(record.path);
@@ -1068,7 +1082,7 @@ export class Worktrees {
 	}
 	private async external(repository: string, removed: string[], kept: Kept[]): Promise<void> {
 		const main = mainCheckout(repository);
-		if (processDirectories() === undefined)
+		if (this.processes() === undefined)
 			throw new Error(`cannot tell which processes use a checkout on ${process.platform}`);
 		const owned = new Set(
 			await this.lockedWait((registry) => registry.records.map((record) => canonical(record.path))),
@@ -1082,7 +1096,7 @@ export class Worktrees {
 		/** The checkout's HEAD and private tips, refusing one in use, changed, or mid-operation. */
 		const inspect = (path: string, locked: string | undefined): Set<string> => {
 			if (locked !== undefined) throw new Error(`locked by its owner: ${locked || "no reason given"}`);
-			const busy = processDirectories();
+			const busy = this.processes();
 			if (busy === undefined) throw new Error("cannot tell which processes use it");
 			const user = within(busy, path);
 			if (user) throw new Error(`a process works in ${user}`);

@@ -4,6 +4,7 @@ import {
 	type Dashboard,
 	type Link,
 	type Variable,
+	bars,
 	chart,
 	customVariable,
 	dashboard,
@@ -18,6 +19,9 @@ import { MILESTONE_ORDER, shown } from "./queries";
 export const UID_PREFIX = "quest-";
 /** PR Detail's UID, which PR rows link to. */
 export const PR_DETAIL = "quest-pr";
+
+/** Bugs & Follow-ups' UID, which Quest build rows link to. */
+const QUALITY = "quest-quality";
 
 /** Opens a PR row's PR Detail dashboard. */
 const prDetail: Link = {
@@ -62,7 +66,7 @@ const overview = dashboard({
 			"Milestone",
 			`SELECT milestone FROM (SELECT DISTINCT milestone FROM ui_quests) ORDER BY ${MILESTONE_ORDER}`,
 		),
-		customVariable("state", "Quest state", ["ready", "claimed", "waiting", "blocked", "parked", "scheduled"], {
+		customVariable("state", "Quest state", ["ready", "claimed", "waiting", "blocked", "scheduled"], {
 			all: true,
 		}),
 	],
@@ -83,7 +87,7 @@ const overview = dashboard({
 const cost = dashboard({
 	uid: "quest-cost",
 	title: "Cost & Routing",
-	description: "Spend, model quality, reviewer returns, and lifetime quest and PR cost.",
+	description: "Spend, model quality, reviewer returns, lifetime quest and PR cost, PR lifecycles, and Quest builds.",
 	variables: [
 		repo(
 			"SELECT repository FROM ui_spend WHERE days = 30",
@@ -104,13 +108,24 @@ const cost = dashboard({
 		table("reviewers", { w: 24, h: 9 }),
 		table("questCost", { w: 12, h: 10 }),
 		table("prCost", { w: 12, h: 10 }, { title: prDetail }),
+		bars("lifecycleStages", { w: 12, h: 10 }, { unit: "ms", hidden: ["prs"] }),
+		table(
+			"rulesSpend",
+			{ w: 12, h: 10 },
+			{
+				// The selected repository's comparison, not every repository's.
+				rules_version: { title: "Bugs & Follow-ups", url: `/d/${QUALITY}?\${repo:queryparam}` },
+			},
+		),
+		table("lifecycle", { w: 24, h: 10 }, { number: prDetail }),
 	],
 });
 
 const quality = dashboard({
-	uid: "quest-quality",
+	uid: QUALITY,
 	title: "Bugs & Follow-ups",
-	description: "Escaped bugs, culprit rates, finders, rework, and review rounds.",
+	description:
+		"Escaped bugs, culprit rates, finders, rework, review rounds, escapes after tiebreaker dismissals, and Quest builds.",
 	variables: [
 		repo(
 			"SELECT repository FROM ui_bugs WHERE days = 30",
@@ -126,6 +141,9 @@ const quality = dashboard({
 		table("finders", { w: 12, h: 8 }),
 		table("bugs", { w: 24, h: 9 }),
 		table("prReviews", { w: 24, h: 10 }, { number: prDetail }),
+		table("dismissalEscapes", { w: 24, h: 9 }, { number: prDetail }),
+		table("dismissalModels", { w: 24, h: 8 }),
+		table("rulesDeltas", { w: 24, h: 9 }),
 	],
 });
 
@@ -204,7 +222,7 @@ const caches = dashboard({
 const pr = dashboard({
 	uid: PR_DETAIL,
 	title: "PR Detail",
-	description: "One PR's lifetime spend, measurements, review rounds, disputes, and culprits and fixes.",
+	description: "One PR's lifetime spend, lifecycle, measurements, review rounds, disputes, and culprits and fixes.",
 	variables: [
 		// Every PR the App has seen or a session spent on, open or closed, under its repository's current name, as the
 		// panels' views show it.
@@ -223,6 +241,8 @@ const pr = dashboard({
 	],
 	drafts: [
 		table("prSpend", { w: 24, h: 4 }),
+		bars("prLifecycle", { w: 24, h: 5 }, { unit: "ms", stacked: true }),
+		table("prWaits", { w: 24, h: 4 }),
 		table("prBenchmark", { w: 24, h: 5 }),
 		table("prRounds", { w: 24, h: 9 }),
 		table("prDisputes", { w: 24, h: 8 }),

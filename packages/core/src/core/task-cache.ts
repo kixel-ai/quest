@@ -150,15 +150,23 @@ function scope(value: Record<string, unknown>): TaskScope {
 	};
 }
 
+const fitsTask = (value: unknown): value is string =>
+	typeof value === "string" && value.length <= NAME_LIMIT && TASK.test(value);
+
+const fitsCrate = (value: unknown): value is string | null =>
+	value === null || (typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value));
+
+/** Whether a unit's task and crate names fit the remote cache's storage key. */
+export function taskNamesFit({ task, crate }: Pick<TaskUnit, "task" | "crate">): boolean {
+	return fitsTask(task) && fitsCrate(crate);
+}
+
 /** A name that is short and matches the pattern for its part of a storage key. */
 const named = (value: unknown, pattern: RegExp, field: string): string =>
 	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
 function crateOf(value: unknown, field: string): string | null {
-	if (value === null) return null;
-	return typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value)
-		? value
-		: wire.fail(field);
+	return fitsCrate(value) ? value : wire.fail(field);
 }
 
 function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) => T): T[] {

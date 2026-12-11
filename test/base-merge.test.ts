@@ -275,7 +275,7 @@ describe("GitHub's merge base", () => {
 			sleep: async () => {},
 			warn: () => {},
 			fetch: async (url, init) =>
-				routes(new URL(String(url)), init) ?? Response.json({ message: "Not Found" }, { status: 404 }),
+				(await routes(new URL(String(url)), init)) ?? Response.json({ message: "Not Found" }, { status: 404 }),
 		});
 	};
 	const pr = { owner: "example", repo: "project", number: 1, base: "main" };

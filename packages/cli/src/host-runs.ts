@@ -4,6 +4,7 @@ import {
 	type CommandMetrics,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	HOST_HARNESSES,
 	argvName,
 	isPackageUnitName,
@@ -175,6 +176,6 @@ export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics
 }
 
 /** Append to the private daily log while the caller holds host-metric consent. */
-export function logHostRun(run: HostGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
+export function logHostRun(run: LoggedGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(logDirectory("host-runs", env), run, now, "host run");
 }

@@ -18,7 +18,6 @@ export const STATE_COLORS = {
 	claimed: "blue",
 	waiting: "orange",
 	blocked: "red",
-	parked: "text",
 	scheduled: "purple",
 	low: "green",
 	medium: "orange",
@@ -75,7 +74,7 @@ export interface GridPos {
 
 export interface Panel {
 	id: number;
-	type: "table" | "timeseries" | "stat" | "row";
+	type: "table" | "timeseries" | "barchart" | "stat" | "row";
 	title: string;
 	description?: string;
 	gridPos: GridPos;
@@ -312,16 +311,54 @@ export function chart(id: QueryId, size: { w: number; h: number }, options: Char
 						{ id: "custom.stacking", value: { mode: "none" } },
 					],
 				})),
-				...(options.hidden ?? []).map((name) => ({
-					matcher: column(name),
-					properties: [
-						{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } },
-						{ id: "unit", value: "none" },
-					],
-				})),
+				...(options.hidden ?? []).map(hide),
 			],
 		},
 		options: { legend: { displayMode: "list", placement: "bottom", showLegend: true }, tooltip: { mode: "multi" } },
+	};
+}
+
+/** Leaves a field off the plot and legend, keeping it in the tooltip. */
+function hide(name: string): Override {
+	return {
+		matcher: column(name),
+		properties: [
+			{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } },
+			{ id: "unit", value: "none" },
+		],
+	};
+}
+
+/** Bar options: the value unit, whether each row's fields stack into one bar, and fields left off. */
+export interface BarOptions {
+	unit: string;
+	stacked?: boolean;
+	hidden?: string[];
+}
+
+/** Horizontal bars, one group per row labeled by the query's first, text column, one bar per numeric field. */
+export function bars(id: QueryId, size: { w: number; h: number }, options: BarOptions): Draft {
+	return {
+		...size,
+		type: "barchart",
+		title: query(id).title,
+		description: query(id).description,
+		datasource: DATASOURCE,
+		targets: [target(id, "table")],
+		fieldConfig: {
+			defaults: { unit: options.unit, custom: { fillOpacity: 80, lineWidth: 1 } },
+			overrides: (options.hidden ?? []).map(hide),
+		},
+		options: {
+			orientation: "horizontal",
+			stacking: options.stacked ? "normal" : "none",
+			showValue: "auto",
+			groupWidth: 0.7,
+			barWidth: 0.9,
+			xTickLabelRotation: 0,
+			legend: { displayMode: "list", placement: "bottom", showLegend: true },
+			tooltip: { mode: "multi" },
+		},
 	};
 }
 
