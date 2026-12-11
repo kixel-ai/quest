@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship what doesn't block urgent breakage, `m0` CI/merge-queue/cache/gate velocity work, or the active `kixel.quest` cutover (`m0`), highest priority first: post-cutover visibility and host-metrics follow-ups, session and review telemetry and the metrics and experiments read from it, and non-velocity polish. Then run the milestone-level code, cost, CI, dependency, docs, instructions, and invariants audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish.
+Ship what doesn't block urgent breakage, `m0` CI/merge-queue/cache/gate velocity work, or the active `kixel.quest` cutover (`m0`), highest priority first: post-cutover visibility and host-metrics follow-ups, session and review telemetry and the metrics and experiments read from it, and non-velocity polish. Then run the milestone-level brainstorm, code, cost, CI, dependency, docs, instructions, and invariants audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish.
 
 ## Plan
 

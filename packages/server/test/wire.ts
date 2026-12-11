@@ -31,6 +31,8 @@ type Unemitted = {
 	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
 	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
+	// quest test logs no weekly run's cache savings until a server that accepts the tier is live (issue 1772).
+	"host-metrics": "cacheSavings.tier=weekly";
 };
 
 /**

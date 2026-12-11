@@ -23,7 +23,6 @@ import {
 	hosts,
 	label,
 	lookup,
-	parked,
 	parseRiskFile,
 	questBranch,
 	ready,
@@ -298,16 +297,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
-				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
+			"Wait while the host's CPU load exceeds twice its CPU count or available memory is below the command's " +
+				"reservation: min(2 GiB, RAM/4), or on Linux, once the same command's recent runs measured their peak, " +
+				"that peak plus a quarter, up to min(4 GiB, RAM/4). " +
 				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
-				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
-				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
+				"wait, plus the runnable tasks beyond the CPU count waiting for one (procs_running); elsewhere it is the 1-minute load " +
+				"average, which Windows reports as 0. Each admission in the last 15 seconds on Linux, or the last minute elsewhere, " +
+				"as the load average lags, counts as one more unit of load and, while it runs, " +
+				"for a minute its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
-				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
+				"use in the last minute, capped on Linux at the host's own peak then, so a lull between a command's " +
+				"phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
 				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
@@ -359,14 +360,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
-				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
-				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
+				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
+				"requests it or a setup step that depends on it. Dependencies can be direct or through other tasks. " +
+				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
-				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
+				"run runs only weekly tests, which run after only weekly tests and setup steps, and no other run " +
+				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
+				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
-				"runs after.\n\n" +
+				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -395,14 +399,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
 				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
-				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
+				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
+				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
-				'A task with workspace = "js" works the same way over the packages the root package.json\'s workspaces ' +
+				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
@@ -411,20 +416,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
 				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
 				"testsuites whose file lies in its directory.\n\n" +
-				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
-				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
+				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
+				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
+				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
-				"uncached. A Cargo crate reads its own directory and those of the path crates it depends on, the " +
-				"registry and git packages it resolves to with their features, the root Cargo.toml with only the " +
-				"[workspace.dependencies] entries it uses, .cargo/config.toml, rust-toolchain.toml, " +
-				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
+				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
+				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
+				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
+				".config/nextest.toml, files outside the member crates its paths select, and inputs. A Cargo lockfile " +
+				"override leaves a keyed task uncached. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
 				'--report. Repositories that set [repo] task_cache = "public" or "private" in quest.toml check Kixel Quest ' +
@@ -435,7 +443,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
@@ -758,10 +766,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				warn(`blocked by ${label(blocker)}`);
 			}
 		}
-		if (parked(docs, doc)) {
-			// Parking holds back the whole plan on purpose, so splitting a piece out would undo it.
-			warn(`${path} is parked; unpark it by deleting the '## Parked' section that holds it back`);
-		} else if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
 			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
 			warn(
@@ -797,12 +802,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Rank ready quests by milestone priority, distinct transitive dependents, then path order. " +
 				"Given a path, print what blocks that quest instead.\n\n" +
 				"A quest is ready only when neither it nor any epic above it, milestones included, has a ## Required " +
-				"section, a ## Parked item, or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
+				"section or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
-				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
@@ -911,8 +916,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("waiting")
 		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
 		.description(
-			"List every quest with a ## Waiting section, except one that it or an epic above it parks with a " +
-				"## Parked item, and every open draft PR handed back with one: those " +
+			"List every quest with a ## Waiting section and every open draft PR handed back with one: those " +
 				"waiting on the maintainer first, then milestone priority, distinct " +
 				"transitive dependents as quest unblocked counts them, ready before blocked, then path order, with " +
 				"drafts after quests by PR number. A draft ranks as the quest its branch carries, or last when it " +
@@ -926,7 +930,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
 				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
-				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
 				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
@@ -2656,7 +2660,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
-				"Outside an agent session, none is avoided; in a Claude Code session the hook did not name, the review fails. " +
+				"If /api/query returns HTTP 5xx or is unreachable, the review warns and uses the PR's ## Models Implementer entries plus the local transcript. " +
+				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
@@ -2999,11 +3004,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
-						writers: async (pull) =>
+						writers: (pull, pullModels) =>
 							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 								env: process.env,
 								home: homedir(),
 								fetch,
+								pullModels,
+								warn,
 							}),
 						posting,
 						// A PR's own build reads no forge, so it takes no PR for merged.

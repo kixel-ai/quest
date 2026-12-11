@@ -2,7 +2,7 @@
 
 ## Goal
 
-Quest's shipped engineering rules, language packs, planning skill, and recurring audits reflect the ecosystem's actual determinism bar (code-level proofs over drifting standalone specs, seeded deterministic simulation, continuous debug invariant checks, AST codemods, and mutation-driven test pruning), add explicit 10x / delusional forcing functions to `/quest-plan` and the recurring audits without loosening `[XS]`–`[S]` implementation scope in `assets/CONTEXT.md`, and enforce a 2-week evidence-backed prose-sunset loop in `assets/audits/instructions.md`.
+Quest's shipped engineering rules, language packs, planning skill, and recurring audits reflect the ecosystem's actual determinism bar (code-level proofs over drifting standalone specs, seeded deterministic simulation, continuous debug invariant checks, AST codemods, and mutation-driven test pruning), add explicit 10x / delusional forcing functions to `assets/skills/plan.md` and the recurring audits without loosening `[XS]`–`[S]` implementation scope in `assets/CONTEXT.md`, and enforce a 2-week evidence-backed prose-sunset loop in `assets/audits/instructions.md`.
 
 Non-goals: putting delusional rewrite prompts into `assets/CONTEXT.md`; building repo-specific simulators or proof harnesses here (owned by `moq`, `rind`, `swole`, and `rust2`); adding offline synthetic evals (retired 2026-11-23); or A/B-testing `CONTEXT.md` / `REVIEW.md` variants.
 
@@ -15,7 +15,7 @@ Decided 2026-12-09 (maintainer, `/quest-plan`):
 - ✅ **`assets/CONTEXT.md` scope:** add only 1–2 concise technical lines (AST codemods for repo-wide refactors; code-level verification over drifting standalone specs), keeping `assets/CONTEXT.md` well under Claude Code's 10,000-char hook limit and mirrored to `docs/context.md` (rejected: leaving `assets/CONTEXT.md` 100% untouched).
 - ✅ **Prose-sunset strictness:** 2-week evidence-backed sunset in `assets/audits/instructions.md` and [mistake-audit](/quest/m1/mistake-audit.md) — flag any prose rule whose target escape class shows no decline after 2 weekly runs and propose deleting the prose + adding a mechanical check under `## Waiting` (rejected: hard moratorium auto-deleting flat prose rules without `## Waiting`; soft check-first note with no 2-week sunset bar).
 
-Implementation guidance (follow `quest guide prompting` — cut/tighten existing bullets rather than inflating file size):
+Implementation guidance (this quest explicitly authorizes the required edits to `assets/CONTEXT.md`, `docs/context.md`, `assets/context/`, `assets/skills/plan.md`, and `assets/audits/` per `AGENTS.md`; follow `quest guide prompting` — cut/tighten existing bullets rather than inflating file size):
 
 - **`assets/CONTEXT.md` (and `docs/context.md` mirror):**
   - Keep all delusional/10x rewrite language out.

@@ -32,7 +32,7 @@ Implementation guidance:
   - Under `## Loop`, remove untagged-issue refreshes and untagged-issue / `quest-import/*` summary items while preserving `quest waiting --check` wait verification.
 - **`assets/skills/finish.md`, `assets/skills/afk.md`, `assets/skills/yolo.md`**:
   - `finish.md`: remove issue-triage / `/quest-import` exemption and untagged-issue listing tied to `/quest-run`.
-  - `afk.md`: keep `/quest-import` under `Wait for the user`, remove `/quest-run`'s issue-list summary reference, and remove the `/quest-run` carve-out that landed picked `quest-import/*` PRs from `/quest-run`.
+  - `afk.md`: keep `/quest-import` under `Wait for the user` and remove `/quest-run`'s issue-list summary reference (`assets/skills/afk.md:18`; the `quest-import/*` auto-merge carve-out is already in `run.md:15` and removed with `## Issues`).
   - `yolo.md`: drop `triage` from the local-only list since `/quest-run` no longer runs triage.
 - **Docs, stubs, and records**:
   - Update `README.md`, `docs/getting-started.md` (including `quest-import/*` prompting in `/quest-run`), and `quest/README.md` (recording the 2026-12-10 amendment superseding `#1458` and updating the 2026-12-08 `#1682` `quest-import/*` note).
@@ -43,4 +43,6 @@ Implementation guidance:
 ## Related
 
 - [Commit and push decision-blocked draft checkpoints before prompting](/quest/m1/decision-checkpoint-push.md) - sibling workflow quest planned together
-- [Audit agent instructions](/quest/m1/audit-instructions.md) - also updates `assets/skills/run.md` loop guidance
+- [Flag unasked consequential decisions in quest review to hold auto-merge](/quest/m1/review-decision-gate.md) - also edits the `Auto-merge` / `Ask first` rules moved into `assets/AGENTS.md` here
+- [Clarify read-only follow-up scope and run-loop queued-plan wording](/quest/m1/instructions-followup-rules.md) - also updates `assets/skills/run.md` loop guidance
+- [Audit agent instructions](/quest/m1/audit-instructions.md) - full recurring audit of shipped instructions

@@ -15,12 +15,11 @@ import { override } from "../src/breakage-override";
 import { lookups } from "../src/culprits";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, migrate, migrations, statements } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
 import { queries } from "../dashboards/queries";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { ALL, interpolate } from "./grafana";
 import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
 
@@ -28,8 +27,8 @@ import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed"
 const panelSql = (id: "drops" | "shellExits" | "promptCache", repo?: string) =>
 	interpolate(queries[id].sql, { days: "7", host: ALL, repo: repo ?? ALL });
 
-let server: TestServer;
 let db: Connection;
+let reader: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let clock = Date.now() - 30 * DAY;
 
@@ -60,9 +59,7 @@ const culpritReads: string[] = [];
 let culprits: ReturnType<typeof lookups>;
 
 beforeAll(async () => {
-	server = await startClickHouse();
-	db = { ...server.admin, database: DATABASE };
-	await server.phase("migrate", () => migrate(server.admin, "reader"));
+	({ db, reader } = await sharedClickHouse());
 	culprits = lookups(db, async (repository, number) => {
 		culpritReads.push(`${repository}#${number}`);
 		return { number, merged_at: null, body: "" };
@@ -93,7 +90,6 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await server?.stop();
 });
 
 let deliveries = 0;
@@ -1580,18 +1576,22 @@ test("name resolution matches a model over random rename and reuse histories", a
 		t: Date.UTC(2026, 0, 1) + (random(210) - 5) * 60_000 + random(4) * 15_000,
 	}));
 	await exec(db, "CREATE TABLE probes (i UInt32, name String, t DateTime64(3, 'UTC')) ENGINE = Memory");
-	await insert(
-		db,
-		"probes",
-		probes.map((p, i) => ({ i, name: p.name, t: iso(p.t) })),
-	);
-	const resolved = await rows<{ id: number }>(
-		db,
-		`WITH (SELECT aliases FROM v_alias_lookup) AS aliases
-		SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= t, aliases[name]), 2) AS id FROM probes ORDER BY i`,
-		{ output_format_json_quote_64bit_integers: "0" },
-	);
-	expect(resolved.map((r) => r.id)).toEqual(probes.map((p) => holder(observations, p.name, p.t)));
+	try {
+		await insert(
+			db,
+			"probes",
+			probes.map((p, i) => ({ i, name: p.name, t: iso(p.t) })),
+		);
+		const resolved = await rows<{ id: number }>(
+			db,
+			`WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+			SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= t, aliases[name]), 2) AS id FROM probes ORDER BY i`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		);
+		expect(resolved.map((r) => r.id)).toEqual(probes.map((p) => holder(observations, p.name, p.t)));
+	} finally {
+		await exec(db, "DROP TABLE IF EXISTS probes");
+	}
 });
 
 test("shown names match a model over many short random histories", async () => {
@@ -1815,7 +1815,6 @@ test("breakage decisions survive redelivery and reimport and determine fix costs
 			}),
 		),
 	]);
-	const reader = { ...db, user: "quest_ro", password: "reader" };
 	const listed = () =>
 		rows(
 			reader,
@@ -1845,25 +1844,6 @@ test("breakage decisions survive redelivery and reimport and determine fix costs
 
 	const scratch = mkdtempSync(join(tmpdir(), "quest-overrides-"));
 	try {
-		const decide = async (name: string, decision: object) => {
-			const file = join(scratch, `${name}.json`);
-			writeFileSync(file, JSON.stringify(decision));
-			const child = Bun.spawn(
-				[process.execPath, "--no-env-file", join(import.meta.dir, "../src/breakage-override.ts"), file],
-				{
-					env: {
-						...process.env,
-						CLICKHOUSE_URL: db.url,
-						CLICKHOUSE_USER: db.user,
-						CLICKHOUSE_PASSWORD: db.password,
-					},
-					stdout: "ignore",
-					stderr: "pipe",
-				},
-			);
-			const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-			expect(code, stderr).toBe(0);
-		};
 		const removal = {
 			target: { repository: removed[0], culprit: 1, fix: { repository: removed[0], number: 9 } },
 			replacement: null,
@@ -1874,8 +1854,25 @@ test("breakage decisions survive redelivery and reimport and determine fix costs
 			replacement: { repository: right[0], culprit: 3, incident: "intermediate" },
 		};
 		const correction = { target, replacement: { incident: "after", found: null } };
-		await decide("remove", removal);
-		await decide("initial", initial);
+		// Exercise the CLI entry point once; the rest call override() in-process.
+		const file = join(scratch, "remove.json");
+		writeFileSync(file, JSON.stringify(removal));
+		const child = Bun.spawn(
+			[process.execPath, "--no-env-file", join(import.meta.dir, "../src/breakage-override.ts"), file],
+			{
+				env: {
+					...process.env,
+					CLICKHOUSE_URL: db.url,
+					CLICKHOUSE_USER: db.user,
+					CLICKHOUSE_PASSWORD: db.password,
+				},
+				stdout: "ignore",
+				stderr: "pipe",
+			},
+		);
+		const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+		expect(code, stderr).toBe(0);
+		await override(db, JSON.stringify(initial));
 		expect(await listed()).toContainEqual({
 			repository: right[1],
 			culprit: 3,
@@ -1883,10 +1880,10 @@ test("breakage decisions survive redelivery and reimport and determine fix costs
 			fix_repository: fixing[1],
 			found: "check",
 		});
-		await decide("correct", correction);
-		await decide("remove", removal);
-		await decide("initial", initial);
-		await decide("correct", correction);
+		await override(db, JSON.stringify(correction));
+		await override(db, JSON.stringify(removal));
+		await override(db, JSON.stringify(initial));
+		await override(db, JSON.stringify(correction));
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
@@ -1934,8 +1931,6 @@ test("breakage decisions survive redelivery and reimport and determine fix costs
 	await deliver("pull_request", same);
 	await deliver("pull_request", cross);
 	await replay();
-	for (const statement of statements(migrations().find(({ name }) => name === "breakage_overrides")!.sql))
-		await exec(db, statement);
 	expect(await listed()).toEqual([
 		...expected,
 		{ repository: reused[1], culprit: 1, incident: null, fix_repository: reused[1], found: "check" },

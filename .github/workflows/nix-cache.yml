@@ -3,10 +3,14 @@ name: nix-cache
 # Publishes this repository's dev shell to nix.kixel.quest with the pushed commit's own quest cache push, so hosts and
 # jobs substitute it instead of building it. Nothing waits on it, so it runs on GitHub's runners. Every push runs, not
 # only one changing the flake: the CI cache drops a path 30 days after its last upload, and a push that reuses a path
-# copies it anew once it is over 7 days old.
+# copies it anew once it is over 7 days old. The heavier verification steps (second idempotency push and fresh-store
+# substitution) run only when the push uploaded new paths, on manual dispatch, or on the daily schedule: never gated on
+# `HEAD^..HEAD`, which concurrency replacement can skip.
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "41 7 * * *"
   workflow_dispatch:
 
 # Runs never overlap, and GitHub keeps only the newest pending one, which holds everything an older one would publish.
@@ -32,10 +36,23 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
       - name: Publish the dev shell
-        run: nix develop --command bash -c 'bun install --frozen-lockfile && bun run --silent quest cache push'
+        id: publish
+        run: |
+          set -o pipefail
+          out=$(nix develop --command bash -c 'bun install --frozen-lockfile && bun run --silent quest cache push' 2>&1 | tee /dev/stderr)
+          if ! grep -qE '^quest: pushed [0-9]+ paths to public-ci$' <<< "$out"; then
+            echo "::error::quest cache push did not report how many paths it pushed" >&2
+            exit 1
+          fi
+          if grep -q '^quest: pushed 0 paths to public-ci$' <<< "$out"; then
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          fi
       # The cache must now hold the whole closure: a second push finds nothing to upload, and its refresh fails on any
       # reused path the Worker answers neither refreshed nor release.
       - name: Check a second push uploads nothing
+        if: github.event_name != 'push' || steps.publish.outputs.uploaded == 'true'
         run: |
           set -o pipefail
           out=$(nix develop --command bun run --silent quest cache push 2>&1 | tee /dev/stderr)
@@ -46,6 +63,7 @@ jobs:
       # A store that trusts only nix.kixel.quest's key substitutes the profile quest cache push published, as a host
       # entering the dev shell would.
       - name: Check a fresh store substitutes the dev shell
+        if: github.event_name != 'push' || steps.publish.outputs.uploaded == 'true'
         run: |
           nix develop --profile "$RUNNER_TEMP/shell" --command true
           nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
