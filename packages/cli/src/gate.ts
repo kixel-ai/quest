@@ -59,7 +59,7 @@ import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
  * (see `processStart`), so a reused process ID holds nothing. `queued` marks a caller still
  * waiting for its turn instead, as of `at`: it holds a place in the queue, the ledger's order of
  * queued entries, and no slot. `cores` is the most CPUs the command kept busy over any
- * SETTLE_MS of the last RECENT_MS, `group` the cgroup of its systemd scope, from which other
+ * SETTLE_MS of the last PEAK_MS, `group` the cgroup of its systemd scope, from which other
  * gates read the memory it holds now, and `memory` the most bytes it held at a sample, where its
  * gate measures them (see `measure`). `reserve` is the memory a queued or admitted command claims until its scope
  * reports what it holds, from its recent peaks (see gate-peaks.ts), or one command's memory where absent.
@@ -147,10 +147,13 @@ export interface Waited {
 export const SETTLE_MS = 5000;
 
 /**
- * How long an admission counts against the host's headroom. The 1-minute load
- * average and available memory take about this long to reflect a new command.
+ * How long an admission counts against the host's headroom: about long enough for busy CPUs and available memory
+ * to reflect a new command's start. Its full peak takes longer to show; PEAK_MS guards that once it runs.
  */
-export const RECENT_MS = 60_000;
+export const RECENT_MS = 15_000;
+
+/** How long a running command, and on Linux the host, count at their busiest, so a lull between phases frees nothing. */
+export const PEAK_MS = 60_000;
 
 /** The step a command's recorded memory peak rounds up to, so a growing build rewrites the ledger only per step. */
 export const MEMORY_STEP = 64 * 1024 * 1024;
@@ -158,8 +161,8 @@ export const MEMORY_STEP = 64 * 1024 * 1024;
 /** The shortest span busy CPUs are measured over; a caller with no sample this old waits this long for one. */
 export const CPU_SAMPLE_MS = 1000;
 
-/** The memory one gated build or test stack is assumed to need. */
-export const COMMAND_MEMORY = 4 * 2 ** 30;
+/** The memory a gated build or test stack with no recorded peak is assumed to need. */
+export const COMMAND_MEMORY = 2 * 2 ** 30;
 
 /** Usable memory: physical RAM, or a smaller cgroup/container limit. */
 export function usableMemory(uid?: number): number {
@@ -170,16 +173,17 @@ export function usableMemory(uid?: number): number {
 
 /**
  * Derive the limits from the host: no configuration. The load counts every
- * CPU of the host, including ones outside this process's affinity, so its
- * limit is one per host CPU. Each admission reserves one
- * command's memory, though never more than a quarter of a small host's RAM.
+ * CPU of the host, including ones outside this process's affinity, and its
+ * limit is two per host CPU, so commands that wait on I/O or on each other overlap.
+ * Each admission reserves one command's memory, though never more than a
+ * quarter of a small host's RAM.
  */
 export function hostLimits(
 	processors = Math.max(availableParallelism(), cpus().length),
 	memory = usableMemory(),
 ): Limits {
 	return {
-		load: processors,
+		load: 2 * processors,
 		memory: Math.min(COMMAND_MEMORY, memory / 4),
 	};
 }
@@ -321,13 +325,12 @@ interface CpuSample {
 
 /**
  * The CPUs busy now, over the span closest to SETTLE_MS, and at peak, the most over any such span in the last
- * RECENT_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
+ * PEAK_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
  * which this call adds to: user, nice, system, IRQ, and steal time count, idle and I/O wait do not, so tasks blocked
  * on disk leave their CPUs free. Undefined while no sample is at least CPU_SAMPLE_MS old.
  *
- * Busy CPUs top out at the CPU count however much more work is runnable, so less than one idle CPU
- * reads as unbounded load: the host may be oversubscribed by any amount, and has no CPU for one
- * more command.
+ * Busy CPUs top out at the CPU count however much more work is runnable, so under the load limit of
+ * twice the CPUs (see `hostLimits`) only recent admissions and the queue hold back a saturated host.
  */
 export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
@@ -339,9 +342,7 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
 	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
 	// A clock stepped backward dates samples in the future; they are dropped with the stale ones.
-	const samples = readSamples(file).filter(
-		(sample) => sample.at <= now && sample.at > now - RECENT_MS - 2 * SETTLE_MS,
-	);
+	const samples = readSamples(file).filter((sample) => sample.at <= now && sample.at > now - PEAK_MS - 2 * SETTLE_MS);
 	const newest = samples.at(-1);
 	if (newest === undefined || newest.at <= now - CPU_SAMPLE_MS) {
 		mkdirSync(dirname(file), { recursive: true });
@@ -354,7 +355,7 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
 	const latest = busy(current);
 	if (latest === undefined) return undefined;
 	const peak = samples
-		.filter((sample) => sample.at > now - RECENT_MS)
+		.filter((sample) => sample.at > now - PEAK_MS)
 		.reduce((most, sample) => Math.max(most, busy(sample) ?? 0), latest);
 	return { now: latest, peak };
 }
@@ -362,7 +363,7 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
 /**
  * The CPUs busy over the span ending at `end`, from the earlier sample closest to SETTLE_MS before it, at least
  * CPU_SAMPLE_MS and at most twice SETTLE_MS older; undefined without one, or for counters that ran backward, as in
- * a sample from another boot. Less than one idle CPU reads as Infinity (see `busyCpus`).
+ * a sample from another boot.
  */
 function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number | undefined {
 	const base = samples
@@ -378,8 +379,7 @@ function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number 
 	const ticks = end.total - base.total;
 	const busy = end.busy - base.busy;
 	if (ticks <= 0 || busy < 0) return undefined;
-	const used = (busy / ticks) * cpus;
-	return cpus - used < 1 ? Infinity : used;
+	return (busy / ticks) * cpus;
 }
 
 /** The CPU samples in `file`, oldest first, or none where it is missing or malformed. */
@@ -452,7 +452,7 @@ export function accountHome(): string | null {
 /**
  * The Linux PID namespace this process runs in, such as a sandbox's own, or undefined elsewhere.
  * A gate only sees the process IDs of its namespace, so it cannot tell whether a gate in another
- * one still runs, and would drop that gate's admission a minute after it was admitted.
+ * one still runs, and would drop that gate's admission RECENT_MS after it was admitted.
  */
 export function pidNamespace(): string | undefined {
 	if (process.platform !== "linux") return undefined;
@@ -807,7 +807,7 @@ export interface AdmitOptions {
 /**
  * Wait until the host has room for a command, then record its admission. The
  * load and available memory lag new work, so each admission from the last
- * minute counts as one more unit of load, and each one still running as its
+ * RECENT_MS counts as one more unit of load, and each one still running as its
  * reservation taken from available memory:
  *
  * 1. While load and memory have room even counting those, admit at once.
@@ -826,8 +826,8 @@ export interface AdmitOptions {
  * soon take the whole host again. So where gates measure their commands (see
  * `measure`), the load counts as at least the CPUs those commands kept busy at
  * their busiest in the last minute, capped on Linux at the most the host kept
- * busy then (see `busiest`), and nothing is admitted while they kept every CPU
- * busy. Likewise its memory can lull, so available memory counts
+ * busy then (see `busiest`), and nothing is admitted while that reaches the
+ * load limit. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
  * measured recent admission reserves that, or its reservation if more, rather
  * than its reservation on top of it.
@@ -842,7 +842,7 @@ export interface AdmitOptions {
  * while the host has room for them all. Only the head of the queue waits out the spacing. A place
  * lasts until its caller is admitted, cancelled, or its gate ends; one whose
  * gate's start time is unknown, as on Windows, could pass for a reused process
- * ID, so its caller refreshes it, and it frees a minute after the last refresh.
+ * ID, so its caller refreshes it, and it frees RECENT_MS after the last refresh.
  * A `priority` caller goes ahead of the queue and waits only for memory, never
  * for load, whether or not another gated command runs. Its admissions still
  * count against every other caller's headroom, so it goes first while the host
@@ -881,15 +881,15 @@ export async function admit(
 				? // A place whose gate cannot be told from a reused process ID lasts only while refreshed.
 					admission.id === place ||
 					(live.has(admission) && (admission.start !== undefined || admission.at > now - RECENT_MS))
-				: // A running admission stays in the ledger past the minute, so later callers still see its slot.
+				: // A running admission stays in the ledger past RECENT_MS, so later callers still see its slot.
 					admission.at > now - RECENT_MS || live.has(admission),
 		);
 		const admissions = kept.filter((admission) => !admission.queued);
 		const running = new Set(admissions.filter((admission) => live.has(admission)));
 		const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
 		if (kept.some((admission) => admission.at > now)) {
-			// Date those now, so they still count and space admissions but expire a minute after
-			// the step. A forward step can only expire admissions up to a minute early.
+			// Date those now, so they still count and space admissions but expire RECENT_MS after
+			// the step. A forward step can only expire admissions up to RECENT_MS early.
 			host.publish(
 				ledger,
 				kept.map((admission) => ({ ...admission, at: Math.min(admission.at, now) })),
@@ -979,7 +979,7 @@ export async function admit(
 /**
  * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
  * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
- * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample,
+ * sample in the last PEAK_MS, rounded, and `memory` at the most bytes it held at a sample,
  * rounded up to MEMORY_STEP, and
  * record the scope's cgroup, from which other callers read what it holds now, so they count it at
  * its busiest rather than at a lull.
@@ -1006,7 +1006,7 @@ export async function measure(host: Host, admission: { id: string; unit: string 
 			if (at > previous.at) samples.push({ at, cores: (usage - previous.usage) / ((at - previous.at) * 1000) });
 			previous = { at, usage };
 		}
-		while (samples.length > 0 && samples[0].at <= at - RECENT_MS) samples.shift();
+		while (samples.length > 0 && samples[0].at <= at - PEAK_MS) samples.shift();
 		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
 		// Other gates read the scope's memory live from its cgroup, once it exists.
 		group ??= host.memoryGroup(admission.unit);

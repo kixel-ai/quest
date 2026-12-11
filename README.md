@@ -1623,8 +1623,8 @@ otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
-while the host's CPU load exceeds its CPU count, or while available memory is
-below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
+while the host's CPU load exceeds twice its CPU count, or while available memory is
+below the command's reservation: one command's budget, 2 GiB or a quarter of RAM
 on smaller hosts, where RAM is capped by any container memory limit, or less
 once the command's recent runs measured their peak (see below).
 
@@ -1632,7 +1632,9 @@ On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
 wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so a host with less than one CPU idle counts as over its limit.
+waits for them, so they never reach the limit of twice the CPUs: on a saturated
+host, only recent admissions and the queue hold the next command back, and
+memory bounds how many run.
 Gates share their samples beside the admissions ledger, and each running gate
 that a systemd scope owns samples every 5 seconds, so a command arriving while
 one runs measures at once;
@@ -1649,7 +1651,7 @@ bounded too, and fails on an answer it cannot read. Load and memory count
 work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
-Both measures lag new work, so each command admitted in the last minute counts
+Both measures lag new work, so each command admitted in the last 15 seconds counts
 as one more unit of load and, while it runs, takes its reservation from
 available memory: one budget, or less for a command with recorded peaks (see
 below). A command that ended takes nothing, since available memory already
@@ -1669,7 +1671,7 @@ its gate is cancelled, or its gate process exits.
 The load limit applies only while a gated command is still running. Otherwise
 the load comes from work the gate cannot wait out, so commands start one at a
 time as if the raw load had room. A freshly booted hosted macOS runner is one
-such host: work outside the job holds its load above its CPU count for the
+such host: work outside the job can hold its load above its limit for the
 whole job. Available memory is still required.
 
 A running command's load can lull, as between a build's phases, though it will
@@ -1679,13 +1681,13 @@ command kept busy over one sample in the last minute. While gated commands run,
 the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Nothing starts while they kept every CPU busy. Its
+ended counts for nothing. Nothing starts while that reaches the load limit. Its
 memory can lull the same way, so on Linux with cgroup v2 memory accounting the
 gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
 the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
 less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or its reservation if
+admitted in the last 15 seconds that has a peak takes that, or its reservation if
 more, instead of its reservation on top of it. The kernel's own peak is not used
 for what a running command holds: it counts every file a command read or wrote
 as held, which for a build fills its slice. A spike shorter than 5 seconds can
@@ -1741,7 +1743,7 @@ Each admission records the gate's process ID and, except on Windows, when the
 gate started, and counts as running until that process exits; a reused process
 ID counts as running only on Windows, where it makes a command wait for the
 load again. A place in the queue records the same, except that on Windows the
-waiting gate refreshes it, and it frees a minute after the last refresh, so a
+waiting gate refreshes it, and it frees 15 seconds after the last refresh, so a
 reused process ID cannot hold the queue. The gate holds no lock while the
 command runs, and it owns the
 command's descendants. Once the command exits, any descendant still running is
