@@ -383,9 +383,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
 				"root and every variable nix derivation show gives for its flake's shell matches, it runs directly; " +
-				"otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
-				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
-				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
+				"otherwise it runs in the dev shell's captured environment over the caller's whole one, or through " +
+				"nix develop --command when the run captured none. A cached Nix task, and each Nix " +
+				"task it runs after, runs directly in the dev shell's environment, captured with nix develop " +
+				"--command env -0 and kept for every checkout of the shell that it names nowhere, from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
 				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
