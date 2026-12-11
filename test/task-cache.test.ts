@@ -12,6 +12,7 @@ import {
 	DIRTY,
 	type WorkspaceUnit,
 	applyShellEnvironmentDelta,
+	cachedDevShell,
 	cargoConfigs,
 	cargoWorkspace,
 	devShellEnvCache,
@@ -557,6 +558,47 @@ test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(nixSystem("linux", "x64")).toBe("x86_64-linux");
 	expect(nixSystem("darwin", "arm64")).toBe("aarch64-darwin");
 	expect(() => nixSystem("win32", "x64")).toThrow("not x64 win32");
+});
+
+test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and executable modes", async () => {
+	const top = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", top, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	writeFileSync(nix, '#!/bin/sh\necho "$DRV"\n', { mode: 0o755 });
+	const patterns = ["flake.nix", "flake.lock", "nix/"];
+	let previous = "";
+	let generation = 0;
+	const lookup = async (miss: boolean, path: string) => {
+		// A live evaluation returns a distinct store path. A hit must still return the previous one.
+		const drv = join(bin, ++generation + ".drv");
+		writeFileSync(drv, "");
+		const env = { XDG_CACHE_HOME: bin, DRV: drv };
+		expect(await cachedDevShell({ top, nix, env, patterns, useCache: true }), path).toBe(miss ? drv : previous);
+		if (miss) previous = drv;
+	};
+	mkdirSync(join(top, "nix"));
+	mkdirSync(join(top, ".github"));
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix"]) writeFileSync(join(top, path), "{}");
+	git("add", "-A");
+	await lookup(true, "initial");
+	for (const path of ["rust-toolchain.toml", "pyproject.toml", ".github/test", "nix/extra.nix"]) {
+		writeFileSync(join(top, path), "added");
+		await lookup(false, path);
+		git("add", path);
+		await lookup(true, path);
+	}
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix", "rust-toolchain.toml"]) {
+		writeFileSync(join(top, path), "edited");
+		await lookup(true, path);
+	}
+	chmodSync(join(top, "nix/tool.nix"), 0o755);
+	await lookup(true, "executable");
+	git("rm", "--cached", "nix/extra.nix");
+	await lookup(true, "untracked again");
+	rmSync(previous);
+	await lookup(true, "collected");
+	await lookup(false, "refreshed");
 });
 
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {

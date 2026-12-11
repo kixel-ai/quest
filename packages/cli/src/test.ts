@@ -62,6 +62,7 @@ import {
 	type WorkspaceUnit,
 	type TreeFile,
 	applyShellEnvironmentDelta,
+	cachedDevShell,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
@@ -445,7 +446,7 @@ export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, lo
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell(nix, top, env, log), env);
+	const exported = shellVariables(nix, drv ?? devShell({ nix, top, env, log }), env);
 	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
@@ -575,18 +576,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// What the run's Nix substitutes, by cache; the repository's own caches keep their names.
 	if (capture && tasks.some((task) => task.nix))
 		nixStats = nixLog(nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters").values);
-	const timed = <T>(action: () => T): [T, number] => {
-		const begun = io.now();
-		const value = action();
-		return [value, io.now() - begun];
-	};
 	const timedAsync = async <T>(action: () => Promise<T>): Promise<[T, number]> => {
 		const begun = io.now();
 		const value = await action();
 		return [value, io.now() - begun];
 	};
-	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, taskEnv, nixStats ?? undefined));
+	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
+	let shell: string | null = null;
+	if (nix !== null)
+		[shell, devShellEvalMs] = await timedAsync(() =>
+			cachedDevShell({
+				nix,
+				top,
+				env: taskEnv,
+				patterns: shellPatterns(manifest.repo),
+				useCache: useShellEnvCache,
+				log: nixStats ?? undefined,
+			}),
+		);
 	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
 	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
 	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
@@ -595,7 +602,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// (and `--no-cache` bypasses the cache altogether). A remote-only run (`--no-local-cache`) neither trusts nor leaves
 	// an entry, since another same-user job may have written it.
 	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
-	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let shellEnv: ShellEnvironment | null = null;
 	if (shell !== null)
 		[shellEnv, devShellCaptureMs] = await timedAsync(() =>

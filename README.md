@@ -1831,7 +1831,7 @@ stable = "stable"                 # the branch main promotes into and releases p
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
-shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
@@ -2041,7 +2041,14 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-When the cache has no entry for the dev shell's derivation, `quest test`
+List files the dev shell reads in `[repo] shell`. Quest already includes
+`flake.nix`, `flake.lock`, and for derivation lookup, the root files
+`mkFlake` probes. It checks that those tracked inputs alone reproduce the
+shell before reusing its derivation in this checkout. If the check fails,
+declare missing inputs or avoid embedding the whole flake in the shell.
+Custom existence probes can keep evaluation live.
+
+When the cache has no environment for the dev shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2067,7 +2074,7 @@ shim changes. A capture that exports live-only variables, or receives an inline
 `NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
 whose hook exports live-only variables is marked so later runs capture it that
 way at once.
-`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+`--no-cache` bypasses all caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:

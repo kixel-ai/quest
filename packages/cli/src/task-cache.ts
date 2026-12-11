@@ -9,12 +9,15 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
@@ -317,27 +320,40 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	return `${cpu}-${os}`;
 }
 
+interface ShellLookup {
+	nix: string;
+	top: string;
+	env: NodeJS.ProcessEnv;
+	log?: NixLog;
+}
+
+const DEFAULT_SHELL = "default";
+
 /**
  * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
  * Nix task runs with and tells whether an entered shell is that one, trying the outputs it tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): string {
+export function devShell({ nix, top, env, log, flake = top }: ShellLookup & { flake?: string }): string {
 	const system = nixSystem();
 	const outputs = [
-		`devShells.${system}.default`,
+		`devShells.${system}.${DEFAULT_SHELL}`,
 		`devShell.${system}`,
 		`packages.${system}.default`,
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${top}#${output}`], {
-			cwd: top,
-			env,
-			encoding: "utf8",
-			maxBuffer: 1 << 24,
-		});
+		const result = spawnSync(
+			nix,
+			["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`],
+			{
+				cwd: top,
+				env,
+				encoding: "utf8",
+				maxBuffer: 1 << 24,
+			},
+		);
 		if (result.error) throw result.error;
 		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
@@ -348,6 +364,131 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
+// mkFlake only checks whether these exist. A manifest edit must neither select every Nix task nor
+// evict its shell. rust-toolchain.toml is different: mkFlake reads the selected toolchain from it.
+const SHELL_PROBES = new Set([
+	"Cargo.toml",
+	"package.json",
+	"tsconfig.json",
+	"pyproject.toml",
+	"biome.jsonc",
+	"biome.json",
+	".github",
+	".taplo.toml",
+	"taplo.toml",
+]);
+
+/** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
+function shellInputs(top: string, patterns: string[]) {
+	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
+	const present = new Map<string, "file" | "directory">();
+	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
+		if (!path) continue;
+		const root = path.split("/", 1)[0]!;
+		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
+		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
+		const full = join(top, path);
+		const info = lstatSync(full, { throwIfNoEntry: false });
+		if (!info) continue;
+		// Don't follow links or try to reproduce submodules in the filtered tree.
+		if (!info.isFile() || realpathSync(full) !== full) return null;
+		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
+		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
+	}
+	if (!files.has("flake.nix")) return null;
+	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
+	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
+	return { files, present };
+}
+
+/**
+ * A successful comparison cannot distinguish a negative existence check from no check at all.
+ * Keep custom probes live, including those in imported expressions. Quest itself imports mkFlake
+ * locally, whose sole probe helper reads the root names above.
+ */
+function customProbe(path: string, bytes: Buffer): boolean {
+	let source = bytes.toString();
+	if (path === "nix/mk-flake.nix") {
+		source = source.replace('has = path: builtins.pathExists (self + "/${path}");', "");
+		// An added or computed probe in the helper also needs a key before it can be reused.
+		for (const name of [...SHELL_PROBES, "rust-toolchain.toml"]) source = source.replaceAll(`has "${name}"`, "");
+		if (/\bhas\b/.test(source)) return true;
+	}
+	return /\b(?:pathExists|readDir|readFileType|tryEval)\b/.test(source);
+}
+
+/** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
+export async function cachedDevShell(
+	options: ShellLookup & {
+		patterns: string[];
+		useCache: boolean;
+	},
+): Promise<string> {
+	const { nix, env, patterns } = options;
+	if (
+		!options.useCache ||
+		["NIX_CONFIG", "NIX_PATH", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
+	)
+		return devShell(options);
+	const top = canonicalPath(options.top);
+	const inputs = shellInputs(top, patterns);
+	if (!inputs) return devShell(options);
+	const { files, present } = inputs;
+	const key = digest({
+		version: 1,
+		top,
+		nix: canonicalPath(nix),
+		system: nixSystem(),
+		output: DEFAULT_SHELL,
+		patterns,
+		present: [...present],
+		files: [...files].map(([path, { bytes, executable }]) => [
+			path,
+			executable,
+			createHash("sha256").update(bytes).digest("hex"),
+		]),
+	});
+	const cache = diskCache(
+		privateCacheDirectory(env, "dev-shell-drv", "quest test trusts the dev shell it identifies"),
+		(value) => (typeof value === "string" && /^\/\S+\.drv$/.test(value) ? value : undefined),
+		DEV_SHELL_ENV_LIMIT,
+	);
+	const hit = await cache.get(key);
+	if (hit && existsSync(hit)) return hit;
+
+	const drv = devShell(options);
+	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
+	try {
+		for (const [path, kind] of present) {
+			if (files.has(path)) continue;
+			if (kind === "directory") mkdirSync(join(dir, path));
+			else writeFileSync(join(dir, path), "");
+		}
+		for (const [path, { bytes, executable }] of files) {
+			const dest = join(dir, path);
+			mkdirSync(dirname(dest), { recursive: true });
+			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
+		}
+		let filtered: string;
+		try {
+			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
+			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
+		} catch (error) {
+			throw new Error(
+				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
+			);
+		}
+		if (filtered !== drv)
+			throw new Error(
+				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
+			);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	if (![...files].some(([path, { bytes }]) => customProbe(path, bytes))) await cache.set(key, drv);
+	return drv;
 }
 
 /**
