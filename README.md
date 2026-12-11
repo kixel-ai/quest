@@ -2670,7 +2670,9 @@ that still runs tries that arm's entry first, even after the PR is resized,
 and `quest writer` prints it, followed by the arm and cohort, which the
 coordinator passes to the iterate's `quest records route`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
-`/api/query` (see `quest query`):
+`/api/query` (see `quest query`), by the repository's GitHub ID, which it looks
+up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
+sessions recorded under a former name count:
 
 ```console
 $ quest writer 1234 XS

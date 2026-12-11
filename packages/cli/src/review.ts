@@ -658,14 +658,14 @@ export interface ReviewDependencies {
 	 * The models of the PR's writers to review no weaker than, given its open PR (undefined for a branch with none)
 	 * and a lazy read of its Models record for use during an outage. Without this lookup, no writer is known.
 	 */
-	writers?: (pull: PostedOn | undefined, pullModels: () => Promise<ModelsRecord>) => Promise<string[]>;
+	writers?: (pull: IdentifiedPull | undefined, pullModels: () => Promise<ModelsRecord>) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
 	 */
 	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostingCheck | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
-	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
+	identify?: (root: string, base: string, branch: string) => Promise<IdentifiedPull | null>;
 	/**
 	 * Whether `pull` merged, asked only of a saved review's PR that is not the run's own, so a branch name a merged PR
 	 * left reviews its next PR afresh. It throws where the forge cannot say; without it, as in a build that reads no
@@ -785,8 +785,11 @@ export interface PostedOn {
 	number: number;
 }
 
+/** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
+export type IdentifiedPull = PostedOn & { repositoryId: number };
+
 /** What preflight `posting` returns: the open PR, with `localOnly` when recording skips Kixel Quest. */
-export type PostingCheck = PostedOn & { localOnly?: true };
+export type PostingCheck = IdentifiedPull & { localOnly?: true };
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
@@ -3853,7 +3856,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const writers =
 		(options.exclude ?? []).length > 0 || options.accept !== undefined
 			? []
-			: ((await deps.writers?.(pull, async () => (options.size === undefined ? record : readModels()))) ?? []);
+			: ((await deps.writers?.(checked, async () => (options.size === undefined ? record : readModels()))) ?? []);
 	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;

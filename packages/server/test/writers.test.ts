@@ -1,15 +1,17 @@
-// Iterates and reviews read a PR's writer from the sessions the ingest server stores, through `/api/query`.
+// Iterates and reviews read a PR's writer, and `quest usage` its posted reviews, from the rows the ingest server
+// stores, through `/api/query`, across a repository rename.
 
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
+import { readPostedReviews } from "../../cli/src/posted-reviews";
 import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
 import { insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, session } from "./seed";
+import { DAY, repositoryId, reviewRun, round, session } from "./seed";
 
 const TOKEN = "query-token";
 
@@ -29,9 +31,15 @@ const spend = (model: string | null, effort: string | null, cost: number) => ({
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+// acme/widget was acme/gadget until RENAMED, and then another repository, OTHER, took acme/gadget.
+const WIDGET = repositoryId("acme/widget");
+const OTHER = repositoryId("acme/reused");
+const NOW = Date.now();
+const RENAMED = NOW - 4 * DAY;
+
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	const now = Date.now();
+	const now = NOW;
 	await insert(clickhouse.db, "sessions", [
 		// The armed writer that started PR 5: Opus is its largest priced model; the spend naming no model is skipped.
 		session({
@@ -86,7 +94,101 @@ beforeAll(async () => {
 			pulls: [6],
 			models: [spend("gpt-6.2-sol", "high", 1)],
 		}),
+		// PR 9's writers before the rename: one whose sender carried the ID, and one resolved by the name it then had.
+		session({
+			session: "carried",
+			repository: "acme/gadget",
+			repository_id: WIDGET,
+			pulls: [9],
+			models: [spend("claude-opus-5-5", "high", 3)],
+		}),
+		session({
+			session: "named",
+			repository: "acme/gadget",
+			repository_id: 0,
+			named_at: iso(RENAMED - DAY),
+			pulls: [9],
+			models: [spend("gpt-6.2-sol", "high", 2)],
+		}),
+		// The repository that took the old name writes its own PR 9.
+		session({
+			session: "reused",
+			repository: "acme/gadget",
+			repository_id: 0,
+			named_at: iso(NOW - DAY),
+			pulls: [9],
+			models: [spend("claude-fable-5-2", "high", 100)],
+		}),
 	]);
+	const db = clickhouse.db;
+	await insert(db, "repository_names", [
+		{ repository_id: WIDGET, name: "acme/gadget", at: "2000-01-01T00:00:00Z", source: "seed" },
+		{ repository_id: WIDGET, name: "acme/widget", at: iso(RENAMED), source: "repository.renamed" },
+		{ repository_id: OTHER, name: "acme/gadget", at: iso(NOW - 2 * DAY), source: "repository.renamed" },
+	]);
+	// PR 9's review, posted under the old name before the rename, settled under the new one after it.
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository: "acme/gadget",
+			repository_id: WIDGET,
+			number: 9,
+			run: "r1",
+			tier: "high",
+			classified: "high",
+		}),
+		reviewRun({
+			repository: "acme/gadget",
+			repository_id: OTHER,
+			number: 9,
+			run: "r2",
+			tier: "low",
+			classified: "low",
+		}),
+	]);
+	await insert(db, "review_rounds", [
+		round({
+			repository: "acme/gadget",
+			repository_id: 0,
+			named_at: iso(RENAMED - DAY),
+			number: 9,
+			run: "r1",
+			session: "s1",
+			findings: 2,
+		}),
+		round({
+			repository: "acme/gadget",
+			repository_id: OTHER,
+			number: 9,
+			run: "r2",
+			session: "s2",
+			harness: "claude",
+		}),
+	]);
+	const finding = (repository: string, session: string, n: number, severity: string) => ({
+		repository,
+		number: 9,
+		harness: session === "s1" ? "codex" : "claude",
+		session,
+		round: 1,
+		note: false,
+		finding: n,
+		path: "a.ts",
+		line_start: null,
+		line_end: null,
+		severity,
+		title: `finding ${n}`,
+		body: null,
+	});
+	await insert(db, "review_findings", [
+		{ ...finding("acme/gadget", "s1", 1, "high"), ingested_at: iso(RENAMED - DAY) },
+		{ ...finding("acme/gadget", "s1", 2, "medium"), ingested_at: iso(RENAMED - DAY) },
+		finding("acme/gadget", "s2", 1, "low"),
+	]);
+	const key = { number: 9, harness: "codex", session: "s1", round: 1 };
+	await insert(db, "finding_outcomes", [
+		{ ...key, repository: "acme/widget", repository_id: WIDGET, finding: 1, outcome: "fixed", reason: "done" },
+	]);
+	await insert(db, "finding_supersessions", [{ ...key, repository: "acme/widget", finding: 2, reason: "carried" }]);
 	const digest = createHash("sha256").update(TOKEN).digest("hex");
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -112,7 +214,10 @@ afterAll(async () => {
 });
 
 test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
-	const writers = await readPullWriters({ owner: "acme", repo: "widget", number: 5 }, { env, fetch });
+	const writers = await readPullWriters(
+		{ repository: "acme/widget", repositoryId: WIDGET, number: 5 },
+		{ env, fetch },
+	);
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-writer-effort" });
 	// An iterate after a resize keeps the arm's entry while its cohort runs.
@@ -123,13 +228,19 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 		arm: "B",
 		cohort: "m-writer-effort",
 	});
-	expect(await readPullWriters({ owner: "Acme", repo: "Widget", number: 6 }, { env, fetch })).toEqual({
+	expect(
+		await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch }),
+	).toEqual({
 		models: ["gpt-6.2-sol"],
 		arm: null,
 		cohort: null,
 	});
-	expect(await readPullWriters({ owner: "acme", repo: "widget", number: 7 }, { env, fetch })).toBeNull();
-	expect(await readPullWriters({ owner: "acme", repo: "widget", number: 8 }, { env, fetch })).toEqual({
+	expect(
+		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 7 }, { env, fetch }),
+	).toBeNull();
+	expect(
+		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 8 }, { env, fetch }),
+	).toEqual({
 		models: [],
 		arm: "B",
 		cohort: "m-writer-effort",
@@ -137,7 +248,7 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 });
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
-	const pull = { repository: "acme/widget", number: 5 };
+	const pull = { repository: "acme/widget", repositoryId: WIDGET, number: 5 };
 	const deps = {
 		env,
 		fetch,
@@ -155,4 +266,34 @@ test("a review counts the PR's recorded writer, and reads none without the query
 	await expect(knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } })).rejects.toThrow(
 		/HTTP 401/,
 	);
+});
+
+test("a renamed repository's PR keeps the writers and reviews posted under its former name", async () => {
+	expect(
+		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 9 }, { env, fetch }),
+	).toEqual({
+		models: ["claude-opus-5-5", "gpt-6.2-sol"],
+		arm: null,
+		cohort: null,
+	});
+	const posted = (await readPostedReviews({ owner: "acme", repo: "widget", id: WIDGET }, [9], { env, fetch })).get(9);
+	expect(posted?.risk.tier).toBe("high");
+	expect(posted?.reviewers).toEqual([{ harness: "codex", session: "s1" }]);
+	expect(posted?.review.map((seat) => [seat.sessions, seat.tally])).toEqual([
+		[
+			["s1"],
+			{
+				rounds: 1,
+				first: { high: 1, medium: 1, low: 0 },
+				findings: { high: 1, medium: 0, low: 0 },
+				fixed: 1,
+				refuted: 0,
+				settled: 0,
+				open: 0,
+			},
+		],
+	]);
+	// The repository that took the old name reads only its own.
+	const reused = await readPostedReviews({ owner: "acme", repo: "gadget", id: OTHER }, [9], { env, fetch });
+	expect(reused.get(9)?.reviewers).toEqual([{ harness: "claude", session: "s2" }]);
 });
