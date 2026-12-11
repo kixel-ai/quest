@@ -115,7 +115,7 @@ function extractLogDetails(text: string): { tasks: string[]; tests: string[]; an
 		}
 
 		// GitHub Actions `::error` annotations.
-		const annotation = /^::error(?:\s+[^:]*)?::(.+)$/.exec(trimmed);
+		const annotation = /^(?:::error(?:\s+[^:]*)?::|##\[error\])(.+)$/.exec(trimmed);
 		if (annotation) {
 			const message = annotation[1]!.trim();
 			const bracketTask = /\[tests\.([a-zA-Z0-9._:@/-]+)\]/.exec(message);
@@ -246,29 +246,39 @@ export async function findCulpritRange(
 	const candidates = new Map<string, Set<number>>();
 	const { lastGreen } = readBaseParking(state);
 	if (lastGreen) candidates.set(lastGreen.sha, new Set(lastGreen.workflows));
-	try {
-		const response = await github.request(
-			`/repos/${repository}/actions/runs?branch=${encodeURIComponent(base.ref)}&event=push&per_page=30`,
-		);
-		for (const run of array(object(await response.json()).workflow_runs)) {
-			if (
-				run.event !== "push" ||
-				run.head_branch !== base.ref ||
-				object(run.head_repository ?? {}).full_name !== repository ||
-				run.conclusion !== "success" ||
-				typeof run.head_sha !== "string" ||
-				!SHA.test(run.head_sha) ||
-				typeof run.workflow_id !== "number" ||
-				!workflows.includes(run.workflow_id)
-			)
-				continue;
-			const passed = candidates.get(run.head_sha) ?? new Set<number>();
-			passed.add(run.workflow_id);
-			candidates.set(run.head_sha, passed);
-		}
-	} catch (error) {
-		warn(`quest land watch: reading last green run on ${base.ref} failed: ${String(error)}`);
-	}
+	// GitHub can land the tested merge group directly. Its branch name identifies the watched base;
+	// ancestry below proves that this exact candidate made it onto the base.
+	const queuePrefix = `gh-readonly-queue/${base.ref}/pr-`;
+	await Promise.all(
+		(["push", "merge_group"] as const).map(async (event) => {
+			try {
+				const branch = event === "push" ? `&branch=${encodeURIComponent(base.ref)}` : "";
+				const response = await github.request(
+					`/repos/${repository}/actions/runs?event=${event}&status=success${branch}&per_page=30`,
+				);
+				for (const run of array(object(await response.json()).workflow_runs)) {
+					if (
+						run.event !== event ||
+						typeof run.head_branch !== "string" ||
+						(event === "push" ? run.head_branch !== base.ref : !run.head_branch.startsWith(queuePrefix)) ||
+						String(object(run.head_repository ?? {}).full_name).toLowerCase() !==
+							repository.toLowerCase() ||
+						run.conclusion !== "success" ||
+						typeof run.head_sha !== "string" ||
+						!SHA.test(run.head_sha) ||
+						typeof run.workflow_id !== "number" ||
+						!workflows.includes(run.workflow_id)
+					)
+						continue;
+					const passed = candidates.get(run.head_sha) ?? new Set<number>();
+					passed.add(run.workflow_id);
+					candidates.set(run.head_sha, passed);
+				}
+			} catch (error) {
+				warn(`quest land watch: reading green ${event} runs for ${base.ref} failed: ${String(error)}`);
+			}
+		}),
+	);
 	let best: string | undefined;
 	for (const [sha, passed] of candidates) {
 		if (sha === base.sha || !workflows.every((id) => passed.has(id))) continue;
@@ -287,7 +297,7 @@ export function parkingComment(
 ): string {
 	const sha = base.sha.slice(0, 12);
 	const culprit = range
-		? ` Likely culprit commits since the last green build: [\`${range.from.slice(0, 12)}..${range.to.slice(0, 12)}\`](https://github.com/${repository}/compare/${range.from.slice(0, 12)}...${range.to.slice(0, 12)}).`
+		? ` Likely culprit commits since the last passing run of the failing workflow: [\`${range.from.slice(0, 12)}..${range.to.slice(0, 12)}\`](https://github.com/${repository}/compare/${range.from.slice(0, 12)}...${range.to.slice(0, 12)}).`
 		: "";
 	return `quest land watch: parked this pull request without re-enqueuing it because ${fixerText(failure)} fails on ${fixerText(base.ref)} at ${sha}.${culprit} Waiting for ${fixerText(base.ref)} to advance past ${sha} before automatically re-enqueuing it (this does not count against the requeue limit or end your pick).`;
 }

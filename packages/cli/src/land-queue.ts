@@ -34,7 +34,7 @@ import {
 	unclearedPick,
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { post } from "./land-fixer";
+import { fixerText, post } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
 import {
 	finishFallback,
@@ -906,7 +906,7 @@ export async function ownPass(
 			await own.show(entry.number, entry.head, {
 				status: "queued",
 				title: moved ? "Re-enqueue pending" : `Waiting for ${base} to move`,
-				summary: `Parked because ${failure} fails on ${base} at ${sha}.${range} ${moved ? `${base} has advanced and the watcher will re-enqueue this pull request.` : `Waiting for ${base} to advance past ${sha} before re-enqueuing.`}`,
+				summary: `Parked because ${fixerText(failure)} fails on ${fixerText(base)} at ${sha}.${range} ${moved ? `${base} has advanced and the watcher will re-enqueue this pull request.` : `Waiting for ${base} to advance past ${sha} before re-enqueuing.`}`,
 			});
 		}
 	}

@@ -256,7 +256,7 @@ export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failu
 		case "requeued":
 			return `stop rule (requeue limit): the failure was requeued unchanged ${REQUEUE_LIMIT} times in a row, last ${
 				round.outcome === "base"
-					? "because the base fails it too; the base may need a fix"
+					? "because the failure still reproduces on a recently tested base commit"
 					: "judged flaky; it may be a real nondeterministic bug"
 			}`;
 		case "environment":

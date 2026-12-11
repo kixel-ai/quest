@@ -191,7 +191,10 @@ describe("land fixer stop rules", () => {
 		expect(stopRule(rounds, round("base"))).toBe("requeued");
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
 		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
+		expect(stopReason("requeued", round("base"))).toContain(
+			"the failure still reproduces on a recently tested base commit",
+		);
+		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
 	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
 		expect(stopRule([], round("environment"))).toBeUndefined();

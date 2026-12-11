@@ -509,7 +509,7 @@ async function collectAll(
 			output.push(...(await collect(github, base, state, path, job, context, deps, queue)));
 		} catch (error) {
 			// A parked pick owns no fixer slot and must survive forge outages, including while re-enqueuing.
-			if (job.parked) {
+			if (job.parked && !job.requeued && !job.handback) {
 				job.failedAt = deps.now();
 				save(path, job);
 				deps.warn(`quest land watch: parked ${job.entry.number} pending: ${String(error)}`);

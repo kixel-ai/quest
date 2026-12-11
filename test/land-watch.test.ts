@@ -134,7 +134,7 @@ interface Run {
 	created_at: string;
 	conclusion: string | null;
 	status?: string;
-	event?: "push";
+	event?: "push" | "merge_group";
 	head_repository?: { full_name: string };
 	workflow_id?: number;
 	jobs: Job[];
@@ -3262,9 +3262,9 @@ git commit -qm 'disable render_timeout'`;
 			id: 1,
 			name: "Queue build",
 			workflow_id: 99,
-			event: "push",
+			event: "merge_group",
 			head_repository: { full_name: "upstream/project" },
-			head_branch: "main",
+			head_branch: `gh-readonly-queue/main/pr-3-${BASE}`,
 			head_sha: goodBase,
 			created_at: at(-10),
 			conclusion: "success",
@@ -3283,7 +3283,15 @@ git commit -qm 'disable render_timeout'`;
 				[pull5],
 				[
 					greenMainRun,
-					{ ...greenMainRun, id: 2, workflow_id: 100, head_sha: unrelatedGreen, created_at: at(-9) },
+					{
+						...greenMainRun,
+						id: 2,
+						workflow_id: 100,
+						event: "push",
+						head_branch: "main",
+						head_sha: unrelatedGreen,
+						created_at: at(-9),
+					},
 					{
 						...greenMainRun,
 						id: 3,
@@ -3557,6 +3565,12 @@ test("broken-base matching uses queue task and test details and skips coarse wra
 	expect(findBrokenBase(state, BASE, replay)?.failure).toBe("alpha");
 	const different = parse("test | (fail) suite > beta [9ms]\nquest: test failed in 0.9s: exit 1\n");
 	expect(findBrokenBase(state, BASE, different)).toBeUndefined();
+
+	const annotation = parse("2026-12-10T12:00:00Z ##[error]Missing base dependency\n");
+	recordBrokenBase(state, { baseSha: BASE, signature: annotation, failure: "missing base dependency" });
+	expect(findBrokenBase(state, BASE, annotation)?.failure).toBe("missing base dependency");
+	expect(findBrokenBase(state, BASE, parse("##[error]Invalid dependency in this pull request\n"))).toBeUndefined();
+	expect(findBrokenBase(state, BASE, parse("##[error]Process completed with exit code 1.\n"))).toBeUndefined();
 });
 
 test("a flaky test's follow-up quest is named for the test and written from a fixed template", () => {
