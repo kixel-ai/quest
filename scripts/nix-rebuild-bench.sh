@@ -8,13 +8,13 @@
 # check), then for each of `runs` trials (default 5) and each ref in turn commits one edit per scenario and rebuilds:
 #
 #   docs   README.md, which no package reads but which changes the commit the CLI reports
-#   asset  a skill's prose under assets/, which the CLI bundles and the server never loads
+#   asset  a skill's prose, assets/skills/start.md, which the CLI bundles and the server never loads
 #   cli    packages/cli/src/main.ts, which the server never imports
 #
-# Each trial prints the derivations the rebuild ran, its wall time, and the builder CPU (user + system) those
-# derivations spent; a summary gives each scenario's median and range per ref. The daemon runs builders, so no client
-# can read their CPU: each derivation is instead replayed from its own environment into a scratch output, outside the
-# daemon, which is how a build without a sandbox (macOS's default) runs. On Linux that replay runs the server check
+# Each trial prints the derivations the rebuild ran, their build's wall time (without the flake's evaluation), and the
+# builder CPU (user + system) they spent; a summary gives each scenario's median and range per ref. The daemon runs
+# builders, so no client can read their CPU: each derivation is instead replayed from its own environment into a
+# scratch output, outside the daemon, which is how a build without a sandbox (macOS's default) runs. On Linux that replay runs the server check
 # against the host's loopback ports 18123 and 18080.
 set -euo pipefail
 
@@ -72,7 +72,7 @@ trial() {
     local side=$1 scenario=$2 repo=$work/$1 file
     case $scenario in
         docs) file=README.md ;;
-        asset) file=$(git -C "$repo" ls-files 'assets/skills/*/SKILL.md' | head -n 1) ;;
+        asset) file=assets/skills/start.md ;;
         cli) file=packages/cli/src/main.ts ;;
     esac
     echo "// bench $EPOCHREALTIME" >>"$repo/$file"
@@ -81,10 +81,13 @@ trial() {
     mapfile -t targets < <(targets "$repo")
     mapfile -t drvs < <("${nix[@]}" build --dry-run --no-link "${targets[@]}" 2>&1 |
         awk '/will be built:/ { on = 1; next } /will be fetched/ { on = 0 } on && $1 ~ /\.drv$/ { print $1 }')
-    local start wall total=0 cpu lines=""
-    start=$EPOCHREALTIME
-    "${nix[@]}" build --no-link "${targets[@]}" 2>/dev/null
-    wall=$(echo "$EPOCHREALTIME - $start" | bc)
+    local start wall=0 total=0 cpu lines=""
+    # Only the derivations, so the flake's evaluation, which copies the clone to the store, stays out of the time.
+    if ((${#drvs[@]})); then
+        start=$EPOCHREALTIME
+        "${nix[@]}" build --no-link "${drvs[@]/%/^*}" 2>/dev/null
+        wall=$(echo "$EPOCHREALTIME - $start" | bc)
+    fi
     for drv in "${drvs[@]}"; do
         cpu=$(replay "$drv")
         total=$(echo "$total + $cpu" | bc)

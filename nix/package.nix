@@ -68,6 +68,8 @@ stdenvNoCC.mkDerivation {
   inherit version;
 
   dontUnpack = true;
+  # The bundle's fixup already ran; this copy changes only the version string.
+  dontFixup = true;
 
   installPhase = ''
     runHook preInstall
