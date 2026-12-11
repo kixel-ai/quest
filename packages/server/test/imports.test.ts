@@ -10,7 +10,9 @@ import { Glob } from "bun";
 const root = join(import.meta.dir, "..", "..", "..");
 
 test("imports.json lists exactly the files the server imports from other trees", async () => {
-	const entrypoints = [...new Glob("packages/server/{src,dashboards}/**/*.ts").scanSync({ cwd: root, absolute: true })];
+	const entrypoints = [
+		...new Glob("packages/server/{src,dashboards}/**/*.ts").scanSync({ cwd: root, absolute: true }),
+	];
 	const build = await Bun.build({ entrypoints, target: "bun", metafile: true, throw: false });
 	expect(build.success, build.logs.join("\n")).toBe(true);
 	const imported = Object.keys(build.metafile?.inputs ?? {})
