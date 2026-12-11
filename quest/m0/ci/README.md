@@ -28,5 +28,7 @@ Decided 2026-11-27 (maintainer, `/quest-run`), since Kixel Quest has no task-res
   - Direct queue-runner and agent/workstation cache writes are permitted strictly on writer-authored heads on isolated runner accounts, while external-contributor heads stay read-only (`--no-local-cache`, no write token).
   - Dropped `quest/m0/security-check.md` on 2026-12-10 (maintainer, `/quest-plan` backlog audit): external contributor PRs use read-only Round 1 `quest review` rather than a separate security pre-check that conflicted with `hold.ts`/`wait.ts`/`status.ts` and added a third frontier pass on code/test PRs.
   - Kept `ci/` in `m0` alongside the other CI, merge-queue, cache, and gate velocity quests (aligned with [Move quest's claimed m0 telemetry epic to m1](/quest/m0/m0-blocks-releases.md)).
+- **CPU-velocity rollout priority (2026-12-10, maintainer, `/quest-plan`):**
+  - ✅ Prioritize landing `task-cache-remote`, `task-cache-tailnet`, engine/Nix overhead fixes, partial workspace pass caching + `phase = "fast" | "main"` fail-fast ordering, and per-language `mkFlake` shell keys first to unblock onboarding `moq-dev/moq.pro` and `moq-dev/moq` (76% of fleet gated CPU) onto `quest.toml` + tailnet task cache ahead of `spike-warm-nightly` / `release-plz` rollout (rejected: keeping `m0/ci` order unchanged without prioritizing `moq.pro`/`moq` onboarding).
 
 This epic finishes once every child lands and a real repository validates `quest.lib.mkFlake`, `quest fmt`, `quest test --tier gate`, `quest cache push`, and content-addressed crate skipping end to end.
