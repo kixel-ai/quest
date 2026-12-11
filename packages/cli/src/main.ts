@@ -5,192 +5,274 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
-
-import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "commander";
-
-import { description } from "../../../package.json";
+import { setTimeout as sleep } from "node:timers/promises";
+import type {
+	ForgeWrites,
+	Hold,
+	PullRequest,
+	Repository,
+} from "@kixel-ai/quest-core/core";
 import {
-	SIZES,
-	type Size,
 	AUDITS,
-	type Blocker,
-	type Doc,
-	type RankedQuest,
 	ancestors,
+	type Blocker,
 	blockers,
+	CI_STATUSES,
+	type CiStatus,
 	check,
-	formatFinding,
-	hosts,
-	label,
-	lookup,
-	parseRiskFile,
-	questBranch,
-	ready,
-	RISK_FILE,
-	TIERS,
-	type Tier,
-	renderBlocker,
+	type Doc,
 	FINDERS,
 	type Finder,
-	questRole,
-	size,
+	formatFinding,
+	gateBoundary,
 	gating,
+	HOST,
+	type Host,
+	hosts,
+	InputError,
+	label,
+	lookup,
+	onMaintainer,
+	parseRiskFile,
+	QUERY_FORMATS,
+	type QueryFormat,
+	questBranch,
+	questRole,
+	type RankedQuest,
+	Refusal,
+	RISK_FILE,
+	ready,
+	renderBlocker,
+	SIZES,
+	type Size,
+	size,
+	standingWaits,
+	TASK_TIERS,
+	type TaskTier,
+	TIERS,
+	type Tier,
 	unblocked,
 	waiting,
 	waitLine,
 	waits,
-	onMaintainer,
-	standingWaits,
-	HOST,
-	type Host,
-	InputError,
-	Refusal,
-	TASK_TIERS,
-	type TaskTier,
-	gateBoundary,
-	QUERY_FORMATS,
-	type QueryFormat,
-	CI_STATUSES,
-	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import {
+	GitHub,
+	type GitHubDependencies,
+} from "@kixel-ai/quest-core/github/client";
+import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
+import {
+	Argument,
+	Command,
+	CommanderError,
+	InvalidArgumentError,
+	Option,
+} from "commander";
+import { description } from "../../../package.json";
+import { PENDING_MS } from "./admission";
+import {
+	AdviseBusyError,
+	adviceLines,
+	advise,
+	adviseQuest,
+	planAdviceLines,
+} from "./advise";
+import {
 	AgentInputError,
+	admitAgent,
+	agentHeld,
 	HARNESSES,
 	type HarnessName,
+	type Launch,
+	processDependencies,
 	REVIEW_HARNESSES,
 	type ReviewHarness,
-	type Launch,
-	admitAgent,
-	processDependencies,
 	runTurn,
 	startAgent,
 	startQuests,
-	agentHeld,
 	stopAgent,
 	stopAll,
 	waitAgent,
 } from "./agent";
-import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
-import { GitHubWrites } from "./writes";
+import { audit } from "./audits";
+import { push as cachePush, realNix } from "./cache-push";
+import { readCalls } from "./calls";
+import { ciPost } from "./ci-post";
 import {
 	type ClaimDependencies,
+	currentRepository,
 	forgeMerged,
 	held,
-	currentRepository,
 	openDrafts,
 	reach,
 	target,
 	upstream,
 	upstreamRefs,
 } from "./claims";
-import { checkedWaiting, evidenceColumn } from "./liveness";
-import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
-import { PENDING_MS } from "./admission";
-import { push as cachePush, realNix } from "./cache-push";
-import { fmt } from "./fmt";
-import { formatLintFinding, lintRepo } from "./lint";
-import { mise } from "./mise";
-import { scaffoldRepo } from "./scaffold";
-import { gate } from "./gate";
-import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
-import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
-import { attributeGitHubRequests } from "./github-requests";
-import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
-import { setTimeout as sleep } from "node:timers/promises";
-import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { audit } from "./audits";
-import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
-import { watch, type WatchOptions } from "./land-watch";
-import { requestRegate } from "./land-bump";
-import { tryGit } from "./land";
-import { defaultState } from "./land-daemon";
-import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
-import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
+	CONTEXT_PACKS,
+	contextPack,
+	contextPacks,
+	discoverRules,
+	ruleBodies,
+} from "./context";
+import { fmt } from "./fmt";
+import {
+	type ForgeDependencies,
+	forgeFor,
+	KixelQuestForge,
+	pullStatuses,
+} from "./forge";
+import { gate } from "./gate";
+import {
+	gitHubDependencies,
+	pullRequest,
+	readRemote,
+	remoteRepository,
+	requireRemote,
+} from "./github";
+import { attributeGitHubRequests } from "./github-requests";
+import {
+	AGY_HOOK_NAME,
+	AGY_HOOKS,
+	agyHook,
+	BASH_MAX_TIMEOUT_MS,
+	CLAUDE_HOOKS,
+	CODEX_HOOKS,
+	type HookEntry,
+	runHook,
+	setup,
+	startContext,
+	targets,
+	WORKTREE_HOOKS,
+} from "./hooks";
+import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
+import { implementerLine, invokingSession, sessionWriter } from "./implementer";
+import { tryGit } from "./land";
+import { requestRegate } from "./land-bump";
+import { defaultState } from "./land-daemon";
+import { EFFORT_VARIABLE, EFFORTS, FixerAgentError, fix } from "./land-fix";
+import { type WatchOptions, watch } from "./land-watch";
+import { currentBranch, landed, landingCheck } from "./landed";
+import { formatLintFinding, lintRepo } from "./lint";
+import { checkedWaiting, evidenceColumn } from "./liveness";
+import { login, logout } from "./login";
+import { checkoutRepository, messageLines, messages } from "./messages";
+import { mise } from "./mise";
+import {
+	ADVICE,
 	ARM_NAMES,
-	armEntry,
 	type Arm,
+	armEntry,
 	CLASSIFIERS,
 	COHORTS,
 	DEFAULT_SIZE,
 	MODEL_ROLES,
 	type Model,
 	type ModelRole,
-	REVIEWS,
-	WRITERS,
 	preStartAdvice,
 	questWriters,
-	ADVICE,
+	REVIEWS,
+	WRITERS,
 } from "./models";
 import {
+	fixHeadings,
+	fixLinks,
+	moveQuest,
+	type Report,
+	removeQuest,
+} from "./move";
+import {
+	OWN_MERGE,
+	OWN_REVIEW,
+	runsFromCheckout,
+	runsFromHead,
+} from "./own-build";
+import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "./query";
+import { pinProblems, remoteTag } from "./quest-pins";
+import { runQuota } from "./quota";
+import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
+import {
+	nextStep,
+	ReviewerUnavailableError,
 	ReviewInputError,
 	ReviewOutageError,
-	TiebreakOutageError,
-	type Started,
-	ReviewerUnavailableError,
-	UnansweredError,
 	review,
-	nextStep,
 	roundLines,
+	type Started,
+	TiebreakOutageError,
+	UnansweredError,
 } from "./review";
+import { carryReview } from "./review-carry";
 import {
-	type Recorded,
 	pullBody,
 	pullContributor,
 	pullMerged,
 	pullModels,
 	pullOn,
+	type Recorded,
 	recordRounds,
 	requirePosting,
 } from "./review-record";
-import { carryReview } from "./review-carry";
-import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
-import {
-	AGY_HOOKS,
-	AGY_HOOK_NAME,
-	BASH_MAX_TIMEOUT_MS,
-	CLAUDE_HOOKS,
-	CODEX_HOOKS,
-	type HookEntry,
-	agyHook,
-	WORKTREE_HOOKS,
-	runHook,
-	setup,
-	startContext,
-	targets,
-} from "./hooks";
-import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
-import { checkoutRepository, messageLines, messages } from "./messages";
-import { logWait, pullWaitKind, readWaits } from "./waits";
-import { readCalls } from "./calls";
-import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
-import { runQuota } from "./quota";
-import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
+import { CHECKED_CONTEXT, checkoutRoot, questRoot, USER_ASKED } from "./rules";
+import { scaffoldRepo } from "./scaffold";
+import {
+	background,
+	parseInstant,
+	queue,
+	RECORDS_INTERVAL,
+	reportIncident,
+	runSender,
+	SEND_INTERVAL,
+} from "./send";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
-import { pinProblems, remoteTag } from "./quest-pins";
+import {
+	CONTEXT,
+	GUIDE,
+	GUIDE_SECTIONS,
+	guideSections,
+	SKILLS,
+	sectionHeading,
+	skill,
+} from "./skills";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
-import { login, logout } from "./login";
-import { setupTelemetry } from "./telemetry-config";
-import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
-import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
-import { type Terminal, Theme } from "./theme";
-import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
-import { implementerLine, invokingSession, sessionWriter } from "./implementer";
-import { type Fork, TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
-import { waitForActivity, WaitTimeout } from "./wait";
+import { setupTelemetry } from "./telemetry-config";
+import {
+	manifestProblems,
+	nativeOs,
+	test as runTests,
+	workingTree,
+} from "./test";
+import { type Terminal, Theme } from "./theme";
+import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
+import {
+	checkout,
+	collect,
+	load,
+	type Snapshot,
+	snapshot,
+	under,
+} from "./tree";
+import {
+	daysBefore,
+	type Fork,
+	runTokenMax,
+	TOKEN_MAX_MISSING,
+	usage,
+	usageDependencies,
+	usageLines,
+} from "./usage";
 import { version } from "./version";
+import { WaitTimeout, waitForActivity } from "./wait";
+import { logWait, pullWaitKind, readWaits } from "./waits";
 import { Worktrees } from "./worktree";
-import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
-import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
-import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
-import { ciPost } from "./ci-post";
+import { claudeHook, HOOK_EVENTS } from "./worktree-hook";
 import { iterateEntry, knownWriters, readPullWriters } from "./writers";
+import { GitHubWrites } from "./writes";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -236,7 +318,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	// A run may choose its forge several times, such as for each claim `quest start` reads.
 	const forgeWarned = new Set<string>();
-	const forgeDependencies = (quota?: GitHubDependencies["quota"]): ForgeDependencies => ({
+	const forgeDependencies = (
+		quota?: GitHubDependencies["quota"],
+	): ForgeDependencies => ({
 		env: process.env,
 		fetch: globalThis.fetch,
 		now: Date.now,
@@ -249,7 +333,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		},
 	});
 	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
-	const cancellable = <D extends { fetch: typeof fetch; sleep(milliseconds: number): Promise<unknown> }>(
+	const cancellable = <
+		D extends {
+			fetch: typeof fetch;
+			sleep(milliseconds: number): Promise<unknown>;
+		},
+	>(
 		deps: D,
 		signal: AbortSignal | undefined,
 	): D =>
@@ -257,20 +346,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			? deps
 			: {
 					...deps,
-					fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+					fetch: ((
+						input: Parameters<typeof fetch>[0],
+						init?: Parameters<typeof fetch>[1],
+					) =>
 						deps.fetch(input, {
 							...init,
-							signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+							signal: init?.signal
+								? AbortSignal.any([init.signal, signal])
+								: signal,
 						})) as typeof fetch,
-					sleep: (milliseconds: number) => sleep(milliseconds, undefined, { signal }),
+					sleep: (milliseconds: number) =>
+						sleep(milliseconds, undefined, { signal }),
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
 		github: () => cancellable(gitHubDependencies(warn), signal),
-		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
+		forge: (repository) =>
+			forgeFor(repository, cancellable(forgeDependencies(), signal)),
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */
-	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
+	const located = (
+		value: string,
+	): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
 		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
 	});
@@ -287,9 +385,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(description)
 		.version(`quest ${version}`, "-V, --version", "Print version")
 		.helpOption("-h, --help", "Print help")
-		.helpCommand("help [command]", "Print this message or the help of the given subcommand")
+		.helpCommand(
+			"help [command]",
+			"Print this message or the help of the given subcommand",
+		)
 		.addOption(
-			new Option("--root <root>", "Repository root holding the quest/ directory")
+			new Option(
+				"--root <root>",
+				"Repository root holding the quest/ directory",
+			)
 				.default(".")
 				.argParser(nonEmpty),
 		)
@@ -350,12 +454,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
-			pending = gate([command, ...args], options).catch((error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
-		});
+		.action(
+			(
+				command: string,
+				args: string[],
+				options: { metricsOut?: string; timeout?: number },
+			) => {
+				pending = gate([command, ...args], options).catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+			},
+		);
 
 	program
 		.command("test")
@@ -462,8 +572,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
-		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
-		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
+		.addOption(
+			new Option("--tier <tier>", "The tier to run")
+				.choices(TASK_TIERS)
+				.default("pr"),
+		)
+		.addOption(
+			new Option(
+				"--all",
+				"Run every test of the tier, whatever changed",
+			).conflicts("base"),
+		)
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
@@ -475,14 +594,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--os <os>",
 			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --query accepts other operating systems`,
 			(value: string, previous: Host[]) => {
-				if (!HOST.includes(value as Host)) throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
+				if (!HOST.includes(value as Host))
+					throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
 				return [...previous, value as Host];
 			},
 			[],
 		)
 		.option("--fail-fast", "Stop every running task once one fails")
 		.option("--query", "Print the picked tasks as JSON instead of running them")
-		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
+		.option(
+			"--report <dir>",
+			"Copy each task's JUnit XML and metrics into <dir>/<task>/",
+		)
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
 		.option("--no-remote-cache", "Use only this user's disk cache")
 		.option("--no-local-cache", "Use only remote cache reads")
@@ -507,7 +630,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						all: options.all ?? false,
 						only: options.only.length === 0 ? null : options.only,
 						base: options.base,
-						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
+						os:
+							options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
 						query: options.query ?? false,
 						report: options.report,
@@ -515,7 +639,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						localCache: options.localCache,
 						remoteCache: options.remoteCache,
 					},
-					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
+					{
+						stdout: out.stdout,
+						stderr: out.stderr,
+						env: process.env,
+						now: Date.now,
+						entry: out.entry,
+					},
 				).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;
@@ -576,8 +706,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
-		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
-		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
+		.summary(
+			"Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest",
+		)
+		.argument(
+			"[paths...]",
+			"Store paths the job already built and keeps rooted, published instead of [repo] cache",
+		)
 		.description(
 			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +
 				"devShells.default or packages.default, for this host's system: a dev shell through nix develop " +
@@ -608,7 +743,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					env: process.env,
 					stderr: out.stderr,
 					fetch: (url, init) => fetch(url, init),
-					sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
+					sleep: async (ms, signal) =>
+						void (await sleep(ms, undefined, { signal })),
 					now: Date.now,
 					nix: realNix,
 				},
@@ -641,7 +777,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("check")
-		.summary("Report every structural mistake in the tree; exit non-zero if any")
+		.summary(
+			"Report every structural mistake in the tree; exit non-zero if any",
+		)
 		.description(
 			"Report every structural mistake in the tree; exit non-zero if any.\n\n" +
 				"A link into a submodule that is not checked out resolves at the commit its gitlink pins, read from " +
@@ -683,7 +821,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--base <ref>",
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
-		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
+		.option(
+			"--branch <name>",
+			"The PR's head branch, when it differs from the current branch (needs --base)",
+		)
 		.option(
 			"--no-stubs",
 			"Skip the comparison of skill stubs, audit stubs, and managed configs with this binary's, accept any audit name, and skip the quest.toml check",
@@ -692,40 +833,60 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
 		)
-		.action((options: { base?: string; branch?: string; fix?: boolean; stubs: boolean }) => {
-			if (options.branch !== undefined && options.base === undefined) {
-				throw new UsageError("--branch requires --base");
-			}
-			if (options.fix) {
-				// fixLinks checks the repair preconditions before anything is written; it runs again
-				// after promotion, since a promoted `Required` can hold links it then drops.
-				const edited = new Set([...fixLinks(root()), ...fixHeadings(root()), ...fixLinks(root())]);
-				for (const line of [...edited].sort()) print(line);
-			}
-			const tree = checkout(root(), warn);
-			const findings = check(tree.docs, tree.exists, { auditNames: options.stubs });
-			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
-			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
-			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
-			// flake's source in the Nix store.
-			const own = questRoot(resolve(root())) === resolve(root());
-			const manifest = checkoutRoot(resolve(root())) === resolve(root());
-			const risk = join(root(), RISK_FILE);
-			const repository = [
-				...(options.stubs && own ? stubFindings(root()) : []),
-				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
-				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
-				...(own ? pinProblems(root(), remoteTag) : []),
-			];
-			if (findings.length === 0 && repository.length === 0) {
-				const count = collect(root()).length;
-				print(theme ? theme.checked(count) : `quest: ${count} documents ok`);
-				return;
-			}
-			for (const finding of findings) warn(formatFinding(finding));
-			for (const problem of repository) warn(problem);
-			code = 1;
-		});
+		.action(
+			(options: {
+				base?: string;
+				branch?: string;
+				fix?: boolean;
+				stubs: boolean;
+			}) => {
+				if (options.branch !== undefined && options.base === undefined) {
+					throw new UsageError("--branch requires --base");
+				}
+				if (options.fix) {
+					// fixLinks checks the repair preconditions before anything is written; it runs again
+					// after promotion, since a promoted `Required` can hold links it then drops.
+					const edited = new Set([
+						...fixLinks(root()),
+						...fixHeadings(root()),
+						...fixLinks(root()),
+					]);
+					for (const line of [...edited].sort()) print(line);
+				}
+				const tree = checkout(root(), warn);
+				const findings = check(tree.docs, tree.exists, {
+					auditNames: options.stubs,
+				});
+				if (options.base !== undefined)
+					findings.push(
+						...landed(root(), options.base, { branch: options.branch }),
+					);
+				// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
+				// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
+				// flake's source in the Nix store.
+				const own = questRoot(resolve(root())) === resolve(root());
+				const manifest = checkoutRoot(resolve(root())) === resolve(root());
+				const risk = join(root(), RISK_FILE);
+				const repository = [
+					...(options.stubs && own ? stubFindings(root()) : []),
+					...(own && existsSync(risk)
+						? parseRiskFile(readFileSync(risk, "utf8")).problems
+						: []),
+					...(options.stubs && manifest
+						? manifestProblems(workingTree(root()))
+						: []),
+					...(own ? pinProblems(root(), remoteTag) : []),
+				];
+				if (findings.length === 0 && repository.length === 0) {
+					const count = collect(root()).length;
+					print(theme ? theme.checked(count) : `quest: ${count} documents ok`);
+					return;
+				}
+				for (const finding of findings) warn(formatFinding(finding));
+				for (const problem of repository) warn(problem);
+				code = 1;
+			},
+		);
 
 	/** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
 	const today = () => {
@@ -737,13 +898,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** The quest document `path` names, as the tree writes it, as the shell completes it, or as a filesystem path. */
 	const locate = (docs: Doc[], path: string): Doc | null => {
 		const inside = withinRoot(root(), path);
-		return lookup(docs, path) ?? (inside === null ? null : lookup(docs, inside));
+		return (
+			lookup(docs, path) ?? (inside === null ? null : lookup(docs, inside))
+		);
 	};
 
 	/** Like `locate`, failing when `path` names no quest. */
 	const find = (docs: Doc[], path: string): Doc => {
 		const doc = locate(docs, path);
-		if (doc === null) throw new Error(`${path} is not a quest document under ${under(root(), "quest")}`);
+		if (doc === null)
+			throw new Error(
+				`${path} is not a quest document under ${under(root(), "quest")}`,
+			);
 		return doc;
 	};
 
@@ -758,9 +924,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** `doc`'s own `## Waiting` items, then each epic above it holding some, nearest first, with its items under it. */
 	const waitBlockers = (docs: Doc[], doc: Doc): Blocker[] => {
 		const items = (d: Doc): Blocker[] =>
-			waits(d).map((wait) => ({ path: null, text: `Waiting: ${waitLine(wait)}`, blockers: [] }));
+			waits(d).map((wait) => ({
+				path: null,
+				text: `Waiting: ${waitLine(wait)}`,
+				blockers: [],
+			}));
 		const epics = ancestors(docs, doc.path)
-			.map((epic) => ({ path: epic.path, text: epic.path, blockers: items(epic) }))
+			.map((epic) => ({
+				path: epic.path,
+				text: epic.path,
+				blockers: items(epic),
+			}))
 			.filter((epic) => epic.blockers.length > 0);
 		return [...items(doc), ...epics];
 	};
@@ -770,7 +944,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		const found = [...blockers(docs, doc, today()), ...waitBlockers(docs, doc)];
 		if (theme) {
 			// The themed log already names every blocker; stderr keeps only the advice.
-			for (const line of theme.blockers(new Map(docs.map((d) => [d.path, d])), doc, found)) print(line);
+			for (const line of theme.blockers(
+				new Map(docs.map((d) => [d.path, d])),
+				doc,
+				found,
+			))
+				print(line);
 		} else {
 			for (const blocker of found) {
 				for (const line of renderBlocker(blocker)) print(line);
@@ -779,7 +958,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		}
 		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
 			// Only waits remain: settling them, not splitting the plan, is what lets it start.
-			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
+			const outside = standingWaits(docs, doc).every(
+				(wait) => !onMaintainer(wait),
+			);
 			warn(
 				outside
 					? `${path} is waiting on outside parties; once you verify each wait has cleared, claim it with \`quest start --cleared\`, or delete the cleared items on the default branch`
@@ -801,7 +982,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				if (error instanceof FixerAgentError) return error.exitCode;
-				return error instanceof Refusal ? 3 : error instanceof InputError ? 2 : 1;
+				return error instanceof Refusal
+					? 3
+					: error instanceof InputError
+						? 2
+						: 1;
 			},
 		);
 	};
@@ -850,17 +1035,39 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
 		.option("--json", "Print a deterministic JSON array")
-		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
-		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
-		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
+		.option(
+			"--limit <count>",
+			"Maximum number of ready quests to print",
+			positiveInteger("limit"),
+		)
+		.option(
+			"--unclaimed",
+			"Skip quests with a claim branch or open PR, listing them on stderr",
+		)
+		.option(
+			"--remote <name>",
+			"Remote whose upstream holds the claims",
+			"origin",
+		)
 		.action(
 			(
 				path: string | undefined,
-				options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string },
+				options: {
+					json?: boolean;
+					limit?: number;
+					unclaimed?: boolean;
+					remote: string;
+				},
 			) => {
 				if (path !== undefined) {
-					if (options.json || options.limit !== undefined || options.unclaimed) {
-						throw new UsageError("--json, --limit, and --unclaimed apply to the ranking; omit the path");
+					if (
+						options.json ||
+						options.limit !== undefined ||
+						options.unclaimed
+					) {
+						throw new UsageError(
+							"--json, --limit, and --unclaimed apply to the ranking; omit the path",
+						);
 					}
 					const docs = load(root());
 					explain(docs, find(docs, path), path);
@@ -878,15 +1085,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							JSON.stringify(
 								shown.map((quest) => {
 									const doc = byPath.get(quest.path)!;
-									return { ...quest, hosts: hosts(doc), size: size(doc), ...questWriters(doc) };
+									return {
+										...quest,
+										hosts: hosts(doc),
+										size: size(doc),
+										...questWriters(doc),
+									};
 								}),
 							),
 						);
 						return;
 					}
 					if (theme)
-						print("Ready quests by milestone and downstream impact (other prerequisites may remain):");
-					for (const quest of shown) print(`${quest.dependents}\t${quest.path}`);
+						print(
+							"Ready quests by milestone and downstream impact (other prerequisites may remain):",
+						);
+					for (const quest of shown)
+						print(`${quest.dependents}\t${quest.path}`);
 				};
 				if (!options.unclaimed) {
 					const tree = checkout(root(), warn);
@@ -900,22 +1115,37 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					(async () => {
 						const up = await reach(root(), options.remote, deps);
 						const refs = up === null ? null : upstreamRefs(root(), up.git);
-						const tree = refs === null ? checkout(root(), warn) : snapshot(root(), refs.base, warn);
+						const tree =
+							refs === null
+								? checkout(root(), warn)
+								: snapshot(root(), refs.base, warn);
 						if (!valid(tree)) return null;
 						const ranked = unblocked(tree.docs, today());
 						// A `--cleared` claim leaves its waits on the base until it lands, so claims on ready
 						// waiting quests are read too, to offer a stale one for takeover.
 						const paths = ready(tree.docs, today());
 						const branches = paths.map(questBranch);
-						const holdings = up === null ? [] : (await held(root(), up, branches, refs?.branches)).claims;
+						const holdings =
+							up === null
+								? []
+								: (await held(root(), up, branches, refs?.branches)).claims;
 						return { ranked, paths, holdings, docs: tree.docs };
 					})(),
 					(result) => {
 						if (result === null) return 1;
-						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
-						for (const line of skipped(result.paths, result.holdings, Date.now())) warn(line);
+						const byBranch = new Map(
+							result.holdings.map((claim) => [claim.branch, claim]),
+						);
+						for (const line of skipped(
+							result.paths,
+							result.holdings,
+							Date.now(),
+						))
+							warn(line);
 						show(
-							result.ranked.filter((quest) => !byBranch.has(questBranch(quest.path))),
+							result.ranked.filter(
+								(quest) => !byBranch.has(questBranch(quest.path)),
+							),
 							result.docs,
 						);
 					},
@@ -925,7 +1155,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("waiting")
-		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
+		.summary(
+			"List quests and draft PRs waiting on the maintainer or an outside party",
+		)
 		.description(
 			"List every quest with a ## Waiting section and every open draft PR handed back with one: those " +
 				"waiting on the maintainer first, then milestone priority, distinct " +
@@ -976,10 +1208,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--json", "Print a deterministic JSON array")
 		.option("--maintainer", "Only items waiting on the maintainer")
-		.option("--no-pc", "Skip the steps only the maintainer's computers can take, Maintainer (PC): actions")
-		.option("--limit <count>", "Maximum number of entries to print", positiveInteger("limit"))
-		.option("--remote <name>", "Remote whose upstream holds the draft PRs", "origin")
-		.option("--check", "Check referenced PRs, issues, quest paths, and dates, adding evidence to each item")
+		.option(
+			"--no-pc",
+			"Skip the steps only the maintainer's computers can take, Maintainer (PC): actions",
+		)
+		.option(
+			"--limit <count>",
+			"Maximum number of entries to print",
+			positiveInteger("limit"),
+		)
+		.option(
+			"--remote <name>",
+			"Remote whose upstream holds the draft PRs",
+			"origin",
+		)
+		.option(
+			"--check",
+			"Check referenced PRs, issues, quest paths, and dates, adding evidence to each item",
+		)
 		.action(
 			(options: {
 				json?: boolean;
@@ -992,16 +1238,30 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const tree = checkout(root(), warn);
 				if (!valid(tree)) return;
 				const deps = claimDependencies();
-				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
+				const kept = {
+					maintainer: options.maintainer,
+					pc: options.pc,
+					limit: options.limit,
+				};
 				const listed = options.check
-					? checkedWaiting(root(), options.remote, tree.docs, today(), Date.now(), kept, deps)
+					? checkedWaiting(
+							root(),
+							options.remote,
+							tree.docs,
+							today(),
+							Date.now(),
+							kept,
+							deps,
+						)
 					: openDrafts(root(), options.remote, deps).then((drafts) =>
 							waiting(tree.docs, today(), { ...kept, drafts }),
 						);
 				settle(listed, (found) => {
 					for (const quest of found)
 						for (const problem of quest.problems)
-							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
+							warn(
+								`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`,
+							);
 					if (options.json) {
 						const byPath = new Map(tree.docs.map((doc) => [doc.path, doc]));
 						print(
@@ -1023,10 +1283,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						return;
 					}
 					if (theme)
-						print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
+						print(
+							"Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:",
+						);
 					for (const quest of found) {
 						for (const wait of quest.waits) {
-							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
+							const marker = options.check
+								? `${evidenceColumn(wait.evidence)}\t`
+								: "";
 							print(
 								`${quest.dependents}\t${quest.gates.alone}\t${quest.gates.jointly}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
 							);
@@ -1086,57 +1350,85 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(blocked, waiting, held, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other " +
 				"failures.",
 		)
-		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
-		.option("--release", "Release the claim instead: delete the empty claim branch and close its PR")
+		.argument(
+			"<quest>",
+			"Quest to claim, as /quest/..., quest/..., or a filesystem path",
+		)
+		.option(
+			"--release",
+			"Release the claim instead: delete the empty claim branch and close its PR",
+		)
 		.option(
 			"--cleared",
 			"Claim a quest whose only ## Waiting items, on it and its epics, are outside parties' you verified have cleared",
 		)
 		.option("--remote <name>", "Remote to push the claim to", "origin")
-		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string }) => {
-			const deps = claimDependencies();
-			if (options.release) {
-				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps), (released) => {
-					print(`deleted ${released.branch}`);
-					for (const url of released.closed) print(`closed ${url}`);
-				});
-				return;
-			}
-			settle(
-				(async () => {
-					// Readiness comes from the upstream default branch the claim builds on, not the checkout.
-					const at = await target(root(), options.remote, deps);
-					const doc = locate(at.tree.docs, path);
-					if (doc === null) throw notUpstream(find(load(root()), path).path);
-					// A malformed tree can hide a blocker, as a misspelled `## Required` does.
-					if (!valid(at.tree)) return 1;
-					if (blockers(at.tree.docs, doc, today()).length > 0) {
-						explain(at.tree.docs, doc, path);
-						return 3;
-					}
-					// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
-					const held = standingWaits(at.tree.docs, doc);
-					if (held.length > 0 && !(options.cleared && held.every((wait) => !onMaintainer(wait)))) {
-						explain(at.tree.docs, doc, path);
-						return 3;
-					}
-					return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps);
-				})(),
-				(started) => {
-					if (typeof started === "number") return started;
-					try {
-						noteClaim(process.env, started.branch);
-					} catch (error) {
-						// The claim stands; only its session's record may name no PR.
-						warn(
-							`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
+		.action(
+			(
+				path: string,
+				options: { release?: boolean; cleared?: boolean; remote: string },
+			) => {
+				const deps = claimDependencies();
+				if (options.release) {
+					settle(
+						releaseQuest(
+							root(),
+							find(load(root()), path).path,
+							options.remote,
+							deps,
+						),
+						(released) => {
+							print(`deleted ${released.branch}`);
+							for (const url of released.closed) print(`closed ${url}`);
+						},
+					);
+					return;
+				}
+				settle(
+					(async () => {
+						// Readiness comes from the upstream default branch the claim builds on, not the checkout.
+						const at = await target(root(), options.remote, deps);
+						const doc = locate(at.tree.docs, path);
+						if (doc === null) throw notUpstream(find(load(root()), path).path);
+						// A malformed tree can hide a blocker, as a misspelled `## Required` does.
+						if (!valid(at.tree)) return 1;
+						if (blockers(at.tree.docs, doc, today()).length > 0) {
+							explain(at.tree.docs, doc, path);
+							return 3;
+						}
+						// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
+						const held = standingWaits(at.tree.docs, doc);
+						if (
+							held.length > 0 &&
+							!(options.cleared && held.every((wait) => !onMaintainer(wait)))
+						) {
+							explain(at.tree.docs, doc, path);
+							return 3;
+						}
+						return startQuest(
+							root(),
+							at,
+							doc.path,
+							doc.title?.text ?? doc.path,
+							deps,
 						);
-					}
-					print(started.url ?? started.branch);
-					if (started.worktree !== null) print(started.worktree);
-				},
-			);
-		});
+					})(),
+					(started) => {
+						if (typeof started === "number") return started;
+						try {
+							noteClaim(process.env, started.branch);
+						} catch (error) {
+							// The claim stands; only its session's record may name no PR.
+							warn(
+								`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
+							);
+						}
+						print(started.url ?? started.branch);
+						if (started.worktree !== null) print(started.worktree);
+					},
+				);
+			},
+		);
 
 	program
 		.command("wait")
@@ -1167,7 +1459,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"timeout; a log it cannot write exits 1 after printing the activity.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
+		.option(
+			"--since <point>",
+			"ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)",
+		)
 		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
 		.action((value: string, options: { since?: string; timeout?: number }) => {
 			const pr = pullRequest(value, root());
@@ -1175,7 +1470,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
 			const logged = (until: string | null): boolean => {
 				try {
-					logWait({ kind: pullWaitKind(until), start: started, end: new Date().toISOString(), until });
+					logWait({
+						kind: pullWaitKind(until),
+						start: started,
+						end: new Date().toISOString(),
+						until,
+					});
 					return true;
 				} catch (error) {
 					warn(error instanceof Error ? error.message : String(error));
@@ -1186,7 +1486,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				choose: (repository: Repository, deadline: number) =>
 					forgeFor(repository, forgeDependencies("wait"), deadline),
 			};
-			pending = waitForActivity(pr, options, choice, { now: Date.now, sleep }).then(
+			pending = waitForActivity(pr, options, choice, {
+				now: Date.now,
+				sleep,
+			}).then(
 				(lines) => {
 					for (const line of lines) print(line);
 					return logged(lines[0]?.split(" ")[1] ?? null) ? 0 : 1;
@@ -1279,11 +1582,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		"takes within the same moment are not told apart.\n\n" +
 		FORGE_WRITES +
 		"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.";
-	const printToken = (work: Promise<Hold | null>) => settle(work, (hold) => (hold ? print(hold.token) : undefined));
+	const printToken = (work: Promise<Hold | null>) =>
+		settle(work, (hold) => (hold ? print(hold.token) : undefined));
 
 	program
 		.command("iterate")
-		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
+		.summary(
+			"Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push",
+		)
 		.description(
 			"Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push. " +
 				"Given the token of a hold this session already has, it keeps that hold. A GitHub fork author " +
@@ -1347,21 +1653,48 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.requiredOption("--land <sha>", "Land this full 40-character head SHA")
 		.addOption(new Option("--squash", "Squash and merge").conflicts("rebase"))
 		.option("--rebase", "Rebase and merge")
-		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
-		.action((value: string, options: { land: string; squash?: boolean; rebase?: boolean; direct?: boolean }) => {
-			if (!/^[\da-f]{40}$/i.test(options.land)) throw new UsageError("--land needs a full 40-character SHA");
-			// The URL names the PR whatever --root is, so the head it pins is checked as well.
-			if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
-				throw new UsageError(OWN_MERGE);
-			const { pull, writes } = located(value);
-			const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
-			settle(
-				writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }),
-				({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
-			);
-		});
+		.option(
+			"--direct",
+			"Merge at once when repository auto-merge is disabled; wait for checks to pass first",
+		)
+		.action(
+			(
+				value: string,
+				options: {
+					land: string;
+					squash?: boolean;
+					rebase?: boolean;
+					direct?: boolean;
+				},
+			) => {
+				if (!/^[\da-f]{40}$/i.test(options.land))
+					throw new UsageError("--land needs a full 40-character SHA");
+				// The URL names the PR whatever --root is, so the head it pins is checked as well.
+				if (
+					runsFromCheckout(root(), out.entry) ||
+					runsFromHead(options.land, out.entry)
+				)
+					throw new UsageError(OWN_MERGE);
+				const { pull, writes } = located(value);
+				const method = options.squash
+					? "squash"
+					: options.rebase
+						? "rebase"
+						: null;
+				settle(
+					writes.pick(pull, {
+						head: options.land,
+						method,
+						direct: options.direct ?? false,
+					}),
+					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
+				);
+			},
+		);
 
-	const landCommand = program.command("land").summary("Land queued PRs through a host daemon");
+	const landCommand = program
+		.command("land")
+		.summary("Land queued PRs through a host daemon");
 	landCommand
 		.command("fix")
 		.description(
@@ -1390,7 +1723,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(
 				log: string,
 				prs: string[],
-				options: { agent: string; agentArg: string[]; model?: string; effort?: string },
+				options: {
+					agent: string;
+					agentArg: string[];
+					model?: string;
+					effort?: string;
+				},
 			) => {
 				settle(
 					fix(
@@ -1415,7 +1753,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--base <branch>", "Base branch (default: repository default)")
 		.addOption(
-			new Option("--method <method>", "On the own queue, land each PR as a squash commit or a merge commit")
+			new Option(
+				"--method <method>",
+				"On the own queue, land each PR as a squash commit or a merge commit",
+			)
 				.choices(["squash", "merge"])
 				.default("squash"),
 		)
@@ -1434,9 +1775,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--fixer <command>",
 			"Credential-free fixer wrapper executable, called with the failure log and the PR number (60 minutes from its admission line, 120 in total), reporting its own failure on descriptor 3",
 		)
-		.option("--fixer-jobs <count>", "Most fixer jobs to run at once", positiveInteger("fixer-jobs"), 2)
+		.option(
+			"--fixer-jobs <count>",
+			"Most fixer jobs to run at once",
+			positiveInteger("fixer-jobs"),
+			2,
+		)
 		.addOption(
-			new Option("--fixer-effort <level>", `The fixer's effort, passed to the wrapper in $${EFFORT_VARIABLE}`)
+			new Option(
+				"--fixer-effort <level>",
+				`The fixer's effort, passed to the wrapper in $${EFFORT_VARIABLE}`,
+			)
 				.choices(EFFORTS)
 				.default("medium"),
 		)
@@ -1467,7 +1816,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((options: WatchOptions) => {
 			const origin = readRemote(root(), "origin");
 			const repository = origin && remoteRepository(origin).repository;
-			if (!repository) throw new Error("origin must name a github.com repository");
+			if (!repository)
+				throw new Error("origin must name a github.com repository");
 			pending = watch(root(), repository, options, warn).then(
 				() => 0,
 				(error: unknown) => {
@@ -1481,38 +1831,62 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Ask the `quest land watch --bump` daemon of this checkout's repository to run its gate again on a target's failed bump at its exact head, with no new push, such as once a gate host that ran out of disk has room. It leaves a request file in the watcher's state directory, which the watcher's next pass applies only when the target's bump is failed for the current release on <pr> and both its recorded head and the PR's live head are <sha>; it then retries the bump as `checking` with no host-fault attempts counted. The watcher deletes each request it applies or refuses and prints which, with why for a refusal.",
 		)
-		.argument("<repository>", "Target repository, as owner/repo", (value: string) => {
-			const [owner, repo, ...rest] = value.split("/");
-			if (!owner || !repo || rest.length > 0) throw new InvalidArgumentError("expected owner/repo");
-			return { owner, repo };
-		})
+		.argument(
+			"<repository>",
+			"Target repository, as owner/repo",
+			(value: string) => {
+				const [owner, repo, ...rest] = value.split("/");
+				if (!owner || !repo || rest.length > 0)
+					throw new InvalidArgumentError("expected owner/repo");
+				return { owner, repo };
+			},
+		)
 		.argument("<pr>", "The target's bump PR number", positiveInteger("pr"))
 		.argument("<sha>", "The bump's full head commit SHA", (value: string) => {
 			if (!/^[0-9a-f]{40}$/.test(value))
-				throw new InvalidArgumentError("expected a full 40-character commit SHA");
+				throw new InvalidArgumentError(
+					"expected a full 40-character commit SHA",
+				);
 			return value;
 		})
-		.option("--base <branch>", "The watcher's base branch (default: origin/HEAD as last fetched)")
+		.option(
+			"--base <branch>",
+			"The watcher's base branch (default: origin/HEAD as last fetched)",
+		)
 		.option(
 			"--state <path>",
 			"The watcher's state directory (default: as quest land watch resolves it in this shell; a watcher under systemd's StateDirectory needs its path here)",
 		)
-		.action((target: Repository, pr: number, sha: string, options: { base?: string; state?: string }) => {
-			let state = options.state;
-			if (!state) {
-				const origin = readRemote(root(), "origin");
-				const repository = origin && remoteRepository(origin).repository;
-				if (!repository) throw new Error("origin must name a github.com repository");
-				const base =
-					options.base ||
-					tryGit(root(), ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
-						.stdout.trim()
-						.replace(/^origin\//, "");
-				if (!base) throw new Error("origin/HEAD is unset: pass --base or --state");
-				state = defaultState(repository, base);
-			}
-			print(requestRegate(resolve(root(), state), { target, pr, head: sha }));
-		});
+		.action(
+			(
+				target: Repository,
+				pr: number,
+				sha: string,
+				options: { base?: string; state?: string },
+			) => {
+				let state = options.state;
+				if (!state) {
+					const origin = readRemote(root(), "origin");
+					const repository = origin && remoteRepository(origin).repository;
+					if (!repository)
+						throw new Error("origin must name a github.com repository");
+					const base =
+						options.base ||
+						tryGit(root(), [
+							"symbolic-ref",
+							"--quiet",
+							"--short",
+							"refs/remotes/origin/HEAD",
+						])
+							.stdout.trim()
+							.replace(/^origin\//, "");
+					if (!base)
+						throw new Error("origin/HEAD is unset: pass --base or --state");
+					state = defaultState(repository, base);
+				}
+				print(requestRegate(resolve(root(), state), { target, pr, head: sha }));
+			},
+		);
 
 	program
 		.command("release")
@@ -1527,12 +1901,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<token>", "Hold token printed when the label was taken")
 		.action((value: string, token: string) => {
 			const { pull, writes } = located(value);
-			settle(writes.release(pull, token), (hold) => print(`released ${hold.label}`));
+			settle(writes.release(pull, token), (hold) =>
+				print(`released ${hold.label}`),
+			);
 		});
 
 	const pr = program
 		.command("pr")
-		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
+		.summary(
+			"Read, open, edit, and comment on pull requests, and resolve their review threads",
+		)
 		.description(
 			"Read, open, edit, and comment on pull requests, and resolve their review threads, as gh pr " +
 				"does, with its flags.\n\n" +
@@ -1562,7 +1940,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return {
 						view,
 						shortUrl:
-							!options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pull) : undefined,
+							!options.json && forge instanceof KixelQuestForge
+								? await forge.shortUrl(pull)
+								: undefined,
 					};
 				})(),
 				({ view, shortUrl }) => {
@@ -1588,8 +1968,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((options: { json?: boolean }) => {
 			settle(
 				(async () => {
-					const up = await upstream(root(), requireRemote(root(), "origin"), claimDependencies());
-					if (up.github === null) throw new InputError("origin does not name a github.com repository");
+					const up = await upstream(
+						root(),
+						requireRemote(root(), "origin"),
+						claimDependencies(),
+					);
+					if (up.github === null)
+						throw new InputError(
+							"origin does not name a github.com repository",
+						);
 					// Verifies a search, so it reads GitHub itself, through Kixel Quest where it serves the repository, never an index.
 					return (await up.github.forge()).files(up.github.repository);
 				})(),
@@ -1601,12 +1988,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 	const bodyOptions = (command: Command) =>
 		command
-			.addOption(new Option("-b, --body <text>", "Body text").conflicts("bodyFile"))
-			.option("-F, --body-file <file>", "Read the body from a file, or - for stdin");
+			.addOption(
+				new Option("-b, --body <text>", "Body text").conflicts("bodyFile"),
+			)
+			.option(
+				"-F, --body-file <file>",
+				"Read the body from a file, or - for stdin",
+			);
 	/** The body the options give, `null` when they give none. */
 	const body = (options: { body?: string; bodyFile?: string }): string | null =>
 		options.body ??
-		(options.bodyFile === undefined ? null : readFileSync(options.bodyFile === "-" ? 0 : options.bodyFile, "utf8"));
+		(options.bodyFile === undefined
+			? null
+			: readFileSync(options.bodyFile === "-" ? 0 : options.bodyFile, "utf8"));
 	bodyOptions(
 		pr
 			.command("create")
@@ -1616,8 +2010,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					"fork's PR opens on the repository it came from.",
 			)
 			.requiredOption("-t, --title <title>", "Title")
-			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")
-			.option("-H, --head <branch>", "Branch to merge from (default: the current branch)")
+			.option(
+				"-B, --base <branch>",
+				"Branch to merge into (default: the upstream's default branch)",
+			)
+			.option(
+				"-H, --head <branch>",
+				"Branch to merge from (default: the current branch)",
+			)
 			.option("-d, --draft", "Open it as a draft")
 			.option("--remote <name>", "Remote the branch was pushed to", "origin"),
 	).action(
@@ -1635,8 +2035,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const branch = options.head ?? currentBranch(root(), "--head");
 			settle(
 				(async () => {
-					const up = await upstream(root(), requireRemote(root(), options.remote), claimDependencies());
-					if (up.github === null) throw new Error(`${options.remote} is not on GitHub`);
+					const up = await upstream(
+						root(),
+						requireRemote(root(), options.remote),
+						claimDependencies(),
+					);
+					if (up.github === null)
+						throw new Error(`${options.remote} is not on GitHub`);
 					const { repository, head, defaultBranch } = up.github;
 					return up.github.writes().open({
 						repository,
@@ -1658,12 +2063,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.description("Replace a PR's title, body, or both.")
 			.argument("<pr>", PR_ARGUMENT)
 			.option("-t, --title <title>", "New title"),
-	).action((value: string, options: { title?: string; body?: string; bodyFile?: string }) => {
-		const change = { title: options.title ?? null, body: body(options) };
-		if (change.title === null && change.body === null) throw new UsageError("pass --title, --body, or --body-file");
-		const { pull, writes } = located(value);
-		settle(writes.edit(pull, change), () => undefined);
-	});
+	).action(
+		(
+			value: string,
+			options: { title?: string; body?: string; bodyFile?: string },
+		) => {
+			const change = { title: options.title ?? null, body: body(options) };
+			if (change.title === null && change.body === null)
+				throw new UsageError("pass --title, --body, or --body-file");
+			const { pull, writes } = located(value);
+			settle(writes.edit(pull, change), () => undefined);
+		},
+	);
 	bodyOptions(
 		pr
 			.command("comment")
@@ -1673,14 +2084,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			)
 			.argument("<pr>", PR_ARGUMENT)
 			.option("--thread <id>", "Reply in this review thread"),
-	).action((value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
-		const text = body(options);
-		if (text === null) throw new UsageError("pass --body or --body-file");
-		const { pull, writes } = located(value);
-		settle(writes.comment(pull, { body: text, thread: options.thread ?? null }), (url) => print(url));
-	});
+	).action(
+		(
+			value: string,
+			options: { thread?: string; body?: string; bodyFile?: string },
+		) => {
+			const text = body(options);
+			if (text === null) throw new UsageError("pass --body or --body-file");
+			const { pull, writes } = located(value);
+			settle(
+				writes.comment(pull, { body: text, thread: options.thread ?? null }),
+				(url) => print(url),
+			);
+		},
+	);
 	pr.command("resolve")
-		.description("Resolve review threads, each named by its ID as quest status prints it.")
+		.description(
+			"Resolve review threads, each named by its ID as quest status prints it.",
+		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<threads...>", "Review thread IDs")
 		.action((value: string, threads: string[]) => {
@@ -1699,7 +2120,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Reserve disk for Git checkouts, release it by pruning their scratch in place, and remove finished ones",
 		);
 	const merged = forgeMerged(claimDependencies());
-	const state = () => new Worktrees(undefined, undefined, { merged, inUse: (path) => agentHeld(path) });
+	const state = () =>
+		new Worktrees(undefined, undefined, {
+			merged,
+			inUse: (path) => agentHeld(path),
+		});
 	const record = (value: unknown) => print(JSON.stringify(value));
 	const settled = (result: Promise<unknown>) => {
 		pending = result.then(
@@ -1719,20 +2144,40 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action(() => record(state().status()));
 	worktree
 		.command("create <name>")
-		.description("Create an exclusively owned detached Git worktree under .worktrees/")
-		.requiredOption("--reserve <bytes>", "Checkout and expected build growth in bytes", positiveInteger("bytes"))
+		.description(
+			"Create an exclusively owned detached Git worktree under .worktrees/",
+		)
+		.requiredOption(
+			"--reserve <bytes>",
+			"Checkout and expected build growth in bytes",
+			positiveInteger("bytes"),
+		)
 		.option("--ref <ref>", "Initial Git revision", "HEAD")
 		.option(
 			"--scratch <path...>",
 			"Ignored paths release deletes, such as dependencies and build output; they must hold no tracked files",
 			[],
 		)
-		.action((name: string, options: { reserve: number; ref: string; scratch: string[] }) =>
-			settled(state().create(root(), name, options.reserve, options.ref, options.scratch)),
+		.action(
+			(
+				name: string,
+				options: { reserve: number; ref: string; scratch: string[] },
+			) =>
+				settled(
+					state().create(
+						root(),
+						name,
+						options.reserve,
+						options.ref,
+						options.scratch,
+					),
+				),
 		);
 	worktree
 		.command("run")
-		.summary("Run a command in a checkout, then release it once every process stops")
+		.summary(
+			"Run a command in a checkout, then release it once every process stops",
+		)
 		.description(
 			"Run a command in the checkout, restoring it first when released, without the repository-location " +
 				"variables, such as GIT_DIR, that a Git hook exports. On Linux the command and its descendants " +
@@ -1746,7 +2191,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the checkout reserved, and turns success into exit 1.",
 		)
 		.argument("<id>", "Checkout ID, name, or path")
-		.argument("<command>", "Executable to run; put -- before it when any argument starts with -")
+		.argument(
+			"<command>",
+			"Executable to run; put -- before it when any argument starts with -",
+		)
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((id: string, command: string, args: string[]) => {
 			pending = state()
@@ -1774,7 +2222,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	worktree
 		.command("prune")
-		.summary("Remove idle released checkouts, and with --all other finished Git worktrees")
+		.summary(
+			"Remove idle released checkouts, and with --all other finished Git worktrees",
+		)
 		.description(
 			"Remove every checkout released at least an hour ago with no supervised run, no live Claude Code session, " +
 				"no process of this user working in it (Linux and macOS; other hosts prune none this way), and no quest agent turn queued or running there, " +
@@ -1810,11 +2260,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	worktree
 		.command("restore")
 		.argument("<id>", "Checkout ID, name, or path")
-		.description("Mark a released checkout active again before rebuilding its scratch")
+		.description(
+			"Mark a released checkout active again before rebuilding its scratch",
+		)
 		.action((id: string) => record(state().restore(id)));
 	worktree
 		.command("hook")
-		.summary("Handle a Claude Code worktree, subagent, or session hook event read on stdin")
+		.summary(
+			"Handle a Claude Code worktree, subagent, or session hook event read on stdin",
+		)
 		.description(
 			"Handle the Claude Code hook event whose JSON input arrives on stdin, for " +
 				HOOK_EVENTS.join(", ") +
@@ -1840,7 +2294,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					JSON.parse(readFileSync(0, "utf8")),
 					state(),
 					merged,
-					program.getOptionValueSource("root") === "cli" ? root() : process.env.CLAUDE_PROJECT_DIR,
+					program.getOptionValueSource("root") === "cli"
+						? root()
+						: process.env.CLAUDE_PROJECT_DIR,
 				))().then(
 				(output) => {
 					if (output) out.stdout(output);
@@ -1857,7 +2313,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("agent")
 		// Options come before <worktree>, so a prompt or answer starting with "-" is never read as one.
 		.enablePositionalOptions()
-		.summary("Start, resume, wait for, and stop headless agents on the logged-in account")
+		.summary(
+			"Start, resume, wait for, and stop headless agents on the logged-in account",
+		)
 		.description(
 			"Run one headless agent turn per start or resume, on the agent CLI's own login, so a spawn " +
 				"starts any harness's agent with one legible command.\n\n" +
@@ -1886,9 +2344,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		);
 	const launchOptions = (command: Command) =>
 		command
-			.addOption(new Option("--harness <name>", "Agent CLI to run").choices(HARNESSES).makeOptionMandatory())
+			.addOption(
+				new Option("--harness <name>", "Agent CLI to run")
+					.choices(HARNESSES)
+					.makeOptionMandatory(),
+			)
 			.requiredOption("--model <model>", "Model the agent runs")
-			.requiredOption("--effort <level>", "Reasoning effort the agent runs at, never max", effortLevel)
+			.requiredOption(
+				"--effort <level>",
+				"Reasoning effort the agent runs at, never max",
+				effortLevel,
+			)
 			.requiredOption(
 				"--permission-mode <mode>",
 				"Claude Code's --permission-mode, Codex's sandbox mode, or Antigravity's --mode (accept-edits, auto, plan) or dangerously-skip-permissions; the agent cannot prompt",
@@ -1900,16 +2366,25 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		session: string | undefined,
 		options: Omit<Launch, "worktree">,
 	) => {
-		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
+		pending = startAgent(
+			{ ...options, worktree },
+			prompt,
+			session,
+			agentDependencies(),
+		).catch(agentFailure);
 	};
 	const agentDependencies = () =>
-		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
-			try {
-				queue(stopped, process.env, { quiet: true });
-			} catch {
-				// Record queuing must never fail a finished agent turn.
-			}
-		});
+		processDependencies(
+			{ stdout: out.stdout, stderr: out.stderr },
+			out.entry,
+			(stopped) => {
+				try {
+					queue(stopped, process.env, { quiet: true });
+				} catch {
+					// Record queuing must never fail a finished agent turn.
+				}
+			},
+		);
 	const agentFailure = (error: unknown) => {
 		if (error instanceof AgentInputError) {
 			out.stderr(`error: ${error.message}\n`);
@@ -1938,8 +2413,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					"the first failure stops the batch, and turns already queued keep running",
 				(value: string, previous: string[] = []) => [...previous, value],
 			)
-			.addOption(new Option("--size <size>", "Size whose ranked list chose this entry").choices(SIZES))
-			.addOption(new Option("--arm <arm>", "Writer A/B arm this entry runs, with --cohort").choices(ARM_NAMES))
+			.addOption(
+				new Option(
+					"--size <size>",
+					"Size whose ranked list chose this entry",
+				).choices(SIZES),
+			)
+			.addOption(
+				new Option(
+					"--arm <arm>",
+					"Writer A/B arm this entry runs, with --cohort",
+				).choices(ARM_NAMES),
+			)
 			.option("--cohort <cohort>", "Writer A/B cohort of --arm")
 			.passThroughOptions(),
 	).action(
@@ -1952,16 +2437,34 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				cohort,
 				quest: quests,
 				...options
-			}: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string; quest?: string[] },
+			}: LaunchOptions & {
+				size?: Size;
+				arm?: Arm;
+				cohort?: string;
+				quest?: string[];
+			},
 		) => {
 			if ((arm === undefined) !== (cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
-			if (arm !== undefined && size === undefined) throw new UsageError("--arm needs --size");
-			const routing = size === undefined ? undefined : { size, arm: arm ?? null, cohort: cohort ?? null };
+			if (arm !== undefined && size === undefined)
+				throw new UsageError("--arm needs --size");
+			const routing =
+				size === undefined
+					? undefined
+					: { size, arm: arm ?? null, cohort: cohort ?? null };
 			const routed = { ...options, ...(routing && { routing }) };
 			if (quests !== undefined) {
-				if (worktree !== undefined) throw new UsageError("give --quest or <worktree> and <prompt>, not both");
-				pending = startQuests(routed, quests, root(), state(), agentDependencies()).catch(agentFailure);
+				if (worktree !== undefined)
+					throw new UsageError(
+						"give --quest or <worktree> and <prompt>, not both",
+					);
+				pending = startQuests(
+					routed,
+					quests,
+					root(),
+					state(),
+					agentDependencies(),
+				).catch(agentFailure);
 				return;
 			}
 			if (worktree === undefined || prompt === undefined)
@@ -1975,14 +2478,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.description("Resume an agent's session in its worktree with a message")
 			.argument("<worktree>", "Checkout the session ran in")
 			.argument("<session>", "Session id printed by start")
-			.argument("<message>", "The next message, such as an answer to its decisions")
+			.argument(
+				"<message>",
+				"The next message, such as an answer to its decisions",
+			)
 			.passThroughOptions(),
-	).action((worktree: string, session: string, message: string, options: LaunchOptions) =>
-		launch(worktree, message, session, options),
+	).action(
+		(
+			worktree: string,
+			session: string,
+			message: string,
+			options: LaunchOptions,
+		) => launch(worktree, message, session, options),
 	);
 	agent
 		.command("wait")
-		.summary("Wait for the agent turn last started in a worktree and report its outcome")
+		.summary(
+			"Wait for the agent turn last started in a worktree and report its outcome",
+		)
 		.description(
 			"Wait until the agent turn last started or resumed in a worktree ends, then print its output and exit " +
 				"as the turn did, as agent --help describes. Ending the wait, as a harness ends a long background " +
@@ -2016,7 +2529,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
 		)
 		.action(() => {
-			pending = admitAgent(agentDependencies()).then((status) => status ?? 0, agentFailure);
+			pending = admitAgent(agentDependencies()).then(
+				(status) => status ?? 0,
+				agentFailure,
+			);
 		});
 	agent
 		.command("stop")
@@ -2028,12 +2544,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("[worktree]", "Checkout whose agent to stop")
 		.option("--all", "Stop every agent in this repository's worktrees")
 		.action((worktree: string | undefined, options: { all?: boolean }) => {
-			if ((worktree === undefined) === !options.all) throw new UsageError("give a worktree or --all");
+			if ((worktree === undefined) === !options.all)
+				throw new UsageError("give a worktree or --all");
 			const deps = agentDependencies();
-			pending = (worktree === undefined ? stopAll(root(), deps) : stopAgent(worktree, deps)).then(
-				() => 0,
-				agentFailure,
-			);
+			pending = (
+				worktree === undefined
+					? stopAll(root(), deps)
+					: stopAgent(worktree, deps)
+			).then(() => 0, agentFailure);
 		});
 
 	const entryText = (e: Model) => `${e.harness} ${e.model} ${e.effort}`;
@@ -2057,20 +2575,27 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			else groups.push({ levels: [level], list });
 		}
 		return groups
-			.map(({ levels, list }) => `${levels[0]}${levels.length > 1 ? `-${levels.at(-1)}` : ""}: ${list}`)
+			.map(
+				({ levels, list }) =>
+					`${levels[0]}${levels.length > 1 ? `-${levels.at(-1)}` : ""}: ${list}`,
+			)
 			.join("; ");
 	};
 	const advisorLevels = groupLevels((level) => ADVICE[level].models);
-	const reviewLevels = SIZES.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
-		"; ",
-	);
+	const reviewLevels = SIZES.map(
+		(level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`,
+	).join("; ");
 	program
 		.command("models")
-		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
+		.summary(
+			"Print the harnesses, models, and efforts for a role and size, ranked",
+		)
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others. Roles: code (default, sizes XS-XL: " +
-				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
+				SIZES.map(
+					(size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`,
+				).join("; ") +
 				"); review (all listed seats run together: " +
 				reviewLevels +
 				"); advice (used by quest advise, audits, and thinking/planning quests: " +
@@ -2084,40 +2609,66 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"regardless of the <size> passed, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
-		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
+		.addArgument(
+			new Argument("<size>", "The work's size, or the review level").choices(
+				SIZES,
+			),
+		)
 		.addOption(
-			new Option("--role <role>", "Model list to print: code, review, or advice")
+			new Option(
+				"--role <role>",
+				"Model list to print: code, review, or advice",
+			)
 				.choices(MODEL_ROLES)
 				.default("code"),
 		)
-		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
+		.addOption(
+			new Option(
+				"--arm <arm>",
+				"Print only this writer A/B arm's entry",
+			).choices(ARM_NAMES),
+		)
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--json", "Print a JSON array")
-		.action((size: Size, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
-			if ((options.arm === undefined) !== (options.cohort === undefined))
-				throw new UsageError("give --arm and --cohort together");
-			if (options.arm !== undefined && options.role !== "code")
-				throw new UsageError("--arm and --cohort apply only to --role code");
-			let entries: readonly Model[];
-			if (options.role === "review") {
-				entries = REVIEWS[size].models;
-			} else if (options.role === "advice") {
-				entries = ADVICE[size].models;
-			} else {
-				entries = WRITERS[size];
-				if (options.arm !== undefined) {
-					const entry = armEntry(options.arm, options.cohort!);
-					if (typeof entry === "string") throw new UsageError(entry);
-					entries = [entry];
+		.action(
+			(
+				size: Size,
+				options: {
+					role: ModelRole;
+					arm?: Arm;
+					cohort?: string;
+					json?: boolean;
+				},
+			) => {
+				if ((options.arm === undefined) !== (options.cohort === undefined))
+					throw new UsageError("give --arm and --cohort together");
+				if (options.arm !== undefined && options.role !== "code")
+					throw new UsageError("--arm and --cohort apply only to --role code");
+				let entries: readonly Model[];
+				if (options.role === "review") {
+					entries = REVIEWS[size].models;
+				} else if (options.role === "advice") {
+					entries = ADVICE[size].models;
+				} else {
+					entries = WRITERS[size];
+					if (options.arm !== undefined) {
+						const entry = armEntry(options.arm, options.cohort!);
+						if (typeof entry === "string") throw new UsageError(entry);
+						entries = [entry];
+					}
 				}
-			}
-			if (options.json) print(JSON.stringify(entries));
-			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));
-		});
+				if (options.json) print(JSON.stringify(entries));
+				else
+					for (const e of entries)
+						print([e.harness, e.model, e.effort].join("\t"));
+			},
+		);
 
 	program
 		.command("implementer")
-		.summary("Print the running agent session's Implementer line, read from its transcript")
+		.summary(
+			"Print the running agent session's Implementer line, read from its transcript",
+		)
 		.description(
 			"Print the `Implementer: <harness>, <model>, <effort>` line for a PR's ## Models record, naming the " +
 				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
@@ -2129,19 +2680,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"spend records no model or effort; the agent then writes the line itself, with unknown for what the " +
 				"session does not report.",
 		)
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.addOption(
+			new Option("--claude-session <id>").argParser(nonEmpty).hideHelp(),
+		)
 		.action((options: { claudeSession?: string }) => {
-			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
-				env: process.env,
-				home: homedir(),
-				sessions: (since) => runTokenMax(since, []),
-			});
+			const writer = sessionWriter(
+				invokingSession(process.env, options.claudeSession),
+				{
+					env: process.env,
+					home: homedir(),
+					sessions: (since) => runTokenMax(since, []),
+				},
+			);
 			print(implementerLine(writer));
 		});
 
 	program
 		.command("writer")
-		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
+		.summary(
+			"Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it",
+		)
 		.description(
 			"Print the writer A/B arm's entry an iterate of <size> on <pr> runs while the cohort the PR's first armed " +
 				"implementing or iterating session ran still runs, at the cohort's enrollment size whatever <size> is, " +
@@ -2158,27 +2716,47 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--json", "Print one JSON object")
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			const work = currentRepository(new GitHub(claimDependencies().github()), pull)
+			const work = currentRepository(
+				new GitHub(claimDependencies().github()),
+				pull,
+			)
 				.then(({ repository, id }) =>
 					readPullWriters(
-						{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
+						{
+							repository: `${repository.owner}/${repository.repo}`,
+							repositoryId: id,
+							number: pull.number,
+						},
 						{ env: process.env, fetch },
 					),
 				)
 				.then((writers) => {
 					if (writers === null)
-						throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+						throw new Error(
+							`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`,
+						);
 					return iterateEntry(writers);
 				});
 			settle(work, (entry) => {
 				if (options.json) print(JSON.stringify(entry));
-				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
+				else
+					print(
+						[
+							entry.harness,
+							entry.model,
+							entry.effort,
+							entry.arm,
+							entry.cohort,
+						].join("\t"),
+					);
 			});
 		});
 
 	program
 		.command("usage")
-		.summary("Report which models worked on each PR, at what token cost, and how its reviews went")
+		.summary(
+			"Report which models worked on each PR, at what token cost, and how its reviews went",
+		)
 		.description(
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
@@ -2213,12 +2791,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies (each posted PR's) but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
 				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by the review level each posted run names (none for older runs and ## Review records), harness, model, and effort that ran each round, whatever seated it, and seat, with their " +
-				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier and the breakage's severity beside it, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person or made unasked as Agent: entries under a PR body's ## Decisions in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and made unasked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it concerns; the same by seat across categories with the 95% Wilson interval of the share asked; the sessions whose transcripts it could not read for them; and the body edits whose entries no session here could claim, with why. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier and the breakage's severity beside it, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person, or made unasked as Agent: entries in PR bodies they posted, in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and made unasked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it concerns; the same by seat across categories with the 95% Wilson interval of the share asked; and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token, and QUEST_QUERY_TOKEN or query.json as quest query does. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
 		)
-		.option("--since <date>", "First local date to report, as YYYY-MM-DD (default: 7 days ago)", date)
+		.option(
+			"--since <date>",
+			"First local date to report, as YYYY-MM-DD (default: 7 days ago)",
+			date,
+		)
 		.option("--quest <path>", "Report only the PRs of this quest's branch")
 		.option("--pr <number>", "Report only this PR", positiveInteger("--pr"))
 		.option(
@@ -2227,22 +2809,30 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(host: string, hosts: string[] = []) => [...hosts, host],
 		)
 		.option("--json", "Print one JSON object")
-		.action((options: { since?: string; quest?: string; pr?: number; ssh?: string[]; json?: boolean }) => {
-			const github = claimDependencies();
-			const since = options.since ?? daysBefore(new Date(), 7);
-			settle(
-				usage(
-					root(),
-					{ since, quest: options.quest, pr: options.pr, ssh: options.ssh },
-					usageDependencies(github),
-				),
-				(report) => {
-					if (!report.priced) warn(TOKEN_MAX_MISSING);
-					if (options.json) print(JSON.stringify(report));
-					else for (const line of usageLines(report)) print(line);
-				},
-			);
-		});
+		.action(
+			(options: {
+				since?: string;
+				quest?: string;
+				pr?: number;
+				ssh?: string[];
+				json?: boolean;
+			}) => {
+				const github = claimDependencies();
+				const since = options.since ?? daysBefore(new Date(), 7);
+				settle(
+					usage(
+						root(),
+						{ since, quest: options.quest, pr: options.pr, ssh: options.ssh },
+						usageDependencies(github),
+					),
+					(report) => {
+						if (!report.priced) warn(TOKEN_MAX_MISSING);
+						if (options.json) print(JSON.stringify(report));
+						else for (const line of usageLines(report)) print(line);
+					},
+				);
+			},
+		);
 
 	program
 		.command("sync-tree <repository>")
@@ -2251,14 +2841,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((repository: string) => {
 			settle(
-				import("../../server/src/shared/sync-tree").then(({ syncTree }) => syncTree(repository)),
+				import("../../server/src/shared/sync-tree").then(({ syncTree }) =>
+					syncTree(repository),
+				),
 				() => {},
 			);
 		});
 
 	program
 		.command("query")
-		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
+		.summary(
+			"Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state",
+		)
 		.description(
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
@@ -2269,7 +2863,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"instead. Pass - as the SQL to read it from stdin.",
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")
-		.option("--schema", "Print the tables and views and their columns instead of running SQL")
+		.option(
+			"--schema",
+			"Print the tables and views and their columns instead of running SQL",
+		)
 		.addOption(
 			new Option(
 				"--format <format>",
@@ -2278,22 +2875,42 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				.choices(QUERY_FORMATS)
 				.default("tsv"),
 		)
-		.action((sql: string | undefined, options: { schema?: boolean; format: QueryFormat }) => {
-			if (options.schema === true && sql !== undefined)
-				throw new UsageError("give either SQL or --schema, not both");
-			if (options.schema !== true && sql === undefined)
-				throw new UsageError("give the SQL to run, - for stdin, or --schema");
-			const statement = options.schema === true ? SCHEMA_SQL : sql === "-" ? readFileSync(0, "utf8") : sql!;
-			settle(query(statement, options.format, { env: process.env, fetch: globalThis.fetch }), (output) => {
-				out.stdout(output.endsWith("\n") || output === "" ? output : `${output}\n`);
-			});
-		});
+		.action(
+			(
+				sql: string | undefined,
+				options: { schema?: boolean; format: QueryFormat },
+			) => {
+				if (options.schema === true && sql !== undefined)
+					throw new UsageError("give either SQL or --schema, not both");
+				if (options.schema !== true && sql === undefined)
+					throw new UsageError("give the SQL to run, - for stdin, or --schema");
+				const statement =
+					options.schema === true
+						? SCHEMA_SQL
+						: sql === "-"
+							? readFileSync(0, "utf8")
+							: sql!;
+				settle(
+					query(statement, options.format, {
+						env: process.env,
+						fetch: globalThis.fetch,
+					}),
+					(output) => {
+						out.stdout(
+							output.endsWith("\n") || output === "" ? output : `${output}\n`,
+						);
+					},
+				);
+			},
+		);
 
 	program
 		.command("ci")
 		.summary("Report CI runs to the visibility server")
 		.command("post")
-		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
+		.summary(
+			"Post this GitHub Actions job's status, JUnit results, and benchmark points",
+		)
 		.description(
 			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
 				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name, to the " +
@@ -2310,29 +2927,56 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it runs it with continue-on-error.",
 		)
 		.option("--report <dir>", "The directory quest test --report wrote")
-		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
-		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
-		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
-		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
-		.action((options: { report?: string; status: CiStatus; startedAt: string; endedAt?: string; job: string }) => {
-			settle(
-				ciPost(
-					{
-						report: options.report ?? null,
-						status: options.status,
-						startedAt: options.startedAt,
-						endedAt: options.endedAt ?? null,
-						job: options.job,
-					},
-					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
-				),
-				(line) => out.stdout(`${line}\n`),
-			);
-		});
+		.addOption(
+			new Option("--status <status>", "How the job ended")
+				.choices(CI_STATUSES)
+				.makeOptionMandatory(),
+		)
+		.requiredOption(
+			"--started-at <time>",
+			"When the job started, as an ISO 8601 time",
+		)
+		.option(
+			"--ended-at <time>",
+			"When the job ended, as an ISO 8601 time, for a later job posting it; default now",
+		)
+		.requiredOption(
+			"--job <name>",
+			"The job's name, unique within its run attempt, such as windows-X64",
+		)
+		.action(
+			(options: {
+				report?: string;
+				status: CiStatus;
+				startedAt: string;
+				endedAt?: string;
+				job: string;
+			}) => {
+				settle(
+					ciPost(
+						{
+							report: options.report ?? null,
+							status: options.status,
+							startedAt: options.startedAt,
+							endedAt: options.endedAt ?? null,
+							job: options.job,
+						},
+						{
+							env: process.env,
+							fetch: (url, init) => fetch(url, init),
+							now: Date.now,
+						},
+					),
+					(line) => out.stdout(`${line}\n`),
+				);
+			},
+		);
 
 	program
 		.command("login")
-		.summary("Sign this host in to Kixel Quest, so it can post records and read through Kixel Quest")
+		.summary(
+			"Sign this host in to Kixel Quest, so it can post records and read through Kixel Quest",
+		)
 		.description(
 			`Sign this host in to Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names). It uses an explicit ` +
 				"transcript flag or this origin's pre-login choice from quest setup. Otherwise it asks whether to upload " +
@@ -2382,16 +3026,25 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refused revoke fails the command and keeps the token, so running it again retries.",
 		)
 		.action(() => {
-			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed, revoked }) => {
-				if (revoked) print(`revoked and removed this host's token for ${url}`);
-				else if (removed) print(`removed this host's pre-login transcript choice for ${url}`);
-				else print(`this host held no token for ${url}`);
-			});
+			settle(
+				logout({ env: process.env, fetch: globalThis.fetch }),
+				({ url, removed, revoked }) => {
+					if (revoked)
+						print(`revoked and removed this host's token for ${url}`);
+					else if (removed)
+						print(`removed this host's pre-login transcript choice for ${url}`);
+					else print(`this host held no token for ${url}`);
+				},
+			);
 		});
 
-	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
+	const recordsCommand = program
+		.command("records")
+		.summary("Send agent sessions' records to Kixel Quest");
 	routeCommand(recordsCommand.command("route"))
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.addOption(
+			new Option("--claude-session <id>").argParser(nonEmpty).hideHelp(),
+		)
 		.action((options: RouteOptions & { claudeSession?: string }) => {
 			if (options.harness === "codex")
 				throw new UsageError(
@@ -2399,14 +3052,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 			if (options.harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
-				if (!conversation) throw new UsageError("the environment names no agy conversation");
+				if (!conversation)
+					throw new UsageError("the environment names no agy conversation");
 				saveRouting(process.env, "agy", conversation, routeOptions(options));
 				return;
 			}
-			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
+			if (!process.env.CLAUDE_CODE_SESSION_ID)
+				throw new UsageError("the environment names no claude session");
 			if (!options.claudeSession)
-				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
-			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
+				throw new UsageError(
+					"run the routing command as a standalone Bash call with the Quest hook installed",
+				);
+			saveRouting(
+				process.env,
+				"claude",
+				options.claudeSession,
+				routeOptions(options),
+			);
 		});
 	recordsCommand
 		.command("sender")
@@ -2428,7 +3090,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry under ## Decisions that a PR body edit made while one writing session of this host was on its branch introduced, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
+				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
@@ -2450,8 +3112,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action(() => {
 			background();
-			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
-			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
+			recordSender(
+				process.env,
+				out.entry ?? [process.argv[1] ?? "", process.execPath],
+			);
+			const log = (line: string) =>
+				print(`${new Date().toISOString()} ${line}`);
 			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
 				Promise.all([
@@ -2501,7 +3167,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 	recordsCommand
 		.command("incident")
-		.summary("Report a breakage a deploy or alert found, open until its culprit is named")
+		.summary(
+			"Report a breakage a deploy or alert found, open until its culprit is named",
+		)
 		.argument(
 			"<id>",
 			"A stable ID for the incident, such as the alert's URL; a later report with it replaces this one",
@@ -2516,28 +3184,48 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and retries nothing, for a deploy or alert to call.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
 		)
-		.addOption(new Option("--found <by>", "Who or what found it").choices(FINDERS).makeOptionMandatory())
+		.addOption(
+			new Option("--found <by>", "Who or what found it")
+				.choices(FINDERS)
+				.makeOptionMandatory(),
+		)
 		.option("--pr <number>", "The PR that caused it", positiveInteger("--pr"))
-		.option("--at <instant>", "When it was found, as an ISO 8601 date and time with a Z or offset (default: now)")
-		.action((id: string, options: { found: Finder; pr?: number; at?: string }) => {
-			if (/[\r\n]/.test(id) || id.trim() === "")
-				throw new UsageError("the incident ID must be one non-empty line");
-			const at = options.at === undefined ? Date.now() : parseInstant(options.at);
-			if (at === null)
-				throw new UsageError(
-					`--at ${options.at} is not an ISO 8601 date and time with a Z or offset, on a real calendar day`,
-				);
-			settle(
-				reportIncident(
-					{ cwd: root(), id, found: options.found, pull: options.pr ?? null, at },
-					{ env: process.env, github: () => gitHubDependencies(warn), fetch: globalThis.fetch },
-				),
-				(breakage) =>
-					print(
-						`reported ${breakage.incident} ${breakage.culprit ? `against #${breakage.culprit.number}` : "open, its culprit unknown"}`,
+		.option(
+			"--at <instant>",
+			"When it was found, as an ISO 8601 date and time with a Z or offset (default: now)",
+		)
+		.action(
+			(id: string, options: { found: Finder; pr?: number; at?: string }) => {
+				if (/[\r\n]/.test(id) || id.trim() === "")
+					throw new UsageError("the incident ID must be one non-empty line");
+				const at =
+					options.at === undefined ? Date.now() : parseInstant(options.at);
+				if (at === null)
+					throw new UsageError(
+						`--at ${options.at} is not an ISO 8601 date and time with a Z or offset, on a real calendar day`,
+					);
+				settle(
+					reportIncident(
+						{
+							cwd: root(),
+							id,
+							found: options.found,
+							pull: options.pr ?? null,
+							at,
+						},
+						{
+							env: process.env,
+							github: () => gitHubDependencies(warn),
+							fetch: globalThis.fetch,
+						},
 					),
-			);
-		});
+					(breakage) =>
+						print(
+							`reported ${breakage.incident} ${breakage.culprit ? `against #${breakage.culprit.number}` : "open, its culprit unknown"}`,
+						),
+				);
+			},
+		);
 	const serviceDeps = () => ({
 		platform: process.platform,
 		env: process.env,
@@ -2547,9 +3235,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		},
 		tryRun: (command: string, args: string[]) => {
 			// A nonzero exit is the answer; a spawn error or signal exit is not, so it must not read as "failed".
-			const { status, error, signal } = spawnSync(command, args, { stdio: "ignore" });
+			const { status, error, signal } = spawnSync(command, args, {
+				stdio: "ignore",
+			});
 			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+			if (status === null)
+				throw new Error(
+					`${command} ${args.join(" ")} ended by signal ${signal}`,
+				);
 			return status === 0;
 		},
 		read: (command: string, args: string[]) => {
@@ -2558,15 +3251,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				stdio: ["ignore", "pipe", "ignore"],
 			});
 			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+			if (status === null)
+				throw new Error(
+					`${command} ${args.join(" ")} ended by signal ${signal}`,
+				);
 			return status === 0 ? stdout : null;
 		},
 		now: () => performance.now(),
-		sleep: (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+		sleep: (ms: number) =>
+			void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
 	});
 	recordsCommand
 		.command("install")
-		.summary("Install and start the per-user record sender on Linux, macOS, or Windows")
+		.summary(
+			"Install and start the per-user record sender on Linux, macOS, or Windows",
+		)
 		.description(
 			"Install a systemd user service on Linux, a launchd agent on macOS, or a per-user logon task in " +
 				"Windows Task Scheduler. Start quest records sender with this shell's PATH, so exactly one sender " +
@@ -2578,12 +3277,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action(() => {
 			const { path, restarted } = installSender(serviceDeps());
-			print(restarted ? `installed and restarted ${path}` : `installed ${path}, its sender already current`);
+			print(
+				restarted
+					? `installed and restarted ${path}`
+					: `installed ${path}, its sender already current`,
+			);
 		});
 	recordsCommand
 		.command("uninstall")
 		.summary("Stop the record sender and remove its service")
-		.description("Stop the record sender and remove its service; queued records stay until a sender runs again.")
+		.description(
+			"Stop the record sender and remove its service; queued records stay until a sender runs again.",
+		)
 		.action(() => {
 			const path = uninstallSender(serviceDeps());
 			print(path ? `removed ${path}` : "no record sender service is installed");
@@ -2591,7 +3296,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("messages")
-		.summary("Print the messages a person typed to agents on this host, and their answers to agents' questions")
+		.summary(
+			"Print the messages a person typed to agents on this host, and their answers to agents' questions",
+		)
 		.description(
 			"Print each message a person typed to a Claude Code or Codex session on this host since --since, oldest " +
 				"first, with its time, harness, repository, and session, and no agent reply, tool call or output, " +
@@ -2616,7 +3323,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 when done, 2 for invalid arguments or, without --all, a checkout whose origin is not on GitHub, " +
 				"and 1 for other failures, such as a log or T3 Code record in any repository in a shape quest does not know.",
 		)
-		.option("--since <date>", "First local date to print, as YYYY-MM-DD (default: 7 days ago)", date)
+		.option(
+			"--since <date>",
+			"First local date to print, as YYYY-MM-DD (default: 7 days ago)",
+			date,
+		)
 		.option("--all", "Print every repository's, not only this checkout's")
 		.option("--json", "Print a JSON array")
 		.action((options: { since?: string; all?: boolean; json?: boolean }) => {
@@ -2628,7 +3339,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				} catch (error) {
 					// A root under a regular file, ENOTDIR, names no directory either.
 					const code = (error as NodeJS.ErrnoException).code;
-					if (code === "ENOENT" || code === "ENOTDIR") throw new UsageError(`${dir} is not a directory`);
+					if (code === "ENOENT" || code === "ENOTDIR")
+						throw new UsageError(`${dir} is not a directory`);
 					throw error;
 				}
 				if (repository === null)
@@ -2636,7 +3348,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						"this checkout's origin names no repository on GitHub; pass --all for every repository's",
 					);
 			}
-			const query = { since: options.since ?? daysBefore(new Date(), 7), repository };
+			const query = {
+				since: options.since ?? daysBefore(new Date(), 7),
+				repository,
+			};
 			const found = messages(query, {
 				env: process.env,
 				home: homedir(),
@@ -2647,10 +3362,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const reviewers = SIZES.map((level) => {
-		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+		const named = REVIEWS[level].models.map(
+			(e) => `${e.harness} ${e.model} ${e.effort}`,
+		);
 		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
-	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
+	const classifiers = CLASSIFIERS.map(
+		(e) => `${e.harness} ${e.model} ${e.effort}`,
+	).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
 		const outage =
@@ -2666,7 +3385,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	program
 		.command("review")
-		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
+		.summary(
+			"Have a model no weaker than the PR's writers review the committed branch, read-only",
+		)
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
 				`weaker than the models that wrote it, each of which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XS to XL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
@@ -2829,14 +3550,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
 				"reviewers could run: <model> <effort> (<error>), ...`, the models out for the same reason sharing one.",
 		)
-		.option("--base <remote/branch>", "Base branch to review against (default: origin's default branch)")
+		.option(
+			"--base <remote/branch>",
+			"Base branch to review against (default: origin's default branch)",
+		)
 		.addOption(
 			new Option(
 				"--harness <name>",
 				"The only reviewer to run, instead of the level's pick and second reviewer",
 			).choices(REVIEW_HARNESSES),
 		)
-		.option("--model <model>", "Model the pick, or --harness's reviewer, runs instead")
+		.option(
+			"--model <model>",
+			"Model the pick, or --harness's reviewer, runs instead",
+		)
 		.option(
 			"--effort <level>",
 			"Reasoning effort the pick, or --harness's reviewer, runs at instead, never max",
@@ -2853,8 +3580,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The PR's size, instead of its quest's, its PR record's, or the default",
 			).choices(SIZES),
 		)
-		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
-		.option("--new", "Start a new review session instead of resuming the branch's")
+		.option(
+			"--responses <file>",
+			"The author's responses to the last round's findings; - reads stdin",
+		)
+		.option(
+			"--new",
+			"Start a new review session instead of resuming the branch's",
+		)
 		.option(
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
@@ -2878,7 +3611,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option("--json", "Print one JSON object")
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.addOption(
+			new Option("--claude-session <id>").argParser(nonEmpty).hideHelp(),
+		)
 		.action(
 			(options: {
 				base?: string;
@@ -2914,12 +3649,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							"--carry runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
 						);
 					const why = options.reason?.replace(/\s+/g, " ").trim();
-					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
+					if (!why)
+						throw new UsageError(
+							"--carry needs --reason saying why the edits since are trivial",
+						);
 					// A PR's own build never records its own review, so it carries none either.
 					if (runsFromCheckout(root(), out.entry))
 						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
 					pending = carryReview(
-						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
+						{
+							root: root(),
+							base: options.base,
+							branch: options.branch,
+							from: options.carry,
+							reason: why,
+						},
 						{ ...forgeDependencies(), ...claimDependencies() },
 					).then(
 						(carried) => {
@@ -2941,16 +3685,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (options.json)
 								print(
 									JSON.stringify({
-										carried: { from: carried.from, head: carried.head, reason: why },
-										risk: { tier: carried.attested.tier, riskFile: carried.attested.riskFile },
+										carried: {
+											from: carried.from,
+											head: carried.head,
+											reason: why,
+										},
+										risk: {
+											tier: carried.attested.tier,
+											riskFile: carried.attested.riskFile,
+										},
 										outcome: carried.attested.outcome,
-										record: { url: carried.url, ...(status !== undefined && { status }) },
+										record: {
+											url: carried.url,
+											...(status !== undefined && { status }),
+										},
 										next,
 									}),
 								);
 							else {
 								print(`carried ${carried.from} to ${carried.head}: ${why}`);
-								print(`risk ${carried.attested.tier}, ${carried.attested.outcome}`);
+								print(
+									`risk ${carried.attested.tier}, ${carried.attested.outcome}`,
+								);
 								print(`record ${carried.url}${unset}`);
 								print(next);
 							}
@@ -2961,7 +3717,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return;
 				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
-				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
+				if (accept === "")
+					throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
 				if (
 					accept !== undefined &&
@@ -2978,13 +3735,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const responses =
 					options.responses === undefined
 						? undefined
-						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
+						: readFileSync(
+								options.responses === "-" ? 0 : options.responses,
+								"utf8",
+							);
 				if ((options.override === undefined) !== (options.reason === undefined))
 					throw new UsageError("--override and --reason go together");
 				const reason = options.reason?.replace(/\s+/g, " ").trim();
-				if (reason === "") throw new UsageError("--reason needs the maintainer's reason");
+				if (reason === "")
+					throw new UsageError("--reason needs the maintainer's reason");
 				const override =
-					options.override === undefined ? undefined : { tier: options.override, reason: reason! };
+					options.override === undefined
+						? undefined
+						: { tier: options.override, reason: reason! };
 				const github = claimDependencies();
 				// Queued once the round's record names its sessions, so the sender never reads one as ordinary work.
 				const started: Started[] = [];
@@ -2993,8 +3756,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
-							for (const notice of queue({ ...session, pull, ...(fork && { base: fork }) }, process.env)
-								.notices)
+							for (const notice of queue(
+								{ ...session, pull, ...(fork && { base: fork }) },
+								process.env,
+							).notices)
 								warn(notice.replace(/^quest: /, ""));
 						} catch (error) {
 							warn(
@@ -3009,7 +3774,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const posting = own
 					? undefined
 					: (dir: string, base: string, branch: string, baseSha: string) =>
-							requirePosting(dir, base, branch, baseSha, { ...forgeDependencies(), ...github });
+							requirePosting(dir, base, branch, baseSha, {
+								...forgeDependencies(),
+								...github,
+							});
 				const run = review(
 					{
 						...options,
@@ -3023,22 +3791,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					},
 					{
 						env: process.env,
-						models: (dir, base, branch) => pullModels(dir, base, branch, github),
+						models: (dir, base, branch) =>
+							pullModels(dir, base, branch, github),
 						writers: (pull, pullModels) =>
-							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
-								env: process.env,
-								home: homedir(),
-								fetch,
-								pullModels,
-								warn,
-							}),
+							knownWriters(
+								pull,
+								invokingSession(process.env, options.claudeSession),
+								{
+									env: process.env,
+									home: homedir(),
+									fetch,
+									pullModels,
+									warn,
+								},
+							),
 						posting,
 						// A PR's own build reads no forge, so it takes no PR for merged.
 						merged: own ? undefined : (pull) => pullMerged(pull, github),
 						// A PR's own build reads no forge, so it can tell no contributor.
 						contributor: own
 							? undefined
-							: (dir, base, branch) => pullContributor(dir, base, branch, github),
+							: (dir, base, branch) =>
+									pullContributor(dir, base, branch, github),
 						// A build that posts nothing needs no forge login, so without one it tells PRs apart by their heads.
 						...(own && {
 							identify: (dir: string, base: string, branch: string) =>
@@ -3056,7 +3830,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: await recordRounds(root(), reviewed, {
+										...forgeDependencies(),
+										...github,
+									});
 						} catch (error) {
 							failure = error;
 						}
@@ -3064,25 +3841,44 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							record !== undefined && "url" in record ? record.url : null,
 							record !== undefined && "url" in record ? record.fork : undefined,
 						);
-						const status = record !== undefined && "url" in record ? record.status : undefined;
+						const status =
+							record !== undefined && "url" in record
+								? record.status
+								: undefined;
 						// An acceptance is the status alone, so one no status records has not happened.
 						const accepting = reviewed.accepted !== undefined;
-						const attested = failure === undefined && record !== undefined && "url" in record && !status;
+						const attested =
+							failure === undefined &&
+							record !== undefined &&
+							"url" in record &&
+							!status;
 						if (accepting && attested)
 							reviewed.remember?.(
-								record !== undefined && "url" in record && record.post !== undefined,
-								record !== undefined && "url" in record ? (record.left ?? []) : [],
+								record !== undefined &&
+									"url" in record &&
+									record.post !== undefined,
+								record !== undefined && "url" in record
+									? (record.left ?? [])
+									: [],
 							);
 						const next =
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
 									? own &&
-										nextStep(rounds, reviewed.checkpoint, true, reviewed.tiebreak).startsWith(
-											"next done",
-										)
+										nextStep(
+											rounds,
+											reviewed.checkpoint,
+											true,
+											reviewed.tiebreak,
+										).startsWith("next done")
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak)
+										: nextStep(
+												rounds,
+												reviewed.checkpoint,
+												!own,
+												reviewed.tiebreak,
+											)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
@@ -3114,7 +3910,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							print(next);
 						}
 						if (failure === undefined)
-							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
+							return (status !== undefined &&
+								("refused" in status || "superseded" in status)) ||
 								(accepting && !attested)
 								? 1
 								: 0;
@@ -3170,21 +3967,39 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"[question...]",
 			"The choices and constraints, or what you tried and where you are stuck (optional with --quest). - reads stdin.",
 		)
-		.option("--quest <path>", "Critique a quest plan on the base before starting work, instead of a branch")
-		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
+		.option(
+			"--quest <path>",
+			"Critique a quest plan on the base before starting work, instead of a branch",
+		)
+		.option(
+			"--base <remote/branch>",
+			"Base branch the change is against (default: origin's default branch)",
+		)
 		.option(
 			"--branch <name>",
 			"Branch whose quest, PR, and saved rounds the checkout's HEAD stands for, instead of the checked-out one or its upstream",
 		)
-		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
+		.option(
+			"--limit <text>",
+			"An explicit limit the request you work on states, such as fix the packaging only",
+		)
 		.option("--json", "Print the advice as JSON")
 		.addOption(
-			new Option("--harness <name>", "The only advisor to ask, at the PR's level").choices([
-				...new Set(SIZES.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
+			new Option(
+				"--harness <name>",
+				"The only advisor to ask, at the PR's level",
+			).choices([
+				...new Set(
+					SIZES.flatMap((level) => ADVICE[level].models.map((e) => e.harness)),
+				),
 			]),
 		)
 		.option("--model <model>", "Model --harness's advisor runs instead")
-		.option("--effort <level>", "Reasoning effort --harness's advisor runs at instead, never max", effortLevel)
+		.option(
+			"--effort <level>",
+			"Reasoning effort --harness's advisor runs at instead, never max",
+			effortLevel,
+		)
 		.action(
 			(
 				words: string[],
@@ -3199,17 +4014,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					json?: boolean;
 				},
 			) => {
-				const question = words.length === 1 && words[0] === "-" ? readFileSync(0, "utf8") : words.join(" ");
+				const question =
+					words.length === 1 && words[0] === "-"
+						? readFileSync(0, "utf8")
+						: words.join(" ");
 				// An interrupt stops the PR lookup and the running advisor, whose CLI it also reaches, and asks no other.
 				const interrupted = new AbortController();
 				const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
+				const stop = () =>
+					interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
 				const enqueue = (session: Parameters<typeof queue>[0]) => {
 					// Only the dashboard loses a session that is not queued, so it never fails the call.
 					try {
-						for (const notice of queue(session, process.env).notices) warn(notice.replace(/^quest: /, ""));
+						for (const notice of queue(session, process.env).notices)
+							warn(notice.replace(/^quest: /, ""));
 					} catch (error) {
 						warn(
 							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
@@ -3221,11 +4041,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						? (() => {
 								if (options.branch !== undefined)
 									return Promise.reject(
-										new ReviewInputError("--quest critiques a quest on the base, not a branch"),
+										new ReviewInputError(
+											"--quest critiques a quest on the base, not a branch",
+										),
 									);
 								if (options.limit !== undefined)
 									return Promise.reject(
-										new ReviewInputError("--limit applies to branch advice, not --quest"),
+										new ReviewInputError(
+											"--limit applies to branch advice, not --quest",
+										),
 									);
 								return adviseQuest(
 									{
@@ -3233,9 +4057,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 										quest: options.quest,
 										...(question.trim() !== "" && { question }),
 										...(options.base !== undefined && { base: options.base }),
-										...(options.harness !== undefined && { harness: options.harness }),
-										...(options.model !== undefined && { model: options.model }),
-										...(options.effort !== undefined && { effort: options.effort }),
+										...(options.harness !== undefined && {
+											harness: options.harness,
+										}),
+										...(options.model !== undefined && {
+											model: options.model,
+										}),
+										...(options.effort !== undefined && {
+											effort: options.effort,
+										}),
 									},
 									{
 										env: process.env,
@@ -3252,7 +4082,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 										},
 									},
 								).then((advised) => {
-									if (options.json) print(JSON.stringify({ ...advised.call, entry: advised.entry }));
+									if (options.json)
+										print(
+											JSON.stringify({ ...advised.call, entry: advised.entry }),
+										);
 									else for (const line of planAdviceLines(advised)) print(line);
 									return 0;
 								});
@@ -3261,13 +4094,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								{ ...options, root: root(), question },
 								{
 									env: process.env,
-									pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+									pull: (dir, base, branch) =>
+										pullBody(dir, base, branch, github),
 									merged: (pull) => pullMerged(pull, github),
 									signal: interrupted.signal,
 									queue: enqueue,
 								},
 							).then((advised) => {
-								if (options.json) print(JSON.stringify({ ...advised.call, entry: advised.entry }));
+								if (options.json)
+									print(
+										JSON.stringify({ ...advised.call, entry: advised.entry }),
+									);
 								else for (const line of adviceLines(advised)) print(line);
 								return 0;
 							});
@@ -3317,13 +4154,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",
 		)
-		.argument("<from>", "Quest file or epic directory, as /quest/..., quest/..., or a filesystem path")
+		.argument(
+			"<from>",
+			"Quest file or epic directory, as /quest/..., quest/..., or a filesystem path",
+		)
 		.argument("<to>", "Its new path, which must not exist")
 		.action((from: string, to: string) => {
-			pending = moveQuest(root(), from, to, claimDependencies()).then(report, (error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
+			pending = moveQuest(root(), from, to, claimDependencies()).then(
+				report,
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
 		});
 
 	program
@@ -3348,18 +4191,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<path>", "Quest file, or epic directory or README")
 		.option("-r, --recursive", "Remove an epic with the quests under it")
 		.action((path: string, options: { recursive?: boolean }) => {
-			pending = removeQuest(root(), path, options.recursive ?? false, claimDependencies()).then(
-				report,
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				},
-			);
+			pending = removeQuest(
+				root(),
+				path,
+				options.recursive ?? false,
+				claimDependencies(),
+			).then(report, (error: unknown) => {
+				warn(error instanceof Error ? error.message : String(error));
+				return 1;
+			});
 		});
 
 	program
 		.command("resolve")
-		.summary("Merge driver: resolve concurrent edits to a quest's link lists and links")
+		.summary(
+			"Merge driver: resolve concurrent edits to a quest's link lists and links",
+		)
 		.description(
 			"Merge driver: merge <theirs> into <ours> from <base> by lines, as git merge-file does, and write the " +
 				"result to <ours>. A conflict that only edits the entries of one Required, Related, or Closes list is " +
@@ -3382,24 +4229,41 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<ours>", "Our version, overwritten with the result (git's %A)")
 		.argument("<base>", "The common ancestor (git's %O)")
 		.argument("<theirs>", "Their version (git's %B)")
-		.option("--marker-size <size>", "Conflict marker length (git's %L; default: 7)", positiveInteger("marker-size"))
-		.option("--ours-label <label>", "Our conflict label (git's %X; default: ours)")
-		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
-		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
-		.action((ours: string, base: string, theirs: string, options: ResolveOptions) => {
-			try {
-				if (resolveFile(ours, base, theirs, options) > 0) code = 1;
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
-				// driver to git merge-file.
-				code = error instanceof BinaryFile ? 1 : 2;
-			}
-		});
+		.option(
+			"--marker-size <size>",
+			"Conflict marker length (git's %L; default: 7)",
+			positiveInteger("marker-size"),
+		)
+		.option(
+			"--ours-label <label>",
+			"Our conflict label (git's %X; default: ours)",
+		)
+		.option(
+			"--base-label <label>",
+			"Ancestor conflict label (git's %S; default: base)",
+		)
+		.option(
+			"--theirs-label <label>",
+			"Their conflict label (git's %Y; default: theirs)",
+		)
+		.action(
+			(ours: string, base: string, theirs: string, options: ResolveOptions) => {
+				try {
+					if (resolveFile(ours, base, theirs, options) > 0) code = 1;
+				} catch (error) {
+					warn(error instanceof Error ? error.message : String(error));
+					// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
+					// driver to git merge-file.
+					code = error instanceof BinaryFile ? 1 : 2;
+				}
+			},
+		);
 
 	program
 		.command("guide")
-		.summary("Print the quest guide: the format, workflow, and rules agents follow")
+		.summary(
+			"Print the quest guide: the format, workflow, and rules agents follow",
+		)
 		.description(
 			"Print the quest guide: the format, workflow, and rules agents follow. Each skill already carries the " +
 				`sections it needs. Name sections to print only those, in the guide's order: ${GUIDE_SECTIONS.join(", ")}.`,
@@ -3411,7 +4275,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				try {
 					sectionHeading(section);
 				} catch (error) {
-					throw new UsageError(error instanceof Error ? error.message : String(error));
+					throw new UsageError(
+						error instanceof Error ? error.message : String(error),
+					);
 				}
 			}
 			out.stdout(`${guideSections(sections)}\n`);
@@ -3419,7 +4285,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("context")
-		.summary("Print the engineering rules agents follow in every task, or on-demand topic packs")
+		.summary(
+			"Print the engineering rules agents follow in every task, or on-demand topic packs",
+		)
 		.description(
 			"Print the engineering rules agents follow in every task, before the repository's own. The hooks " +
 				"`quest setup` installs add them to each Claude Code and Codex session in a repository that uses " +
@@ -3441,22 +4309,34 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
 				"also prints the unconditional rules, within the same limit, for agents whose harness runs no hook.",
 		)
-		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
+		.argument(
+			"[name...]",
+			"Topic packs, ignoring case, and `rule:<name>` rule files to print",
+		)
 		.option("--list", "List available topic packs and rule files")
 		.action((names: string[], options: { list?: boolean }) => {
-			if (options.list && names.length > 0) throw new UsageError("--list takes no names");
+			if (options.list && names.length > 0)
+				throw new UsageError("--list takes no names");
 			// A bundled pack needs no rule files, so only a listing or a `rule:` name walks them.
-			const wantsRules = options.list || names.length === 0 || names.some((name) => name.startsWith("rule:"));
+			const wantsRules =
+				options.list ||
+				names.length === 0 ||
+				names.some((name) => name.startsWith("rule:"));
 			const rules = wantsRules ? discoverRules(questRoot(resolve(root()))) : [];
 			if (options.list) {
-				for (const pack of CONTEXT_PACKS) print(`${pack.name} - ${pack.description}`);
+				for (const pack of CONTEXT_PACKS)
+					print(`${pack.name} - ${pack.description}`);
 				for (const rule of rules) {
 					const scope =
 						"error" in rule
 							? `skipped: ${rule.error}`
 							: [
-									...(rule.repos.length > 0 ? [`repos: ${rule.repos.join(", ")}`] : []),
-									rule.paths.length > 0 ? `paths: ${rule.paths.join(", ")}` : "always",
+									...(rule.repos.length > 0
+										? [`repos: ${rule.repos.join(", ")}`]
+										: []),
+									rule.paths.length > 0
+										? `paths: ${rule.paths.join(", ")}`
+										: "always",
 								].join("; ");
 					print(`rule:${rule.name} - ${rule.path} (${scope})`);
 				}
@@ -3464,13 +4344,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			if (names.length === 0) {
 				// The unconditional rules within the hook's limit, so a hookless harness gets them in one call.
-				return out.stdout(startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules));
+				return out.stdout(
+					startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules),
+				);
 			}
 			const packs = new Set<string>();
 			const named = new Set<(typeof rules)[number]>();
 			for (const name of names) {
 				if (name.startsWith("rule:")) {
-					const matches = rules.filter((rule) => rule.name === name.slice("rule:".length));
+					const matches = rules.filter(
+						(rule) => rule.name === name.slice("rule:".length),
+					);
 					if (matches.length === 0)
 						throw new UsageError(
 							`no rule named ${name} (have: ${rules.map((rule) => `rule:${rule.name}`).join(", ") || "none"})`,
@@ -3479,7 +4363,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const readable = matches.filter((rule) => "body" in rule);
 					if (readable.length === 0)
 						throw new UsageError(
-							matches.map((rule) => `${rule.path}: ${"error" in rule ? rule.error : ""}`).join("\n"),
+							matches
+								.map(
+									(rule) =>
+										`${rule.path}: ${"error" in rule ? rule.error : ""}`,
+								)
+								.join("\n"),
 						);
 					for (const rule of readable) named.add(rule);
 					continue;
@@ -3494,7 +4383,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			const parts = [
 				...(packs.size > 0 ? [contextPacks([...packs])] : []),
-				...(named.size > 0 ? [ruleBodies(rules.filter((rule) => named.has(rule)))] : []),
+				...(named.size > 0
+					? [ruleBodies(rules.filter((rule) => named.has(rule)))]
+					: []),
 			];
 			out.stdout(parts.join("\n"));
 		});
@@ -3516,13 +4407,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				return;
 			}
 			const found = skill(name);
-			if (!found) throw new Error(`no skill named ${name} (have: ${SKILLS.map((s) => s.name).join(", ")})`);
+			if (!found)
+				throw new Error(
+					`no skill named ${name} (have: ${SKILLS.map((s) => s.name).join(", ")})`,
+				);
 			out.stdout(found.instructions);
 		});
 
 	program
 		.command("audit")
-		.summary("Print a shipped audit's definition, or list the audits with no name")
+		.summary(
+			"Print a shipped audit's definition, or list the audits with no name",
+		)
 		.description(
 			"Print a shipped audit's definition, or list the audits with no name, each with the title its stub takes, size included.\n\n" +
 				"A quest whose ## Audit section names an audit runs it, and the pinned binary decides what the audit checks. " +
@@ -3538,15 +4434,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			const text = audit(name);
 			if (text === undefined)
-				throw new Error(`no audit named ${name} (have: ${AUDITS.map((a) => a.name).join(", ")})`);
+				throw new Error(
+					`no audit named ${name} (have: ${AUDITS.map((a) => a.name).join(", ")})`,
+				);
 			out.stdout(text);
 		});
 
 	const listed = (hooks: readonly HookEntry[]) =>
-		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
+		hooks
+			.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event))
+			.join(", ");
 	program
 		.command("setup")
-		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
+		.summary(
+			"Configure your own Claude Code, Codex, and Antigravity settings for quest work",
+		)
 		.description(
 			"Configure your own Claude Code settings for quest work, in $CLAUDE_CONFIG_DIR/settings.json or else " +
 				"~/.claude/settings.json, Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
@@ -3594,10 +4496,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
-		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
-		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
+		.option(
+			"--decisions",
+			"Enable decision record uploads to the ingest server on this host",
+		)
+		.option(
+			"--no-decisions",
+			"Disable decision record uploads to the ingest server on this host",
+		)
 		.option("--host-metrics", "Enable host metrics on this host")
-		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
+		.option(
+			"--no-host-metrics",
+			"Disable host metrics and delete their pending local data",
+		)
 		.option(
 			"--transcripts",
 			"Opt in to transcript uploads, and the decision records read from them, for this Kixel Quest origin",
@@ -3606,34 +4517,55 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--no-transcripts",
 			"Stop transcript uploads, and the decision records read from them, for this Kixel Quest origin",
 		)
-		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
-		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
-		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
-			const hooks = () => {
-				for (const target of targets()) {
-					const changes = setup(target, options);
-					for (const line of changes) print(line);
-					if (target.kind === "codex" && changes.length > 0 && !options.remove)
-						print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
-				}
-			};
-			if (options.remove) return hooks();
-			// Telemetry goes first, so a malformed settings file cannot keep an opt-out from taking effect.
-			settle(
-				withQuestions((ask) =>
-					setupTelemetry(options, {
-						env: process.env,
-						ask: process.stdin.isTTY ? ask : undefined,
-						say: print,
-					}),
-				).then(hooks),
-				() => {},
-			);
-		});
+		.option(
+			"--reconfigure",
+			"On a terminal, ask about telemetry preferences again",
+		)
+		.option(
+			"--remove",
+			"Remove Quest's hooks, and each timeout while it still holds Quest's value",
+		)
+		.action(
+			(
+				options: Parameters<typeof setupTelemetry>[0] & {
+					remove?: boolean;
+					worktrees?: boolean;
+				},
+			) => {
+				const hooks = () => {
+					for (const target of targets()) {
+						const changes = setup(target, options);
+						for (const line of changes) print(line);
+						if (
+							target.kind === "codex" &&
+							changes.length > 0 &&
+							!options.remove
+						)
+							print(
+								`${target.path}: review and trust Quest's hooks with /hooks in Codex`,
+							);
+					}
+				};
+				if (options.remove) return hooks();
+				// Telemetry goes first, so a malformed settings file cannot keep an opt-out from taking effect.
+				settle(
+					withQuestions((ask) =>
+						setupTelemetry(options, {
+							env: process.env,
+							ask: process.stdin.isTTY ? ask : undefined,
+							say: print,
+						}),
+					).then(hooks),
+					() => {},
+				);
+			},
+		);
 
 	program
 		.command("hook")
-		.summary("Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin")
+		.summary(
+			"Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin",
+		)
 		.description(
 			"Handle the Claude Code, Codex, or Antigravity hook event whose JSON input arrives on stdin, for the entries " +
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
@@ -3674,12 +4606,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--agy", "The event is Antigravity's PreToolUse")
 		.action((options: { codex?: boolean; agy?: boolean }) => {
 			if (options.agy) {
-				if (options.codex) throw new UsageError("--agy and --codex name different agents");
+				if (options.codex)
+					throw new UsageError("--agy and --codex name different agents");
 				out.stdout(agyHook(readFileSync(0, "utf8")));
 				return;
 			}
 			settle(
-				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+				runHook(JSON.parse(readFileSync(0, "utf8")), {
+					env: process.env,
+					codex: options.codex === true,
+				}),
 				(output) => {
 					out.stdout(output);
 				},
@@ -3691,25 +4627,49 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Install skill stubs, a quest root, agent pointers, optional managed configs, and the merge driver",
 		)
-		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
-		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
+		.option(
+			"--configs",
+			"Also write and track Quest-managed repo configs (auto-detected from root manifests)",
+		)
+		.option(
+			"--force",
+			"Overwrite existing unmanaged config files when syncing with --configs",
+		)
 		.action((options: { configs?: boolean; force?: boolean }) => {
-			if (options.force && !options.configs) throw new Error("--force only applies with --configs");
-			const changes = init(root(), { configs: options.configs, force: options.force });
+			if (options.force && !options.configs)
+				throw new Error("--force only applies with --configs");
+			const changes = init(root(), {
+				configs: options.configs,
+				force: options.force,
+			});
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
 
 	program
 		.command("new <directory>")
-		.summary("Create a new repository with Quest's drift-free flake, CI, and managed configs")
+		.summary(
+			"Create a new repository with Quest's drift-free flake, CI, and managed configs",
+		)
 		.description(
 			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
 				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
 		)
-		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)")
-		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
-		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
-		.option("--name <name>", "Repository and package name (defaults to directory basename)")
+		.option(
+			"--rust",
+			"Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)",
+		)
+		.option(
+			"--ts",
+			"Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)",
+		)
+		.option(
+			"--python",
+			"Include Python/uv starter files (pyproject.toml, py.typed)",
+		)
+		.option(
+			"--name <name>",
+			"Repository and package name (defaults to directory basename)",
+		)
 		.option("--description <text>", "Short repository description")
 		.option("--no-git", "Skip running `git init -b main`")
 		.action(
@@ -3731,19 +4691,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("uninstall")
-		.description("Remove Quest stubs, markers, and the merge driver installed by `quest init`")
+		.description(
+			"Remove Quest stubs, markers, and the merge driver installed by `quest init`",
+		)
 		.action(() => {
 			const changes = uninstall(root());
-			for (const line of theme ? theme.uninstall(changes) : changes) print(line);
+			for (const line of theme ? theme.uninstall(changes) : changes)
+				print(line);
 		});
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
 		const names: string[] = [];
-		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
+		for (let c: Command | null = action; c && c !== program; c = c.parent)
+			names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "new"].includes(action.name()))
+		if (
+			action.parent !== program ||
+			!["init", "uninstall", "setup", "hook", "new"].includes(action.name())
+		)
 			heal(root());
 	});
 
@@ -3769,7 +4736,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
  * model at a lower effort without matching it.
  */
 function effortLevel(value: string): string {
-	if (value === "max") throw new InvalidArgumentError("max is never run; use a stronger model instead");
+	if (value === "max")
+		throw new InvalidArgumentError(
+			"max is never run; use a stronger model instead",
+		);
 	return nonEmpty(value);
 }
 
@@ -3796,7 +4766,11 @@ function withinRoot(root: string, path: string): string | null {
 /** A local calendar date, as YYYY-MM-DD. */
 function date(value: string): string {
 	const day = new Date(`${value}T00:00:00`);
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(day.getTime()) || daysBefore(day, 0) !== value)
+	if (
+		!/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+		Number.isNaN(day.getTime()) ||
+		daysBefore(day, 0) !== value
+	)
 		throw new InvalidArgumentError("a date must be YYYY-MM-DD");
 	return value;
 }
@@ -3804,8 +4778,15 @@ function date(value: string): string {
 /** A deadline must be finite, positive, and safe for the platform's timer. */
 function positiveSeconds(value: string): number {
 	const seconds = Number(value);
-	if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647) {
-		throw new InvalidArgumentError("timeout must be positive seconds, at most 2147483.647");
+	if (
+		!/^\d+(?:\.\d+)?$/.test(value) ||
+		!Number.isFinite(seconds) ||
+		seconds <= 0 ||
+		seconds * 1000 > 2_147_483_647
+	) {
+		throw new InvalidArgumentError(
+			"timeout must be positive seconds, at most 2147483.647",
+		);
 	}
 	return seconds;
 }
@@ -3825,7 +4806,9 @@ export function argumentBoundary(argv: string[]): string[] {
 	const index = skip(0);
 	// Every argument after fmt is the formatter's, a --root included; Quest's own goes before fmt.
 	if (argv[index] === "fmt")
-		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
+		return argv[index + 1] === "--"
+			? argv
+			: [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
 	if (argv[index] !== "gate") return argv;
 	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
@@ -3835,9 +4818,13 @@ export function argumentBoundary(argv: string[]): string[] {
 function gateTimeout(value: string): number {
 	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);
 	const factors = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-	const ms = match ? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors] : NaN;
+	const ms = match
+		? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors]
+		: NaN;
 	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
-		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
+		throw new InvalidArgumentError(
+			"expected a duration from 1ms to 2147483647ms, such as 90m or 2h",
+		);
 	return ms;
 }
 
@@ -3853,7 +4840,9 @@ function refPattern(kind: string, example: string, stars = Infinity) {
 			value.includes("..") ||
 			value.split("*").length > stars + 1
 		)
-			throw new InvalidArgumentError(`expected a ${kind} name pattern, such as ${example}`);
+			throw new InvalidArgumentError(
+				`expected a ${kind} name pattern, such as ${example}`,
+			);
 		return [...previous, value];
 	};
 }

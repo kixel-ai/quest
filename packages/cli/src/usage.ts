@@ -5,10 +5,10 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
 	addsPlans,
+	type BreakageRecord,
 	breakageKey,
 	type ChangedFile,
 	changedPaths,
-	type BreakageRecord,
 	type DecisionRecord,
 	handedBack,
 	heldHigh,
@@ -17,70 +17,90 @@ import {
 	parseRiskFile,
 	questBranch,
 	type RecordedRisk,
-	recordedRisk,
 	type Repository,
 	RISK_FILE,
 	type RiskFile,
-	type Role,
 	ROLES,
+	type Role,
+	type Routing,
+	recordedRisk,
+	riskier,
 	type Seat,
 	type SeatRole,
-	type Routing,
 	type SessionRecord,
 	type Severity,
-	sessionTiming,
-	type Size,
 	SIZES,
-	type Tier,
-	riskier,
+	type Size,
+	sessionTiming,
 	TIERS,
+	type Tier,
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
+import {
+	type GitHub,
+	type GitHubReader,
+	link,
+	type ObjectValue,
+	object,
+	repositoryPath,
+} from "@kixel-ai/quest-core/github/client";
+import {
+	type OnlineReview,
+	readOnlineReviews,
+} from "@kixel-ai/quest-core/github/online-review";
+import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
 import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
-import { type RemoteState, type Started, readRemoteState, readRouting, readSeat, readStarted } from "./routing";
+import { causeLines, culpritOf, culprits, type Line } from "./breakage";
+import { type CallLine, readCalls } from "./calls";
+import { type ClaimDependencies, upstream } from "./claims";
 import {
-	type DecidingSession,
-	type DecisionRow,
-	type SurfacingRow,
-	type UnclaimedEdit,
+	type BodyVersion,
 	bodyHistory,
+	type DecisionRow,
 	decisionRows,
 	firstSent,
-	readDecisions,
-	sessionAnswers,
+	type SurfacingRow,
+	sessionDecisions,
+	sessionTranscript,
 	surfacingRows,
+	type Transcript,
 } from "./decisions";
-import type { Arm } from "./models";
-import { type Implementer, canonicalModel, recorded } from "./models-record";
-import { type ClaimDependencies, upstream } from "./claims";
-import { repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { git } from "./git";
-import { type Line, causeLines, culpritOf, culprits } from "./breakage";
-import { fixes } from "./land-fixer";
-import { ranModel } from "./land-fix";
 import { githubRepository, requireRemote } from "./github";
-import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "@kixel-ai/quest-core/github/client";
-import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/github/online-review";
-import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
+import { ranModel } from "./land-fix";
+import { fixes } from "./land-fixer";
+import type { Arm } from "./models";
+import { canonicalModel, type Implementer, recorded } from "./models-record";
+import {
+	type PostedReview,
+	type PostedReviews,
+	type ReviewCell,
+	readPostedReviews,
+} from "./posted-reviews";
+import type { QueryDependencies } from "./query";
+import { buildRecords, reachedBranches } from "./records";
+import { SEVERITIES, savedTiebreaks } from "./review";
 import {
 	type Counts,
-	HARNESSES,
-	type ReviewSummary,
 	classifierSessions,
 	findingsText,
+	HARNESSES,
 	parseReview,
+	type ReviewSummary,
 	reviewSessions,
 	severityText,
 } from "./review-record";
-import { SEVERITIES, savedTiebreaks } from "./review";
+import {
+	type RemoteState,
+	readRemoteState,
+	readRouting,
+	readStarted,
+	type Started,
+} from "./routing";
 import { stateDirectory } from "./send";
-import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
-import { type CallLine, readCalls } from "./calls";
-import { type PostedReview, type PostedReviews, type ReviewCell, readPostedReviews } from "./posted-reviews";
-import type { QueryDependencies } from "./query";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 export interface Tokens {
@@ -340,10 +360,8 @@ export interface Usage {
 	decisions: DecisionRow[];
 	/** The same decisions by seat across categories, with the share surfaced. */
 	surfacing: SurfacingRow[];
-	/** The sessions whose transcripts quest could not read for asked decisions, which `decisions` leaves out. */
+	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
 	unreadDecisions: { harness: string; session: string | null; error: string }[];
-	/** The edits in the window that introduced `Agent:` entries no session of this host could claim, and why. */
-	unclaimedEntries: UnclaimedEdit[];
 	/**
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
@@ -358,7 +376,12 @@ export interface Usage {
 	/** Copies of a session found on several hosts, left out for its costliest copy, and the hosts they came from. */
 	folded: { copies: number; hosts: (string | null)[] };
 	/** Each session reported whose cost is a lower bound, with the transcript lines token-max could not read. */
-	incomplete: { host: string | null; harness: string; session: string | null; skippedLines: number }[];
+	incomplete: {
+		host: string | null;
+		harness: string;
+		session: string | null;
+		skippedLines: number;
+	}[];
 }
 
 export interface UsageOptions {
@@ -381,7 +404,11 @@ export interface UsageDependencies extends ClaimDependencies {
 	 * What `quest` routed a session for, as the host that ran it kept it (`host` null for this one), read once
 	 * {@link started} has loaded the requested hosts; by default, none.
 	 */
-	routing?(harness: string, session: string, host?: string | null): Routing | null;
+	routing?(
+		harness: string,
+		session: string,
+		host?: string | null,
+	): Routing | null;
 	/** Load the requested hosts' start and routing records for the exported sessions. */
 	started?(sessions: Session[], ssh: string[]): StartedOf;
 	/** Where Kixel Quest's posted reviews are read from, which every report needs. */
@@ -391,11 +418,20 @@ export interface UsageDependencies extends ClaimDependencies {
 type SessionStart = Started & { copied?: true };
 
 /** Where a session started, looked up for the given host, defaulting to this host. */
-export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+export type StartedOf = (
+	harness: string,
+	session: string,
+	host?: string | null,
+) => SessionStart | null;
 
 /** Where `session` started, when one of its exporting hosts kept it. */
-export const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
-	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
+export const startOf = (
+	session: Session,
+	started: StartedOf | undefined,
+): SessionStart | null =>
+	session.id === null
+		? null
+		: (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
  * Each session's start on its own host, or the start its copies agree on when that host kept none.
@@ -406,7 +442,8 @@ export async function currentStarts(
 	sessions: Session[],
 	read: StartedOf,
 ): Promise<StartedOf> {
-	const id = (harness: string, session: string) => JSON.stringify([harness, session]);
+	const id = (harness: string, session: string) =>
+		JSON.stringify([harness, session]);
 	const starts = new Map<string, Map<string | null, Started | null>>();
 	for (const session of sessions) {
 		if (session.id === null) continue;
@@ -419,7 +456,9 @@ export async function currentStarts(
 			copies.set(session.host, null);
 			continue;
 		}
-		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
+		const repositories = [
+			...new Set(await Promise.all(start.repositories.map(current))),
+		];
 		const origin = start.origin === null ? null : await current(start.origin);
 		copies.set(session.host, { ...start, origin, repositories });
 	}
@@ -430,10 +469,14 @@ export async function currentStarts(
 		if (copies === undefined) return null;
 		const own = copies.get(host);
 		if (own !== null || copies.size === 1) return own ?? null;
-		const [other, ...rest] = [...copies.values()].filter((start) => start !== null);
+		const [other, ...rest] = [...copies.values()].filter(
+			(start) => start !== null,
+		);
 		if (other === undefined) return null;
 		const recorded = where(other);
-		return rest.every((start) => where(start) === recorded) ? { ...other, copied: true } : null;
+		return rest.every((start) => where(start) === recorded)
+			? { ...other, copied: true }
+			: null;
 	};
 }
 
@@ -453,7 +496,10 @@ const pushedTo = (session: Session, start: Started | null): string[] => {
  * recorded with any its start's origin pushed to, else its own start's, else those token-max resolved from its
  * checkout now.
  */
-export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
+export const ownRepositories = (
+	session: Session,
+	started?: StartedOf,
+): string[] | null => {
 	const resolved = session.repositories?.length ? session.repositories : null;
 	const start = startOf(session, started);
 	return session.recorded && resolved
@@ -466,7 +512,10 @@ export const ownRepositories = (session: Session, started?: StartedOf): string[]
  * recorded, else its own start's origin, else those token-max resolved from its checkout now. A fork origin pushes to
  * stays its own, since a borrower naming both the upstream and the fork would match and route as neither.
  */
-const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => {
+const fetchedFrom = (
+	session: Session,
+	started?: StartedOf,
+): string[] | null => {
 	const resolved = session.repositories?.length ? session.repositories : null;
 	if (session.recorded && resolved) return resolved;
 	const start = startOf(session, started);
@@ -489,14 +538,23 @@ export function daysBefore(now: Date, days: number): string {
 export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	const hosts = ssh.flatMap((host) => ["--ssh", host]);
 	const args = ["sessions", "--since", since.toISOString(), ...hosts];
-	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
+	const result = spawnSync("token-max", args, {
+		encoding: "utf8",
+		maxBuffer: 1 << 30,
+	});
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-		if (ssh.length) throw new Error("token-max is not installed, so --ssh cannot read other hosts' sessions");
+		if (ssh.length)
+			throw new Error(
+				"token-max is not installed, so --ssh cannot read other hosts' sessions",
+			);
 		return null;
 	}
 	if (result.error) throw result.error;
 	// token-max prints its error as one JSON object, naming the host that failed.
-	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
+	if (result.status !== 0)
+		throw new Error(
+			`token-max sessions exited ${result.status}: ${result.stderr.trim()}`,
+		);
 	return parseSessions(result.stdout);
 }
 
@@ -506,11 +564,15 @@ export function parseSessions(text: string): Session[] {
 		throw new Error(`token-max printed a session without ${what}`);
 	};
 	const count = (value: unknown, what: string): number =>
-		typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fail(what);
+		typeof value === "number" && Number.isFinite(value) && value >= 0
+			? value
+			: fail(what);
 	const word = (value: unknown, what: string): string =>
 		typeof value === "string" && value !== "" ? value : fail(what);
-	const optional = (value: unknown, what: string): string | null => (value === null ? null : word(value, what));
-	const flag = (value: unknown, what: string): boolean => (typeof value === "boolean" ? value : fail(what));
+	const optional = (value: unknown, what: string): string | null =>
+		value === null ? null : word(value, what);
+	const flag = (value: unknown, what: string): boolean =>
+		typeof value === "boolean" ? value : fail(what);
 	const time = (value: unknown, what: string): number => {
 		const at = Date.parse(word(value, what));
 		return Number.isNaN(at) ? fail(what) : at;
@@ -522,11 +584,17 @@ export function parseSessions(text: string): Session[] {
 			const row = JSON.parse(line) as Record<string, unknown> | null;
 			if (row === null || typeof row !== "object") return fail("a JSON object");
 			// Quest reads only Claude Code and Codex transcripts, and saved advice brings the agy sessions in itself.
-			if (!["claude", "codex"].includes(word(row.harness, "a harness"))) return [];
+			if (!["claude", "codex"].includes(word(row.harness, "a harness")))
+				return [];
 			const repositories = row.repositories;
-			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
-			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
-			const models = Array.isArray(row.models) ? row.models : fail("a model list");
+			if (repositories !== null && !Array.isArray(repositories))
+				fail("a repository list");
+			const branches = Array.isArray(row.branches)
+				? row.branches
+				: fail("a branch list");
+			const models = Array.isArray(row.models)
+				? row.models
+				: fail("a model list");
 			// A session's unreadable or unfinished lines may hide any model's requests, so each model's cost is then
 			// a lower bound too, though token-max marks only the session.
 			const complete = flag(row.complete, "its completeness");
@@ -574,9 +642,10 @@ export function parseSessions(text: string): Session[] {
 					cost: count(row.costUsd, "a cost"),
 					complete,
 					skippedLines: count(row.skippedLines, "a skipped line count"),
-					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
-						word(f, "a file"),
-					),
+					files: (Array.isArray(row.files)
+						? row.files
+						: fail("a file list")
+					).map((f: unknown) => word(f, "a file")),
 				},
 			];
 		});
@@ -587,13 +656,17 @@ export function parseSessions(text: string): Session[] {
  * `client`, its failure too, so the lookup fails fast for every caller. A name GitHub no longer serves at all stays as recorded, since a deleted checkout's sessions have no other
  * repository to name.
  */
-export function currentNamer(client: GitHubReader): (name: string) => Promise<string> {
+export function currentNamer(
+	client: GitHubReader,
+): (name: string) => Promise<string> {
 	const asked = new Map<string, Promise<string>>();
 	return (name) => {
 		let now = asked.get(name);
 		if (now === undefined) {
 			const [owner, repo] = name.split("/") as [string, string];
-			now = client.currentName({ owner, repo }).then((current) => current ?? name);
+			now = client
+				.currentName({ owner, repo })
+				.then((current) => current ?? name);
 			asked.set(name, now);
 		}
 		return now;
@@ -609,12 +682,19 @@ export async function currentNames(
 	sessions: Session[],
 ): Promise<Session[]> {
 	const now = new Map<string, string>();
-	for (const name of new Set(sessions.flatMap((session) => session.repositories ?? [])))
+	for (const name of new Set(
+		sessions.flatMap((session) => session.repositories ?? []),
+	))
 		now.set(name, await current(name));
 	return sessions.map((session) =>
 		session.repositories === null
 			? session
-			: { ...session, repositories: [...new Set(session.repositories.map((name) => now.get(name)!))] },
+			: {
+					...session,
+					repositories: [
+						...new Set(session.repositories.map((name) => now.get(name)!)),
+					],
+				},
 	);
 }
 
@@ -622,10 +702,14 @@ export async function currentNames(
  * Each session once, keeping its costliest copy where several hosts hold it, as when history was copied between
  * them, since counting every copy would inflate the cost per PR. Returns the copies it left out too.
  */
-export function fold(sessions: Session[]): { kept: Session[]; dropped: Session[] } {
+export function fold(sessions: Session[]): {
+	kept: Session[];
+	dropped: Session[];
+} {
 	const best = new Map<string, Session>();
 	const dropped: Session[] = [];
-	const id = (session: Session) => JSON.stringify([session.harness, session.id]);
+	const id = (session: Session) =>
+		JSON.stringify([session.harness, session.id]);
 	for (const session of sessions) {
 		if (session.id === null) continue;
 		const other = best.get(id(session));
@@ -635,7 +719,9 @@ export function fold(sessions: Session[]): { kept: Session[]; dropped: Session[]
 			best.set(id(session), session);
 		} else dropped.push(session);
 	}
-	const kept = sessions.filter((session) => session.id === null || best.get(id(session)) === session);
+	const kept = sessions.filter(
+		(session) => session.id === null || best.get(id(session)) === session,
+	);
 	return { kept, dropped };
 }
 
@@ -657,7 +743,8 @@ export interface Pull {
 }
 
 /** `repository` as lowercase `owner/repo`. */
-export const key = (repository: Repository) => `${repository.owner}/${repository.repo}`.toLowerCase();
+export const key = (repository: Repository) =>
+	`${repository.owner}/${repository.repo}`.toLowerCase();
 
 function pull(row: ObjectValue): Pull {
 	const head = row.head as ObjectValue;
@@ -673,18 +760,27 @@ function pull(row: ObjectValue): Pull {
 		state: row.merged_at ? "merged" : row.state === "open" ? "open" : "closed",
 		draft: row.draft === true,
 		created: Date.parse(String(row.created_at)),
-		closed: typeof row.closed_at === "string" ? Date.parse(row.closed_at) : null,
+		closed:
+			typeof row.closed_at === "string" ? Date.parse(row.closed_at) : null,
 		updated: Date.parse(String(row.updated_at)),
 		body: typeof row.body === "string" ? row.body : "",
 		author:
 			typeof user?.login === "string"
-				? { login: user.login, bot: user.type === "Bot", association: row.author_association }
+				? {
+						login: user.login,
+						bot: user.type === "Bot",
+						association: row.author_association,
+					}
 				: undefined,
 	};
 }
 
 /** The PRs of `repository` updated since `since`, newest update first, read until the listing passes it. */
-export async function updatedPulls(client: GitHub, repository: Repository, since: number): Promise<Pull[]> {
+export async function updatedPulls(
+	client: GitHub,
+	repository: Repository,
+	since: number,
+): Promise<Pull[]> {
 	const pulls: Pull[] = [];
 	let next: string | undefined =
 		`${repositoryPath(repository)}/pulls?state=all&sort=updated&direction=desc&per_page=100`;
@@ -704,30 +800,47 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
-	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
+function pullResponse(
+	client: GitHub,
+	repository: Repository,
+	number: number,
+	allow: number[],
+): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, {
+		allow,
+	});
 }
 
 /** PR `number` of `repository`, or null when GitHub returns 404. */
-export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+export async function readPull(
+	client: GitHub,
+	repository: Repository,
+	number: number,
+): Promise<Pull | null> {
 	const response = await pullResponse(client, repository, number, [404]);
 	return response.ok ? pull(object(await response.json())) : null;
 }
 
-type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
+type ReadCulprit = (
+	number: number,
+) => Promise<Pull | "missing" | "inaccessible">;
 
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
+	const known = new Map<number, ReturnType<ReadCulprit>>(
+		pulls.map((pull) => [pull.number, Promise.resolve(pull)]),
+	);
 	const unreadCauses = new Set<number>();
 	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
 		if (found === undefined) {
-			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
-				if (response.ok) return pull(object(await response.json()));
-				unreadCauses.add(number);
-				return response.status === 404 ? "missing" : "inaccessible";
-			});
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(
+				async (response) => {
+					if (response.ok) return pull(object(await response.json()));
+					unreadCauses.add(number);
+					return response.status === 404 ? "missing" : "inaccessible";
+				},
+			);
 			known.set(number, found);
 		}
 		return found;
@@ -780,17 +893,30 @@ const sized = (value: string | null | undefined): Size | null =>
  * rule once had those fixed or refuted before merge without another round; nothing records which, so they count as
  * settled. Since that rule's retirement, such a PR merges only after another round or the maintainer's acceptance.
  */
-function settledOnMerge(reviews: ReviewSummary[], merged: boolean): ReviewSummary[] {
+function settledOnMerge(
+	reviews: ReviewSummary[],
+	merged: boolean,
+): ReviewSummary[] {
 	const settles =
 		merged &&
 		reviews.every(
-			({ tally, open }) => open.high === 0 && open.medium === 0 && (tally === null || tally.open === open.low),
+			({ tally, open }) =>
+				open.high === 0 &&
+				open.medium === 0 &&
+				(tally === null || tally.open === open.low),
 		);
 	if (!settles) return reviews;
 	return reviews.map((review) =>
 		review.tally === null
 			? review
-			: { ...review, tally: { ...review.tally, settled: review.tally.settled + review.tally.open, open: 0 } },
+			: {
+					...review,
+					tally: {
+						...review.tally,
+						settled: review.tally.settled + review.tally.open,
+						open: 0,
+					},
+				},
 	);
 }
 
@@ -802,7 +928,10 @@ const DAY = 86_400_000;
 /** An escape in one mature window, including earlier openings taken over by a fix. */
 async function hasEscape(
 	fixes: { fix: Pull; line: Line }[],
-	links: (fix: Pull, line: Line) => { prior: Pull; explicit: boolean; lines: Line[] }[],
+	links: (
+		fix: Pull,
+		line: Line,
+	) => { prior: Pull; explicit: boolean; lines: Line[] }[],
 	within: (at: number) => boolean,
 	trusted: (pull: Pull) => Promise<boolean>,
 ): Promise<boolean> {
@@ -811,22 +940,31 @@ async function hasEscape(
 		if (seen.has(line)) return false;
 		seen.add(line);
 		return links(fix, line).some(
-			({ prior, lines }) => within(prior.created) || lines.some((next) => possible(prior, next, seen)),
+			({ prior, lines }) =>
+				within(prior.created) ||
+				lines.some((next) => possible(prior, next, seen)),
 		);
 	};
-	const replaces = async (fix: Pull, line: Line, seen: Set<Line>): Promise<boolean> => {
+	const replaces = async (
+		fix: Pull,
+		line: Line,
+		seen: Set<Line>,
+	): Promise<boolean> => {
 		if (seen.has(line)) return false;
 		seen.add(line);
 		const linked = links(fix, line);
 		// An explicit replacement adopts the opening without relying on anything in the closed PR's body.
-		if (linked.some(({ prior, explicit }) => explicit && within(prior.created))) return true;
+		if (linked.some(({ prior, explicit }) => explicit && within(prior.created)))
+			return true;
 		for (const { prior, lines } of linked) {
 			const direct = within(prior.created);
 			const path = new Set(seen);
-			if (!(direct || lines.some((next) => possible(prior, next, path)))) continue;
+			if (!(direct || lines.some((next) => possible(prior, next, path))))
+				continue;
 			if (!(await trusted(prior))) continue;
 			if (direct) return true;
-			for (const next of lines) if (await replaces(prior, next, seen)) return true;
+			for (const next of lines)
+				if (await replaces(prior, next, seen)) return true;
 		}
 		return false;
 	};
@@ -845,13 +983,18 @@ function trustedFixAuthors(client: GitHub, repository: Repository) {
 	return async ({ author }: Pull): Promise<boolean> => {
 		if (!author) return false;
 		let writer = writers.get(author.login);
-		if (writer === undefined) writers.set(author.login, (writer = canPush(client, repository, author)));
+		if (writer === undefined)
+			writers.set(author.login, (writer = canPush(client, repository, author)));
 		return writer;
 	};
 }
 
 /** Read the body that could have been trusted at merge, even if the author edited the PR since. */
-async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
+async function fixBodies(
+	client: GitHub,
+	repository: Repository,
+	pulls: Pull[],
+) {
 	const bodies = new Map<number, string | null>();
 	let pending = pulls.flatMap(({ number, state, closed, updated }) =>
 		// Timestamps are whole seconds, so an update in the merge's second may still follow it.
@@ -887,7 +1030,10 @@ async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) 
 				const edits = object(read.userContentEdits);
 				const nodes = (edits.nodes ?? []) as (ObjectValue | null)[];
 				// Edits are newest first. A redacted revision still supersedes any older one.
-				const merged = nodes.find((edit) => edit === null || Date.parse(String(edit.editedAt)) <= item.closed);
+				const merged = nodes.find(
+					(edit) =>
+						edit === null || Date.parse(String(edit.editedAt)) <= item.closed,
+				);
 				if (merged !== undefined) {
 					// An edit in the merge's own second cannot be ordered against it.
 					bodies.set(
@@ -902,7 +1048,11 @@ async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) 
 					continue;
 				}
 				const page = object(edits.pageInfo);
-				if (page.hasNextPage === true && typeof page.endCursor === "string" && page.endCursor !== item.after)
+				if (
+					page.hasNextPage === true &&
+					typeof page.endCursor === "string" &&
+					page.endCursor !== item.after
+				)
 					next.push({ ...item, after: page.endCursor });
 				else
 					bodies.set(
@@ -934,9 +1084,12 @@ function mergedFixes(pulls: Pull[], repository: Repository) {
 	const fixCauses = new Map<number, number[]>();
 	// A fix counts once it lands: an open or abandoned one, such as a closed duplicate, fixed nothing.
 	for (const each of pulls.filter((pull) => pull.state === "merged")) {
-		const named = causes(each.body, repository).filter((cause) => cause !== each.number);
+		const named = causes(each.body, repository).filter(
+			(cause) => cause !== each.number,
+		);
 		if (named.length) fixCauses.set(each.number, named);
-		for (const cause of named) fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
+		for (const cause of named)
+			fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
 	}
 	return { fixedBy, fixCauses };
 }
@@ -967,7 +1120,8 @@ export async function escapes(
 		if (fix.state === "closed") closed.push({ prior: fix, lines });
 		else
 			for (const line of lines) {
-				if (line.number === fix.number || (only && !only.has(line.number))) continue;
+				if (line.number === fix.number || (only && !only.has(line.number)))
+					continue;
 				let named = fixes.get(line.number);
 				if (!named) fixes.set(line.number, (named = []));
 				named.push({ fix, line });
@@ -981,12 +1135,18 @@ export async function escapes(
 			const matches = lines.filter(
 				(next) =>
 					(explicit && next.number === line.number) ||
-					(line.incident !== null && next.incident === line.incident && prior.created < fix.created),
+					(line.incident !== null &&
+						next.incident === line.incident &&
+						prior.created < fix.created),
 			);
-			return explicit || matches.length ? [{ prior, explicit, lines: matches }] : [];
+			return explicit || matches.length
+				? [{ prior, explicit, lines: matches }]
+				: [];
 		});
 	};
-	const unreadFixes = pulls.filter((each) => each.state === "merged" && unread.has(each.number));
+	const unreadFixes = pulls.filter(
+		(each) => each.state === "merged" && unread.has(each.number),
+	);
 	// Unread claims could adopt, through an explicit `replaces`, the opening of any closed PR that existed when the fix
 	// merged, whatever it names.
 	const unsettled = (culprit: number, within: (at: number) => boolean) =>
@@ -994,20 +1154,34 @@ export async function escapes(
 			(fix) =>
 				fix.number !== culprit &&
 				(within(fix.created) ||
-					closed.some(({ prior }) => prior.created < fix.closed! && within(prior.created))),
+					closed.some(
+						({ prior }) => prior.created < fix.closed! && within(prior.created),
+					)),
 		);
 	const result = new Map<number, PullRow["escaped"]>();
 	for (const each of pulls) {
 		const merged = each.closed;
 		const windows: PullRow["escaped"] = { 7: null, 28: null };
-		if (each.state === "merged" && merged !== null && merged >= since && (!only || only.has(each.number))) {
+		if (
+			each.state === "merged" &&
+			merged !== null &&
+			merged >= since &&
+			(!only || only.has(each.number))
+		) {
 			for (const days of ESCAPE_WINDOWS) {
 				const duration = days * DAY;
 				const within = (at: number) => at >= merged && at - merged <= duration;
 				if (now - merged < duration) continue;
 				const found =
-					windows[7] === true || (await hasEscape(fixes.get(each.number) ?? [], links, within, trusted));
-				windows[days] = found || (unsettled(each.number, within) ? null : false);
+					windows[7] === true ||
+					(await hasEscape(
+						fixes.get(each.number) ?? [],
+						links,
+						within,
+						trusted,
+					));
+				windows[days] =
+					found || (unsettled(each.number, within) ? null : false);
 			}
 		}
 		result.set(each.number, windows);
@@ -1026,8 +1200,20 @@ export async function escapes(
  * matches reliably, so its unrouted sessions add none.
  */
 function sessionWriters(row: PullRow): void {
-	const id = (each: { harness: string; model: string; effort: string; arm: string | null; cohort: string | null }) =>
-		JSON.stringify([each.harness, canonicalModel(each.model), each.effort, each.arm, each.cohort]);
+	const id = (each: {
+		harness: string;
+		model: string;
+		effort: string;
+		arm: string | null;
+		cohort: string | null;
+	}) =>
+		JSON.stringify([
+			each.harness,
+			canonicalModel(each.model),
+			each.effort,
+			each.arm,
+			each.cohort,
+		]);
 	const lines = row.implementers.map(id);
 	const unrouted = lines.length === 0;
 	const writing = row.sessions
@@ -1039,10 +1225,13 @@ function sessionWriters(row: PullRow): void {
 		.sort((a, b) => a.start.localeCompare(b.start));
 	for (const { harness, routing, models } of writing) {
 		const top = models.reduce<(typeof models)[number] | undefined>(
-			(a, b) => (b.model !== null && (a === undefined || b.cost > a.cost) ? b : a),
+			(a, b) =>
+				b.model !== null && (a === undefined || b.cost > a.cost) ? b : a,
 			undefined,
 		);
-		const picked = top ? { model: top.model!, effort: top.effort ?? "unknown" } : routing?.picked;
+		const picked = top
+			? { model: top.model!, effort: top.effort ?? "unknown" }
+			: routing?.picked;
 		// An unrouted session that priced no model names no writer.
 		if (picked === undefined) continue;
 		const each = {
@@ -1091,7 +1280,9 @@ function pullRow(
 		implementers: own.implementers.flatMap(({ fields }) =>
 			fields ? [{ ...fields, size: sized(fields.size) }] : [],
 		),
-		unread: own.implementers.filter(({ fields }) => fields === null).map(({ item }) => item),
+		unread: own.implementers
+			.filter(({ fields }) => fields === null)
+			.map(({ item }) => item),
 		review,
 		posted: posted !== undefined,
 		risk,
@@ -1110,7 +1301,9 @@ function pullRow(
  * cannot read is reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart,
  * so a garbled line in one keeps the other.
  */
-function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview"> {
+function bodyReview(
+	each: Pull,
+): Pick<PullRow, "review" | "risk" | "unreadReview"> {
 	const unread: string[] = [];
 	let review: PullRow["review"] = [];
 	try {
@@ -1121,7 +1314,11 @@ function bodyReview(each: Pull): Pick<PullRow, "review" | "risk" | "unreadReview
 	const named = recordedRisk(each.body);
 	if (named !== null && "malformed" in named) unread.push(named.malformed);
 	const risk = named === null || "malformed" in named ? null : named;
-	return { review, risk, unreadReview: unread.length ? unread.join("; ") : null };
+	return {
+		review,
+		risk,
+		unreadReview: unread.length ? unread.join("; ") : null,
+	};
 }
 
 const add = (to: Tokens, from: Tokens) => {
@@ -1132,7 +1329,14 @@ const add = (to: Tokens, from: Tokens) => {
 	to.cost += from.cost;
 	to.complete &&= from.complete;
 };
-const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, complete: true });
+const zero = (): Tokens => ({
+	input: 0,
+	cacheWrite: 0,
+	cacheRead: 0,
+	output: 0,
+	cost: 0,
+	complete: true,
+});
 
 /**
  * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
@@ -1140,9 +1344,13 @@ const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, 
  * is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory above it
  * never tells, since a nested clone may be another repository's.
  */
-export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
+export function owners(
+	sessions: Session[],
+	started?: StartedOf,
+): (session: Session) => string[] | null {
 	const own = (session: Session) => ownRepositories(session, started);
-	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
+	const where = (session: Session) =>
+		JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
 	for (const session of sessions) {
 		const names = fetchedFrom(session, started);
@@ -1153,7 +1361,9 @@ export function owners(sessions: Session[], started?: StartedOf): (session: Sess
 		}
 	}
 	return (session) => {
-		const names = own(session) ?? (session.cwd === null ? undefined : known.get(where(session)));
+		const names =
+			own(session) ??
+			(session.cwd === null ? undefined : known.get(where(session)));
 		return names ? [...names] : null;
 	};
 }
@@ -1221,16 +1431,9 @@ export interface Reviewed {
 export type Pins = Map<string, Reviewed & { origin: string }>;
 
 const pinOf = (session: Session, pins: Pins | undefined) =>
-	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
-
-/**
- * Whether a session of this host filled a seat `quest review` or `quest advise` started, which only reads its PR: as
- * the seat kept when it was queued says, or a pin naming its role, as for one queued before seats were kept.
- */
-export const seated = (session: Session, pins: Pins | undefined, env: NodeJS.ProcessEnv): boolean =>
-	session.host === null &&
-	session.id !== null &&
-	(pinOf(session, pins)?.role !== undefined || readSeat(env, session.harness, session.id) !== null);
+	session.id === null
+		? undefined
+		: pins?.get(`${session.harness}\0${session.id}`);
 
 /**
  * Branch `name`, reached at `first`, epoch ms, in each of `known` to try in order: those the session fetched from, then
@@ -1294,13 +1497,29 @@ export function headedAt(
  * named, which count only where its repository is known, since another repository may use the same branch name; then
  * the one it started on, in the repositories its checkout had then.
  */
-function reaches(session: Session, known: string[] | null, pins: Pins | undefined, start: Started | null): Reached[][] {
+function reaches(
+	session: Session,
+	known: string[] | null,
+	pins: Pins | undefined,
+	start: Started | null,
+): Reached[][] {
 	const pin = pinOf(session, pins);
 	const pinned: Reached[][] =
-		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
+		pin && pin.pull === null
+			? [
+					[
+						{
+							name: pin.branch,
+							first: session.start,
+							repositories: [pin.origin],
+						},
+					],
+				]
+			: [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	const at = (name: string, first: number) => inRepositories(session, known, start, name, first);
+	const at = (name: string, first: number) =>
+		inRepositories(session, known, start, name, first);
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = reachedBranches(session, start);
 	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
@@ -1323,12 +1542,20 @@ function attribute(
 	const owned = owners(evidence, started);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
-		const recorded = url === undefined ? undefined : pulls.find((each) => each.url.toLowerCase() === url);
+		const recorded =
+			url === undefined
+				? undefined
+				: pulls.find((each) => each.url.toLowerCase() === url);
 		if (recorded) {
 			own.set(session, recorded);
 			continue;
 		}
-		for (const reached of reaches(session, owned(session), pins, startOf(session, started)).flat()) {
+		for (const reached of reaches(
+			session,
+			owned(session),
+			pins,
+			startOf(session, started),
+		).flat()) {
 			const found = headed(branches, reached);
 			if (found) {
 				own.set(session, found);
@@ -1362,7 +1589,9 @@ export function unheaded(
 		const tried = reaches(session, owned(session), pins, start);
 		// Those of a branch's repositories tried before the first heading a PR, as one opening there would win.
 		const ahead = (each: Reached[]) => {
-			const at = each.findIndex((reached) => headed(branches, reached) !== null);
+			const at = each.findIndex(
+				(reached) => headed(branches, reached) !== null,
+			);
 			return at === -1 ? each : each.slice(0, at);
 		};
 		const latest = tried[0];
@@ -1370,8 +1599,13 @@ export function unheaded(
 		const pending = ahead(latest);
 		// The start's branch, tried last, when it is not the latest too and the latest heads none.
 		const began =
-			pending.length === latest.length && start?.branch != null && tried.length > 1 ? ahead(tried.at(-1)!) : [];
-		if (pending.length + began.length > 0) waiting.set(session, [...pending, ...began]);
+			pending.length === latest.length &&
+			start?.branch != null &&
+			tried.length > 1
+				? ahead(tried.at(-1)!)
+				: [];
+		if (pending.length + began.length > 0)
+			waiting.set(session, [...pending, ...began]);
 	}
 	return waiting;
 }
@@ -1410,20 +1644,38 @@ export interface RecordSources {
  * Each session's record, attributed to the PRs in the window, whose posted reviews, else review records, name their
  * reviewers and classifier.
  */
-export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, rulesVersion, started } =
-		sources;
+export function sessionRecords(
+	sources: RecordSources,
+): Map<Session, SessionRecord> {
+	const {
+		repository,
+		sessions,
+		evidence,
+		pulls,
+		waits,
+		calls,
+		emit,
+		since,
+		pins,
+		routing,
+		rulesVersion,
+		started,
+	} = sources;
 	const posted = sources.posted ?? new Map<number, PostedReview>();
 	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
 	// version cannot parse.
 	const reviewers = new Set(
 		pulls.flatMap(
-			(pull) => posted.get(pull.number)?.reviewers.map((each) => each.session) ?? reviewSessions(pull.body),
+			(pull) =>
+				posted.get(pull.number)?.reviewers.map((each) => each.session) ??
+				reviewSessions(pull.body),
 		),
 	);
 	const classifiers = new Set(
 		pulls.flatMap(
-			(pull) => posted.get(pull.number)?.classifiers.map((each) => each.session) ?? classifierSessions(pull.body),
+			(pull) =>
+				posted.get(pull.number)?.classifiers.map((each) => each.session) ??
+				classifierSessions(pull.body),
 		),
 	);
 	return buildRecords({
@@ -1448,8 +1700,15 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
  * detached checkout, whose branch token-max never saw, still counts on its PR. A session posted on several PRs, as
  * when one branch had several, stays to the branch it reached.
  */
-function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins {
-	const named = new Map<string, { pull: Pull; role: "reviewing" | "classifying" }[]>();
+function postedPins(
+	pulls: Pull[],
+	posted: PostedReviews,
+	origin: string,
+): Pins {
+	const named = new Map<
+		string,
+		{ pull: Pull; role: "reviewing" | "classifying" }[]
+	>();
 	for (const pull of pulls) {
 		const review = posted.get(pull.number);
 		if (review === undefined) continue;
@@ -1465,7 +1724,12 @@ function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins 
 	const pins: Pins = new Map();
 	for (const [id, on] of named)
 		if (on.length === 1)
-			pins.set(id, { pull: on[0]!.pull.url, branch: on[0]!.pull.branch, role: on[0]!.role, origin });
+			pins.set(id, {
+				pull: on[0]!.pull.url,
+				branch: on[0]!.pull.branch,
+				role: on[0]!.role,
+				origin,
+			});
 	return pins;
 }
 
@@ -1473,7 +1737,8 @@ function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins 
 const anonymous = new WeakMap<SessionRow, string>();
 
 /** One session across the PR rows it appears on. */
-const identity = (session: SessionRow) => JSON.stringify([session.harness, session.session ?? anonymous.get(session)]);
+const identity = (session: SessionRow) =>
+	JSON.stringify([session.harness, session.session ?? anonymous.get(session)]);
 
 /** `rows`' entry under `id`, made by `make` on first use. */
 function upsert<V>(rows: Map<string, V>, id: string, make: () => V): V {
@@ -1488,7 +1753,13 @@ function spendRows(pulls: PullRow[]): SpendRow[] {
 		for (const session of each.sessions)
 			for (const spent of session.models) {
 				const model = spent.model === null ? null : canonicalModel(spent.model);
-				const id = JSON.stringify([each.size, session.role, session.harness, model, spent.effort]);
+				const id = JSON.stringify([
+					each.size,
+					session.role,
+					session.harness,
+					model,
+					spent.effort,
+				]);
 				const row = upsert(rows, id, () => ({
 					size: each.size,
 					role: session.role,
@@ -1522,14 +1793,21 @@ const noCounts = (): Omit<Counts, "first"> => ({
 	settled: 0,
 	open: 0,
 });
-const noFirst = (): FirstRounds => ({ pulls: 0, findings: { high: 0, medium: 0, low: 0 } });
+const noFirst = (): FirstRounds => ({
+	pulls: 0,
+	findings: { high: 0, medium: 0, low: 0 },
+});
 const noSpend = (): Spend => ({ pulls: 0, split: 0, ...zero() });
 
 /** Add one PR's `tallies` of a cell to its counts, its rounds as their most, and to its first rounds when all have one. */
-function count(to: { tally: Omit<Counts, "first">; firstRounds: FirstRounds }, tallies: Counts[]) {
+function count(
+	to: { tally: Omit<Counts, "first">; firstRounds: FirstRounds },
+	tallies: Counts[],
+) {
 	to.tally.rounds += Math.max(...tallies.map((tally) => tally.rounds));
 	for (const tally of tallies) {
-		for (const severity of SEVERITIES) to.tally.findings[severity] += tally.findings[severity];
+		for (const severity of SEVERITIES)
+			to.tally.findings[severity] += tally.findings[severity];
 		to.tally.fixed += tally.fixed;
 		to.tally.refuted += tally.refuted;
 		to.tally.settled += tally.settled;
@@ -1538,7 +1816,8 @@ function count(to: { tally: Omit<Counts, "first">; firstRounds: FirstRounds }, t
 	if (tallies.every((tally) => tally.first !== null)) {
 		to.firstRounds.pulls++;
 		for (const tally of tallies)
-			for (const severity of SEVERITIES) to.firstRounds.findings[severity] += tally.first![severity];
+			for (const severity of SEVERITIES)
+				to.firstRounds.findings[severity] += tally.first![severity];
 	}
 }
 
@@ -1564,7 +1843,8 @@ export function share(
 		shares.set(seat, to);
 	};
 	const rest: Spent[] = [];
-	const canonical = (model: string | null) => (model === null ? null : canonicalModel(model));
+	const canonical = (model: string | null) =>
+		model === null ? null : canonicalModel(model);
 	for (const each of spent) {
 		if (each.seat !== undefined) {
 			into(each.seat, each);
@@ -1573,21 +1853,35 @@ export function share(
 		const model = canonical(each.model);
 		// token-max reports an advisor's spend at the effort of the request that consulted it, its seat's.
 		const same = seats.flatMap((seat, i) =>
-			model !== null && (canonical(seat.model) === model || canonical(seat.advisor ?? null) === model) ? [i] : [],
+			model !== null &&
+			(canonical(seat.model) === model ||
+				canonical(seat.advisor ?? null) === model)
+				? [i]
+				: [],
 		);
 		const effort = each.effort ?? "unknown";
 		const exact = same.filter((i) => seats[i]!.effort === effort);
-		const loose = same.filter((i) => seats[i]!.effort === "unknown" || effort === "unknown");
+		const loose = same.filter(
+			(i) => seats[i]!.effort === "unknown" || effort === "unknown",
+		);
 		let fits = exact.length > 0 ? exact : loose.length > 0 ? loose : same;
-		if (fits.length > 1 && each.role === "implementing" && fits.includes(0)) fits = [0];
-		else if (fits.length > 1 && each.role === "iterating" && fits.some((i) => i !== 0))
+		if (fits.length > 1 && each.role === "implementing" && fits.includes(0))
+			fits = [0];
+		else if (
+			fits.length > 1 &&
+			each.role === "iterating" &&
+			fits.some((i) => i !== 0)
+		)
 			fits = fits.filter((i) => i !== 0);
 		if (fits.length === 0) rest.push(each);
-		else for (const seat of fits) into(seat, part(each, fits.length), fits.length > 1);
+		else
+			for (const seat of fits)
+				into(seat, part(each, fits.length), fits.length > 1);
 	}
 	if (rest.length > 0) {
 		const main = [...shares].reduce<[number, Tokens] | undefined>(
-			(best, entry) => (best === undefined || entry[1].cost > best[1].cost ? entry : best),
+			(best, entry) =>
+				best === undefined || entry[1].cost > best[1].cost ? entry : best,
 			undefined,
 		);
 		for (const each of rest) into(main?.[0] ?? 0, each);
@@ -1597,8 +1891,11 @@ export function share(
 
 /** A session's spend on one PR: on several, as a coordinator is, it counts toward each in equal shares. */
 const portion = (session: SessionRow, spent: Spent): Spent =>
-	session.pulls.length > 1 ? { ...spent, ...part(spent, session.pulls.length) } : spent;
-const shareOf = (session: SessionRow): Spent[] => session.models.map((spent) => portion(session, spent));
+	session.pulls.length > 1
+		? { ...spent, ...part(spent, session.pulls.length) }
+		: spent;
+const shareOf = (session: SessionRow): Spent[] =>
+	session.models.map((spent) => portion(session, spent));
 
 /** One `n`th of `tokens`. */
 function part(tokens: Tokens, n: number): Tokens {
@@ -1612,7 +1909,10 @@ function part(tokens: Tokens, n: number): Tokens {
 	};
 }
 
-const noOutcomes = (): Omit<AccuracyRow, "size" | "harness" | "model" | "effort" | "advisor" | "spent"> => ({
+const noOutcomes = (): Omit<
+	AccuracyRow,
+	"size" | "harness" | "model" | "effort" | "advisor" | "spent"
+> => ({
 	pulls: 0,
 	merged: 0,
 	handedBack: 0,
@@ -1626,7 +1926,11 @@ const noOutcomes = (): Omit<AccuracyRow, "size" | "harness" | "model" | "effort"
 });
 
 /** Add a PR's outcomes to a writer's or arm's row, counting its tallies only when it is its branch's `latest`. */
-function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<PullRow>) {
+function outcome(
+	row: ReturnType<typeof noOutcomes>,
+	each: PullRow,
+	latest: Set<PullRow>,
+) {
 	row.pulls++;
 	if (each.state === "merged") row.merged++;
 	if (each.handedBack) row.handedBack++;
@@ -1634,7 +1938,9 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
 	row.landFixes += each.landFixes.filter(ranModel).length;
 	// The shadow's findings measure an effort step, not the writer, so they stay out of the writer's row.
 	const counted = latest.has(each)
-		? each.review.filter((review) => review.tally !== null && review.seat !== "shadow")
+		? each.review.filter(
+				(review) => review.tally !== null && review.seat !== "shadow",
+			)
 		: [];
 	if (counted.length === 0) return;
 	row.reviewed++;
@@ -1655,13 +1961,22 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
  * newest breaks a tie. A deleted fork has no repository, so its PR stands alone, as does a PR whose reviews were
  * posted, which hold only its own rounds.
  */
-function tallied(pulls: PullRow[], counts: (pull: PullRow) => boolean): Set<PullRow> {
-	const branch = (each: PullRow) => JSON.stringify([each.repository ?? each.number, each.branch]);
+function tallied(
+	pulls: PullRow[],
+	counts: (pull: PullRow) => boolean,
+): Set<PullRow> {
+	const branch = (each: PullRow) =>
+		JSON.stringify([each.repository ?? each.number, each.branch]);
 	const rounds = (each: PullRow) =>
-		each.review.reduce((sum, review) => sum + (review.seat === "shadow" ? 0 : (review.tally?.rounds ?? 0)), 0);
+		each.review.reduce(
+			(sum, review) =>
+				sum + (review.seat === "shadow" ? 0 : (review.tally?.rounds ?? 0)),
+			0,
+		);
 	const latest = new Map<string, PullRow>();
 	for (const each of pulls) {
-		if (!counts(each) || each.review.every((review) => review.tally === null)) continue;
+		if (!counts(each) || each.review.every((review) => review.tally === null))
+			continue;
 		if (each.posted) {
 			latest.set(JSON.stringify(["posted", each.number]), each);
 			continue;
@@ -1685,20 +2000,39 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 		const distinct = [
 			...new Map(
 				each.implementers.map(({ harness, model, effort, advisor, size }) => {
-					const at = { harness, model, effort, advisor, size: size ?? each.size };
+					const at = {
+						harness,
+						model,
+						effort,
+						advisor,
+						size: size ?? each.size,
+					};
 					return [JSON.stringify(at), at];
 				}),
 			).values(),
 		];
 		const writing = each.sessions
-			.filter((session) => session.role === "implementing" || session.role === "iterating")
-			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, role: session.role })));
+			.filter(
+				(session) =>
+					session.role === "implementing" || session.role === "iterating",
+			)
+			.flatMap((session) =>
+				shareOf(session).map((spent) => ({ ...spent, role: session.role })),
+			);
 		const shares =
-			each.state === "merged" ? share(writing, distinct) : new Map<number, Tokens & { split: number }>();
+			each.state === "merged"
+				? share(writing, distinct)
+				: new Map<number, Tokens & { split: number }>();
 		for (const [i, implementer] of distinct.entries()) {
 			const size = implementer.size;
 			const { model, advisor } = implementer;
-			const id = JSON.stringify([size, implementer.harness, model, implementer.effort, advisor]);
+			const id = JSON.stringify([
+				size,
+				implementer.harness,
+				model,
+				implementer.effort,
+				advisor,
+			]);
 			const row = upsert(rows, id, () => ({
 				size,
 				harness: implementer.harness,
@@ -1718,7 +2052,10 @@ function accuracyRows(pulls: PullRow[]): AccuracyRow[] {
 		}
 	}
 	return [...rows.values()].sort((a, b) =>
-		order([a.size, a.harness, a.model, a.effort, a.advisor], [b.size, b.harness, b.model, b.effort, b.advisor]),
+		order(
+			[a.size, a.harness, a.model, a.effort, a.advisor],
+			[b.size, b.harness, b.model, b.effort, b.advisor],
+		),
 	);
 }
 
@@ -1741,7 +2078,13 @@ function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 	const latest = tallied(pulls, () => true);
 	const row = (cell: ReviewCell) => {
 		const model = canonicalModel(cell.model);
-		const id = JSON.stringify([cell.level, cell.harness, model, cell.effort, cell.seat]);
+		const id = JSON.stringify([
+			cell.level,
+			cell.harness,
+			model,
+			cell.effort,
+			cell.seat,
+		]);
 		return upsert(rows, id, () => ({
 			level: cell.level,
 			harness: cell.harness,
@@ -1764,14 +2107,17 @@ function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 		const named = (session: SessionRow) => {
 			const at = cells.findIndex(
 				(cell) =>
-					(session.session !== null && cell.sessions.includes(session.session)) ||
+					(session.session !== null &&
+						cell.sessions.includes(session.session)) ||
 					(session.parent !== null && cell.sessions.includes(session.parent)),
 			);
 			return at < 0 ? undefined : at;
 		};
 		const reviewing = each.sessions
 			.filter((session) => session.role === "reviewing")
-			.flatMap((session) => shareOf(session).map((spent) => ({ ...spent, seat: named(session) })));
+			.flatMap((session) =>
+				shareOf(session).map((spent) => ({ ...spent, seat: named(session) })),
+			);
 		for (const [i, spent] of share(reviewing, cells)) {
 			const to = row(cells[i]!).spent;
 			to.pulls++;
@@ -1793,7 +2139,10 @@ function reviewerRows(pulls: PullRow[], posted: PostedReviews): ReviewerRow[] {
 		}
 	}
 	return [...rows.values()].sort((a, b) =>
-		order([a.level, a.harness, a.model, a.effort, a.seat], [b.level, b.harness, b.model, b.effort, b.seat]),
+		order(
+			[a.level, a.harness, a.model, a.effort, a.seat],
+			[b.level, b.harness, b.model, b.effort, b.seat],
+		),
 	);
 }
 
@@ -1827,9 +2176,19 @@ async function armRows(
 				other.harness !== harness ||
 				other.model !== model ||
 				other.advisor !== advisor ||
-				(other.effort !== "unknown" && effort !== "unknown" && other.effort !== effort),
+				(other.effort !== "unknown" &&
+					effort !== "unknown" &&
+					other.effort !== effort),
 		);
-		const id = JSON.stringify([cohort, each.size, arm, harness, model, effort, advisor]);
+		const id = JSON.stringify([
+			cohort,
+			each.size,
+			arm,
+			harness,
+			model,
+			effort,
+			advisor,
+		]);
 		const row = upsert(rows, id, () => ({
 			cohort,
 			size: each.size,
@@ -1856,7 +2215,13 @@ async function armRows(
 			row.mergedSpend.pulls++;
 			addPullCost(row.mergedSpend, each, 1);
 			// An unread fix merged since could name it, so its share may be missing.
-			if (unreadFixes.some((fix) => fix !== each.number && mergedAt.get(fix)! >= mergedAt.get(each.number)!))
+			if (
+				unreadFixes.some(
+					(fix) =>
+						fix !== each.number &&
+						mergedAt.get(fix)! >= mergedAt.get(each.number)!,
+				)
+			)
 				row.mergedSpend.complete = false;
 			for (const fix of each.fixedBy) {
 				let shares = fixShares.get(fix);
@@ -1893,15 +2258,22 @@ const HARNESS_BY_NAME = new Map<string, string>(
 function addPullCost(to: ArmRow["mergedSpend"], pull: PullRow, shares: number) {
 	const writing = new Set(
 		pull.sessions
-			.filter((session) => session.role === "implementing" || session.role === "iterating")
+			.filter(
+				(session) =>
+					session.role === "implementing" || session.role === "iterating",
+			)
 			.map((session) => session.harness),
 	);
 	const covered = pull.implementers.every((impl) => {
 		const harness = HARNESS_BY_NAME.get(impl.harness.toLowerCase());
 		return harness === undefined || writing.has(harness);
 	});
-	to.complete &&= pull.sessions.length > 0 && covered && pull.sessions.every((session) => session.complete);
-	for (const session of pull.sessions) for (const spent of shareOf(session)) to.cost += spent.cost / shares;
+	to.complete &&=
+		pull.sessions.length > 0 &&
+		covered &&
+		pull.sessions.every((session) => session.complete);
+	for (const session of pull.sessions)
+		for (const spent of shareOf(session)) to.cost += spent.cost / shares;
 }
 
 /** Add `each`'s sessions and their spend to an arm's `row`, each session once over the arm's PRs. */
@@ -1934,11 +2306,17 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 					(each) =>
 						!each.posted &&
 						each.risk !== null &&
-						riskier(each.risk.overridden ?? each.risk.tier, each.risk.classified),
+						riskier(
+							each.risk.overridden ?? each.risk.tier,
+							each.risk.classified,
+						),
 				).length,
 				overridden: rows.filter((each) => each.risk?.overridden != null).length,
 				changed: rows.filter(
-					(each) => each.posted && each.risk !== null && each.risk.tier !== each.risk.classified,
+					(each) =>
+						each.posted &&
+						each.risk !== null &&
+						each.risk.tier !== each.risk.classified,
 				).length,
 				culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 				person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
@@ -1951,14 +2329,23 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 const PULL_FILES = 3000;
 
 /** The risk file on `repository`'s default branch, or null where it has none; one that cannot be read fails. */
-async function defaultRisk(client: GitHub, repository: Repository): Promise<RiskFile | null> {
-	const response = await client.request(`${repositoryPath(repository)}/contents/${RISK_FILE}`, { allow: [404] });
+async function defaultRisk(
+	client: GitHub,
+	repository: Repository,
+): Promise<RiskFile | null> {
+	const response = await client.request(
+		`${repositoryPath(repository)}/contents/${RISK_FILE}`,
+		{ allow: [404] },
+	);
 	if (response.status === 404) return null;
 	const content = object(await response.json()).content;
-	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
+	if (typeof content !== "string")
+		throw new Error(`the default branch's ${RISK_FILE} is not a file`);
 	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
 	if (file.problems.length > 0)
-		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
+		throw new Error(
+			`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`,
+		);
 	return file;
 }
 
@@ -1973,7 +2360,8 @@ async function changedFiles(
 		await Promise.all(
 			numbers.slice(start, start + 8).map(async (number) => {
 				const files: ChangedFile[] = [];
-				let next: string | undefined = `${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
+				let next: string | undefined =
+					`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
 				while (next) {
 					const page = await client.list(next);
 					for (const row of page.rows)
@@ -1998,16 +2386,27 @@ async function changedFiles(
  * One row per low path of `file`, built in first, over the merged PRs among `pulls` adding nothing to plans whose every
  * path in `files` the low paths cover, as the land gate judges it, and that the row's pattern names one path of.
  */
-export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<number, ChangedFile[] | null>): LowRow[] {
+export function lowRows(
+	pulls: PullRow[],
+	file: RiskFile | null,
+	files: Map<number, ChangedFile[] | null>,
+): LowRow[] {
 	const low = lowPaths(file);
 	const covered = pulls.flatMap((pull) => {
 		const changed = pull.state === "merged" ? files.get(pull.number) : null;
 		// One adding to plans never lands on its tier alone, as the land gate judges it.
-		const by = changed && !addsPlans(changed) ? lowCovering(low, heldHigh(file), changedPaths(changed)) : null;
-		return by === null ? [] : [{ pull, patterns: by.map((each) => each.pattern) }];
+		const by =
+			changed && !addsPlans(changed)
+				? lowCovering(low, heldHigh(file), changedPaths(changed))
+				: null;
+		return by === null
+			? []
+			: [{ pull, patterns: by.map((each) => each.pattern) }];
 	});
 	return [...new Set(low.map((each) => each.pattern))].map((pattern) => {
-		const rows = covered.filter((each) => each.patterns.includes(pattern)).map((each) => each.pull);
+		const rows = covered
+			.filter((each) => each.patterns.includes(pattern))
+			.map((each) => each.pull);
 		return {
 			pattern,
 			merged: rows.length,
@@ -2024,11 +2423,17 @@ export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<numb
  */
 function riskNote(risk: RecordedRisk, posted: boolean): string {
 	if (posted)
-		return risk.tier === risk.classified ? "" : `; changed from ${risk.classified} by a reviewer or the maintainer`;
+		return risk.tier === risk.classified
+			? ""
+			: `; changed from ${risk.classified} by a reviewer or the maintainer`;
 	const reviewed = risk.overridden ?? risk.tier;
 	return [
-		...(reviewed === risk.classified ? [] : [`raised from ${risk.classified} by a reviewer`]),
-		...(risk.overridden === null ? [] : [`overridden from ${risk.overridden} by the maintainer`]),
+		...(reviewed === risk.classified
+			? []
+			: [`raised from ${risk.classified} by a reviewer`]),
+		...(risk.overridden === null
+			? []
+			: [`overridden from ${risk.overridden} by the maintainer`]),
 	]
 		.map((note) => `; ${note}`)
 		.join("");
@@ -2036,7 +2441,10 @@ function riskNote(risk: RecordedRisk, posted: boolean): string {
 
 /** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
 function personWait(sessions: SessionRow[]): number {
-	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
+	return sessions.reduce(
+		(sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length,
+		0,
+	);
 }
 
 /** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
@@ -2067,7 +2475,16 @@ function benchmark(sessions: SessionRow[]) {
 	// Session pricing can include requests that the model breakdown cannot identify.
 	spend.cost = sessions.reduce((sum, s) => sum + s.cost / s.pulls.length, 0);
 	spend.complete &&= sessions.every((s) => s.complete);
-	return { ...spend, active, wait, unknown, cpu, byKind, sessionsWithoutTurns, sessionsWithoutWaits };
+	return {
+		...spend,
+		active,
+		wait,
+		unknown,
+		cpu,
+		byKind,
+		sessionsWithoutTurns,
+		sessionsWithoutWaits,
+	};
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
@@ -2094,7 +2511,9 @@ function onlineRows(pulls: PullRow[]): OnlineRow[] {
 			row.unclassified += review.unclassified;
 			row.unanswered += review.unanswered;
 		}
-	return [...rows.values()].sort((a, b) => a.reviewer.localeCompare(b.reviewer));
+	return [...rows.values()].sort((a, b) =>
+		a.reviewer.localeCompare(b.reviewer),
+	);
 }
 
 /** Rollup rows by size, smallest first and unsized last, then by each further field. */
@@ -2102,12 +2521,15 @@ function order(
 	[size, ...a]: [Size | null, ...(string | number | null)[]],
 	[other, ...b]: [Size | null, ...(string | number | null)[]],
 ): number {
-	const rank = (s: Size | null) => (s === null ? SIZES.length : SIZES.indexOf(s));
+	const rank = (s: Size | null) =>
+		s === null ? SIZES.length : SIZES.indexOf(s);
 	if (rank(size) !== rank(other)) return rank(size) - rank(other);
 	for (const [i, x] of a.entries()) {
 		const y = b[i] ?? "";
 		if (String(x ?? "") !== String(y))
-			return typeof x === "number" && typeof y === "number" ? x - y : String(x ?? "").localeCompare(String(y));
+			return typeof x === "number" && typeof y === "number"
+				? x - y
+				: String(x ?? "").localeCompare(String(y));
 	}
 	return 0;
 }
@@ -2123,12 +2545,6 @@ interface DecisionReport {
 	only: Set<number> | null;
 	/** Where the sessions whose decisions cannot be read are listed. */
 	unread: Usage["unreadDecisions"];
-	/** Where the edits whose entries no session claims are listed. */
-	unclaimed: Usage["unclaimedEntries"];
-	/** This host's other sessions, which make an edit they were on ambiguous. */
-	bystanders: Session[];
-	/** Whether a session filled a seat `quest review` or `quest advise` started. */
-	seated: (session: Session) => boolean;
 	/** Where each session started. */
 	started?: StartedOf;
 	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
@@ -2140,57 +2556,84 @@ interface DecisionReport {
  * first sent it where it has, else with its PR's body at the decision and an `unknown` rules version, since the quest
  * a past session ran is not known here.
  */
-async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread, unclaimed, bystanders, started, known } = report;
-	const deciding: DecidingSession[] = [];
+async function reportedDecisions(
+	report: DecisionReport,
+): Promise<DecisionRecord[]> {
+	const {
+		client,
+		repository,
+		pulls,
+		since,
+		records,
+		only,
+		unread,
+		started,
+		known,
+	} = report;
+	const asked: ({ session: Session; record: SessionRecord } & Transcript)[] =
+		[];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
-		const each = { session, record, start: startOf(session, started), known: known(session) };
 		if (session.skippedLines > 0 && session.id !== null) {
 			unread.push({
 				harness: session.harness,
 				session: session.id,
 				error: `token-max could not read ${session.skippedLines} of its lines`,
 			});
-			deciding.push({ ...each, answers: [] });
 			continue;
 		}
 		try {
-			deciding.push({ ...each, answers: sessionAnswers(session, key(repository)) ?? [] });
+			const transcript = sessionTranscript(session, key(repository));
+			if (transcript && transcript.answers.length + transcript.posts.length > 0)
+				asked.push({ session, record, ...transcript });
 		} catch (error) {
 			unread.push({
 				harness: session.harness,
 				session: session.id,
 				error: error instanceof Error ? error.message : String(error),
 			});
-			deciding.push({ ...each, answers: [] });
 		}
 	}
-	const built = await readDecisions({
-		repository: key(repository),
-		sessions: deciding,
-		bystanders: bystanders
-			.filter((s) => s.host === null && !records.has(s))
-			.map((session) => ({ session, start: startOf(session, started), known: known(session) })),
-		pulls,
-		history: (numbers) => bodyHistory(client, repository, numbers),
-		seated: report.seated,
-	});
+	const build = (history: Map<number, BodyVersion[]>) =>
+		asked.map((each) =>
+			sessionDecisions({
+				repository: key(repository),
+				...each,
+				pulls,
+				history,
+				start: startOf(each.session, started),
+				known: known(each.session),
+			}),
+		);
+	const numbers = build(new Map()).flatMap((list) =>
+		list.flatMap((d) => (d.number === null ? [] : [d.number])),
+	);
+	const history = numbers.length
+		? await bodyHistory(client, repository, numbers)
+		: new Map();
 	const kept = join(stateDirectory(process.env), "decisions");
-	const reported = (number: number | null, at: string) =>
-		Date.parse(at) >= since && (only === null || (number !== null && only.has(number)));
-	unclaimed.push(...built.unclaimed.filter((edit) => reported(edit.number, edit.at)));
-	return built.decisions.flatMap((list) => firstSent(list, kept, false)).filter((d) => reported(d.number, d.at));
+	return build(history)
+		.flatMap((list) => firstSent(list, kept, false))
+		.filter(
+			(d) =>
+				Date.parse(d.at) >= since &&
+				(only === null || (d.number !== null && only.has(d.number))),
+		);
 }
 
 /** The usage report for the GitHub repository of the checkout at `root`'s `origin`. */
-export async function usage(root: string, options: UsageOptions, deps: UsageDependencies): Promise<Usage> {
+export async function usage(
+	root: string,
+	options: UsageOptions,
+	deps: UsageDependencies,
+): Promise<Usage> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const up = await upstream(top, requireRemote(top, "origin"), deps);
 	if (up.github === null) throw new Error("origin is not on GitHub");
 	const { client, repository } = up.github;
 	const since = new Date(`${options.since}T00:00:00`).getTime();
-	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
+	const branch =
+		options.quest === undefined ? undefined : questBranch(options.quest);
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
 	const narrowed = options.pr !== undefined || branch !== undefined;
@@ -2200,7 +2643,11 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			(branch === undefined || each.branch === branch),
 	);
 	const only = narrowed ? new Set(selected.map((pull) => pull.number)) : null;
-	const { attributed: attribution, unread: unreadFixes } = await fixBodies(client, repository, all);
+	const { attributed: attribution, unread: unreadFixes } = await fixBodies(
+		client,
+		repository,
+		all,
+	);
 	const { fixedBy, fixCauses } = mergedFixes(attribution, repository);
 	const escaped = await escapes(
 		attribution,
@@ -2216,12 +2663,17 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		{ ...repository, id: up.github.repositoryId },
 		[
 			...all.map((pull) => pull.number),
-			...attribution.filter((fix) => fix.state === "merged").flatMap((fix) => causes(fix.body, repository)),
+			...attribution
+				.filter((fix) => fix.state === "merged")
+				.flatMap((fix) => causes(fix.body, repository)),
 		],
 		deps.query,
 	);
-	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!, posted.get(pull.number)));
-	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
+	const allRows = all.map((pull) =>
+		pullRow(pull, fixedBy, escaped.get(pull.number)!, posted.get(pull.number)),
+	);
+	const rows =
+		only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const { readCulprit, unreadCauses } = culpritReader(client, repository, all);
 	const ssh = options.ssh ?? [];
@@ -2235,20 +2687,36 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	let surfacing: SurfacingRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
-	const unclaimedEntries: Usage["unclaimedEntries"] = [];
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
-		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
+		const started = readStart
+			? await currentStarts(current, exported, readStart)
+			: undefined;
 		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
 		// pin their branch, and each brings the untracked sessions token-max cannot read.
 		const origin = key(up.github.head);
-		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
+		const common = git(top, [
+			"rev-parse",
+			"--path-format=absolute",
+			"--git-common-dir",
+		]);
+		const advised = keptSessions(top, origin, since, [
+			...savedAdvice(common),
+			...savedTiebreaks(common),
+		]);
 		const agentAgy = savedAgySessions(top, since);
-		const pins: Pins = new Map([...postedPins(all, posted, origin), ...advised.pins]);
+		const pins: Pins = new Map([
+			...postedPins(all, posted, origin),
+			...advised.pins,
+		]);
 		const agyAgentSessions: Session[] = [];
 		for (const each of agentAgy) {
-			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
+			if (each.branch !== null)
+				pins.set(`agy\0${each.session}`, {
+					pull: null,
+					branch: each.branch,
+					origin,
+				});
 			agyAgentSessions.push(
 				untrackedSession({
 					harness: "agy",
@@ -2271,20 +2739,26 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			calls: deps.calls(since),
 			since,
 			posted,
-			routing: (s) => (s.id === null ? null : (deps.routing?.(s.harness, s.id, s.host) ?? null)),
+			routing: (s) =>
+				s.id === null
+					? null
+					: (deps.routing?.(s.harness, s.id, s.host) ?? null),
 			started,
 		});
 		const attributed: Session[] = [];
 		const left: Session[] = [];
 		for (const session of sessions) {
 			const record = records.get(session);
-			const on = record?.pulls.flatMap((number) => byNumber.get(number) ?? []) ?? [];
+			const on =
+				record?.pulls.flatMap((number) => byNumber.get(number) ?? []) ?? [];
 			for (const row of on) {
 				const each = { ...record!, host: session.host };
-				if (each.session === null) anonymous.set(each, JSON.stringify([session.host, session.files]));
+				if (each.session === null)
+					anonymous.set(each, JSON.stringify([session.host, session.files]));
 				row.sessions.push(each);
 			}
-			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
+			if (on.some((row) => only === null || only.has(row.number)))
+				attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
 		for (const row of allRows) sessionWriters(row);
@@ -2294,7 +2768,11 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const known = owners(exported, started);
 		const planned = narrowed
 			? []
-			: left.filter((session) => session.host === null && (known(session) ?? []).includes(key(repository)));
+			: left.filter(
+					(session) =>
+						session.host === null &&
+						(known(session) ?? []).includes(key(repository)),
+				);
 		const unplaced =
 			planned.length === 0
 				? new Map<Session, SessionRecord>()
@@ -2321,9 +2799,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			records: new Map([...records, ...unplaced]),
 			only,
 			unread: unreadDecisions,
-			unclaimed: unclaimedEntries,
-			bystanders: sessions,
-			seated: (s) => seated(s, pins, process.env),
 			started,
 			known,
 		});
@@ -2332,7 +2807,15 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			new Map(
 				all.flatMap((each) =>
 					each.state === "merged" && each.closed !== null
-						? [[each.number, { merged: each.closed, escaped: escaped.get(each.number)![7] }]]
+						? [
+								[
+									each.number,
+									{
+										merged: each.closed,
+										escaped: escaped.get(each.number)![7],
+									},
+								],
+							]
 						: [],
 				),
 			),
@@ -2340,12 +2823,17 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		surfacing = surfacingRows(made);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
-			for (const session of left) for (const spent of session.models) add(unattributed, spent);
+			for (const session of left)
+				for (const spent of session.models) add(unattributed, spent);
 		}
 		incomplete = reported.filter((session) => !session.complete);
 		// A narrowed report counts only the folded copies of the sessions it reports.
-		const ids = new Set(reported.map((session) => `${session.harness}\0${session.id}`));
-		folded = dropped.filter((session) => ids.has(`${session.harness}\0${session.id}`));
+		const ids = new Set(
+			reported.map((session) => `${session.harness}\0${session.id}`),
+		);
+		folded = dropped.filter((session) =>
+			ids.has(`${session.harness}\0${session.id}`),
+		);
 	}
 	const online = await readOnlineReviews(
 		client,
@@ -2365,7 +2853,13 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		repository,
 		rows.filter((row) => row.state === "merged").map((row) => row.number),
 	);
-	const breakages = await fixBreakages(attribution, repository, readCulprit, only, posted);
+	const breakages = await fixBreakages(
+		attribution,
+		repository,
+		readCulprit,
+		only,
+		posted,
+	);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -2381,24 +2875,30 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			readCulprit,
 			new Map(
 				all.flatMap((each) =>
-					each.state === "merged" && each.closed !== null ? [[each.number, each.closed]] : [],
+					each.state === "merged" && each.closed !== null
+						? [[each.number, each.closed]]
+						: [],
 				),
 			),
 			unreadFixes,
 		),
 		tiers: tierRows(rows),
 		low: lowRows(rows, risk, files),
-		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
+		unreadPaths: rows.flatMap((row) =>
+			files.get(row.number) === null ? [row.number] : [],
+		),
 		online: onlineRows(rows),
 		decisions,
 		surfacing,
 		unreadDecisions,
-		unclaimedEntries,
 		breakages,
 		unreadCauses: [...unreadCauses],
 		unreadFixes,
 		unattributed,
-		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
+		folded: {
+			copies: folded.length,
+			hosts: [...new Set(folded.map((session) => session.host))],
+		},
 		incomplete: incomplete.map((session) => ({
 			host: session.host,
 			harness: session.harness,
@@ -2418,13 +2918,16 @@ const compact = (n: number) =>
 				: String(n);
 const tokens = (t: Tokens) =>
 	`in ${compact(t.input)}, cache ${compact(t.cacheWrite)} written ${compact(t.cacheRead)} read, out ${compact(t.output)}, ~$${t.cost.toFixed(2)}${t.complete ? "" : " or more"}`;
-const mean = (sum: number, count: number) => (count ? (sum / count).toFixed(1) : "-");
-const firsts = (f: FirstRounds) => `first rounds ${f.pulls}: ${severityText(f.findings)}`;
+const mean = (sum: number, count: number) =>
+	count ? (sum / count).toFixed(1) : "-";
+const firsts = (f: FirstRounds) =>
+	`first rounds ${f.pulls}: ${severityText(f.findings)}`;
 const per = (s: Spend, what: string) =>
 	s.pulls
 		? `~$${(s.cost / s.pulls).toFixed(2)}${s.complete ? "" : " or more"} per ${what} over ${s.pulls}${s.split ? `, ~$${s.split.toFixed(2)} of it split with other seats` : ""}`
 		: `no ${what} priced`;
-const percent = (part: number, whole: number) => (whole ? `${Math.round((100 * part) / whole)}%` : "-");
+const percent = (part: number, whole: number) =>
+	whole ? `${Math.round((100 * part) / whole)}%` : "-";
 const armCost = ({ merged, mergedSpend: { pulls, cost, complete } }: ArmRow) =>
 	pulls
 		? `~$${(cost / pulls).toFixed(2)}${complete ? "" : " or more"} per merged PR incl. fixes over ${pulls}/${merged} with spend`
@@ -2437,7 +2940,10 @@ const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 const seatText = (role: SeatRole) => (role === "pick" ? "" : `, ${role}`);
 
 /** A breakage as `quest usage` reports it, with the named reviewer and severity or null. */
-export type Breakage = BreakageRecord & { reviewer: string | null; severity: Severity | null };
+export type Breakage = BreakageRecord & {
+	reviewer: string | null;
+	severity: Severity | null;
+};
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
@@ -2446,8 +2952,12 @@ function breakageText(b: Breakage): string {
 		`tier ${c.tier ?? "unrecorded"}`,
 		`severity ${b.severity ?? "unrecorded"}`,
 		c.size ?? "unsized",
-		c.writers.length ? `written by ${c.writers.map(seat).join(", ")}` : "no writer recorded",
-		c.reviewers.length ? `reviewed by ${c.reviewers.map(seat).join(", ")}` : "no local review",
+		c.writers.length
+			? `written by ${c.writers.map(seat).join(", ")}`
+			: "no writer recorded",
+		c.reviewers.length
+			? `reviewed by ${c.reviewers.map(seat).join(", ")}`
+			: "no local review",
 	].join(", ");
 	const ms = c.merged === null ? null : Date.parse(b.at) - Date.parse(c.merged);
 	const after =
@@ -2469,7 +2979,10 @@ const duration = (ms: number) =>
 
 /** Rows of cells, each column padded to its widest cell. */
 function table(rows: string[][]): string[] {
-	const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), []);
+	const widths = rows.reduce<number[]>(
+		(w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)),
+		[],
+	);
 	return rows.map((row) =>
 		row
 			.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
@@ -2481,13 +2994,6 @@ function table(rows: string[][]): string[] {
 /** A writer's effort, and the model advising it, if any. */
 const advised = (row: { effort: string; advisor: string | null }) =>
 	row.advisor === null ? row.effort : `${row.effort}, advisor ${row.advisor}`;
-
-/** Why an edit's `Agent:` entries went unclaimed, as the report says it. */
-const UNCLAIMED: Record<UnclaimedEdit["reason"], string> = {
-	sessions: "several sessions here were on its branch",
-	reworded: "it removed an entry as it added one, so may reword it",
-	truncated: "its PR has more edits than are read and the entry predates them",
-};
 
 /** The report as plain lines: each PR, then the rollups. */
 export function usageLines(report: Usage): string[] {
@@ -2504,7 +3010,10 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`);
+		if (row.risk)
+			lines.push(
+				`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk, row.posted)}`,
+			);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2514,7 +3023,9 @@ export function usageLines(report: Usage): string[] {
 			]
 				.filter(Boolean)
 				.join(", ");
-			lines.push(`  implementer: ${i.harness}, ${i.model}, ${i.effort} effort${notes ? ` (${notes})` : ""}`);
+			lines.push(
+				`  implementer: ${i.harness}, ${i.model}, ${i.effort} effort${notes ? ` (${notes})` : ""}`,
+			);
 		}
 		for (const item of row.unread) lines.push(`  unread: ${item}`);
 		if (row.unreadReview) lines.push(`  unread review: ${row.unreadReview}`);
@@ -2523,9 +3034,15 @@ export function usageLines(report: Usage): string[] {
 				`  review: ${r.harness}, ${r.model}, ${r.effort} effort${seatText(r.seat)}; ${r.round === null ? "not in the latest run" : `round ${r.round}, score ${r.score ?? "-"}/10`}; ${r.tally === null ? "no tally" : `rounds ${r.tally.rounds}, ${findingsText(r.tally)}`}`,
 			);
 		for (const o of row.online)
-			lines.push(`  online review: ${o.reviewer}, ${o.finalHead ? "" : "not "}at the final head; ${answers(o)}`);
-		if (row.landFixes.length) lines.push(`  land fixes: ${row.landFixes.join("; ")}`);
-		if (row.fixedBy.length) lines.push(`  fixed later by: ${row.fixedBy.map((n) => `#${n}`).join(", ")}`);
+			lines.push(
+				`  online review: ${o.reviewer}, ${o.finalHead ? "" : "not "}at the final head; ${answers(o)}`,
+			);
+		if (row.landFixes.length)
+			lines.push(`  land fixes: ${row.landFixes.join("; ")}`);
+		if (row.fixedBy.length)
+			lines.push(
+				`  fixed later by: ${row.fixedBy.map((n) => `#${n}`).join(", ")}`,
+			);
 		const judged = ESCAPE_WINDOWS.filter((days) => row.escaped[days] !== null);
 		if (judged.length)
 			lines.push(
@@ -2545,7 +3062,8 @@ export function usageLines(report: Usage): string[] {
 		if (sessions.length) lines.push("  sessions:", ...table(sessions));
 		if (row.benchmark) {
 			const b = row.benchmark;
-			const measured = (ms: number | null) => (ms === null ? "unknown" : duration(ms));
+			const measured = (ms: number | null) =>
+				ms === null ? "unknown" : duration(ms);
 			lines.push(
 				`  total: ${tokens(b)}, observed CPU ${measured(b.cpu)}`,
 				`  time: active ${measured(b.active)}, timed waits ${measured(b.wait)}, unknown remainder ${duration(b.unknown)}`,
@@ -2555,9 +3073,12 @@ export function usageLines(report: Usage): string[] {
 					`  timing coverage: ${b.sessionsWithoutTurns} sessions without measured turns, ${b.sessionsWithoutWaits} without wait data`,
 				);
 			const kinds = WAIT_KINDS.flatMap((kind) =>
-				b.byKind[kind] === undefined ? [] : [`${kind} ${duration(b.byKind[kind]!)}`],
+				b.byKind[kind] === undefined
+					? []
+					: [`${kind} ${duration(b.byKind[kind]!)}`],
 			);
-			if (kinds.length) lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
+			if (kinds.length)
+				lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
 		}
 	}
 	section(
@@ -2601,7 +3122,10 @@ export function usageLines(report: Usage): string[] {
 			]),
 		).flatMap((line, index) => {
 			const r = report.reviewers[index]!;
-			return [line, `     7-day escapes ${r.escaped}/${r.judged} (${percent(r.escaped, r.judged)})`];
+			return [
+				line,
+				`     7-day escapes ${r.escaped}/${r.judged} (${percent(r.escaped, r.judged)})`,
+			];
 		}),
 	);
 	section(
@@ -2645,7 +3169,9 @@ export function usageLines(report: Usage): string[] {
 			]),
 		),
 		report.unreadPaths.length
-			? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
+			? [
+					`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`,
+				]
 			: [],
 	);
 	section(
@@ -2669,7 +3195,9 @@ export function usageLines(report: Usage): string[] {
 				d.harness,
 				d.model,
 				d.effort,
-				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+				d.arm === null
+					? "-"
+					: `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
 				`${d.asked} asked, ${d.unasked} unasked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
 					d.agreement === null
 						? ""
@@ -2677,7 +3205,9 @@ export function usageLines(report: Usage): string[] {
 				}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
 					d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
 				}; escaped ${d.escaped}/${d.judged}${
-					d.escape === null ? "" : ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
+					d.escape === null
+						? ""
+						: ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
 				}`,
 			]),
 		),
@@ -2692,32 +3222,45 @@ export function usageLines(report: Usage): string[] {
 				d.harness,
 				d.model,
 				d.effort,
-				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+				d.arm === null
+					? "-"
+					: `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
 				`surfaced ${d.asked}/${d.asked + d.unasked} (${Math.round(100 * d.surfaced.low)}-${Math.round(100 * d.surfaced.high)}%)`,
 			]),
 		),
 	);
 	section(
-		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for asked decisions, which are left out above:`,
-		report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
-	);
-	section(
-		`Decisions unclaimed: ${report.unclaimedEntries.length} PR body edits added Agent: entries no session here could claim, left out above:`,
-		report.unclaimedEntries.map((u) => `  #${u.number} ${u.at}: ${u.entries} entries, ${UNCLAIMED[u.reason]}`),
+		`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
+		report.unreadDecisions.map(
+			(u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`,
+		),
 	);
 	section(
 		"Breakages, by the merged fix naming its culprit under ## Caused by:",
-		table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
+		table(
+			report.breakages.map((b) => [
+				" ",
+				`#${b.culprit!.number}`,
+				breakageText(b),
+			]),
+		),
 	);
 	if (report.unreadCauses.length)
-		lines.push("", `Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`);
+		lines.push(
+			"",
+			`Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`,
+		);
 	if (report.unreadFixes.length)
 		lines.push(
 			"",
 			`Merge-time attribution unavailable for ${report.unreadFixes.map((n) => `#${n}`).join(", ")}. Their claims are omitted above, escapes they could decide are unknown, and arm costs incl. fixes merged before them are lower bounds.`,
 		);
 	const u = report.unattributed;
-	if (u) lines.push("", `Unattributed: ${u.sessions} sessions on no PR here, any repository or agent: ${tokens(u)}`);
+	if (u)
+		lines.push(
+			"",
+			`Unattributed: ${u.sessions} sessions on no PR here, any repository or agent: ${tokens(u)}`,
+		);
 	const host = (name: string | null) => name ?? "local";
 	const { folded, incomplete } = report;
 	if (folded.copies)
@@ -2741,7 +3284,9 @@ export function usageLines(report: Usage): string[] {
 }
 
 /** The dependencies `quest usage` runs with. */
-export function usageDependencies(github: ClaimDependencies): UsageDependencies {
+export function usageDependencies(
+	github: ClaimDependencies,
+): UsageDependencies {
 	// Each requested host's starts and routing, read in one SSH call when the report loads its starts.
 	let remote = new Map<string, RemoteState>();
 	return {
@@ -2764,16 +3309,24 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 	};
 }
 
-function remoteStates(sessions: Session[], ssh: string[]): Map<string, RemoteState> {
+function remoteStates(
+	sessions: Session[],
+	ssh: string[],
+): Map<string, RemoteState> {
 	const requested = new Set(ssh);
 	const byHost = new Map<string, { harness: string; id: string }[]>();
 	for (const { host, harness, id } of sessions) {
 		if (host === null) continue;
-		if (!requested.has(host)) throw new Error(`token-max returned an unrequested SSH host ${JSON.stringify(host)}`);
+		if (!requested.has(host))
+			throw new Error(
+				`token-max returned an unrequested SSH host ${JSON.stringify(host)}`,
+			);
 		if (id === null) continue;
 		const group = byHost.get(host);
 		if (group === undefined) byHost.set(host, [{ harness, id }]);
 		else group.push({ harness, id });
 	}
-	return new Map([...byHost].map(([host, group]) => [host, readRemoteState(host, group)]));
+	return new Map(
+		[...byHost].map(([host, group]) => [host, readRemoteState(host, group)]),
+	);
 }

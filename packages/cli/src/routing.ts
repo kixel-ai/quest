@@ -1,6 +1,5 @@
-// Quest keeps separate files for each session's routing, where it started, and the seat it filled. The delegated
-// session itself, `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks
-// keep its start. Queueing a session `quest review` or `quest advise` started keeps its seat.
+// Quest keeps separate files for each session's routing and where it started. The delegated session itself,
+// `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -52,7 +51,7 @@ export interface KeptStart extends Started {
 /** How often a new start sweeps the starts whose transcripts are gone. */
 const SWEEP = 24 * 3_600_000;
 
-type Kind = "routing" | "started" | "seats";
+type Kind = "routing" | "started";
 
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
@@ -86,12 +85,7 @@ export function saveRouting(
 	} catch (error) {
 		throw new InputError((error as Error).message);
 	}
-	keep(env, "routing", harness, session, routing, now);
-}
-
-/** Keep `value` as the session's state of `kind`, and drop every session's older than {@link ROUTING_AGE}. */
-function keep(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string, value: object, now: number): void {
-	const dir = logDirectory(kind, env);
+	const dir = logDirectory("routing", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	for (const name of readdirSync(dir)) {
 		const each = join(dir, name);
@@ -101,31 +95,7 @@ function keep(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: stri
 			// Removed meanwhile by another writer's sweep.
 		}
 	}
-	writeObject(path(env, kind, harness, session), value);
-}
-
-/** The seats `quest review` and `quest advise` start, which only read the PR they are on. */
-export const SEATS = ["classifying", "reviewing", "advising"] as const;
-export type SeatRole = (typeof SEATS)[number];
-
-/** Keep that the session filled `seat`, kept as long as its routing. */
-export function saveSeat(
-	env: NodeJS.ProcessEnv,
-	harness: string,
-	session: string,
-	seat: SeatRole,
-	now = Date.now(),
-): void {
-	keep(env, "seats", harness, session, { seat }, now);
-}
-
-/** The seat kept for the session, or null for one no quest command started. */
-export function readSeat(env: NodeJS.ProcessEnv, harness: string, session: string): SeatRole | null {
-	const value = read(env, "seats", harness, session) as { seat?: unknown } | undefined;
-	if (value === undefined) return null;
-	const seat = SEATS.find((each) => each === value.seat);
-	if (seat === undefined) throw new Error(`the seat kept for ${harness} session ${session} is malformed`);
-	return seat;
+	writeObject(path(env, "routing", harness, session), routing);
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */

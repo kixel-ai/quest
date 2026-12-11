@@ -3521,7 +3521,7 @@ A `Decisions` rollup reads the [decisions](#session-records) this host's reporte
 person or made unasked as `Agent:` entries in the window, grouped by `rulesVersion`, category, role, harness, model,
 effort, and writer arm: how many were asked and made unasked and on how many PRs, how many of those answered against a recommendation agreed with it, with
 the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. A `Decisions surfaced` rollup totals each seat's decisions across categories with the 95% Wilson interval of the share asked, since unasked decisions are all `local-choice`, which no asked one is. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart, and so are the body edits whose `Agent:` entries no session here could claim, with why.
+typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it concerns, so `--pr` and `--quest` keep the decisions made on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. A `Decisions surfaced` rollup totals each seat's decisions across categories with the 95% Wilson interval of the share asked, since unasked decisions are all `local-choice`, which no asked one is. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 token-max and reads the corresponding start records on that host. Those records
@@ -3836,25 +3836,24 @@ heading no PR yet or where the session's repositories are unknown), and that PR'
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
 and cohort from its routing, and the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
-Each `Agent:` entry under a PR body's `## Decisions` is one unasked `local-choice` decision, numbered apart from the
-asked ones by when it was introduced: the session that claims it is the one session of this host on the PR's branch
-when the body edit that first held the entry's text landed, begun by then and ended no more than a minute before,
-other than a seat `quest review` or `quest advise` started, which only reads the PR (queueing one keeps its seat
-under `$XDG_STATE_HOME/quest/seats`, so a later pass still knows it), or a review thread token-max flags (a session
-with no transcript, as an Antigravity writer, is on the PR it is pinned to, and a sub-agent on it with its parent leaves it to
-the parent), with the same seat, arm, and rules as its asked decisions, its `## Waiting`
-items as that edit left them, and the prompts the session had asked on the PR by then. A later edit carrying the entry
-claims nothing, so it counts once however many sessions rewrite the body, and one removed later still counts. An edit
-two of this host's sessions were on, one that removes an entry as it adds one (a rewording), and an entry already in
-the oldest of a PR's 100 newest edits read claim nothing; `quest usage` lists them.
+Each `Agent:` entry a session introduced into a PR body it posted itself is one unasked `local-choice` decision,
+numbered apart from the asked ones in the order it posted them, read from its own transcript as its answers are. A
+post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
+forge tool's pull request create or update, and it carries the entries of its inline body or of the tool calls that
+wrote its body file. An entry the session was given before it wrote it, in a tool's output or a prompt, is carried,
+not introduced, as is one rewording an entry it was given or wrote before (sharing 60% of its words, or beginning it),
+so an entry counts once, for the session that first posted it, however many sessions rewrite the body, and one
+removed later still counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
+names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the
+session had asked on the PR by then. A session with no transcript, as an Antigravity writer, has none.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, asked and unasked apart, so a resend
 after an upgrade rewrites none of them. No question's words, option labels, typed answer, or entry text leave the
 host: the title names only the category, and the recommended and picked labels are left empty. A pass reads GitHub's
-body history of every PR its asked decisions name or its writing sessions' branches headed, before the group's records are posted, so a failed read backs the
-group off as any failed GitHub read does, with nothing sent twice. A forked Codex session
-leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
+body history only for decisions not yet kept, before the group's records are posted, so a failed read backs the group
+off as any failed GitHub read does, with nothing sent twice. A forked Codex session
+leaves out the answers and posts it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
 as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
-transcript quest cannot read for decisions, drops its asked ones and is said once, without holding back the records or
+transcript quest cannot read for decisions, drops them and is said once, without holding back the records or
 refusing the token. Kixel Quest keeps only the decisions of people who can push to their repository, and the next
 stop says once when it left some out.
 
