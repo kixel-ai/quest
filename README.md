@@ -3296,8 +3296,18 @@ variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
-on a case-insensitive volume, such as macOS's default, it is passed over, as is
-an `agy` older than 1.5.18, whose rules miss a path given as a `file://` URI.
+on macOS it also runs under a Seatbelt (`sandbox-exec`) profile that lets it
+read only that directory, the system's libraries, its own install (under Nix,
+its store closure, from which its wrapper starts the real binary), state, and
+configuration, whatever spelling a path uses (any file's existence and size stay
+visible); write only its state; start no program outside its install but `/usr/sbin/scutil`, confined,
+to read the proxy settings, and the keychain helper `/usr/bin/security`, which
+runs unconfined to read its login;
+and connect only
+to port 443 and to local ports. There it is passed over while it keeps its login
+in a file rather than the keychain, as when signed in over ssh. On
+another case-insensitive volume it is passed over, as is an `agy` older than
+1.5.18, whose rules miss a path given as a `file://` URI.
 `--harness` asks only that harness's model at the level, never passing it over,
 and `--model` and `--effort` replace its listed ones.
 
