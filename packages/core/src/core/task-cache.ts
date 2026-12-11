@@ -275,47 +275,8 @@ export function parseTaskUpload(value: unknown): TaskUpload {
 	};
 }
 
-/** The URL parser every runtime this module runs in has, which its narrow types leave out. */
-const URL = (
-	globalThis as unknown as {
-		URL: new (url: string) => { protocol: string; hostname: string; origin: string };
-	}
-).URL;
-
-function originOf(url: string): string | null {
-	try {
-		return new URL(url).origin;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Whether a cache endpoint may speak plain HTTP: loopback (`127.0.0.1`, `[::1]`), or a Tailscale address
- * (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) whose traffic WireGuard already encrypts.
- */
-export function taskCacheHttpAllowed(url: { hostname: string }): boolean {
-	const host = url.hostname;
-	if (host === "127.0.0.1" || host === "[::1]" || host.startsWith("[fd7a:115c:a1e0:")) return true;
-	// URL parsing canonicalizes IPv4 hosts, so a dotted quad here is the address itself.
-	const second = /^100\.(\d+)\.\d+\.\d+$/.exec(host)?.[1];
-	return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
-}
-
-/**
- * A lookup's answer for `units`, or an error naming what it malforms. Hit URLs use HTTPS, except that `httpOrigin`, a
- * plain-HTTP cache origin {@link taskCacheHttpAllowed} accepts, may answer with its own `http://` URLs.
- */
-export function parseTaskLookupAnswer(
-	value: unknown,
-	units: readonly TaskUnit[],
-	httpOrigin?: string,
-): TaskLookupAnswer {
-	const local = httpOrigin === undefined ? null : new URL(httpOrigin);
-	if (local !== null && (local.protocol !== "http:" || local.origin !== httpOrigin || !taskCacheHttpAllowed(local)))
-		throw new Error(`${httpOrigin} is not a loopback or Tailscale HTTP origin`);
-	const allowed = (url: unknown): url is string =>
-		typeof url === "string" && (url.startsWith("https://") || (local !== null && originOf(url) === local.origin));
+/** A lookup's answer for `units`, or an error naming what it malforms. Which hit URLs get fetched is the caller's call. */
+export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]): TaskLookupAnswer {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("the answer is not an object");
 	exact(value, ["results"], "the answer");
@@ -325,7 +286,7 @@ export function parseTaskLookupAnswer(
 		if (hit === null) return null;
 		if (!isObject(hit)) return fail(`results[${index}] is not an object`);
 		exact(hit, ["seconds", "url"], `results[${index}]`);
-		if (!allowed(hit.url)) fail(`results[${index}]'s url`);
+		if (typeof hit.url !== "string" || !/^https?:\/\//.test(hit.url)) fail(`results[${index}]'s url`);
 		return { seconds: wire.count(hit.seconds, `results[${index}]'s seconds`), url: hit.url as string };
 	});
 	return { results };

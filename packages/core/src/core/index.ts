@@ -289,7 +289,6 @@ export {
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
-	taskCacheHttpAllowed,
 	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,

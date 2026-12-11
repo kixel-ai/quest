@@ -2312,7 +2312,13 @@ private one skips it. Give a write token only to accounts that never run code no
 one reviewed. A hit may name a URL below the server's base, fetched with its token, or a
 presigned Kixel Quest storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 `https://kixel.quest`, is looked up read-only for what the first server misses,
-and its hits are not copied back.
+and its hits are not copied back. A fallback other than Kixel Quest gets no
+token, so it serves only public repositories, anonymously.
+
+Plain HTTP does not authenticate the server: while it is down, another local
+account could bind its port and collect the token, so serve loopback on a
+privileged port. Keep the cache host in `NO_PROXY`, or a configured HTTP proxy
+receives its requests and token.
 
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 `stable` publish valid new passes for their checked-out commit when the

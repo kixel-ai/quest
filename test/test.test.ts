@@ -2767,7 +2767,7 @@ test.if(posix)(
 			pub.fetch,
 		);
 		expect(forkOut.code, forkOut.stderr).toBe(0);
-		expect(forkOut.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+		expect(forkOut.stderr).toContain("quest: skipping the Kixel Quest task cache, since it does not serve");
 
 		// The same owner under a protected Actions OIDC token gets HTTP 403 JSON: still a miss, and nothing is uploaded.
 		pub.setLookupStatus(403);
@@ -2782,7 +2782,7 @@ test.if(posix)(
 		);
 		expect(forkOidc.code, forkOidc.stderr).toBe(0);
 		expect(forkOidc.stdout).toContain("ran");
-		expect(forkOidc.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+		expect(forkOidc.stderr).toContain("quest: skipping the Kixel Quest task cache, since it does not serve");
 		expect(pub.calls.slice(forkOidcBefore).map((call) => call.op)).toEqual(["lookup"]);
 
 		// OIDC visibility mismatch (public quest.toml on a private fork) skips remote cleanly without anonymous leakage.
@@ -2798,7 +2798,7 @@ test.if(posix)(
 			pub.fetch,
 		);
 		expect(mismatch.code, mismatch.stderr).toBe(0);
-		expect(mismatch.stderr).toContain("skipping remote task cache");
+		expect(mismatch.stderr).toContain("skipping the Kixel Quest task cache");
 		expect(pub.calls).toHaveLength(mismatchBefore);
 
 		// Private repo without token skips remote lookup cleanly and keeps disk caching working.
@@ -3060,6 +3060,14 @@ test.if(posix)(
 		// No token reads nothing private; a read token misses and uploads nothing.
 		expect((await run(host({}))).stdout).toContain("ran");
 		expect(server.calls).toEqual([]);
+		// Nor does a fallback, which never gets a host token, and the skip names it.
+		const skipped = await run(
+			host({ QUEST_TASK_CACHE_URL_TOKEN: "r", QUEST_TASK_CACHE_FALLBACK_URL: "https://cache.example" }),
+		);
+		expect(skipped.stderr).toContain(
+			"quest: skipping the fallback task cache at https://cache.example, since this run has no credential to read it with\n",
+		);
+		server.calls.length = 0;
 		expect((await run(host({ QUEST_TASK_CACHE_URL_TOKEN: "r" }))).stdout).toContain("ran");
 		expect(ops()).toEqual(["lookup Bearer r"]);
 		// A write token stays read-only under --no-local-cache.
@@ -3120,6 +3128,26 @@ test.if(posix)(
 			{ op: "lookup", auth: "Bearer org-read-token", visibility: "public" },
 			{ op: "download", auth: null },
 		]);
+
+		// Kixel Quest's hits must be its presigned storage objects, never its own origin.
+		const ownUrls = (async (input: string | URL, init?: RequestInit) => {
+			const response = await server.fetch(input, init);
+			if (String(input) !== "https://kixel.quest/tasks/lookup") return response;
+			return new Response(
+				(await response.text()).replaceAll(TASK_STORAGE, "https://kixel.quest/tasks/pass"),
+				response,
+			);
+		}) as typeof globalThis.fetch;
+		await expect(
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...reader },
+				undefined,
+				undefined,
+				ownUrls,
+			),
+		).rejects.toThrow("Kixel Quest task cache returned a download URL outside its task storage");
 
 		// A host server answering with presigned storage URLs gets no token sent to storage.
 		const presigning = hostCache(inner, "http://100.100.1.2:9000", true);

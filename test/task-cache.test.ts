@@ -24,6 +24,7 @@ import {
 	treeFiles,
 	unitSelected,
 } from "../packages/cli/src/task-cache";
+import { taskCacheHttpAllowed } from "../packages/cli/src/task-cache-remote";
 import {
 	type ManifestTask,
 	parseTaskLookup,
@@ -31,7 +32,6 @@ import {
 	parseTaskUpload,
 	readJunit,
 	splitJunit,
-	taskCacheHttpAllowed,
 } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
@@ -43,7 +43,7 @@ const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): 
 
 const posix = process.platform !== "win32";
 
-test("plain HTTP is allowed only to loopback and Tailscale addresses, and hit URLs only to that same origin", () => {
+test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup answers name HTTP(S) URLs", () => {
 	const allowed = (url: string) => taskCacheHttpAllowed(new URL(url));
 	for (const url of [
 		"http://127.0.0.1:8123",
@@ -66,22 +66,13 @@ test("plain HTTP is allowed only to loopback and Tailscale addresses, and hit UR
 	])
 		expect(allowed(url), url).toBe(false);
 
+	// The lookup parser takes either scheme; the download step alone decides which URLs a hit may name.
 	const units = [{ task: "t", crate: null, digest: "a".repeat(64) }];
 	const answer = (url: string) => ({ results: [{ seconds: 1, url }] });
-	expect(parseTaskLookupAnswer(answer("https://storage.example/x"), units).results[0]?.url).toBe(
-		"https://storage.example/x",
-	);
-	expect(() => parseTaskLookupAnswer(answer("http://127.0.0.1:8123/x"), units)).toThrow("url");
-	expect(
-		parseTaskLookupAnswer(answer("http://127.0.0.1:8123/x"), units, "http://127.0.0.1:8123").results,
-	).toHaveLength(1);
-	expect(parseTaskLookupAnswer(answer("http://100.64.0.9/x"), units, "http://100.64.0.9").results).toHaveLength(1);
-	for (const url of ["http://127.0.0.1:9999/x", "http://evil.example/x", "http://100.64.0.10/x"])
-		expect(() => parseTaskLookupAnswer(answer(url), units, "http://100.64.0.9"), url).toThrow("url");
-	for (const origin of ["http://evil.example", "https://127.0.0.1", "http://127.0.0.1/path"])
-		expect(() => parseTaskLookupAnswer(answer("https://ok.example/x"), units, origin), origin).toThrow(
-			"is not a loopback or Tailscale HTTP origin",
-		);
+	for (const url of ["https://storage.example/x", "http://127.0.0.1:8123/x"])
+		expect(parseTaskLookupAnswer(answer(url), units).results[0]?.url).toBe(url);
+	for (const url of ["ftp://storage.example/x", "file:///x", "/tasks/pass/x"])
+		expect(() => parseTaskLookupAnswer(answer(url), units), url).toThrow("url");
 });
 
 test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {

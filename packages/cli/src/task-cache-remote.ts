@@ -14,7 +14,6 @@ import {
 	parseTaskLookupAnswer,
 	parseTaskPass,
 	parseTaskUpload,
-	taskCacheHttpAllowed,
 	taskNamesFit,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
@@ -45,6 +44,18 @@ export function taskCacheEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 		if (key.startsWith("QUEST_TASK_CACHE_") || key === OIDC_URL || key === OIDC_SECRET) delete child[name];
 	}
 	return child;
+}
+
+/**
+ * Whether a cache endpoint may speak plain HTTP: loopback (`127.0.0.1`, `[::1]`), or a Tailscale address
+ * (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) whose traffic WireGuard already encrypts.
+ */
+export function taskCacheHttpAllowed(url: URL): boolean {
+	const host = url.hostname;
+	if (host === "127.0.0.1" || host === "[::1]" || host.startsWith("[fd7a:115c:a1e0:")) return true;
+	// URL parsing canonicalizes IPv4 hosts, so a dotted quad here is the address itself.
+	const second = /^100\.(\d+)\.\d+\.\d+$/.exec(host)?.[1];
+	return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
 }
 
 /** A cache server: `${base}/tasks/lookup` and `${base}/tasks/upload`, named in errors by `label`. */
@@ -207,7 +218,7 @@ async function kixelCredential(
 		if (first.repository === repository) {
 			if (first.visibility !== visibility) {
 				io.stderr(
-					`quest: skipping remote task cache, since Actions OIDC reports ${first.visibility} visibility while quest.toml sets task_cache = ${JSON.stringify(visibility)}\n`,
+					`quest: skipping the Kixel Quest task cache, since Actions OIDC reports ${first.visibility} visibility while quest.toml sets task_cache = ${JSON.stringify(visibility)}\n`,
 				);
 				return null;
 			}
@@ -243,8 +254,9 @@ function refused(label: string, operation: string, status: number): Error {
 }
 
 /**
- * A hit's pass: from Kixel Quest's task storage at the unit's object path by presigned URL with no credential, or from
- * anywhere below the cache server's own base, which already holds its passes, with the server's bearer token.
+ * A hit's pass: from Kixel Quest's task storage at the unit's object path by presigned URL with no credential, or, for
+ * another cache server, from anywhere below its own base, which already holds its passes, with its bearer token. This is
+ * the one check on which URLs a hit may name, including plain HTTP, which only such a server's own base can be.
  */
 async function download(
 	send: Send,
@@ -258,7 +270,7 @@ async function download(
 	// Matches `objectUrl` in `packages/cache/src/tasks.ts`: single-segment package names keep their percent escapes literal.
 	const segment = encodeURIComponent(unitNameSegment(key.crate ?? "-"));
 	const object = `/tasks-${visibility}/${key.repository}/${key.os}/${key.arch}/${key.task}/${segment}/${key.digest}.json`;
-	const own = url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
+	const own = server.base !== ORIGIN && url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
 	if ((!own && (url.origin !== STORAGE || url.pathname !== object)) || url.username !== "" || url.password !== "")
 		throw new Error(`${server.label} returned a download URL outside its task storage`);
 	const headers: Record<string, string> =
@@ -303,7 +315,6 @@ async function server(
 				: null;
 	if (chosen === null) return null;
 	const auth = chosen === "anonymous" ? null : chosen;
-	const httpOrigin = at.url.protocol === "http:" ? at.url.origin : undefined;
 	const post = async (operation: "lookup" | "upload", body: string) =>
 		send(at.label, operation, `${at.base}/tasks/${operation}`, {
 			method: "POST",
@@ -331,11 +342,11 @@ async function server(
 				const unallowed = auth?.kind === "oidc" ? 403 : 404;
 				if (!kixel || visibility !== "public" || response.status !== unallowed || !json)
 					throw refused(at.label, "lookup", response.status);
-				io.stderr(`quest: skipping remote task cache, since Kixel Quest does not serve ${scope.repository}\n`);
+				io.stderr(`quest: skipping the Kixel Quest task cache, since it does not serve ${scope.repository}\n`);
 				served = false;
 				break;
 			}
-			const { results } = parseTaskLookupAnswer(JSON.parse(text ?? "null"), batch, httpOrigin);
+			const { results } = parseTaskLookupAnswer(JSON.parse(text ?? "null"), batch);
 			for (let j = 0; j < results.length; j += DOWNLOADS) {
 				const group = results.slice(j, j + DOWNLOADS);
 				all.push(
@@ -416,6 +427,8 @@ export async function remoteTaskCache(
 	};
 	const main = await server(top, first, true, scope, visibility, io, send, readOnly);
 	const fallback = second === null ? null : await server(top, second, false, scope, visibility, io, send, true);
+	if (second !== null && fallback === null)
+		io.stderr(`quest: skipping the fallback ${second.label}, since this run has no credential to read it with\n`);
 	if (main === null && fallback === null) return null;
 	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
 		const hits = main === null ? units.map(() => null) : await main.lookup(units);
