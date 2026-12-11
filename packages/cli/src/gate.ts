@@ -457,7 +457,8 @@ export function accountHome(): string | null {
 
 /** Where `struct passwd` keeps `pw_dir` on 64-bit hosts: macOS adds `pw_change` and `pw_class` before it. */
 const PW_DIR = { darwin: 48, linux: 32 } as const;
-const LIBC = { darwin: "libSystem.B.dylib", linux: "libc.so.6" } as const;
+/** The libc each platform loads: an absolute macOS path, since dyld may resolve a bare leaf name from the cwd, which can be an untrusted worktree. */
+export const LIBC = { darwin: "/usr/lib/libSystem.B.dylib", linux: "libc.so.6" } as const;
 const ENOENT = 2;
 const ERANGE = 34;
 
@@ -477,11 +478,16 @@ function passwdHome(uid: number, offset: number): string | null {
 			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
 			if (code !== 0)
 				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
-			return new CString(read.ptr(ptr(entry), offset)).toString();
+			return passwdDir(entry, offset);
 		}
 	} finally {
 		libc.close();
 	}
+}
+
+/** The `pw_dir` of a filled `struct passwd`; null when empty, since an empty home would make the ledger path cwd-relative. */
+export function passwdDir(entry: Uint8Array, offset: number): string | null {
+	return new CString(read.ptr(ptr(entry), offset)).toString() || null;
 }
 
 /** The account's home as `userInfo()` reads it in a child without `$HOME`, where libc's layout is unknown. */

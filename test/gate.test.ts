@@ -19,6 +19,7 @@ import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
+import { ptr } from "bun:ffi";
 import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
 import {
 	admit,
@@ -27,6 +28,8 @@ import {
 	CPU_SAMPLE_MS,
 	GROUP_TREE,
 	accountHome,
+	LIBC,
+	passwdDir,
 	claimDirectory,
 	spawnedHome,
 	direct,
@@ -1289,6 +1292,22 @@ test.skipIf(process.platform === "win32")(
 		expect(home).toBe(spawnedHome());
 	},
 );
+
+test("the account lookup loads macOS libc by absolute path, never from the cwd", () => {
+	// A bare leaf name lets dyld search the cwd, which may be a fork PR's worktree.
+	expect(LIBC.darwin).toBe("/usr/lib/libSystem.B.dylib");
+});
+
+test.skipIf(process.platform === "win32")("an empty passwd home reads as no home, not a cwd-relative path", () => {
+	const strings = new Uint8Array([0, ...new TextEncoder().encode("/home/a"), 0]);
+	const entry = new Uint8Array(128);
+	const at = (offset: number, start: number) =>
+		new DataView(entry.buffer).setBigUint64(offset, BigInt(ptr(strings, start)), true);
+	at(48, 0);
+	expect(passwdDir(entry, 48)).toBeNull();
+	at(48, 1);
+	expect(passwdDir(entry, 48)).toBe("/home/a");
+});
 
 // An account missing from the user database has a UID, which Windows lacks.
 test.skipIf(process.platform === "win32")("an account without a home shares a private directory by UID", () => {
