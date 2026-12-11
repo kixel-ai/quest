@@ -326,17 +326,29 @@ export class Forge {
 
 	/** GitHub's view after a landing: a PR whose head it had synced and that reached main merged. */
 	settle(): void {
-		const main = this.main();
+		// It runs before every request in `indirect` mode, so it reads main's ref from disk and remembers each
+		// ancestry answer (immutable for a pair of commits) instead of spawning git per request and open PR.
+		const main = readRefs(this.origin).get("refs/heads/main");
+		if (main === undefined) throw new Error("the upstream has no main");
 		this.repo.branches.main = main;
 		for (const pull of this.repo.pulls) {
-			if (
-				!pull.closed &&
-				spawnSync("git", ["-C", this.origin, "merge-base", "--is-ancestor", pull.head!, main]).status === 0
-			) {
+			if (!pull.closed && this.reached(pull.head!, main)) {
 				pull.closed = pull.merged = true;
 				pull.mergeCommit ??= pull.head;
 			}
 		}
+	}
+
+	private readonly ancestry = new Map<string, boolean>();
+	/** Whether `head` is an ancestor of `main`. */
+	private reached(head: string, main: string): boolean {
+		const key = `${head} ${main}`;
+		let found = this.ancestry.get(key);
+		if (found === undefined) {
+			found = spawnSync("git", ["-C", this.origin, "merge-base", "--is-ancestor", head, main]).status === 0;
+			this.ancestry.set(key, found);
+		}
+		return found;
 	}
 
 	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
