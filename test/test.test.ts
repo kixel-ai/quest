@@ -177,6 +177,7 @@ async function runIn(
 			tier: "pr",
 			all: false,
 			only: null,
+			tags: null,
 			base: undefined,
 			os: [nativeOs()],
 			failFast: false,
@@ -531,20 +532,31 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 		"flake.nix": "{}",
 		"quest.toml": [
 			'[tests.build]\ntier = "pr"\nrun = "touch ran"\ncaches = ["mbx"]\n',
-			'[tests.test]\ntier = "gate"\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
+			'[tests.test]\ntier = "gate"\ntags = ["test"]\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
 		].join(""),
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
 	expect(JSON.parse(out.stdout)).toEqual({
 		include: [
-			{ task: "build", os: "linux", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
-			{ task: "test", os: "linux", tier: "gate", after: ["build"], nix: true, capabilities: ["kvm"], caches: [] },
-			{ task: "build", os: "macos", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{ task: "build", os: "linux", tier: "pr", tags: [], after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{
+				task: "test",
+				os: "linux",
+				tier: "gate",
+				tags: ["test"],
+				after: ["build"],
+				nix: true,
+				capabilities: ["kvm"],
+				caches: [],
+			},
+			{ task: "build", os: "macos", tier: "pr", tags: [], after: [], nix: true, capabilities: [], caches: ["mbx"] },
 		],
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
 	expect(out.log).toEqual([]);
+	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux"], tags: ["test"] });
+	expect(JSON.parse(tagged.stdout).include.map(({ task }: { task: string }) => task)).toEqual(["build", "test"]);
 });
 
 test.if(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
@@ -3456,6 +3468,7 @@ test.if(posix)(
 					tier: "pr",
 					all: true,
 					only: null,
+					tags: null,
 					base: undefined,
 					os: [nativeOs()],
 					failFast: false,

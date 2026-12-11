@@ -10,15 +10,18 @@ install:
 
 wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 
-# Run the gate tests, or on Windows the native suite's nightly ones, whose names match a regex and that the change
-# affects, with the setup steps they run after: `--all` runs them whatever changed, and `--base <ref>` diffs against
-# another base. Without Nix, the contributor's own tools run each test uncached.
+# Run the gate tests, or on Windows the native suite's nightly ones, carrying a quest.toml tag (any, when empty) and
+# that the change affects, with the setup steps they run after: `--all` runs them whatever changed, and `--base <ref>`
+# diffs against another base. Without Nix, the contributor's own tools run each test uncached.
 [private]
 [positional-arguments]
-_test pattern *args:
+_test tag *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    shift # The first positional argument is the test filter.
+    shift # The first positional argument is the tag.
+    tag={{quote(tag)}}
+    tags=()
+    if [[ -n $tag ]]; then tags=(--tag "$tag"); fi
     args=("$@")
     if [[ ${1:-} && $1 != -* ]]; then
         args=(--base "$@")
@@ -46,22 +49,22 @@ _test pattern *args:
         extra=(--no-cache)
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected test.
-    picked=$(quest test --tier "$tier" --query ${args[@]+"${args[@]}"})
+    picked=$(quest test --tier "$tier" ${tags[@]+"${tags[@]}"} --query ${args[@]+"${args[@]}"})
     # These two checks need the Nix evaluator even when the contributor supplies the shell tools.
     skip='^$'
     if ((${#extra[@]})); then skip='^(package|quest-check-mise)$'; fi
     # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
     # no tier, are left to the tests that run after them.
-    names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
+    names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test($skip) | not)' <<<"$picked")
     only=()
     while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
-    if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} test is affected"; exit 0; fi
+    if ((${#only[@]} == 0)); then echo "quest: no ${tag:-gate} test is affected"; exit 0; fi
     quest test --tier "$tier" "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
 [positional-arguments]
 gate *args:
-    @just _test '.' "$@"
+    @just _test '' "$@"
 
 # Alias for the merge gate.
 alias ci := gate
@@ -69,12 +72,12 @@ alias ci := gate
 # Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|windows-check)' "$@"
+    @just _test check "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
 test *args:
-    @just _test '^(test|shell-tests|lifecycle|windows-test)' "$@"
+    @just _test test "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, and Antigravity's for

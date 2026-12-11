@@ -1882,6 +1882,7 @@ shell_env_cache = true            # set false if a custom shellHook reads untrac
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
+tags = ["check"]                  # labels quest test --tag selects it by
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1926,6 +1927,7 @@ quest test --tier gate --no-phases         # start main-phase tests without wait
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
+quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
@@ -1941,7 +1943,10 @@ depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. `--tag`
+(repeatable) keeps only the picked tests, `--only`'s included, whose `tags` name
+any of the given ones, then adds their prerequisites; a tag no test lists fails
+the run. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
@@ -2031,7 +2036,7 @@ null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and

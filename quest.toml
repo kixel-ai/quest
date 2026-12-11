@@ -1,7 +1,8 @@
-# The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tests, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tests declare files in
-# `paths` and `inputs` and inherit inputs from `after`, setup steps included, for selection and caching, so an edit
-# skips unrelated tests and a test can reuse its pass for the same inputs.
+# The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its tests
+# tagged check and test, or on Windows, where Nix runs none, the native suite's nightly ones with those tags; every test
+# carries one (test/manifest.test.ts). Tests declare files in `paths` and `inputs` and inherit inputs from `after`,
+# setup steps included, for selection and caching, so an edit skips unrelated tests and a test can reuse its pass for
+# the same inputs.
 
 [repo]
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
@@ -17,6 +18,7 @@ cache = ["devShells.default"]
 # Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 inputs = ["package.json", "bun.lock"]
@@ -36,6 +38,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tests.tsc]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
@@ -44,6 +47,7 @@ run = "bun run tsc"
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
 inputs = ["package.json", "bun.lock"]
@@ -52,6 +56,7 @@ run = "bun run tsc -p packages/server"
 # The Worker-safe readers, held to narrower types than the root project's.
 [tests.tsc-core]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/core/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
@@ -59,6 +64,7 @@ run = "bun run tsc -p packages/core/src/core"
 
 [tests.tsc-github]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/core/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
@@ -68,6 +74,7 @@ run = "bun run tsc -p packages/core/src/github"
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
 [tests.quest-check]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 run = """
 bun run --silent quest check
@@ -76,6 +83,7 @@ bun run --silent quest --root examples/export check
 
 [tests.quest-check-mise]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/cli/", "flake.nix", "flake.lock", "mise.toml", "mise.lock"]
 inputs = ["package.json", "bun.lock"]
@@ -83,6 +91,7 @@ run = "bun run --silent quest mise --check"
 
 [tests.actionlint]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = [".github/"]
 run = """
@@ -92,12 +101,14 @@ zizmor --offline .github
 
 [tests.shellcheck]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["scripts/*.sh", ".github/actions/*/*.sh"]
 run = "shellcheck scripts/*.sh .github/actions/*/*.sh"
 
 [tests.shell-tests]
 tier = "gate"
+tags = ["test"]
 paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml", ".github/actions/*/*.sh"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -111,6 +122,7 @@ bash scripts/release-plan.test.sh
 # the server's migrations; the rest of the suite runs the CLI from the workspace packages and assets/.
 [tests.test]
 tier = "gate"
+tags = ["test"]
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run test"
@@ -118,6 +130,7 @@ run = "bun run test"
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
 tier = "gate"
+tags = ["test"]
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -129,6 +142,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 # the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tests.lifecycle-bin]
 tier = "gate"
+tags = ["test"]
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -142,6 +156,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 # the gate, and Nix rather than the pass cache, which also hashes untracked files, decides whether to rebuild.
 [tests.package]
 tier = "gate"
+tags = ["test"]
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 cache = false
@@ -151,6 +166,7 @@ run = "nix build --no-link --print-build-logs .#quest"
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
 [tests.server-skew]
 tier = "gate"
+tags = ["check"]
 paths = ["packages/core/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
 inputs = ["package.json", "bun.lock"]
 cache = false
@@ -162,6 +178,7 @@ run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js typ
 
 [tests.tsc-cache]
 tier = "gate"
+tags = ["check"]
 phase = "fast"
 paths = ["packages/cache/", "packages/core/"]
 inputs = ["package.json", "bun.lock"]
@@ -175,6 +192,7 @@ run = "bun --no-env-file tsc -p packages/cache"
 # source's import.
 [tests.test-packages]
 tier = "gate"
+tags = ["test"]
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
 inputs = ["test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
@@ -190,6 +208,7 @@ run = "bun install --frozen-lockfile"
 
 [tests.windows-check]
 tier = "nightly"
+tags = ["check"]
 nix = false
 os = ["windows"]
 after = ["windows-install"]
@@ -198,6 +217,7 @@ run = "bun run check"
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tests.windows-test]
 tier = "nightly"
+tags = ["test"]
 nix = false
 os = ["windows"]
 after = ["windows-check"]

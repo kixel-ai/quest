@@ -378,7 +378,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
+				"task's units, and --all with it takes every unit. --tag keeps only the tests a run picks, --only's " +
+				"included, whose tags list names any of the given ones (a setup step has none), and fails on a tag no " +
+				"test lists. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -468,7 +470,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
-				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
+				"{include: [{task, os, tier, tags, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
@@ -476,6 +478,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
+			(value: string, previous: string[]) => [...previous, value],
+			[],
+		)
+		.option(
+			"--tag <tag>",
+			"Keep only the picked tests carrying this tag, or any other --tag given (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)
@@ -501,6 +509,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				tier: TaskTier;
 				all?: boolean;
 				only: string[];
+				tag: string[];
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
@@ -517,6 +526,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						tier: options.tier,
 						all: options.all ?? false,
 						only: options.only.length === 0 ? null : options.only,
+						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
