@@ -1852,14 +1852,14 @@ the `justfile`.
 ```toml
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
-release = "release"               # the branch release PRs merge into, if any
+stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
-tier = "pr"                       # pr, gate, nightly, or release-gate
+tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1885,6 +1885,11 @@ tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
 nix = false                       # runs on the host's own tools
 os = ["windows"]
+
+[tests.soak]
+tier = "nightly"
+run = "just soak"
+release_gate = false              # signal only: runs nightly, never holds a release
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
@@ -1921,7 +1926,15 @@ flake evaluates, whose effect reaches the derivation; a file the shell's hook
 reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
-there.
+there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
+other tier's run includes them, so a weekly suite never holds a release. A
+weekly test runs `after` only other weekly tests and setup steps.
+
+A `nightly` test that sets `release_gate = false` gives signal only: a
+nightly run runs it, but a `release-gate` run skips it, so its failure never
+holds a release. Only a nightly test takes the key, and no test that gates a
+release may run `after` such a test, directly or through others, since a
+release-gate run would pull it back in.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
 prerequisite rather than a verification: it takes no `tier`, `paths`, or
@@ -1987,8 +2000,10 @@ null for a setup step), under
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
-value, that each `after` names a test of the same or an earlier tier or a
-setup step that runs on every OS the task does, without a cycle, and the root `flake.nix` below.
+value, that each `after` names a test a run of the task's tier includes (the
+same or an earlier tier, or for a weekly test another weekly one) or a setup
+step that runs on every OS the task does, without a cycle, that no
+release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
@@ -2022,8 +2037,10 @@ terminal JUnit failure or error is a cache miss.
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
-- a `nightly` test, such as a benchmark or live interop suite, which must
-  run again on the same code
+- a `nightly` or `weekly` test, such as a benchmark or live interop suite,
+  which must run again on the same code; a deterministic nightly test may set
+  `cache = true` so a `main` nightly's passes serve the release gate, but a
+  weekly test cannot
 - a test declaring `metrics`, which describe the run that wrote them
 
 A setup step is never cached.

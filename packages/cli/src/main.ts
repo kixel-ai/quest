@@ -365,7 +365,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
-				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
+				"run runs only weekly tests, which run after only weekly tests and setup steps, and no other run " +
+				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
+				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
 				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
@@ -413,8 +416,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
 				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
 				"testsuites whose file lies in its directory.\n\n" +
-				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
-				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
+				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
+				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
 				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
@@ -434,7 +437,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +

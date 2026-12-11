@@ -36,14 +36,16 @@ export const WORKSPACES = ["cargo", "js"] as const;
 export type WorkspaceKind = (typeof WORKSPACES)[number];
 
 /**
- * The tiers a test runs in: each PR push, the merge gate, nightly, and the gate before a release. A run of a tier also
- * runs every tier before it.
+ * The tiers a test runs in: each PR push, the merge gate, nightly, the gate before a release, and weekly. A run of a
+ * tier also runs every tier before it, except that weekly stands alone: a weekly run runs only weekly tests, and no
+ * other tier's run includes them.
  */
-export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate"] as const;
+export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate", "weekly"] as const;
 export type TaskTier = (typeof TASK_TIERS)[number];
 
 /** Whether a run of tier `run` includes a test of tier `task`. */
 function includes(run: TaskTier, task: TaskTier): boolean {
+	if (run === "weekly" || task === "weekly") return run === task;
 	return TASK_TIERS.indexOf(task) <= TASK_TIERS.indexOf(run);
 }
 
@@ -72,8 +74,8 @@ export interface ManifestFmt {
 export interface ManifestRepo {
 	/** The branch PRs merge into, whose `origin` tip a run diffs against by default; `main` unless set. */
 	merge: string;
-	/** The branch release PRs merge into, or null for a repository without one. */
-	release: string | null;
+	/** The branch `main` promotes into and releases publish from; `stable` unless set. */
+	stable: string;
 	/** The flake outputs `quest cache push` publishes. */
 	cache: string[];
 	/**
@@ -135,9 +137,15 @@ export interface ManifestTask {
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
-	 * nightly tier, and never a setup step's or a task's without Nix, whose host toolchain nothing pins.
+	 * nightly and weekly tiers, and never a weekly test's, a setup step's, or a task's without Nix, whose host toolchain
+	 * nothing pins.
 	 */
 	cache: boolean;
+	/**
+	 * Whether a release-gate run includes the test, so its failure holds a release: every test before the weekly tier
+	 * unless a nightly test sets `release_gate = false` to give signal only; never a weekly test or a setup step.
+	 */
+	releaseGate: boolean;
 	/** Variables set for the task. */
 	environment: Record<string, string>;
 	/**
@@ -162,7 +170,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell", "shell_env_cache"];
+const REPO_KEYS = ["merge", "stable", "cache", "invalidate_all", "shell", "shell_env_cache"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -179,7 +187,7 @@ const SETUP_KEYS = [
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "paths", "cache"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 /** Each kind's table in quest.toml. */
 const TABLE = { test: "tests", setup: "setup" } as const;
@@ -257,8 +265,8 @@ class Reader {
 
 /**
  * Parse and validate a `quest.toml`: its TOML, every key and value, and that each `after` entry names a declared
- * test of the same tier or an earlier one, or a setup step (the only kind a setup step may name), that runs on every
- * OS this one does, without a cycle.
+ * test a run of this one's tier includes, or a setup step (the only kind a setup step may name), that runs on every
+ * OS this one does, without a cycle, and that no release-gating test runs after a `release_gate = false` one.
  */
 export function parseQuestManifest(text: string): ParsedManifest {
 	let root: Table;
@@ -300,12 +308,18 @@ export function parseQuestManifest(text: string): ParsedManifest {
 					`${header(task)} cache`,
 					"nothing pins the toolchain of a task without Nix, so its result cannot be reused",
 				);
+			else if (task.cache && task.tier === "weekly")
+				read.problem(
+					`${header(task)} cache`,
+					"a weekly test must run again on the same code, so its result cannot be reused",
+				);
 			// A result reused for a task others run after would leave them without the files it writes.
 			else if (kind === "test" && (table as Table).cache === undefined) settle.push(task);
 		}
 	}
 	for (const task of settle) task.cache &&= !tasks.some((other) => other.after.includes(task.name));
 	checkAfter(read, tasks);
+	checkReleaseGate(read, tasks);
 	checkReports(read, tasks);
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
@@ -315,7 +329,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 function readRepo(read: Reader, table: unknown): ManifestRepo {
 	const repo: ManifestRepo = {
 		merge: "main",
-		release: null,
+		stable: "stable",
 		cache: [],
 		invalidateAll: [],
 		shell: [],
@@ -325,9 +339,12 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		read.problem("repo", "expected a table");
 		return repo;
 	}
-	read.keys("[repo]", table, REPO_KEYS);
+	// `release` is named apart from other unknown keys, so a manifest written for it says what replaced it.
+	read.keys("[repo]", table, [...REPO_KEYS, "release"]);
+	if (table.release !== undefined)
+		read.problem("[repo] release", "is now `stable`, the branch `main` promotes into (`stable` unless set)");
 	if (table.merge !== undefined) repo.merge = read.string("[repo] merge", table.merge) ?? repo.merge;
-	if (table.release !== undefined) repo.release = read.string("[repo] release", table.release) ?? null;
+	if (table.stable !== undefined) repo.stable = read.string("[repo] stable", table.stable) ?? repo.stable;
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
 	if (table.invalidate_all !== undefined)
 		repo.invalidateAll = read.patterns("[repo] invalidate_all", table.invalidate_all);
@@ -422,15 +439,17 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		nix,
 		workspace: null,
 		excludeUnits: [],
-		// A test's default is settled once every task's `after` is known. A nightly test, such as a benchmark or a live
-		// interop suite, must run again on the same code, and metrics describe the run that wrote them: a reused pass
-		// would skip each. A setup step writes files its consumers read, which a reused pass would not restore.
+		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
+		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
+		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
+		// the release gate. A setup step writes files its consumers read, which a reused pass would not restore.
 		cache:
 			kind === "setup"
 				? false
 				: table.cache === undefined
-					? nix && tier !== "nightly" && table.metrics === undefined
+					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
 					: (read.boolean(field("cache"), table.cache) ?? false),
+		releaseGate: kind === "test" && tier !== "weekly",
 		environment,
 		pass: list("pass", (where, value) =>
 			read.list(where, value, (item) =>
@@ -444,6 +463,15 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
+	if (kind === "test" && table.release_gate !== undefined) {
+		const gate = read.boolean(field("release_gate"), table.release_gate);
+		if (tier !== "nightly")
+			read.problem(
+				field("release_gate"),
+				"applies only to a nightly test: pr, gate, and release-gate tests always gate a release, and weekly tests never do",
+			);
+		else if (gate !== undefined) task.releaseGate = gate;
+	}
 	if (table.cargo !== undefined)
 		read.problem(
 			field("cargo"),
@@ -524,8 +552,8 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 }
 
 /**
- * Note each `after` entry naming no task, a test of a later tier, a test from a setup step, or fewer operating
- * systems, and each cycle.
+ * Note each `after` entry naming no task, a test a run of the task's tier excludes (a later tier's, or for a weekly
+ * test any other tier's), a test from a setup step, or fewer operating systems, and each cycle.
  */
 function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
@@ -540,15 +568,10 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			// A setup step has no tier, so a test it pulled in could run outside its own.
 			if (task.tier === null && first.tier !== null)
 				read.problem(where, `\`${name}\` is a test; a setup step runs after only other setup steps`);
-			else if (
-				task.tier !== null &&
-				first.tier !== null &&
-				TASK_TIERS.indexOf(first.tier) > TASK_TIERS.indexOf(task.tier)
-			)
-				read.problem(
-					where,
-					`\`${name}\` is in the later tier ${first.tier}, so a ${task.tier} run would pull it in`,
-				);
+			// Otherwise a run of the task's tier would pull in a test that tier leaves out, and a diff could miss the
+			// task, since a change reaches it only through producers its tier's run picks from.
+			else if (task.tier !== null && first.tier !== null && !includes(task.tier, first.tier))
+				read.problem(where, `\`${name}\` is a ${first.tier} test, which a ${task.tier} run must not pull in`);
 			const missing = task.os.filter((host) => !first.os.includes(host));
 			if (missing.length > 0) read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
 		}
@@ -571,6 +594,43 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 		state.set(task.name, "done");
 	};
 	for (const task of tasks) if (!state.has(task.name)) visit(task, [task.name]);
+}
+
+/**
+ * Note each release-gating test that runs after, directly or not, a nightly test that sets `release_gate = false`,
+ * which a release-gate run would then pull in and let hold a release.
+ */
+function checkReleaseGate(read: Reader, tasks: ManifestTask[]): void {
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	for (const task of tasks) {
+		// A pr or gate test runs after no nightly test, which checkAfter notes.
+		if (!task.releaseGate || (task.tier !== "nightly" && task.tier !== "release-gate")) continue;
+		// Breadth-first, so each signal-only test is named by its shortest chain.
+		const seen = new Set<string>();
+		const queue: string[][] = task.after.map((name) => [name]);
+		while (queue.length > 0) {
+			const chain = queue.shift()!;
+			const name = chain[chain.length - 1]!;
+			const first = byName.get(name);
+			if (first === undefined || seen.has(name)) continue;
+			seen.add(name);
+			if (first.tier === "nightly" && !first.releaseGate) {
+				const via =
+					chain.length > 1
+						? `, through ${chain
+								.slice(0, -1)
+								.map((each) => `\`${each}\``)
+								.join(" -> ")}`
+						: "";
+				read.problem(
+					`${header(task)} after`,
+					`runs after \`${name}\`, which sets \`release_gate = false\`${via}, so a release-gate run would pull it in`,
+				);
+				continue;
+			}
+			for (const next of first.after) queue.push([...chain, next]);
+		}
+	}
 }
 
 /** What a run picks from a manifest. */
@@ -682,7 +742,8 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 					path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 			);
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
-		const tested = (task: ManifestTask) => task.tier !== null && includes(pick.tier, task.tier);
+		const tested = (task: ManifestTask) =>
+			task.tier !== null && includes(pick.tier, task.tier) && (pick.tier !== "release-gate" || task.releaseGate);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
 		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
 			tested,
