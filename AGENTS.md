@@ -8,7 +8,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 
 ## Upstreams & Downstreams
 
-- **Upstreams**: `kixel-ai/token-max` (`flake.nix`, used by `quest usage`, `quest implementer`, and `quest records sender`).
+- **Upstreams**: `kixel-ai/token-max` (`flake.nix`, used by `quest usage`, `quest implementer`, and `quest records flush`).
 - **Downstreams**: `kixel-ai/dotfiles` (private; host config, runners, and global agent rules), and every repository pinning `kixel-ai/quest` — notably `moq-dev/moq`, `moq-dev/moq.pro` (private), `kixel-ai/rind`, `kixel-ai/kixel.ai` (private), `kixel-ai/code` (private), `kixel-ai/rust2`, `kixel-ai/swole`, `moq-dev/studio`, `moq-dev/kodecs`, `moq-dev/web-transport`, `kixel-ai/crabx`, and `kixel-ai/token-max`.
 
 ## Development

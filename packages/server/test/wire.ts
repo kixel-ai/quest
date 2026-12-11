@@ -15,10 +15,11 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
 	records: "breakerVerdict";
 	decisions: "outcome" | "disputes";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
 /**
@@ -47,7 +48,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = never;
+type Unposted = "transcripts";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -687,6 +688,7 @@ export const CANONICAL = {
 			],
 		},
 	],
+	transcripts: [],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -793,6 +795,7 @@ const ENUMS = {
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
+	transcripts: {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

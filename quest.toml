@@ -1,8 +1,7 @@
-# The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its tests
-# tagged check and test, or on Windows, where Nix runs none, the native suite's nightly ones with those tags; every test
-# carries one ([tests.quest-check]). Tests declare files in `paths` and `inputs` and inherit inputs from `after`,
-# setup steps included, for selection and caching, so an edit skips unrelated tests and a test can reuse its pass for
-# the same inputs.
+# The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
+# check and test tests, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tests declare files in
+# `paths` and `inputs` and inherit inputs from `after`, setup steps included, for selection and caching, so an edit
+# skips unrelated tests and a test can reuse its pass for the same inputs.
 
 [repo]
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
@@ -18,7 +17,6 @@ cache = ["devShells.default"]
 # Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 inputs = ["package.json", "bun.lock"]
@@ -38,35 +36,39 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tests.tsc]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "scripts/**/*.ts", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc"
 
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
+paths = ["packages/protocol/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
 [tests.tsc-core]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["packages/core/", "tsconfig.json"]
+paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/core"
 
+# The protocol shared with the cache Worker, held to Worker types like the core's readers.
+[tests.tsc-protocol]
+tier = "gate"
+phase = "fast"
+paths = ["packages/protocol/", "tsconfig.json"]
+inputs = ["package.json", "bun.lock"]
+run = "bun run tsc -p packages/protocol"
+
 [tests.tsc-github]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["packages/core/", "tsconfig.json"]
+paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/github"
 
@@ -74,28 +76,14 @@ run = "bun run tsc -p packages/core/src/github"
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
 [tests.quest-check]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
 run = """
 bun run --silent quest check
 bun run --silent quest --root examples/export check
-# `just check` and `just test` select tests by these tags, so an untagged test would run in neither.
-untagged=$(bun run --silent quest test --tier nightly --all --os linux --os macos --os windows --query |
-	jq -r '.include[] | select(.tier != null) | select([.tags[] | select(. == "check" or . == "test")] | length != 1) | .task' | sort -u)
-if [[ -n $untagged ]]; then echo "tag each with exactly one of check or test:" $untagged >&2; exit 1; fi
 """
-
-[tests.quest-check-mise]
-tier = "gate"
-tags = ["check"]
-phase = "fast"
-paths = ["packages/cli/", "flake.nix", "flake.lock", "mise.toml", "mise.lock"]
-inputs = ["package.json", "bun.lock"]
-run = "bun run --silent quest mise --check"
 
 [tests.actionlint]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
 paths = [".github/"]
 run = """
@@ -105,53 +93,46 @@ zizmor --offline .github
 
 [tests.shellcheck]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["scripts/*.sh", ".github/actions/*/*.sh"]
-run = "shellcheck scripts/*.sh .github/actions/*/*.sh"
+paths = ["scripts/*/*.sh", ".github/actions/*/*.sh"]
+run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 
-[tests.shell-tests]
+# The release scripts and setup-mbx's configure step, run in real shells against mocked commands, apart from the
+# root suite so an edit to either runs only these. As in scripts/test.ts, the CPU budget bounds a test and the wall
+# timeout only catches a hang.
+[tests.test-scripts]
 tier = "gate"
-tags = ["test"]
-paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml", ".github/actions/*/*.sh"]
-inputs = ["package.json", "bun.lock"]
-run = """
-bash scripts/install-check.test.sh
-bash scripts/setup-mbx.test.sh
-bash scripts/installer.test.sh
-bash scripts/release-plan.test.sh
-"""
+paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
+inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
+run = "bun test --timeout 300000 ./scripts/"
 
 # test/rules.test.ts reads docs/context.md, test/skills.test.ts the installed skill stubs, and test/server-migrations.test.ts
 # the server's migrations; the rest of the suite runs the CLI from the workspace packages and assets/.
 [tests.test]
 tier = "gate"
-tags = ["test"]
-paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
 tier = "gate"
-tags = ["test"]
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run build
-bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
+bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 """
 
 # `bun run compile` runs in the ignored dist/, where `bun build --compile` stages its `.*.bun-build` temporary file in
 # the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tests.lifecycle-bin]
 tier = "gate"
-tags = ["test"]
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run compile
-bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
+bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
@@ -160,8 +141,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 # the gate, and Nix rather than the pass cache, which also hashes untracked files, decides whether to rebuild.
 [tests.package]
 tier = "gate"
-tags = ["test"]
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 cache = false
 run = "nix build --no-link --print-build-logs .#quest"
@@ -170,8 +150,7 @@ run = "nix build --no-link --print-build-logs .#quest"
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
 [tests.server-skew]
 tier = "gate"
-tags = ["check"]
-paths = ["packages/core/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
+paths = ["packages/core/", "packages/protocol/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
 inputs = ["package.json", "bun.lock"]
 cache = false
 run = "bun --no-env-file packages/server/scripts/check-skew.ts"
@@ -182,9 +161,8 @@ run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js typ
 
 [tests.tsc-cache]
 tier = "gate"
-tags = ["check"]
 phase = "fast"
-paths = ["packages/cache/", "packages/core/"]
+paths = ["packages/cache/", "packages/protocol/"]
 inputs = ["package.json", "bun.lock"]
 after = ["cache-types"]
 run = "bun --no-env-file tsc -p packages/cache"
@@ -196,10 +174,9 @@ run = "bun --no-env-file tsc -p packages/cache"
 # source's import.
 [tests.test-packages]
 tier = "gate"
-tags = ["test"]
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
-inputs = ["test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
+inputs = ["test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
@@ -212,7 +189,6 @@ run = "bun install --frozen-lockfile"
 
 [tests.windows-check]
 tier = "nightly"
-tags = ["check"]
 nix = false
 os = ["windows"]
 after = ["windows-install"]
@@ -221,12 +197,11 @@ run = "bun run check"
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tests.windows-test]
 tier = "nightly"
-tags = ["test"]
 nix = false
 os = ["windows"]
 after = ["windows-check"]
 run = """
 bun run test
 bun run build
-bun scripts/lifecycle-check.mjs dist/quest.js dev
+bun scripts/release/lifecycle-check.ts dist/quest.js dev
 """

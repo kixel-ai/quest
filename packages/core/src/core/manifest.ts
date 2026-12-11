@@ -5,7 +5,7 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./risk";
-import { TASK_VISIBILITIES, type TaskVisibility } from "./task-cache";
+import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -321,13 +321,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 		return { ok: false, problems: [`${MANIFEST_FILE}:${error.line}:${error.column}: ${message}`] };
 	}
 	const read = new Reader();
-	// Named apart from other unknown keys, so a manifest written for `quest run` says where its tables went.
-	if (root.tasks !== undefined)
-		read.problem(
-			"top level",
-			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
-		);
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land", "tasks"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
 	const land = readLand(read, root.land ?? Object.create(null));
@@ -384,10 +378,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		read.problem("repo", "expected a table");
 		return repo;
 	}
-	// `release` is named apart from other unknown keys, so a manifest written for it says what replaced it.
-	read.keys("[repo]", table, [...REPO_KEYS, "release"]);
-	if (table.release !== undefined)
-		read.problem("[repo] release", "is now `stable`, the branch `main` promotes into (`stable` unless set)");
+	read.keys("[repo]", table, REPO_KEYS);
 	if (table.merge !== undefined) repo.merge = read.string("[repo] merge", table.merge) ?? repo.merge;
 	if (table.stable !== undefined) repo.stable = read.string("[repo] stable", table.stable) ?? repo.stable;
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
@@ -506,8 +497,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		read.problem(where, "expected a table");
 		return null;
 	}
-	// `cargo` is named apart from other unknown keys, so a manifest written for it says what replaced it.
-	read.keys(where, table, [...(kind === "test" ? TEST_KEYS : SETUP_KEYS), "cargo"]);
+	read.keys(where, table, kind === "test" ? TEST_KEYS : SETUP_KEYS);
 	const field = (key: string) => `${where} ${key}`;
 
 	let tier: TaskTier | undefined;
@@ -581,11 +571,6 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			);
 		else if (gate !== undefined) task.releaseGate = gate;
 	}
-	if (table.cargo !== undefined)
-		read.problem(
-			field("cargo"),
-			'`cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
-		);
 	if (table.workspace !== undefined) {
 		const kind = WORKSPACES.find((each) => each === table.workspace);
 		if (kind !== undefined) task.workspace = kind;
@@ -603,11 +588,6 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			read.problem(
 				field("metrics"),
 				"a workspace task runs many units at once, so no metrics file can be one unit's",
-			);
-		if (/\bQUEST_CRATE\b/.test(run))
-			read.problem(
-				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 			);
 	}
 	return task;
@@ -834,7 +814,7 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell:
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
  * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
  * `[repo] shell` path picks every Nix task.
- * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
+ * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));

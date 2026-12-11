@@ -155,7 +155,7 @@ metrics = "out/bench.json"
 	]);
 });
 
-test("a workspace test runs its selected units at once, so QUEST_CRATE and per-unit metrics are refused", () => {
+test("a workspace test runs its selected units at once, so per-unit metrics are refused", () => {
 	expect(
 		manifest(
 			'[tests.t]\ntier = "pr"\nrun = "bash scripts/test-crates.sh"\nworkspace = "cargo"\nexclude_units = ["*-fuzz"]\n',
@@ -163,14 +163,12 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 	).toMatchObject({ workspace: "cargo", excludeUnits: ["*-fuzz"] });
 	expect(
 		problems(
-			'[tests.a]\ntier = "pr"\nrun = \'cargo nextest run -p "$QUEST_CRATE"\'\nworkspace = "cargo"\nmetrics = "m.json"\n',
+			'[tests.a]\ntier = "pr"\nrun = "cargo nextest run $QUEST_CARGO_PACKAGES"\nworkspace = "cargo"\nmetrics = "m.json"\n',
 		),
 	).toEqual([
 		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
-		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 	]);
-	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
-		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nexclude_units = ["a b"]\n')).toEqual([
 		"quest.toml: [tests.a] exclude_units: `a b`: expected a unit name, with `*` and `?` wildcards",
 		"quest.toml: [tests.a] exclude_units: applies only to a task with `workspace`",
 	]);
@@ -423,13 +421,11 @@ test("a run of a tier also runs the tiers before it", () => {
 	expect(pick({ tier: "release-gate", changed: null })).toEqual(["build", "test", "lint", "docs", "e2e", "bench"]);
 });
 
-test("the release tier and the [tasks.*] table are gone", () => {
+test("an unknown tier or table is refused", () => {
 	expect(problems('[tests.a]\ntier = "release"\nrun = "x"\n')).toEqual([
 		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 	]);
-	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual([
-		"quest.toml: top level: `[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
-	]);
+	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual(["quest.toml: top level: unknown key `tasks`"]);
 });
 
 test("a change to quest.toml or an invalidate_all path picks every task of the tier", () => {
@@ -674,11 +670,8 @@ test("[repo] task_cache accepts public or private and rejects other values", () 
 	]);
 });
 
-test("[repo] stable names the branch main promotes into, and the old release key says so", () => {
+test("[repo] stable names the branch main promotes into", () => {
 	expect(manifest('[repo]\nstable = "lts"\n').repo.stable).toBe("lts");
-	expect(problems('[repo]\nrelease = "release"\n')).toEqual([
-		"quest.toml: [repo] release: is now `stable`, the branch `main` promotes into (`stable` unless set)",
-	]);
 });
 
 const tiers = manifest(`

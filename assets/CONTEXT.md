@@ -1,7 +1,7 @@
 # Context
 
 Engineering rules for every task; repository instructions add to them and win on conflict.
-Hooks inject this context and load matching topic packs and rules; `quest context <name>` prints any other (`--list` lists them).
+Hooks inject this context and the repository's primary language packs; `quest context <name>` prints any other topic pack (`--list` lists them).
 
 ## Engineering
 

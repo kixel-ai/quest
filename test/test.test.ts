@@ -573,7 +573,7 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
 	expect(out.log).toEqual([]);
-	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux"], tags: ["test"] });
+	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"], tags: ["test"] });
 	expect(JSON.parse(tagged.stdout).include.map(({ task }: { task: string }) => task)).toEqual(["build", "test"]);
 });
 

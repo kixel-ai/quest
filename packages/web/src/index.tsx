@@ -938,7 +938,7 @@ function Pairing(props: { origin: string }) {
 			<p>
 				Each host pairs with this site by running <code>quest login</code>, which shows a code to approve at{" "}
 				<a href="/login">/login</a> and keeps the token it earns in <code>~/.config/quest/login.json</code>. Then{" "}
-				<code>quest records install</code> starts the sender.
+				<code>quest setup</code>'s hooks send each session's record with <code>quest records flush</code>.
 			</p>
 			{props.origin !== "https://kixel.quest" && (
 				<p>

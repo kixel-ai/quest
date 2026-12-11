@@ -202,7 +202,9 @@ export class Forge {
 	}
 
 	main(): string {
-		return git(this.origin, "rev-parse", "refs/heads/main");
+		const main = readRefs(this.origin).get("refs/heads/main");
+		if (main === undefined) throw new Error("the upstream has no main");
+		return main;
 	}
 
 	ref(repository: string, ref: string): string {
@@ -328,8 +330,7 @@ export class Forge {
 	settle(): void {
 		// It runs before every request in `indirect` mode, so it reads main's ref from disk and remembers each
 		// ancestry answer (immutable for a pair of commits) instead of spawning git per request and open PR.
-		const main = readRefs(this.origin).get("refs/heads/main");
-		if (main === undefined) throw new Error("the upstream has no main");
+		const main = this.main();
 		this.repo.branches.main = main;
 		for (const pull of this.repo.pulls) {
 			if (!pull.closed && this.reached(pull.head!, main)) {
@@ -558,10 +559,7 @@ printf '[{"number":1,"action":"fixed","head":"%s","reason":"preserve both confli
 
 /** The candidate the own queue pushed, if its branch exists. */
 export function queued(forge: Forge): string | null {
-	const found = spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${candidateBranch("main")}`], {
-		encoding: "utf8",
-	});
-	return found.status === 0 ? found.stdout.trim() : null;
+	return readRefs(forge.origin).get(`refs/heads/${candidateBranch("main")}`) ?? null;
 }
 
 /** The PRs the pushed candidate holds, in order, from its commits' `(#<number>)` titles. */

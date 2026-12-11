@@ -15,6 +15,3 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker rulings
   - If residual `quest` wrapper/scan/admission overhead stays material (>250 ms median warm `quest test` overhead, >5% host CPU in `quest` wrapper/scan overhead, or >50 ms median slot handoff), open a `/quest-plan` PR for a compiled-Bun `quest daemon` sharing the authoritative file ledger across pinned `quest` versions (plus optional service pools if integration-test startup dominates).
   - Otherwise, record the measurements in the PR and close this quest with no daemon follow-up.
 
-## Required
-
-- [Replace quest gate heuristics with a finish-first slot pool](/quest/m1/gate-slot-pool.md) - must land first so slot-pool handoff latency is measured accurately

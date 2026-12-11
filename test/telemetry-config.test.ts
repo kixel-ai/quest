@@ -95,7 +95,7 @@ async function terminalSetup(env: NodeJS.ProcessEnv, args: string[], answers: st
 	return output;
 }
 
-const HOST_QUESTION = "hardware specs";
+const HOST_QUESTION = "gated command runs";
 const transcriptsQuestion = `agent transcripts, and the decision records read from them, with its session records to ${origin}?`;
 
 test.skipIf(process.platform === "win32")(
@@ -260,7 +260,7 @@ test("explicit transcript opt-out takes effect before the host-metrics prompt", 
 			env,
 			ask: async (question) => {
 				asked = true;
-				expect(question).toContain("hardware specs");
+				expect(question).toContain(HOST_QUESTION);
 				expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 				return null;
 			},
@@ -303,20 +303,13 @@ test("malformed telemetry config fails and changing consent preserves other sett
 	const env = user();
 	const path = configPath(env);
 	mkdirSync(dirname(path), { recursive: true });
-	for (const telemetry of [
-		null,
-		{ hostMetrics: "true" },
-		{ cacheMetrics: { mbx: 5 } },
-		{ cgroupGroups: { ci: "ci" } },
-		{ cgroupGroups: { ci: ["ci.slice"] } },
-		{ cgroupGroups: { gated: ["/ci.slice"] } },
-	]) {
+	for (const telemetry of [null, { hostMetrics: "true" }, { decisions: 1 }]) {
 		const malformed = JSON.stringify({ telemetry });
 		writeFileSync(path, malformed);
 		expect(() => hostMetricsEnabled(env)).toThrow(path);
 		expect(readFileSync(path, "utf8")).toBe(malformed);
 	}
-	const telemetry = { cacheMetrics: { mbx: "http://localhost:3000/metrics" }, cgroupGroups: { ci: ["/ci.slice"] } };
+	const telemetry = { decisions: true };
 	writeFileSync(path, JSON.stringify({ telemetry }));
 	await configure(env, { hostMetrics: true });
 	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ telemetry: { ...telemetry, hostMetrics: true } });

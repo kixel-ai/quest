@@ -14,6 +14,7 @@ let
   workspaces = [
     ../packages/server
     ../packages/core
+    ../packages/protocol
   ];
 in
 stdenvNoCC.mkDerivation {
@@ -32,8 +33,8 @@ stdenvNoCC.mkDerivation {
       ../packages/server/dashboards
       ../packages/server/migrations
       ../packages/core
-      # The GitHub App's key handling, shared with the cache Worker.
-      ../packages/cache/src/shared
+      ../packages/protocol/package.json
+      ../packages/protocol/src
     ];
   };
 

@@ -114,10 +114,14 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 	const staging = mkdtempSync(`${resolve(dir)}-`);
 	try {
 		const tar = join(staging, "tree.tar");
-		const cache = await run(root, "git", "ls-tree", "--name-only", ref, "packages/cache/src");
-		if (cache.status !== 0) throw failed(`git ls-tree ${ref}`, cache);
+		// Older commits import the cache's shared modules, newer ones the protocol package: archive whichever `ref` holds.
+		const held = await run(root, "git", "ls-tree", "--name-only", ref, "packages/cache/src", "packages/protocol");
+		if (held.status !== 0) throw failed(`git ls-tree ${ref}`, held);
+		const lines = held.output.split("\n");
 		const paths = ["packages/core", WORKER_PATH];
-		if (cache.output.trim()) paths.push("packages/cache/src");
+		if (lines.includes("packages/cache/src")) paths.push("packages/cache/src");
+		const protocol = lines.includes("packages/protocol");
+		if (protocol) paths.push("packages/protocol");
 		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, ...paths);
 		if (archive.status !== 0) throw failed(`git archive ${ref}`, archive);
 		// Relative, since GNU tar reads a Windows drive's colon as a remote host.
@@ -131,6 +135,7 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 		for (const name of readdirSync(installed))
 			if (name !== "@kixel-ai") symlinkSync(join(installed, name), join(modules, name));
 		symlinkSync("../../packages/core", join(modules, "@kixel-ai/quest-core"));
+		if (protocol) symlinkSync("../../packages/protocol", join(modules, "@kixel-ai/quest-protocol"));
 		const stagedWorker = join(staging, WORKER_PATH);
 		for (const [path, module] of Object.entries(GENERATED)) {
 			mkdirSync(dirname(join(stagedWorker, path)), { recursive: true });

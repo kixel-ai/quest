@@ -85,15 +85,17 @@ person.
   stub finds no `quest`
 - `packages/cli/src/rules.ts` - the rules `quest context` prints and `quest hook`
   enforces on every agent's tool calls
-- `scripts/installer.sh` - users pipe it to a shell, and a release
+- `scripts/release/installer.sh` - users pipe it to a shell, and a release
   publishes it with its repository and tag filled in
-- `scripts/installer-release.sh` - it fills in the installer a release
+- `scripts/release/installer-release.ts` - it fills in the installer a release
   publishes for users to pipe to a shell
-- `scripts/release-plan.sh` - decides which merges publish a release
-- `scripts/release-lock.ts` - determines whether changed lockfile resolutions affect a CLI release
+- `scripts/release/release-plan.ts` - decides which merges publish a release
+- `scripts/release/release-lock.ts` - determines whether changed lockfile resolutions affect a CLI release
 - `justfile` - the production deploy entry point the workflow runs
 - `packages/cache/wrangler.jsonc` - sets the cache Worker's routes, owner allowlist, and credential bindings
 - `packages/cache/src/` - admits cache readers and writers, mints storage credentials, and signs Nix paths
+- `packages/protocol/src/` - verifies the GitHub Actions tokens the cache and server trust, and mints the GitHub App's
+  installation tokens
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations
 - `packages/web/migrations/` - D1 schema changes apply on deploy and do not roll back
 - `packages/web/wrangler.jsonc` - the bindings, routes, crons, and Durable Object migrations the deploy ships

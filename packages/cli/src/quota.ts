@@ -1,4 +1,4 @@
-// Posting GitHub account headroom and this host's Quest requests to Kixel Quest's `/quota` once an hour.
+// Posting GitHub account headroom and this host's Quest requests per clock hour to Kixel Quest's `/quota`, once an hour.
 // `GET /rate_limit` costs no quota. Samples stay queued on disk until sent or a week old.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core/core";
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
-import { previousGitHubRequests, REQUEST_HOUR } from "./github-requests";
+import { gitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
 import { telemetryUrl, telemetryToken, telemetryRecovery } from "./tokens";
 
@@ -17,11 +17,8 @@ export interface QuotaDependencies {
 	github(): GitHubDependencies;
 	fetch: typeof globalThis.fetch;
 	now(): number;
-	sleep(ms: number): Promise<unknown>;
 	/** The name this host's series is filed under. */
 	host: string;
-	/** The time between passes. */
-	interval: number;
 }
 
 // Kept per Kixel Quest URL, so a sample taken for a test server is never posted to production, nor the reverse.
@@ -76,9 +73,9 @@ function expire(deps: QuotaDependencies): string[] {
 }
 
 /**
- * One pass: sample if an hour has passed, then post each queued upload, oldest first. A 503 or an outage keeps the
+ * One pass: sample, and count each hour completed since the last sample, if an hour has passed, then post each queued upload, oldest first. A 503 or an outage keeps the
  * rest queued, a 403 or a body refused whole drops only that upload, and a 401 stops posting until `quest login`
- * signs in again, as for a refused record. Returns what happened, a line each, for the sender's log.
+ * signs in again, as for a refused record. Returns what happened, a line each, for the flush's log.
  */
 export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const { env } = deps;
@@ -90,13 +87,22 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
 	const last = readInstant(lastPath(env, url));
 	const now = deps.now();
-	if (last === null || Math.floor(now / REQUEST_HOUR) > Math.floor(last / REQUEST_HOUR)) {
+	const hour = Math.floor(now / REQUEST_HOUR);
+	if (last === null || hour > Math.floor(last / REQUEST_HOUR)) {
 		const at = Math.floor(now / 1000);
 		try {
-			const count = previousGitHubRequests(env, now);
-			if (count !== undefined) {
-				const upload = parseQuota({ host: deps.host, at, samples: [], ...count }, now);
-				writeFileSync(join(queue, `${at}.requests.json`), JSON.stringify(upload));
+			// Every hour completed since the last sample's, as flushes may be hours apart, back to the oldest whose
+			// count Kixel Quest still takes. Each is dated at the next hour's start, which /quota counts it under.
+			const first = Math.max(
+				last === null ? hour - 1 : Math.floor(last / REQUEST_HOUR),
+				Math.floor((now - QUOTA_AGE) / REQUEST_HOUR),
+			);
+			for (let counted = first; counted < hour; counted++) {
+				const count = gitHubRequests(env, counted, now);
+				if (count === undefined) continue;
+				const dated = ((counted + 1) * REQUEST_HOUR) / 1000;
+				const upload = parseQuota({ host: deps.host, at: dated, samples: [], ...count }, now);
+				writeFileSync(join(queue, `${dated}.requests.json`), JSON.stringify(upload));
 			}
 		} catch (error) {
 			lines.push(
@@ -188,16 +194,4 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		}
 	}
 	return lines;
-}
-
-/** Run `quotaPass` every `interval` until stopped; a failed pass is logged and the next one tries again. */
-export async function runQuota(deps: QuotaDependencies, log: (line: string) => void): Promise<never> {
-	for (;;) {
-		try {
-			for (const line of await quotaPass(deps)) log(line);
-		} catch (error) {
-			log(error instanceof Error ? error.message : String(error));
-		}
-		await deps.sleep(deps.interval);
-	}
 }

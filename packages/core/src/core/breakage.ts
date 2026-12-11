@@ -2,7 +2,7 @@
 // later PR naming the culprit under `## Caused by`, or from an incident a deploy or alert reports. Reverts and red
 // default-branch runs are left to the store, which reads them from the forge itself.
 import { SIZES, type Size } from "./doc";
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 import { SEVERITIES, type Severity } from "./reviews";
 import { TIERS, type Tier } from "./risk";
 
