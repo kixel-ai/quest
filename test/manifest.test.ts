@@ -827,10 +827,10 @@ run = "x"
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nphase = "slow"\n')).toEqual([
 		"quest.toml: [tests.a] phase: expected one of fast, main",
 	]);
-	expect(problems('[setup.a]\nrun = "x"\nphase = "fast"\n')).toEqual([
-		"quest.toml: [setup.a]: unknown key `phase`",
-	]);
+	expect(problems('[setup.a]\nrun = "x"\nphase = "fast"\n')).toEqual(["quest.toml: [setup.a]: unknown key `phase`"]);
 	expect(
-		problems('[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n'),
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n',
+		),
 	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
 });

@@ -304,27 +304,30 @@ test.if(posix)("--no-phases starts both phases at once, and --fail-fast still st
 	expect(out.stderr).not.toContain("fast phase");
 });
 
-test.if(posix)("a fast cache hit starts the main phase at once, and neither phase's digest reads the other's", async () => {
-	const dir = repository({
-		"flake.nix": "{}",
-		"fmt/a": "1",
-		"src/a": "1",
-		"quest.toml":
-			// Declared first, so the scan reaches build before format's hit replays.
-			'[tests.build]\ntier = "pr"\nrun = "echo built"\npaths = ["src/"]\n' +
-			'[tests.format]\ntier = "pr"\nphase = "fast"\nrun = "echo formatted"\npaths = ["fmt/"]\n',
-	});
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const go = () => runIn(dir, { tier: "gate", all: true, cache: true }, env);
-	expect(ran(await go())).toEqual(["build  | built", "format | formatted"]);
-	expect(ran(await go())).toEqual([]);
-	write(dir, { "src/a": "2" });
-	const main = await go();
-	expect(main.code, main.stderr).toBe(0);
-	expect(ran(main)).toEqual(["build  | built"]);
-	write(dir, { "fmt/a": "2" });
-	expect(ran(await go())).toEqual(["format | formatted"]);
-});
+test.if(posix)(
+	"a fast cache hit starts the main phase at once, and neither phase's digest reads the other's",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"fmt/a": "1",
+			"src/a": "1",
+			"quest.toml":
+				// Declared first, so the scan reaches build before format's hit replays.
+				'[tests.build]\ntier = "pr"\nrun = "echo built"\npaths = ["src/"]\n' +
+				'[tests.format]\ntier = "pr"\nphase = "fast"\nrun = "echo formatted"\npaths = ["fmt/"]\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = () => runIn(dir, { tier: "gate", all: true, cache: true }, env);
+		expect(ran(await go())).toEqual(["build  | built", "format | formatted"]);
+		expect(ran(await go())).toEqual([]);
+		write(dir, { "src/a": "2" });
+		const main = await go();
+		expect(main.code, main.stderr).toBe(0);
+		expect(ran(main)).toEqual(["build  | built"]);
+		write(dir, { "fmt/a": "2" });
+		expect(ran(await go())).toEqual(["format | formatted"]);
+	},
+);
 
 // Under an enclosing gate, whose group owner signals its whole process group, a task's own gate passes on no
 // signal it receives: fail-fast must still reach the command. The real gate, admitted at once.
@@ -2377,7 +2380,11 @@ test.if(posix)(
 
 		const first = await go();
 		expect(first.code, first.stderr).toBe(0);
-		const all = ["test | testing @s/a: --filter=@s/a", "test | testing b: --filter=b", "test | testing c: --filter=c"];
+		const all = [
+			"test | testing @s/a: --filter=@s/a",
+			"test | testing b: --filter=b",
+			"test | testing c: --filter=c",
+		];
 		expect(ran(first)).toEqual(all);
 		for (const unit of ["@s/a", "b", "c"]) expect(first.stderr).toContain(`quest: test (${unit}) started\n`);
 		expect(ran(await go())).toEqual([]);
