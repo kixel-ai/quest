@@ -137,13 +137,19 @@ describe("parseSessions", () => {
 		expect([unknown!.id, unknown!.repositories, unknown!.models[0]!.model]).toEqual([null, null, null]);
 	});
 
-	test("leaves out sessions of harnesses quest cannot read, which saved advice covers for agy", () => {
+	test("names token-max's Antigravity sessions agy, as quest's routing does, and leaves out harnesses quest does not count", () => {
 		const rows = parse(
 			exported(THREAD, "gpt-6.2-sol", "high", 1),
-			{ ...exported(THREAD, "gemini", "high", 1), harness: "antigravity" },
+			{
+				...exported("c1", "gemini-4-neon", "high", 1, { repositories: null, branches: [] }),
+				harness: "antigravity",
+			},
 			{ ...exported(THREAD, "x", "high", 1), harness: "opencode" },
 		);
-		expect(rows.map((row) => row.harness)).toEqual(["codex"]);
+		expect(rows.map((row) => [row.harness, row.id])).toEqual([
+			["codex", THREAD],
+			["agy", "c1"],
+		]);
 		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
 	});
 
@@ -2986,5 +2992,22 @@ exec sh -c "$*"
 		expect(withWriter.arms[0]!.mergedSpend.complete).toBe(true);
 		expect(withWriter.arms[0]!.mergedSpend.cost).toBeCloseTo(6.5, 5);
 		expect(usageLines(withWriter).join("\n")).toContain("~$6.50 per merged PR incl. fixes over 1/1");
+
+		// Once token-max lists the conversation, its record, priced from the whole transcript, replaces the reported
+		// tokens rather than adding to them, and a model it cannot price leaves the spend a lower bound.
+		const listed = (complete: boolean) => ({
+			...exported("conv-1", "gemini-4-neon", "high", 9, {
+				repositories: null,
+				branches: [],
+				start: "2026-11-06T10:00:00Z",
+				end: "2026-11-06T11:00:00Z",
+				complete,
+			}),
+			harness: "antigravity",
+		});
+		const priced = await usage(root, { since: "2026-11-05" }, deps([...sessions, ...parse(listed(true))]));
+		expect(priced.arms[0]!.mergedSpend).toMatchObject({ cost: 11, complete: true });
+		const unpriced = await usage(root, { since: "2026-11-05" }, deps([...sessions, ...parse(listed(false))]));
+		expect(unpriced.arms[0]!.mergedSpend).toMatchObject({ cost: 11, complete: false });
 	});
 });
