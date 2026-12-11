@@ -72,7 +72,6 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 	let keys = new Map<string, CryptoKey>();
 	let readAt = Number.NEGATIVE_INFINITY;
 	let triedAt = Number.NEGATIVE_INFINITY;
-	let reading: Promise<void> | null = null;
 
 	async function read(): Promise<Map<string, CryptoKey>> {
 		const response = await get(JWKS, { signal: AbortSignal.timeout(10_000) });
@@ -98,29 +97,20 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 
 	/**
 	 * GitHub's key `kid`, reading the keys again when they are older than {@link KEYS_AGE} or lack it, at most once a
-	 * {@link KEYS_RETRY}. Every request wanting fresher keys awaits the read in flight, so a cold isolate's concurrent
-	 * requests share its first read. A failed read keeps the cached keys; a key unknown while a read may not run yet, or
-	 * after a read failed, throws {@link Unavailable} rather than {@link Refused}, since GitHub may have just rotated.
+	 * {@link KEYS_RETRY} after the last read settled. Each request reads in its own context, since a Worker may cancel
+	 * the request a shared read belongs to, so a cold isolate's concurrent requests each read until one settles. A failed
+	 * read keeps the cached keys; a key unknown while a read may not run yet, or after a read failed, throws
+	 * {@link Unavailable} rather than {@link Refused}, since GitHub may have just rotated.
 	 */
 	async function key(kid: string): Promise<CryptoKey> {
-		const at = now();
 		const cached = keys.get(kid);
-		const stale = cached === undefined || at - readAt >= KEYS_AGE;
-		if (stale && reading === null && at - triedAt >= KEYS_RETRY) {
-			triedAt = at;
-			reading = read()
-				.then((read) => {
-					keys = read;
-					readAt = at;
-				})
-				.finally(() => {
-					reading = null;
-				});
-		}
-		if (stale && reading !== null) {
+		const at = now();
+		if ((cached === undefined || at - readAt >= KEYS_AGE) && at - triedAt >= KEYS_RETRY) {
 			try {
-				await reading;
+				keys = await read();
+				readAt = triedAt = now();
 			} catch (error) {
+				triedAt = now();
 				if (cached === undefined) throw new Unavailable("reading GitHub's OIDC keys failed", { cause: error });
 				console.error("re-reading GitHub's OIDC keys failed; using the cached ones", error);
 				return cached;
