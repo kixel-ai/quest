@@ -267,7 +267,8 @@ for (const tier of ["pr", "gate"] as const)
 		const out = await runIn(dir, { tier, all: true });
 		expect(out.code).toBe(1);
 		expect(out.stdout).toBe("fmt-setup   | fmt-setup\n");
-		expect(out.stderr).toContain("quest: the fast phase failed, so no main-phase task starts\n");
+		expect(out.stderr).toContain("quest: build-setup skipped, since format did not pass\n");
+		expect(out.stderr).toContain("quest: build skipped, since format did not pass\n");
 		expect(out.stderr).toContain("quest: 1 passed, 1 failed, 2 skipped\n");
 	});
 
@@ -288,7 +289,7 @@ for (const tier of ["nightly", "release-gate", "weekly"] as const)
 		const out = await runIn(dir, { tier, all: true });
 		expect(out.code).toBe(1);
 		expect(out.stdout).toContain("build       | built\n");
-		expect(out.stderr).not.toContain("fast phase");
+		expect(out.stderr).not.toContain("skipped");
 	});
 
 test.if(posix)("--no-phases starts both phases at once, and --fail-fast still stops the main one", async () => {
@@ -301,7 +302,7 @@ test.if(posix)("--no-phases starts both phases at once, and --fail-fast still st
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: format failed");
 	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
-	expect(out.stderr).not.toContain("fast phase");
+	expect(out.stderr).not.toContain("skipped");
 });
 
 test.if(posix)(

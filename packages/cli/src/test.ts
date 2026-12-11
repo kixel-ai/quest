@@ -897,9 +897,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
 	}
 	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
-	// The fast phase: the fast tests and the setup steps they run after, which a pr or gate run finishes first. Only an
-	// ordering barrier: no digest names another phase's tasks, so a fast hit lets main start at once. Cumulative tiers
-	// run everything, so a format failure never costs a nightly or release its other signal.
+	// The fast phase: the fast tests and the setup steps they run after, which a pr or gate run finishes first, each main
+	// unit waiting on them as on its `after` tasks. Only for scheduling: digests read `after` alone, so a fast hit lets
+	// main start at once. Cumulative tiers run everything, so a format failure never costs a nightly or release its
+	// other signal.
 	const fast = new Set<string>();
 	if (options.phases && (options.tier === "pr" || options.tier === "gate"))
 		for (const task of [...tasks].reverse())
@@ -911,7 +912,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// the scan reaches the main units it releases.
 	const fastUnits = units.filter((unit) => fast.has(unit.task.name));
 	const scheduled = [...fastUnits, ...units.filter((unit) => !fast.has(unit.task.name))];
-	let phaseFailed = false;
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
 	// `after`, since what it writes under that digest must not vary either. Units come after those they run after.
 	const keyed = new Set<Unit>();
@@ -1072,16 +1072,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
 					const { task } = unit;
-					if (fastUnits.length > 0 && !fast.has(task.name)) {
-						if (fastUnits.some((each) => !outcomes.has(each))) continue;
-						if (fastUnits.some((each) => outcomes.get(each) !== "passed")) {
-							if (!phaseFailed) io.stderr("quest: the fast phase failed, so no main-phase task starts\n");
-							phaseFailed = true;
-							outcomes.set(unit, "skipped");
-							continue;
-						}
-					}
-					const before = units.filter((each) => task.after.includes(each.task.name));
+					const before = units.filter(
+						(each) =>
+							task.after.includes(each.task.name) || (!fast.has(task.name) && fastUnits.includes(each)),
+					);
 					const blocker = before.find((each) => {
 						const outcome = outcomes.get(each);
 						return outcome !== undefined && outcome !== "passed";

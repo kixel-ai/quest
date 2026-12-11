@@ -166,7 +166,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 		),
 	).toEqual([
 		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
-		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
+		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
 		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',

@@ -52,9 +52,10 @@ for ((trial = 1; trial <= trials; trial++)); do
         status=0
         { time quest test --tier gate --all --no-cache ${flags[@]+"${flags[@]}"} >/dev/null 2>"$logs/$trial $mode.log" || status=$?; } 2>"$work/.tmp/time"
         read -r wall user sys <"$work/.tmp/time"
-        # The misformatted file must fail every run: a passing one measured something else.
-        if ((status == 0)); then
-            echo "quest test passed in mode $mode; see $logs/$trial $mode.log" >&2
+        # The misformatted file's format check must fail every run, and no other task: anything else measured another run.
+        failed=$(grep -E '^quest: [^ ]+ failed' "$logs/$trial $mode.log" | cut -d' ' -f2 | sort -u | tr '\n' ' ')
+        if ((status == 0)) || [[ $failed != "format " ]]; then
+            echo "expected only format to fail in mode $mode, not: ${failed:-nothing}; see $logs/$trial $mode.log" >&2
             exit 1
         fi
         printf '%s\t%s\t%s\n' "$mode" "$wall" "$(awk -v u="$user" -v s="$sys" 'BEGIN { print u + s }')" | tee -a "$results" >&2

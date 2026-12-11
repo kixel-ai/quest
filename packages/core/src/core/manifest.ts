@@ -600,7 +600,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		if (/\bQUEST_CRATE\b/.test(run))
 			read.problem(
 				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
+				"`QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 			);
 	}
 	return task;

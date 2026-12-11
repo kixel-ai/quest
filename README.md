@@ -2268,7 +2268,9 @@ once in a run of the task of its own, with `QUEST_UNITS` naming it and
 `QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
 --elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
 script, so a package that exits 0 records its pass whatever its siblings do,
-and only the failed ones run again. The command, or a wrapper script reading
+and only the failed ones run again. The runs start together, so a package's
+script must not need a workspace dependency's script to have run first, as a
+cached or diff-skipped dependency never runs either. The command, or a wrapper script reading
 either variable, must test exactly that package; Bun skips a filtered package
 without the script, so leave such packages out with `exclude_units`. A task
 that declares a `junit` report, which concurrent runs would write over, runs
