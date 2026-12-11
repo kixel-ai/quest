@@ -137,7 +137,7 @@ export function argvName(argv: string[], runs: Runs): string {
 function scriptNames(script: string, runs: Runs, parent: string[], worktree: string | undefined): (string | null)[] {
 	// Each literal cd applies to the rest of this script, starting from the caller's working directory.
 	const cd = [...parent];
-	return words(script).flatMap((argv) => {
+	return simpleCommands(script).flatMap(({ argv }) => {
 		if (argv[0] === "cd" && argv[1] !== undefined && argv[1] !== "-" && !argv[1].includes("$")) cd.push(argv[1]);
 		return argvNames(argv, runs, cd, worktree);
 	});
@@ -167,9 +167,9 @@ export function recipeWord(argv: string[]): { recipe: string; worktree?: string 
 	let command = unwrap(argv);
 	let worktree = command.worktree;
 	for (let script = shellScript(command.argv); script !== undefined; script = shellScript(command.argv)) {
-		const commands = words(script);
+		const commands = simpleCommands(script);
 		if (commands.length !== 1) return null;
-		command = unwrap(commands[0]!);
+		command = unwrap(commands[0]!.argv);
 		worktree = command.worktree ?? worktree;
 	}
 	const [program, recipe] = command.argv;
@@ -224,23 +224,34 @@ function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
 	return at;
 }
 
+/** One simple command of a shell script: its words with quotes removed, and the offset just past its last word. */
+export interface SimpleCommand {
+	argv: string[];
+	end: number;
+}
+
 /**
- * The simple commands of a shell script, each as its words with quotes removed. Redirections and their targets,
- * here-document bodies, and comments are dropped; text inside `$(…)` or backticks counts as commands of its own.
- * This reads common scripts, not every shell grammar: what it misreads becomes a `?` or a word's own name.
+ * The simple commands of a shell script. Redirections and their targets, here-document bodies, and comments are
+ * dropped; text inside `$(…)` or backticks counts as commands of its own, listed before the command holding it, and
+ * a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
+ * every shell grammar: what it misreads becomes a `?` or a word's own name.
  */
-function words(script: string): string[][] {
-	const commands: string[][] = [];
+export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
+	const commands: SimpleCommand[] = [];
 	let current: string[] = [];
+	let end = 0;
 	let word: string | null = null;
 	const heredocs: Heredoc[] = [];
 	const endWord = () => {
-		if (word !== null) current.push(word);
+		if (word !== null) {
+			current.push(word);
+			end = offset + i;
+		}
 		word = null;
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length) commands.push(current);
+		if (current.length) commands.push({ argv: current, end });
 		current = [];
 	};
 	let i = 0;
@@ -250,10 +261,10 @@ function words(script: string): string[][] {
 	 * finds it, as commands of its own; the word it sits in goes on, its output standing as a character that no real argument can contain.
 	 */
 	const substitute = (from: number, close: number) => {
-		const end = close === -1 ? n : close;
-		commands.push(...words(script.slice(from, end)));
+		const stop = close === -1 ? n : close;
+		commands.push(...simpleCommands(script.slice(from, stop), offset + from));
 		word = (word ?? "") + "\0";
-		i = end + 1;
+		i = stop + 1;
 	};
 	/** Read a quoted or plain word from `i` with no command structure, as a redirection's target. */
 	const target = (): string => {

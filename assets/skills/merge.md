@@ -1,6 +1,6 @@
 ---
 description: Use when a reviewed PR is picked to land, to check readiness and queue it. Not for fixing PRs or waiting on checks.
-guide: Deletion, Contributors, Summaries, Questions
+guide: Pull requests, Deletion, Contributors, Summaries, Questions
 ---
 
 Requires write access to the PR's base repository; stop if lacking it. Run inline (never a subagent). Never fix, push, or wait on GitHub; hand work to `/quest-iterate`. Release any hold you hold first (`quest release <pr> <token>`).

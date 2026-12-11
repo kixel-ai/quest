@@ -1,7 +1,7 @@
 # Context
 
 Engineering rules for every task; repository instructions add to them and win on conflict.
-Hooks inject this context and load matching topic packs and rules; `quest context <name>` prints any other (`--list` lists them).
+Hooks inject this context and the repository's primary language packs; `quest context <name>` prints any other topic pack (`--list` lists them).
 
 ## Engineering
 
@@ -44,13 +44,8 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 ## Checked
 
-- No em dashes in what you write: use a comma, colon, parentheses, or separate sentences. Text quoted from someone else keeps its em dashes on a `>` quote line.
-- End every GitHub post you author with a `(Written by <model> with <effort>)` line, naming the running model and its reasoning effort, or `(Written by <model>)` when the harness doesn't report the effort; never guess it.
 - Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.
 - Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.
-- Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.
 - Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.
-- Run `quest agent start` or `resume` in the foreground: it returns once the turn is queued. Collect each outcome with `quest agent wait <worktree>` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`, and run it again if the harness ends it: the agent keeps running. `tail --pid` on `/dev/null` blocks incoming messages.
 - Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.
-- Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.
 - In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.

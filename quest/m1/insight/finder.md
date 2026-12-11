@@ -4,7 +4,7 @@
 
 Once agent hosts run a `quest` release carrying the `severity` wording from [kixel-ai/quest#1734](https://github.com/kixel-ai/quest/pull/1734), `packages/core/src/core/caused.ts` (`refused()`) refuses any `## Caused by` line naming a culprit without a valid `severity` (naming the line and how to fix it), so `quest land` rejects unrated breakages before building a candidate.
 
-Non-goals: `## Caused by` parsing, finder/reviewer-name enforcement, webhook indexing, or `assets/context/pr.md` severity/replaces wording (all already shipped on `main`); historical backfill classification (dropped 2026-11-29); or target-branch `flake.lock` rev inspection shims.
+Non-goals: `## Caused by` parsing, finder/reviewer-name enforcement, webhook indexing, or `assets/AGENTS.md` ` (all already shipped on `main`); historical backfill classification (dropped 2026-11-29); or target-branch `flake.lock` rev inspection shims.
 
 ## Plan
 

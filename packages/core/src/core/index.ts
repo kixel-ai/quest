@@ -201,7 +201,16 @@ export {
 	breakageKey,
 	parseBreakage,
 } from "./breakage";
-export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeWord } from "./command";
+export {
+	COMMAND_LIMIT,
+	type Runs,
+	type SimpleCommand,
+	argvName,
+	commandName,
+	isCommandName,
+	recipeWord,
+	simpleCommands,
+} from "./command";
 export {
 	ARMS,
 	type Arm,
