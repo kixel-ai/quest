@@ -13,7 +13,7 @@ Decided 2026-12-10 (maintainer, `/quest-plan`, revised after `quest review` roun
 - ✅ **Plain union across seats, prompt bar as the only filter:** Either cross-family seat's flagged decision holds auto-merge, and each item names the seat or seats that flagged it so agreement reaches the maintainer as signal (rejected: filtering by peer cross-check and tiebreaker, since shipped code gives them no turn on a finding-free round (`crossCheck` in `packages/cli/src/review.ts`) and those rounds are exactly the auto-merge candidates, so filtering needs extra calls and a wrong dismissal merges unasked; requiring both seats to agree). A false flag costs one pick prompt, as every PR had before auto-merge.
 - ✅ **Commit status marker + PR `## Review` list + `quest status` line (no server schema change yet):** Attest pending reviewer-flagged decisions with a compact `, decisions` marker on the passing `quest review` commit status (keeping `state: "success"` within GitHub's 140-character description limit), print the flagged items in `quest review` output and PR `## Review`, and expose a `decisions` field in `quest status` (plain and `--json`) so `/quest-run` treats it as an `Ask first` trigger without blocking manual `/quest-merge` (rejected: adding `needs_decision` fields to `kixel.quest` ClickHouse ingest in the same quest; scraping PR bodies without a commit status marker).
 
-This quest explicitly authorizes editing `assets/REVIEW.md`, `assets/skills/review.md`, and `assets/skills/run.md`. Follow `quest guide prompting` — tighten existing lines rather than inflating files.
+This quest explicitly authorizes editing `assets/REVIEW.md`, `assets/AGENTS.md` (if [separate-quest-import-loop.md](/quest/m1/separate-quest-import-loop.md) has already moved `Auto-merge`/`Ask first` there), `assets/skills/review.md`, and `assets/skills/run.md`. Follow `quest guide prompting` — tighten existing lines rather than inflating files.
 
 Implementation notes:
 
@@ -37,9 +37,10 @@ Implementation notes:
 
 ## Waiting
 
-- Maintainer (action): once the parser quest merges, update every land-watcher host and the deployed Worker to a build that includes it, then delete this item; verify with `quest --version` on each host and the Worker deploy log before this quest emits `, decisions`
+- Maintainer (action): once the parser quest merges, update every land-watcher host (and the legacy Worker only if [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) has not already deleted `packages/web`) to a build that includes it, then delete this item; verify with `quest --version` on each host before this quest emits `, decisions`
 
 ## Related
 
+- [Split /quest-import out of /quest-run into its own loop](/quest/m1/separate-quest-import-loop.md) - moves `Auto-merge` / `Ask first` into `assets/AGENTS.md`
 - [Commit and push decision-blocked draft checkpoints before prompting](/quest/m1/decision-checkpoint-push.md) - handles writer-recognized decisions during start/iterate
 - [Tiebreaker v3 audit](/quest/m1/tiebreaker-v3-audit.md) - measures dismissal safety; revisit filtering decisions only if it holds and flags prove noisy

@@ -1,5 +1,5 @@
 // A real repository's history, as the core's base-merge check reads it and as GitHub's REST API serves it.
-import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -13,11 +13,6 @@ const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
 export function git(dir: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
-
-/** Whether `ancestor` is reachable from `commit`. */
-function reaches(dir: string, commit: string, ancestor: string): boolean {
-	return spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", ancestor, commit]).status === 0;
 }
 
 /** A repository on `main`, its `quest` merge driver this checkout's `quest resolve`. */
@@ -133,20 +128,21 @@ function objects(dir: string): Objects {
 	return reader;
 }
 
-/** `dir`'s history, with `base` as the PR's base branch; its reads end with the test. */
-export function gitHistory(dir: string, base = "main"): History {
-	const reader = objects(dir);
+/**
+ * `dir`'s commits, trees, blobs, and ancestry, read through its one `cat-file` process rather than a `git` process
+ * per read, since every process is slow to start on Windows and property tests ask hundreds of times.
+ */
+function walker(dir: string) {
 	/** A commit, by a name `git cat-file` resolves, with its full id. */
 	const commit = async (name: string) => {
-		const { oid, body } = await reader.read(name, "commit");
+		const { oid, body } = await objects(dir).read(name, "commit");
 		const text = body.toString("utf8");
 		const headers = text.slice(0, text.indexOf("\n\n")).split("\n");
 		const field = (key: string) =>
 			headers.filter((line) => line.startsWith(`${key} `)).map((line) => line.slice(key.length + 1));
 		return { oid, tree: field("tree")[0]!, parents: field("parent") };
 	};
-	// Each commit's ancestors, itself included, read through the one `cat-file` process rather than a `git
-	// merge-base` each, since property tests ask hundreds of times.
+	// Each commit's ancestors, itself included.
 	const lineages = new Map<string, Promise<Set<string>>>();
 	const ancestors = async (name: string): Promise<Set<string>> => {
 		const { oid, parents } = await commit(name);
@@ -160,14 +156,12 @@ export function gitHistory(dir: string, base = "main"): History {
 		return found;
 	};
 	return {
-		async commit(sha) {
-			const { tree, parents } = await commit(sha);
-			return { tree, parents };
-		},
-		async tree(oid) {
+		commit,
+		ancestors,
+		async tree(oid: string) {
 			// Each entry is `<mode> <name>\0` and a binary id as wide as the tree's own (SHA-1 or SHA-256); git
 			// stores a directory's mode without its leading zero.
-			const { oid: id, body } = await reader.read(oid, "tree");
+			const { oid: id, body } = await objects(dir).read(oid, "tree");
 			const width = id.length / 2;
 			const entries = new Map<string, TreeEntry>();
 			for (let at = 0; at < body.length;) {
@@ -184,86 +178,99 @@ export function gitHistory(dir: string, base = "main"): History {
 			}
 			return entries;
 		},
-		async blob(oid) {
-			return new Uint8Array((await reader.read(oid, "blob")).body);
+		async blob(oid: string) {
+			return (await objects(dir).read(oid, "blob")).body;
 		},
-		async mergeBase(a, b) {
-			// As `git merge-base --all`: the common ancestors no other common ancestor descends from.
+		/** As `git merge-base --all`: the common ancestors no other common ancestor descends from. */
+		async mergeBases(a: string, b: string) {
 			const [ofA, ofB] = await Promise.all([ancestors(a), ancestors(b)]);
 			const common = [...ofA].filter((oid) => ofB.has(oid));
 			const older = new Set<string>();
 			for (const oid of common)
 				for (const parent of (await commit(oid)).parents)
 					for (const ancestor of await ancestors(parent)) older.add(ancestor);
-			const lowest = common.filter((oid) => !older.has(oid));
+			return common.filter((oid) => !older.has(oid));
+		},
+	};
+}
+
+/** `dir`'s history, with `base` as the PR's base branch; its reads end with the test. */
+export function gitHistory(dir: string, base = "main"): History {
+	const walk = walker(dir);
+	return {
+		async commit(sha) {
+			const { tree, parents } = await walk.commit(sha);
+			return { tree, parents };
+		},
+		tree: walk.tree,
+		async blob(oid) {
+			return new Uint8Array(await walk.blob(oid));
+		},
+		async mergeBase(a, b) {
+			const lowest = await walk.mergeBases(a, b);
 			return lowest.length === 1 ? lowest[0]! : null;
 		},
 		async onBase(sha) {
-			const [{ oid }, reached] = await Promise.all([commit(sha), ancestors(base)]);
+			const [{ oid }, reached] = await Promise.all([walk.commit(sha), walk.ancestors(base)]);
 			return reached.has(oid);
 		},
 	};
 }
 
 /**
- * The GitHub REST routes the base-merge check and the review readers call for `repository`, answered from `dir`:
- * commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
+ * The GitHub REST routes the base-merge check and the review readers call for `repository`, answered from `dir`
+ * through its `cat-file` process: commits, trees, blobs, and comparisons, as JSON or, through `git diff`, as a diff.
+ * Undefined for any other request.
  */
 export function gitRoutes(
 	dir: string,
 	repository = "example/project",
-): (url: URL, init?: RequestInit) => Response | undefined {
+): (url: URL, init?: RequestInit) => Promise<Response | undefined> {
 	const prefix = `/repos/${repository}`;
-	const resolve = (ref: string) => git(dir, "rev-parse", decodeURIComponent(ref));
-	return (url, init) => {
+	const walk = walker(dir);
+	return async (url, init) => {
 		if (!url.pathname.startsWith(`${prefix}/`)) return undefined;
 		const route = url.pathname.slice(prefix.length);
 		const object = /^\/git\/(commits|trees|blobs)\/([0-9a-f]{40})$/.exec(route);
 		if (object?.[1] === "commits") {
-			const [, ...parents] = git(dir, "rev-list", "--parents", "-n", "1", object[2]!).split(" ");
-			return Response.json({
-				sha: object[2],
-				tree: { sha: git(dir, "rev-parse", `${object[2]}^{tree}`) },
-				parents: parents.map((sha) => ({ sha })),
-			});
+			const { oid, tree, parents } = await walk.commit(object[2]!);
+			return Response.json({ sha: oid, tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
 		}
 		if (object?.[1] === "trees") {
-			const tree = [
-				...execFileSync("git", ["-C", dir, "ls-tree", "-z", object[2]!], { encoding: "utf8" }).split("\0"),
-			]
-				.filter(Boolean)
-				.map((line) => {
-					const [info, path] = line.split("\t") as [string, string];
-					const [mode, type, sha] = info.split(" ");
-					return { path, mode, type, sha };
-				});
+			const tree = [...(await walk.tree(object[2]!))].map(([path, { mode, type, oid }]) => ({
+				path,
+				mode,
+				type,
+				sha: oid,
+			}));
 			return Response.json({ sha: object[2], tree, truncated: false });
 		}
 		if (object?.[1] === "blobs") {
-			const bytes = execFileSync("git", ["-C", dir, "cat-file", "blob", object[2]!]);
+			const bytes = await walk.blob(object[2]!);
 			return Response.json({ sha: object[2], content: bytes.toString("base64"), encoding: "base64" });
 		}
 		const compare = /^\/compare\/(.+)\.\.\.([^.].*)$/.exec(route);
 		if (!compare) return undefined;
-		const [from, to] = [resolve(compare[1]!), resolve(compare[2]!)];
+		// A branch name resolves afresh on each read, as the test moves it.
+		const [{ oid: from }, { oid: to }] = await Promise.all(
+			[compare[1]!, compare[2]!].map((ref) => walk.commit(decodeURIComponent(ref))),
+		);
 		if (new Headers(init?.headers).get("Accept") === "application/vnd.github.diff")
 			return new Response(execFileSync("git", ["-C", dir, "diff", `${from}...${to}`], { encoding: "utf8" }));
-		const status =
-			from === to
-				? "identical"
-				: reaches(dir, from, to)
-					? "behind"
-					: reaches(dir, to, from)
-						? "ahead"
-						: "diverged";
-		const count = (range: string) => Number(git(dir, "rev-list", "--count", range));
+		const [ofFrom, ofTo, bases] = await Promise.all([
+			walk.ancestors(from),
+			walk.ancestors(to),
+			walk.mergeBases(from, to),
+		]);
+		const status = from === to ? "identical" : ofFrom.has(to) ? "behind" : ofTo.has(from) ? "ahead" : "diverged";
 		return Response.json({
 			status,
 			// As git counts them, which GitHub's are.
-			ahead_by: count(`${from}..${to}`),
-			behind_by: count(`${to}..${from}`),
+			ahead_by: [...ofTo].filter((oid) => !ofFrom.has(oid)).length,
+			behind_by: [...ofFrom].filter((oid) => !ofTo.has(oid)).length,
 			base_commit: { sha: from },
-			merge_base_commit: { sha: git(dir, "merge-base", from, to) },
+			// Git picks one of several, as on a criss-cross merge.
+			merge_base_commit: { sha: bases.length === 1 ? bases[0] : git(dir, "merge-base", from, to) },
 			files: [],
 		});
 	};

@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { implementer } from "../packages/cli/src/models-record";
+import { ranModel } from "../packages/cli/src/land-fix";
 import { fixes } from "../packages/cli/src/land-fixer";
 import type { Risk, Round, Tally } from "../packages/cli/src/review";
 import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
@@ -752,6 +753,10 @@ describe("PR records", () => {
 		expect(fixes("## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n")).toEqual([
 			"quest land watch",
 		]);
+		// Only a model's fixes count as land fixes: the watcher's base merge and a [land.generated] pass ran none.
+		const body =
+			"## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\nmechanical fix by quest land generate: `regenerated nix` (head y)\nmechanical fix by Claude: `add the file` (head z)\n";
+		expect(fixes(body).filter(ranModel)).toEqual(["Claude"]);
 	});
 
 	test("an Implementer line's own size follows its effort", () => {
@@ -930,9 +935,9 @@ function postedQuery(posted: Posted, queries: string[] = []) {
 	const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
 		const sql = String(init?.body);
 		queries.push(sql);
-		const rows = sql.includes("FROM review_runs")
+		const rows = sql.includes("FROM v_review_runs")
 			? posted.runs
-			: sql.includes("FROM review_rounds")
+			: sql.includes("FROM v_review_rounds")
 				? posted.rounds
 				: sql.includes("FROM v_finding_outcomes")
 					? posted.findings
@@ -2230,7 +2235,8 @@ exec sh -c "$*"
 		// Its tier, predicted at review, reads beside the severity its fix's line says resulted.
 		expect(usageLines(report).join("\n")).toMatch(/ {3}#2 {3}tier medium, severity high, XS, /);
 		expect(queries).toHaveLength(3);
-		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND (v\.)?number IN \([^)]*\b2\b/);
+		for (const sql of queries)
+			expect(sql).toMatch(/\(id = 1001 OR unresolved = 'acme\/proj'\) AND number IN \([^)]*\b2\b/);
 		expect(usageLines(report).join("\n")).toContain(
 			"  review: Claude Code, claude-opus-5-5, high effort, third; round 1, score 7/10; rounds 1, first round 1 (medium 1); findings 1 (medium 1): fixed 0, refuted 0, settled 1, open 0",
 		);

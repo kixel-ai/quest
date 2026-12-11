@@ -7,14 +7,13 @@
   callPackage,
   bun,
   git,
+  questLock ? callPackage ./lock.nix { },
 }:
 let
-  lock = callPackage ./lock.nix { };
   # Workspaces whose code the server imports, by package name or relative path.
   workspaces = [
     ../packages/server
     ../packages/core
-    ../packages/cli
   ];
 in
 stdenvNoCC.mkDerivation {
@@ -33,18 +32,14 @@ stdenvNoCC.mkDerivation {
       ../packages/server/dashboards
       ../packages/server/migrations
       ../packages/core
-      ../packages/cli/package.json
-      ../packages/cli/src
       # The GitHub App's key handling, shared with the cache Worker.
       ../packages/cache/src/shared
-      # The CLI modules the server imports load these as text.
-      ../assets
     ];
   };
 
   configurePhase = ''
     runHook preConfigure
-    ${lock.unpack workspaces}
+    ${questLock.nodeModules { inherit workspaces; }}
     runHook postConfigure
   '';
 

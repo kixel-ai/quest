@@ -1,8 +1,9 @@
 // The merge queue watcher's record of flaky tests: each flaky verdict the fixer gives, by the test it
-// names, and the commit that disables a test seen flaking twice, which the watcher opens as a PR.
+// names, and the commit that disables a test seen flaking twice on the merge branch, which the watcher opens as a PR.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
-import { comparePaths, isMilestone } from "@kixel-ai/quest-core/core";
+import { comparePaths, isMilestone, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
+import { parse as parseToml, TomlError } from "smol-toml";
 import { BOT, git, tryGit } from "./land";
 import { FLAKY_INPUT, type FixResult, type KnownFlaky, signature } from "./land-fix";
 import { validateFix } from "./land-fixer";
@@ -102,6 +103,34 @@ function questFor(root: string, base: string, tests: FlakyTest[], failure: strin
 		const path = `${milestone}/flaky/${index === 1 ? name : `${name}-${index}`}.md`;
 		if (!taken.has(path) && tryGit(root, ["cat-file", "-e", `${base}:${path}`]).status !== 0) return path;
 	}
+}
+
+/** The merge branch a `quest.toml` without `[repo] merge` has. */
+const DEFAULT_MERGE = (parseQuestManifest("") as { ok: true; manifest: { repo: { merge: string } } }).manifest.repo
+	.merge;
+
+/**
+ * The branch PRs merge into, as `[repo] merge` in `quest.toml` at `commit` names it (`main` without one), or null
+ * when that file is not TOML or `merge` is not a string. Only this key is read, so a manifest written for another
+ * quest release still names it. Only a queue on this branch records flaky verdicts and disables a test: on another,
+ * such as `stable`, a skip would land a change the merge branch never had.
+ */
+export function mergeBranch(root: string, commit: string): string | null {
+	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
+	if (shown.status !== 0) return DEFAULT_MERGE;
+	let merge: unknown;
+	try {
+		const repo = parseToml(shown.stdout).repo;
+		merge =
+			typeof repo === "object" && repo !== null && !Array.isArray(repo)
+				? (repo as { merge?: unknown }).merge
+				: undefined;
+	} catch (error) {
+		if (error instanceof TomlError) return null;
+		throw error;
+	}
+	if (merge === undefined) return DEFAULT_MERGE;
+	return typeof merge === "string" && merge.trim() !== "" ? merge : null;
 }
 
 /** GitHub's own job URLs, the only links a quest takes from the fixer's round. */

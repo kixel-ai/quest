@@ -668,16 +668,20 @@ export function contains(root: string, ancestor: string, head: string): boolean 
 	return tryGit(root, ["merge-base", "--is-ancestor", ancestor, head]).status === 0;
 }
 
-/** A merge whose first parent remains the approved PR head; no PR hooks or config run. */
+/**
+ * A merge whose first parent remains the approved PR head; no PR hooks or config run. `settle`, given the worktree a
+ * conflicted merge left, may resolve every conflict there and return true to commit it anyway.
+ */
 export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
+	settle?: (dir: string) => boolean,
 ): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
-		if (result.status !== 0)
+		if (result.status !== 0 && !settle?.(dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(dir, head);
 		const tree = git(dir, ["write-tree"]);

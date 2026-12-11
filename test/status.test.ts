@@ -1227,7 +1227,7 @@ describe("the review record", () => {
 			const { record, warnings } = await read(
 				{
 					statuses,
-					git: (url, init) => {
+					git: async (url, init) => {
 						// A diff too large for GitHub to send, or a commit GitHub fails to read.
 						if (
 							refuse === "diff" &&

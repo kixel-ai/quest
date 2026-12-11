@@ -3,7 +3,15 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { array, GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
+import {
+	array,
+	type CachedResponse,
+	GitHub,
+	type GitHubDependencies,
+	object,
+	type ResponseCache,
+	string,
+} from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { BOT, git } from "./land";
 import { lockFile } from "./lock";
@@ -131,10 +139,97 @@ export async function repositoryId(github: GitHub, repository: Repository): Prom
 	return id;
 }
 
+/** Remaining rate-limit budget observed from GitHub API response headers, per resource. */
+export interface RateLimit {
+	remaining: number;
+	limit: number;
+	/** Epoch milliseconds when the window resets, when GitHub reported one. */
+	reset?: number;
+}
+
+/** Shortest active-build poll interval, when GitHub API quota is healthy. */
+export const ACTIVE_MIN_DELAY = 5_000;
+/** Upper end of normal active-build polling before low-quota backoff toward {@link IDLE_DELAY}. */
+export const ACTIVE_MAX_DELAY = 10_000;
+/** Poll interval when idle, and the safety-net cadence for full passes while active. */
+export const IDLE_DELAY = 60_000;
+
+/** How soon the daemon runs its next pass: at once, on the short active-build cadence, or on the idle minute cadence. */
+export type PassState = "immediate" | "active" | "idle";
+
+/** Record a GitHub response's rate-limit headers per resource, ignoring responses without them. */
+export function recordRateLimit(limits: Map<string, RateLimit>, headers: Headers): void {
+	const rawRemaining = headers.get("x-ratelimit-remaining");
+	const rawLimit = headers.get("x-ratelimit-limit");
+	if (rawRemaining === null || rawLimit === null || rawRemaining === "" || rawLimit === "") return;
+	const remaining = Number(rawRemaining);
+	const limit = Number(rawLimit);
+	if (!Number.isFinite(remaining) || !Number.isFinite(limit) || limit <= 0) return;
+	const rawReset = headers.get("x-ratelimit-reset");
+	const resetSeconds = rawReset !== null && rawReset !== "" ? Number(rawReset) : NaN;
+	const resource = headers.get("x-ratelimit-resource") || "core";
+	limits.set(resource, {
+		remaining,
+		limit,
+		...(Number.isFinite(resetSeconds) && resetSeconds > 0 ? { reset: resetSeconds * 1000 } : {}),
+	});
+}
+
+/**
+ * Adaptive active-build poll interval: 5s when quota is healthy (>=50% remaining), ramping smoothly to 10s
+ * down to 20% remaining, then backing off smoothly to 60s at <=5% remaining. Expired windows are ignored.
+ */
+export function activePollDelay(limits: Iterable<RateLimit>, now: number): number {
+	let ratio = 1;
+	for (const entry of limits) {
+		if (entry.limit <= 0) continue;
+		if (entry.reset !== undefined && entry.reset <= now) continue;
+		ratio = Math.min(ratio, Math.max(0, entry.remaining) / entry.limit);
+	}
+	if (ratio >= 0.5) return ACTIVE_MIN_DELAY;
+	if (ratio >= 0.2)
+		return ACTIVE_MIN_DELAY + Math.round(((0.5 - ratio) / 0.3) * (ACTIVE_MAX_DELAY - ACTIVE_MIN_DELAY));
+	if (ratio <= 0.05) return IDLE_DELAY;
+	return ACTIVE_MAX_DELAY + Math.round(((0.2 - ratio) / 0.15) * (IDLE_DELAY - ACTIVE_MAX_DELAY));
+}
+
+/** In-memory LRU {@link ResponseCache} bounded by entry count and bytes so long-lived daemons revalidate GETs by ETag. */
+export function memoryResponseCache(maxEntries = 256, maxBytes = 8 * 1024 * 1024): ResponseCache {
+	const entries = new Map<string, { value: CachedResponse; bytes: number }>();
+	let total = 0;
+	return {
+		async get(key) {
+			const hit = entries.get(key);
+			if (!hit) return undefined;
+			entries.delete(key);
+			entries.set(key, hit);
+			return hit.value;
+		},
+		async set(key, value) {
+			const bytes = value.body.length;
+			if (bytes > 1024 * 1024 || bytes > maxBytes) return;
+			const existing = entries.get(key);
+			if (existing) {
+				total -= existing.bytes;
+				entries.delete(key);
+			}
+			entries.set(key, { value, bytes });
+			total += bytes;
+			while (entries.size > maxEntries || total > maxBytes) {
+				const oldestKey = entries.keys().next().value;
+				if (oldestKey === undefined) break;
+				total -= entries.get(oldestKey)!.bytes;
+				entries.delete(oldestKey);
+			}
+		},
+	};
+}
+
 /** Refresh before expiry and retry a revoked token once; callers never retain an expired token. */
 export function apiDependencies(
 	mint: () => Promise<string>,
 	base: Omit<GitHubDependencies, "token">,
+	limits?: Map<string, RateLimit>,
 ): GitHubDependencies {
 	let cached: { token: string; until: number } | undefined;
 	return {
@@ -143,7 +238,11 @@ export function apiDependencies(
 		fetch: (async (input, init) => {
 			// A merge's fresh, PR-scoped token must not be replaced by the cached queue token.
 			const authorization = new Headers(init?.headers).get("Authorization");
-			if (authorization && authorization !== "Bearer quest-api") return base.fetch(input, init);
+			if (authorization && authorization !== "Bearer quest-api") {
+				const response = await base.fetch(input, init);
+				if (limits) recordRateLimit(limits, response.headers);
+				return response;
+			}
 			const request = async () => {
 				if (!cached || base.now() >= cached.until)
 					cached = { token: await mint(), until: base.now() + 50 * 60_000 };
@@ -156,6 +255,7 @@ export function apiDependencies(
 				cached = undefined;
 				response = await request();
 			}
+			if (limits) recordRateLimit(limits, response.headers);
 			return response;
 		}) as typeof fetch,
 	};
@@ -216,26 +316,28 @@ export async function startDaemon(
 	};
 }
 
-/** Retry a failed pass independently of the lifetime of the daemon. */
+/** Retry a failed pass independently of the lifetime of the daemon, sleeping by pass state. */
 export async function daemonLoop(
-	iteration: () => Promise<boolean>,
+	iteration: () => Promise<PassState>,
 	deps: Pick<GitHubDependencies, "sleep" | "warn">,
 	stopped = () => false,
+	activeDelay: () => number = () => ACTIVE_MIN_DELAY,
 ): Promise<void> {
 	let backoff = 1000;
 	while (!stopped()) {
 		let delay = 0;
 		try {
-			const active = await iteration();
+			const state = await iteration();
 			backoff = 1000;
-			if (!active) delay = 60_000;
+			if (state === "active") delay = activeDelay();
+			else if (state === "idle") delay = IDLE_DELAY;
 		} catch (error) {
 			deps.warn(
 				`quest land: ${error instanceof Error ? error.message : String(error)}; retrying in ${backoff / 1000}s`,
 			);
 			delay = backoff;
-			backoff = Math.min(backoff * 2, 60_000);
+			backoff = Math.min(backoff * 2, IDLE_DELAY);
 		}
-		if (delay) await deps.sleep(delay);
+		if (delay > 0) await deps.sleep(delay);
 	}
 }

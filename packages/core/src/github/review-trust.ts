@@ -114,6 +114,15 @@ export interface ReviewStatus {
 }
 
 /**
+ * A deterministic regeneration the land watcher proved itself, which carries a review of the commit it regenerated:
+ * `quest check --fix` it replayed byte for byte on `parent`, the head's only parent, or a `[land.generated]` pass whose
+ * tree it validated and whose commit it wrote, on `parents`: the PR head it regenerated, then the base it merged, if
+ * any. `earlier` lists, nearest first, the PR heads that head itself regenerated in turn, as the watcher's records show.
+ */
+export type Regeneration =
+	{ kind: "check-fix"; parent: string } | { kind: "generated"; parents: string[]; earlier: string[] };
+
+/**
  * Why `sha`, the head of `pr` about to land, must wait for a new `quest review` round, or null when it may land.
  * The newest `quest review` status a writer set on a commit of the PR whose diff is the head's, or that the head only
  * cleanly merged the base since, decides it: the head lands whatever its tier when that status passed, classified
@@ -123,17 +132,20 @@ export interface ReviewStatus {
  * a `quest review` status on any of the PR's commits rates it high, or when its diff from its merge base with the base
  * touches a path the base's risk file holds high.
  *
- * `regenerated` names the head's parent when the caller replayed a deterministic regeneration, such as
- * `quest check --fix`, on that parent and got the head's tree byte for byte: a head no status of its own diff covers is
- * then covered by the parent's high review, when GitHub also names that commit as the head's only parent. Only the
- * caller's own replay establishes that, so no status, whoever set it, ever stands in for it, and a review of the head's
- * own diff, passing or not, always outranks it.
+ * `regenerated` names a regeneration the caller proved: a head no status of its own diff covers is then covered by the
+ * regenerated commit's passing review, when GitHub names exactly the regeneration's parents as the head's. A
+ * `quest check --fix` replay may make the head high, so only a high review carries across it; a `[land.generated]`
+ * pass changes only files the base's own command derives from the reviewed tree and the merged base, so any passing
+ * tier carries, even where the regenerated files are high, and so does one of each earlier head the pass's chain
+ * regenerated, the nearest one any review rated deciding. Only the caller's own proof establishes a regeneration, so
+ * no status, whoever set it, ever stands in for it, and a review of the head's own diff, passing or not, always
+ * outranks it.
  */
 export async function unreviewedHigh(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	sha: string,
-	regenerated?: string,
+	regenerated?: Regeneration,
 ): Promise<string | null> {
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
@@ -145,16 +157,29 @@ export async function unreviewedHigh(
 	if (high === null) return null;
 	let carried = "";
 	if (regenerated !== undefined) {
-		const parent = regenerated.toLowerCase();
+		const expected = (regenerated.kind === "check-fix" ? [regenerated.parent] : regenerated.parents).map((parent) =>
+			parent.toLowerCase(),
+		);
+		const parent = expected[0]!;
 		const parents = await commitParents(github, pr, head);
 		if (own.counted !== null) carried = `; a review of its own diff outranks its regeneration of ${parent}`;
-		else if (parents.length !== 1 || parents[0] !== parent)
-			carried = `; ${parent} is not its only parent, so its regeneration carries nothing`;
+		else if (parents.join(" ") !== expected.join(" "))
+			carried =
+				regenerated.kind === "check-fix"
+					? `; ${parent} is not its only parent, so its regeneration carries nothing`
+					: `; its parents are not ${expected.join(" then ")}, so its [land.generated] regeneration carries nothing`;
 		else {
-			const before = await coverage(github, pr, parent, statuses, riskFile);
-			// The regeneration may make the head high, so only a high review of the parent covers it.
-			if (before.uncovered === null && before.counted!.attested.tier === "high") return null;
-			carried = `; it regenerates ${parent}, but ${before.uncovered === null ? `${parent}'s review is ${before.counted!.attested.tier}, not high` : `for that commit ${before.uncovered}`}`;
+			// Along a chain of regenerations the nearest head any review rated decides, else the first head's coverage.
+			let link = parent;
+			let before = await coverage(github, pr, link, statuses, riskFile);
+			for (const earlier of regenerated.kind === "generated" ? regenerated.earlier : []) {
+				if (before.counted !== null) break;
+				const next = await coverage(github, pr, earlier, statuses, riskFile);
+				if (next.counted !== null) [link, before] = [earlier, next];
+			}
+			const tier = before.counted?.attested.tier;
+			if (before.uncovered === null && (regenerated.kind === "generated" || tier === "high")) return null;
+			carried = `; it regenerates ${link}, but ${before.uncovered === null ? `${link}'s review is ${tier}, not high` : `for that commit ${before.uncovered}`}`;
 		}
 	}
 	return `${sha} is high, since ${high}, and ${own.uncovered}${carried}`;

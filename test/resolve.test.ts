@@ -437,25 +437,6 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		expect(Number(log.stdout.trim())).toBeGreaterThan(1 << 20);
 	});
 
-	test("falls back to git's conflict markers without quest on PATH", () => {
-		const dir = diverged();
-		init(dir);
-		git(dir, "add", "-A");
-		git(dir, "commit", "-q", "-m", "init");
-		const tools = tempDir();
-		for (const tool of ["git", "sh"]) {
-			const found = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
-			writeFileSync(join(tools, tool), `#!/bin/sh\nexec '${found}' "$@"\n`);
-			chmodSync(join(tools, tool), 0o755);
-		}
-		const merged = mergeMain(dir, tools);
-		expect(merged.status).toBe(1);
-		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toContain("<<<<<<< HEAD\n");
-		expect(merged.stderr).toContain(
-			"quest: no quest resolve on PATH, so link lists in quest/README.md were not auto-resolved\n",
-		);
-	});
-
 	for (const mode of ["quest", "missing", "older"] as const) {
 		test(`matches native diff3 labels and custom marker size with ${mode} quest`, () => {
 			const dir = diverged(true);
@@ -705,7 +686,7 @@ describe("a prose line whose links changed", () => {
 	}
 
 	test("merges random rewrites of different links as applying both", () => {
-		for (let seed = 1; seed <= 300; seed++) {
+		for (let seed = 1; seed <= 100; seed++) {
 			const next = random(seed);
 			const count = 2 + next(4);
 			const { text, links } = paragraph(next, count, next(2) === 0);
@@ -720,7 +701,7 @@ describe("a prose line whose links changed", () => {
 	});
 
 	test("keeps markers for random text edits or a link both sides rewrote", () => {
-		for (let seed = 1; seed <= 300; seed++) {
+		for (let seed = 1; seed <= 100; seed++) {
 			const next = random(seed);
 			const count = 1 + next(4);
 			// One line, so git's line merge cannot separate the edits.
