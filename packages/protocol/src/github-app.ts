@@ -93,7 +93,7 @@ export async function githubApp(options: {
 }): Promise<GitHubApp> {
 	const { id, userAgent } = options;
 	const get = options.fetch ?? ((input, init) => fetch(input, init));
-	const now = options.now ?? Date.now;
+	const now = options.now ?? (() => Date.now());
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub App ID");
 	const key = await appKey(options.pem);
 	const tokens = new Map<number, { scope: string; value: string; expires: number }>();

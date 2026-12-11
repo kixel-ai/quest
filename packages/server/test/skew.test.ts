@@ -223,7 +223,7 @@ describe("missing wire modules", () => {
 		} finally {
 			tree.remove();
 		}
-		// A merge base from before the protocol package resolves none, rather than the checkout's.
+		// A merge base from before the protocol package links none.
 		const old = repo([PARSERS_PATH, PAYLOADS_PATH]);
 		const before = extract(old.root, old.sha, join(old.root, ".tmp"));
 		try {

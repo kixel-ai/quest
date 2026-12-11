@@ -133,3 +133,20 @@ test("a verifier that never read GitHub's keys answers retry-later while GitHub 
 	state.down = false;
 	expect(await verify(await jwt({}, { at: state.now }))).toEqual({ job: "build" });
 });
+
+test("concurrent requests on a cold verifier share its first read of GitHub's keys", async () => {
+	const { state, verify } = harness();
+	const tokens = await Promise.all([jwt(), jwt({ job: "lint" }), jwt({ job: "test" })]);
+	expect(await Promise.all(tokens.map((token) => verify(token)))).toEqual([
+		{ job: "build" },
+		{ job: "lint" },
+		{ job: "test" },
+	]);
+	expect(state.reads).toBe(1);
+	// A read that fails fails every request waiting on it as retry-later, without another read.
+	const cold = harness();
+	cold.state.down = true;
+	const results = await Promise.allSettled(tokens.map((token) => cold.verify(token)));
+	for (const result of results) expect(result.status === "rejected" && result.reason).toBeInstanceOf(Unavailable);
+	expect(cold.state.reads).toBe(1);
+});

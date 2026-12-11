@@ -104,7 +104,8 @@ export async function load(root: string): Promise<Wire> {
 
 /**
  * The workspaces whose parsers a revision's wire modules import, each extracted from that revision so a comparison
- * never resolves the checkout's own. A revision from before the protocol package lacks it and resolves none.
+ * never resolves the checkout's own. A revision from before the protocol package lacks it and links none, which its
+ * modules never import.
  */
 const WORKSPACES = [
 	["packages/core", "@kixel-ai/quest-core"],

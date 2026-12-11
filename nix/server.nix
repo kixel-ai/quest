@@ -33,7 +33,8 @@ stdenvNoCC.mkDerivation {
       ../packages/server/dashboards
       ../packages/server/migrations
       ../packages/core
-      ../packages/protocol
+      ../packages/protocol/package.json
+      ../packages/protocol/src
     ];
   };
 
