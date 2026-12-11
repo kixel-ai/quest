@@ -2,7 +2,7 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -326,8 +326,11 @@ export const SHELL_STABLE_VARIABLES = [
 	"HOME",
 	"USER",
 	"LOGNAME",
+	"CARGO_HOME",
+	"CARGO_TARGET_DIR",
+	"CARGO_BUILD_TARGET_DIR",
+	"CARGO_BUILD_JOBS",
 	"NIX_USER_CONF_FILES",
-	"NIX_CONFIG",
 	"NIX_REMOTE",
 	"NIX_SSL_CERT_FILE",
 	"SSL_CERT_FILE",
@@ -358,6 +361,7 @@ const SENSITIVE_OR_EPHEMERAL_NAMES = new Set([
 	"GITHUB_TOKEN",
 	"CLAUDE_CODE_SESSION_ID",
 	"CODEX_THREAD_ID",
+	"NIX_CONFIG",
 	"XDG_RUNTIME_DIR",
 	"DBUS_SESSION_BUS_ADDRESS",
 	"TERM",
@@ -589,16 +593,37 @@ export async function cachedShellEnvironment(options: {
 	log?: NixLog;
 }): Promise<Record<string, string>> {
 	const sanitizedBase = sanitizeShellBase(options.env);
-	const cache = options.useCache ? devShellEnvCache(options.env) : null;
+	const { PATH: _path, ...liveCarried } = options.liveCarried;
+	if (sanitizedBase.PATH !== undefined) liveCarried.PATH = sanitizedBase.PATH;
+	// Inline Nix config can contain credentials. Nix still needs the config, so capture it without a disk cache.
+	const nixConfig = options.env.NIX_CONFIG;
+	const cache = options.useCache && !nixConfig ? devShellEnvCache(options.env) : null;
 	const key = cache === null ? null : devShellEnvKey(options.drvPath, options.top, sanitizedBase);
 	if (cache !== null && key !== null) {
 		const hit = await cache.get(key);
-		if (hit !== undefined) return applyShellEnvironmentDelta(options.liveCarried, hit);
+		// Nix keeps the entire shell closure reachable from this store path. If GC removed it,
+		// realize the shell again before a task can fall through to a different toolchain.
+		if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT))
+			return applyShellEnvironmentDelta(liveCarried, hit);
 	}
-	const captured = shellEnvironment(options.nix, options.top, sanitizedBase, options.log);
+	const captured = shellEnvironment(
+		options.nix,
+		options.top,
+		nixConfig ? { ...sanitizedBase, NIX_CONFIG: nixConfig } : sanitizedBase,
+		options.log,
+	);
 	const delta = diffShellEnvironment(sanitizedBase, captured);
-	if (cache !== null && key !== null) await cache.set(key, delta);
-	return applyShellEnvironmentDelta(options.liveCarried, delta);
+	// A hook can export sensitive settings itself. Use that capture for the current run only.
+	if (
+		cache !== null &&
+		key !== null &&
+		delta.set.NIX_GCROOT &&
+		!Object.keys(captured).some(isSensitiveOrEphemeralEnv)
+	)
+		await cache.set(key, delta);
+	const live = { ...liveCarried, ...captured };
+	for (const name of delta.unset) delete live[name];
+	return live;
 }
 
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */

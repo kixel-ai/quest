@@ -92,6 +92,7 @@ function stubs(): { bin: string; log: string } {
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
+				'export NIX_GCROOT="$2/.git"',
 				// A dev shell that sets a flag of its own.
 				'export CARGO_HOME="$2/.git/cargo-home"',
 				// Its flags come from a file the repository does not track, as a hook may read them.
@@ -2330,8 +2331,8 @@ test.if(posix)(
 				AWS_ACCESS_KEY_ID: "AKIA_SESSION_1",
 				AWS_SECRET_ACCESS_KEY: "aws_secret_1",
 				SSH_AUTH_SOCK: "/tmp/ssh-1.sock",
-				CLAUDE_CODE_SESSION_ID: "claude-1",
-				CODEX_THREAD_ID: "codex-1",
+				CLAUDE_CODE_SESSION_ID: "fixture-claude-session-one",
+				CODEX_THREAD_ID: "fixture-codex-session-one",
 				MBX_CARGO_SHIM_DIR: "/shim-one",
 				PATH: `/shim-one:${stablePath}`,
 			},
@@ -2339,7 +2340,7 @@ test.if(posix)(
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
 		expect(first.stdout).toBe(
-			"check | gh=gh_secret_session_1 aws=AKIA_SESSION_1 sock=/tmp/ssh-1.sock claude=claude-1 codex=codex-1 first=/shim-one flags=shell nix=impure\n",
+			"check | gh=gh_secret_session_1 aws=AKIA_SESSION_1 sock=/tmp/ssh-1.sock claude=fixture-claude-session-one codex=fixture-codex-session-one first=/shim-one flags=shell nix=impure\n",
 		);
 
 		// Persisted cache directory is 0700, file is 0600, and holds zero secret/session values or names.
@@ -2356,8 +2357,8 @@ test.if(posix)(
 			"AKIA_SESSION_1",
 			"aws_secret_1",
 			"/tmp/ssh-1.sock",
-			"claude-1",
-			"codex-1",
+			"fixture-claude-session-one",
+			"fixture-codex-session-one",
 			"/shim-one",
 			"GH_TOKEN",
 			"GITHUB_TOKEN",
@@ -2381,8 +2382,8 @@ test.if(posix)(
 				AWS_ACCESS_KEY_ID: "AKIA_SESSION_2",
 				AWS_SECRET_ACCESS_KEY: "aws_secret_2",
 				SSH_AUTH_SOCK: "/tmp/ssh-2.sock",
-				CLAUDE_CODE_SESSION_ID: "claude-2",
-				CODEX_THREAD_ID: "codex-2",
+				CLAUDE_CODE_SESSION_ID: "fixture-claude-session-two",
+				CODEX_THREAD_ID: "fixture-codex-session-two",
 				MBX_CARGO_SHIM_DIR: "/shim-two",
 				PATH: `/shim-two:${stablePath}`,
 			},
@@ -2390,7 +2391,7 @@ test.if(posix)(
 		expect(second.code, second.stderr).toBe(0);
 		expect(second.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(0);
 		expect(second.stdout).toBe(
-			"check | gh=gh_secret_session_2 aws=AKIA_SESSION_2 sock=/tmp/ssh-2.sock claude=claude-2 codex=codex-2 first=/shim-two flags=shell nix=impure\n",
+			"check | gh=gh_secret_session_2 aws=AKIA_SESSION_2 sock=/tmp/ssh-2.sock claude=fixture-claude-session-two codex=fixture-codex-session-two first=/shim-two flags=shell nix=impure\n",
 		);
 
 		// Changing drvPath automatically invalidates the dev-shell env cache and recaptures.
@@ -2412,6 +2413,12 @@ test.if(posix)(
 		expect(envOptOut.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
 		expect(envOptOut.stdout).toContain("flags=-W unused");
 
+		// --no-cache bypasses both task and dev-shell env caches without touching the env cache directory.
+		const freshCache = tempDir();
+		const noCache = await invoke({ cache: false }, { XDG_CACHE_HOME: freshCache });
+		expect(noCache.code, noCache.stderr).toBe(0);
+		expect(existsSync(join(freshCache, "quest", "dev-shell-env"))).toBe(false);
+
 		// [repo] shell_env_cache = false also opts out cleanly without an env var.
 		write(dir, {
 			".git/stub-rustflags": "-W manifest-optout",
@@ -2428,10 +2435,5 @@ test.if(posix)(
 		expect(manifestOptOut.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
 		expect(manifestOptOut.stdout).toBe("check | flags=-W manifest-optout\n");
 
-		// --no-cache bypasses both task and dev-shell env caches without touching the env cache directory.
-		const freshCache = tempDir();
-		const noCache = await invoke({ cache: false }, { XDG_CACHE_HOME: freshCache });
-		expect(noCache.code, noCache.stderr).toBe(0);
-		expect(existsSync(join(freshCache, "quest", "dev-shell-env"))).toBe(false);
 	},
 );
