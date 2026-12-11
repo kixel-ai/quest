@@ -1,20 +1,28 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
 import {
 	type CargoCrate,
 	type CargoWorkspace,
+	DEV_SHELL_ENV_SCHEMA_VERSION,
 	DIRTY,
 	type WorkspaceUnit,
+	applyShellEnvironmentDelta,
 	cargoWorkspace,
-	unitSelected,
+	devShellEnvCache,
+	devShellEnvKey,
+	diffShellEnvironment,
 	inputFiles,
+	isSensitiveOrEphemeralEnv,
 	nixSystem,
+	parseDevShellEnvDelta,
+	sanitizeShellBase,
 	treeFiles,
+	unitSelected,
 	workspaceManifest,
 } from "../packages/cli/src/task-cache";
 import { type ManifestTask, parseTaskLookup, parseTaskUpload, readJunit, splitJunit } from "../packages/core/src/core";
@@ -525,4 +533,154 @@ test.if(posix)("a clean file a checkout filter or encoding converts counts as it
 	git("config", "filter.up.smudge", "cat");
 	checkout();
 	expect(oid("fixture.dat")).toBe(hash(Buffer.from("abc\n")));
+});
+
+test("dev-shell env delta excludes secrets and session variables and merges live caller values", () => {
+	const rawEnv: NodeJS.ProcessEnv = {
+		PATH: ["/shim/mbx", "/usr/local/bin", "/usr/bin"].join(delimiter),
+		HOME: "/home/tester",
+		USER: "tester",
+		XDG_DATA_DIRS: "/usr/share",
+		GH_TOKEN: "ghp_secret_1",
+		GITHUB_TOKEN: "ghs_secret_2",
+		AWS_ACCESS_KEY_ID: "AKIA123",
+		AWS_SECRET_ACCESS_KEY: "aws_secret",
+		SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+		CLAUDE_CODE_SESSION_ID: "claude-sess-1",
+		CODEX_THREAD_ID: "codex-thread-1",
+		MBX_CARGO_SHIM_DIR: "/shim/mbx",
+		QUEST_GATE_PRIORITY: "1",
+		TMPDIR: "/tmp/sess-1",
+	};
+	const base = sanitizeShellBase(rawEnv);
+	expect(base).toEqual({
+		PATH: ["/usr/local/bin", "/usr/bin"].join(delimiter),
+		HOME: "/home/tester",
+		USER: "tester",
+		XDG_DATA_DIRS: "/usr/share",
+	});
+	// Simulate nix develop adding tools to PATH/XDG_DATA_DIRS, setting RUSTFLAGS and CARGO_HOME,
+	// unsetting USER, and even a misbehaving hook exporting a token variable.
+	const captured: Record<string, string> = {
+		PATH: ["/nix/store/dev/bin", base.PATH!].join(delimiter),
+		HOME: "/home/tester",
+		XDG_DATA_DIRS: ["/nix/store/dev/share", "/usr/share"].join(delimiter),
+		RUSTFLAGS: "-D warnings",
+		CARGO_HOME: "/repo/.git/cargo-home",
+		IN_NIX_SHELL: "impure",
+		CUSTOM_API_TOKEN: "should-never-persist",
+		AWS_SESSION_TOKEN: "should-never-persist",
+		GH_TOKEN: "should-never-persist",
+		TMPDIR: "/nix-build-tmp",
+	};
+	const delta = diffShellEnvironment(base, captured);
+	expect(delta).toEqual({
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		set: {
+			CARGO_HOME: "/repo/.git/cargo-home",
+			IN_NIX_SHELL: "impure",
+			RUSTFLAGS: "-D warnings",
+		},
+		prepend: {
+			PATH: "/nix/store/dev/bin",
+			XDG_DATA_DIRS: "/nix/store/dev/share",
+		},
+		unset: ["USER"],
+		mbxShim: null,
+	});
+	const serialized = JSON.stringify(delta);
+	for (const forbidden of ["should-never-persist", "GH_TOKEN", "AWS_", "TMPDIR", "CUSTOM_API_TOKEN"])
+		expect(serialized).not.toContain(forbidden);
+
+	// Merge delta with a second session's live carried variables.
+	const liveCarried: Record<string, string> = {
+		PATH: ["/other/bin", "/usr/bin"].join(delimiter),
+		HOME: "/home/tester",
+		USER: "tester",
+		XDG_DATA_DIRS: "/custom/share",
+		GH_TOKEN: "ghp_live_2",
+		AWS_ACCESS_KEY_ID: "AKIA_LIVE_2",
+		SSH_AUTH_SOCK: "/tmp/ssh-2.sock",
+		CLAUDE_CODE_SESSION_ID: "claude-sess-2",
+		TMPDIR: "/tmp/sess-2",
+		CARGO_HOME: "/caller/cargo-home",
+	};
+	const merged = applyShellEnvironmentDelta(liveCarried, delta);
+	expect(merged).toEqual({
+		PATH: ["/nix/store/dev/bin", "/other/bin", "/usr/bin"].join(delimiter),
+		HOME: "/home/tester",
+		XDG_DATA_DIRS: ["/nix/store/dev/share", "/custom/share"].join(delimiter),
+		GH_TOKEN: "ghp_live_2",
+		AWS_ACCESS_KEY_ID: "AKIA_LIVE_2",
+		SSH_AUTH_SOCK: "/tmp/ssh-2.sock",
+		CLAUDE_CODE_SESSION_ID: "claude-sess-2",
+		TMPDIR: "/tmp/sess-2",
+		CARGO_HOME: "/repo/.git/cargo-home",
+		IN_NIX_SHELL: "impure",
+		RUSTFLAGS: "-D warnings",
+	});
+});
+
+test("dev-shell env cache key invalidates on drvPath or stable inputs and parser rejects corrupt or sensitive entries", () => {
+	const dir = tempDir();
+	const base = { PATH: "/usr/bin", HOME: "/home/a" };
+	const k1 = devShellEnvKey("/nix/store/a.drv", dir, base);
+	const k2 = devShellEnvKey("/nix/store/b.drv", dir, base);
+	const k3 = devShellEnvKey("/nix/store/a.drv", dir, { PATH: "/usr/local/bin", HOME: "/home/a" });
+	expect(k1).not.toBe(k2);
+	expect(k1).not.toBe(k3);
+	expect(isSensitiveOrEphemeralEnv("GH_TOKEN")).toBe(true);
+	expect(isSensitiveOrEphemeralEnv("AWS_SECRET_ACCESS_KEY")).toBe(true);
+	expect(isSensitiveOrEphemeralEnv("MBX_CARGO_SHIM_DIR")).toBe(true);
+	expect(isSensitiveOrEphemeralEnv("IN_NIX_SHELL")).toBe(false);
+	expect(isSensitiveOrEphemeralEnv("CARGO_HOME")).toBe(false);
+
+	const valid = {
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		set: { A: "1" },
+		prepend: { PATH: "/nix/bin" },
+		unset: [],
+		mbxShim: null,
+	};
+	expect(parseDevShellEnvDelta(valid)).toEqual(valid);
+	expect(parseDevShellEnvDelta({ ...valid, version: 999 })).toBeUndefined();
+	expect(parseDevShellEnvDelta({ ...valid, extra: true })).toBeUndefined();
+	expect(parseDevShellEnvDelta({ ...valid, set: { GH_TOKEN: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvDelta({ ...valid, prepend: { AWS_FOO: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvDelta({ ...valid, unset: ["SSH_AUTH_SOCK"] })).toBeUndefined();
+});
+
+test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers from corrupt entries", async () => {
+	const cacheHome = tempDir();
+	const cache = devShellEnvCache({ XDG_CACHE_HOME: cacheHome });
+	const dir = join(cacheHome, "quest", "dev-shell-env");
+	expect(statSync(dir).mode & 0o777).toBe(0o700);
+	const key = "a".repeat(64);
+	const delta = {
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		set: { IN_NIX_SHELL: "impure" },
+		prepend: {},
+		unset: [],
+		mbxShim: null,
+	};
+	await cache.set(key, delta);
+	const file = join(dir, key);
+	expect(statSync(file).mode & 0o777).toBe(0o600);
+	expect(await cache.get(key)).toEqual(delta);
+	// Corrupt file is deleted and returned as a miss.
+	writeFileSync(file, "{not-json");
+	expect(await cache.get(key)).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+	// Tampered file holding a secret variable name is also rejected and unlinked.
+	writeFileSync(file, JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }));
+	expect(await cache.get(key)).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+	// Group/world-writable directory is refused.
+	chmodSync(dir, 0o777);
+	expect(() => devShellEnvCache({ XDG_CACHE_HOME: cacheHome })).toThrow(
+		"must belong to this user and be writable by no one else",
+	);
+	// Sanity-check no file leaked.
+	chmodSync(dir, 0o700);
+	expect(readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([]);
 });

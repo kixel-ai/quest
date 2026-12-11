@@ -92,10 +92,12 @@ function stubs(): { bin: string; log: string } {
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
+				'export NIX_GCROOT="$2/.git/stub-nix-root"; : > "$NIX_GCROOT"',
 				// A dev shell that sets a flag of its own.
 				'export CARGO_HOME="$2/.git/cargo-home"',
 				// Its flags come from a file the repository does not track, as a hook may read them.
 				'flags=$(cat "$2/.git/stub-rustflags" 2>/dev/null || echo shell)',
+				'if [ -f "$2/.git/stub-hook" ]; then export shellHook="$(cat "$2/.git/stub-hook")"; . "$2/.git/stub-hook"; fi',
 				"shift 3",
 				'case "$*" in *quest-env*) echo "shell hook says hi" ;; esac',
 				'IN_NIX_SHELL=impure RUSTFLAGS="$flags" TMPDIR=/nix-shell.session exec "$@"',
@@ -2324,4 +2326,221 @@ test.if(posix)("a nested package's testsuites never pass for the package holding
 	expect(out.stderr).toContain(
 		'quest: test:a failed in 0.0s: its JUnit report has tests of "n", outside the packages',
 	);
+});
+
+test.if(posix)(
+	"dev-shell env cache hits across rotating secrets and sessions, merges live credentials and mbx shim, invalidates on drvPath, recovers from corruption, and honors opt-outs",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"src/a": "1",
+			"quest.toml": [
+				"[tests.check]\n",
+				'tier = "pr"\n',
+				'paths = ["src/"]\n',
+				"run = 'echo \"gh=$GH_TOKEN aws=$AWS_ACCESS_KEY_ID sock=$SSH_AUTH_SOCK claude=$CLAUDE_CODE_SESSION_ID codex=$CODEX_THREAD_ID first=${PATH%%:*} flags=$RUSTFLAGS nix=$IN_NIX_SHELL\"'\n",
+			].join(""),
+		});
+		// Share one stub bin dir across invocations so stable PATH matches across separate sessions.
+		const { bin, log } = stubs();
+		const cacheHome = tempDir();
+		const stablePath = `${bin}:${process.env.PATH}`;
+		const invoke = async (options: Partial<TestOptions>, extraEnv: NodeJS.ProcessEnv) => {
+			rmSync(log, { force: true });
+			let stdout = "";
+			let stderr = "";
+			const code = await questTest(
+				{
+					root: dir,
+					tier: "pr",
+					all: true,
+					only: null,
+					base: undefined,
+					os: [nativeOs()],
+					failFast: false,
+					query: false,
+					report: undefined,
+					cache: true,
+					...options,
+				},
+				{
+					stdout: (text) => void (stdout += text),
+					stderr: (text) => void (stderr += text),
+					env: {
+						PATH: stablePath,
+						XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+						XDG_CACHE_HOME: cacheHome,
+						...extraEnv,
+					},
+					now: () => 0,
+				},
+			);
+			const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+			return { code, stdout, stderr, log: logged };
+		};
+
+		// First run: dev-shell env cache miss captures via `nix develop` once.
+		const first = await invoke(
+			{},
+			{
+				GH_TOKEN: "gh_secret_session_1",
+				GITHUB_TOKEN: "github_secret_1",
+				AWS_ACCESS_KEY_ID: "AKIA_SESSION_1",
+				AWS_SECRET_ACCESS_KEY: "aws_secret_1",
+				SSH_AUTH_SOCK: "/tmp/ssh-1.sock",
+				CLAUDE_CODE_SESSION_ID: "fixture-claude-session-one",
+				CODEX_THREAD_ID: "fixture-codex-session-one",
+				MBX_CARGO_SHIM_DIR: "/shim-one",
+				PATH: `/shim-one:${stablePath}`,
+			},
+		);
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+		expect(first.stdout).toBe(
+			"check | gh=gh_secret_session_1 aws=AKIA_SESSION_1 sock=/tmp/ssh-1.sock claude=fixture-claude-session-one codex=fixture-codex-session-one first=/shim-one flags=shell nix=impure\n",
+		);
+
+		// Persisted cache directory is 0700, file is 0600, and holds zero secret/session values or names.
+		const envCacheDir = join(cacheHome, "quest", "dev-shell-env");
+		expect(statSync(envCacheDir).mode & 0o777).toBe(0o700);
+		const entries = readdirSync(envCacheDir).filter((name) => /^[0-9a-f]{64}$/.test(name));
+		expect(entries).toHaveLength(1);
+		const entryPath = join(envCacheDir, entries[0]!);
+		expect(statSync(entryPath).mode & 0o777).toBe(0o600);
+		const persisted = readFileSync(entryPath, "utf8");
+		for (const secret of [
+			"gh_secret_session_1",
+			"github_secret_1",
+			"AKIA_SESSION_1",
+			"aws_secret_1",
+			"/tmp/ssh-1.sock",
+			"fixture-claude-session-one",
+			"fixture-codex-session-one",
+			"/shim-one",
+			"GH_TOKEN",
+			"GITHUB_TOKEN",
+			"AWS_ACCESS_KEY_ID",
+			"AWS_SECRET_ACCESS_KEY",
+			"SSH_AUTH_SOCK",
+			"CLAUDE_CODE_SESSION_ID",
+			"CODEX_THREAD_ID",
+			"MBX_CARGO_SHIM_DIR",
+		])
+			expect(persisted).not.toContain(secret);
+
+		// Second run: separate session with rotated secrets, session IDs, and mbx shim hits the dev-shell env cache
+		// (0 `nix develop` invocations) while merging every live value at runtime.
+		write(dir, { "src/a": "2" });
+		const second = await invoke(
+			{},
+			{
+				GH_TOKEN: "gh_secret_session_2",
+				GITHUB_TOKEN: "github_secret_2",
+				AWS_ACCESS_KEY_ID: "AKIA_SESSION_2",
+				AWS_SECRET_ACCESS_KEY: "aws_secret_2",
+				SSH_AUTH_SOCK: "/tmp/ssh-2.sock",
+				CLAUDE_CODE_SESSION_ID: "fixture-claude-session-two",
+				CODEX_THREAD_ID: "fixture-codex-session-two",
+				MBX_CARGO_SHIM_DIR: "/shim-two",
+				PATH: `/shim-two:${stablePath}`,
+			},
+		);
+		expect(second.code, second.stderr).toBe(0);
+		expect(second.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(0);
+		expect(second.stdout).toBe(
+			"check | gh=gh_secret_session_2 aws=AKIA_SESSION_2 sock=/tmp/ssh-2.sock claude=fixture-claude-session-two codex=fixture-codex-session-two first=/shim-two flags=shell nix=impure\n",
+		);
+
+		rmSync(join(dir, ".git/stub-nix-root"));
+		const collected = await invoke({}, {});
+		expect(collected.code, collected.stderr).toBe(0);
+		expect(collected.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+		expect(existsSync(join(dir, ".git/stub-nix-root"))).toBe(true);
+
+		// Changing drvPath automatically invalidates the dev-shell env cache and recaptures.
+		const changedDrv = await invoke({}, { STUB_SHELL: "/nix/store/new-shell.drv" });
+		expect(changedDrv.code, changedDrv.stderr).toBe(0);
+		expect(changedDrv.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+
+		// Corrupting the cached entry triggers clean recapture on the original drvPath.
+		writeFileSync(entryPath, "{corrupt");
+		const recovered = await invoke({}, { GH_TOKEN: "gh_recovered" });
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(entryPath, "utf8"))).toHaveProperty("version");
+
+		// QUEST_NO_SHELL_ENV_CACHE=1 bypasses the dev-shell env cache so a hook reading an untracked file refreshes.
+		write(dir, { ".git/stub-rustflags": "-W unused", ".git/stub-hook": 'export GH_TOKEN="from-hook:$GH_TOKEN"\n' });
+		const envOptOut = await invoke({}, { QUEST_NO_SHELL_ENV_CACHE: "1", GH_TOKEN: "gh_optout" });
+		expect(envOptOut.code, envOptOut.stderr).toBe(0);
+		expect(envOptOut.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+		expect(envOptOut.stdout).toContain("flags=-W unused");
+		expect(envOptOut.stdout).toContain("gh=from-hook:gh_optout");
+
+		// --no-cache bypasses both task and dev-shell env caches without touching the env cache directory.
+		const freshCache = tempDir();
+		const noCache = await invoke({ cache: false }, { XDG_CACHE_HOME: freshCache });
+		expect(noCache.code, noCache.stderr).toBe(0);
+		expect(existsSync(join(freshCache, "quest", "dev-shell-env"))).toBe(false);
+
+		// [repo] shell_env_cache = false also opts out cleanly without an env var.
+		write(dir, {
+			".git/stub-rustflags": "-W manifest-optout",
+			"quest.toml": [
+				"[repo]\nshell_env_cache = false\n",
+				"[tests.check]\n",
+				'tier = "pr"\n',
+				'paths = ["src/"]\n',
+				"run = 'echo \"flags=$RUSTFLAGS\"'\n",
+			].join(""),
+		});
+		const manifestOptOut = await invoke({}, {});
+		expect(manifestOptOut.code, manifestOptOut.stderr).toBe(0);
+		expect(manifestOptOut.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
+		expect(manifestOptOut.stdout).toBe("check | flags=-W manifest-optout\n");
+	},
+);
+
+test.if(posix)("a keyed shell preserves live-only hook exports and rechecks the stock mbx shim", async () => {
+	const stockHook = readFileSync(new URL("../nix/mbx-shell-hook.sh", import.meta.url), "utf8");
+	const dir = repository({
+		"flake.nix": "{}",
+		"src/a": "1",
+		"quest.toml":
+			'[tests.check]\ntier = "pr"\npaths = ["src/"]\nrun = \'printf "%s:%s\\n" "$(cargo)" "$AWS_REGION"\'\n',
+	});
+	const { bin, log } = stubs();
+	const cacheHome = tempDir();
+	const shim = join(dir, ".git/mbx/cargo");
+	writeFileSync(join(bin, "cargo"), "#!/bin/sh\necho toolchain\n", { mode: 0o755 });
+	writeFileSync(join(bin, "mbx"), `#!/bin/sh\nprintf 'mbx shim: %s\\n' ${quote(shim)}\nexit 1\n`, { mode: 0o755 });
+	const env = { PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: cacheHome };
+	const run = async (change: string, extraEnv: NodeJS.ProcessEnv = {}) => {
+		write(dir, { "src/a": change });
+		writeFileSync(log, "");
+		const out = await runIn(dir, { all: true, cache: true }, { ...env, ...extraEnv });
+		const captures = readFileSync(log, "utf8")
+			.split("\n")
+			.filter((line) => line.startsWith("nix develop ")).length;
+		expect(out.code, out.stderr).toBe(0);
+		return { stdout: out.stdout, captures };
+	};
+	write(dir, { ".git/stub-hook": stockHook });
+	expect(await run("initial")).toEqual({ stdout: "check | toolchain:\n", captures: 1 });
+
+	write(dir, { ".git/mbx/cargo": "#!/bin/sh\necho shim\n" });
+	chmodSync(shim, 0o755);
+	expect(await run("installed")).toEqual({ stdout: "check | shim:\n", captures: 1 });
+	expect(await run("warm")).toEqual({ stdout: "check | shim:\n", captures: 0 });
+
+	rmSync(shim);
+	expect(await run("removed")).toEqual({ stdout: "check | toolchain:\n", captures: 1 });
+
+	const freshCache = tempDir();
+	write(dir, { ".git/stub-hook": 'export AWS_REGION="hook-$AWS_REGION"\n' });
+	expect(await run("live", { XDG_CACHE_HOME: freshCache, AWS_REGION: "caller" })).toEqual({
+		stdout: "check | toolchain:hook-caller\n",
+		captures: 2,
+	});
+	expect(readdirSync(join(freshCache, "quest/dev-shell-env"))).toEqual([]);
 });

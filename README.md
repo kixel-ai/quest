@@ -1850,6 +1850,7 @@ release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, or release-gate
@@ -2027,13 +2028,24 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-Once per run, `quest test` captures the dev shell's environment with `nix
-develop --command env -0`, after the shell's hook runs, starting from only the
-carried variables below, less the temporary directories `nix develop` removes
-when it exits. Each keyed task, and `cargo metadata` while the run uses the
-cache, runs directly in that environment, without entering the shell again, so
-it gets the toolchain its digest names even inside a stale entered shell. A
-keyed task gets:
+When the cache has no entry for the dev shell's derivation, `quest test`
+captures its environment with `nix develop --command env -0`, after the shell's
+hook runs, starting from only the stable non-secret inputs below, less the
+temporary directories `nix develop` removes when it exits. It persists only the
+non-secret environment delta under `$XDG_CACHE_HOME/quest/dev-shell-env` (never
+secrets or session IDs), keyed by the derivation path, canonical repository
+root, and stable non-secret inputs, and merges live carried credentials and
+session variables from the caller's environment at runtime. A repository whose
+custom `shellHook` reads mutable untracked files outside the derivation opts out
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+those options capture fresh with the original carried inputs. Quest also captures
+fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
+shim changes. A capture that exports live-only variables, or receives an inline
+`NIX_CONFIG`, uses the original carried inputs and stays in memory.
+`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+the run uses the cache, runs directly in that merged environment, without
+entering the shell again, so it gets the toolchain its digest names even inside
+a stale entered shell. A keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
@@ -2042,8 +2054,9 @@ keyed task gets:
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
   `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
   dev shell's; the digest records each of these variables the task ends up
-  with by value, whether the shell or the caller set it, so a flag a shell
-  hook reads from an untracked file still misses
+  with by value, whether the shell or the caller set it (when a hook reads
+  flags from an untracked file, set `shell_env_cache = false` so each run
+  re-captures them)
 - the rest of the captured dev shell's environment, such as its `PATH` and
   whatever its hook exports
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
@@ -2188,9 +2201,10 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out. A cached pass is trusted as if
-the task ran, so the cache is trusted only as far as the user account that
-holds it, and `quest test` refuses a directory another user owns or can write.
+most 256 MiB, least recently used first out; sanitized non-secret dev-shell
+environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
+most 16 MiB. Both directories are trusted only as far as the user account that
+holds them, and `quest test` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
 
