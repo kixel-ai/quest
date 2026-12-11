@@ -58,7 +58,7 @@ _test tag *args:
     names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test($skip) | not)' <<<"$picked")
     only=()
     while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
-    if ((${#only[@]} == 0)); then echo "quest: no ${tag:-gate} test is affected"; exit 0; fi
+    if ((${#only[@]} == 0)); then echo "quest: no ${tag:-$tier} test is affected"; exit 0; fi
     quest test --tier "$tier" "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.

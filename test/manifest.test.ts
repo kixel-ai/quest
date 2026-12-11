@@ -1,6 +1,4 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { type Manifest, type TaskPick, parseQuestManifest, pickTasks, unitMatches } from "../packages/core/src/core";
@@ -521,7 +519,7 @@ run = "e2e"
 	expect(picked({ tags: ["check", "slow"] })).toEqual(["lint", "build", "unit"]);
 	expect(picked({ tier: "gate", tags: ["test"] })).toEqual(["build", "unit", "e2e"]);
 	expect(picked({ tags: ["test"], only: ["lint", "e2e"] })).toEqual(["e2e"]);
-	expect(() => picked({ tags: ["chek"] })).toThrow("quest.toml tags no test chek");
+	expect(() => picked({ tags: ["chek"] })).toThrow("quest.toml: no test is tagged chek");
 });
 
 test("tags are a non-empty list of distinct labels on a test, never a setup step", () => {
@@ -908,12 +906,4 @@ run = "x"
 			'[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n',
 		),
 	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
-});
-
-test("each of this repository's tests carries the check or test tag its just recipe selects it by", () => {
-	const own = manifest(readFileSync(fileURLToPath(new URL("../quest.toml", import.meta.url)), "utf8"));
-	const untagged = own.tasks.filter(
-		(task) => task.kind === "test" && task.tags.filter((tag) => tag === "check" || tag === "test").length !== 1,
-	);
-	expect(untagged.map((task) => task.name)).toEqual([]);
 });

@@ -1,6 +1,6 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its tests
 # tagged check and test, or on Windows, where Nix runs none, the native suite's nightly ones with those tags; every test
-# carries one (test/manifest.test.ts). Tests declare files in `paths` and `inputs` and inherit inputs from `after`,
+# carries one ([tests.quest-check]). Tests declare files in `paths` and `inputs` and inherit inputs from `after`,
 # setup steps included, for selection and caching, so an edit skips unrelated tests and a test can reuse its pass for
 # the same inputs.
 
@@ -79,6 +79,10 @@ phase = "fast"
 run = """
 bun run --silent quest check
 bun run --silent quest --root examples/export check
+# `just check` and `just test` select tests by these tags, so an untagged test would run in neither.
+untagged=$(bun run --silent quest test --tier nightly --all --os linux --os macos --os windows --query |
+	jq -r '.include[] | select(.tier != null) | select([.tags[] | select(. == "check" or . == "test")] | length != 1) | .task' | sort -u)
+if [[ -n $untagged ]]; then echo "tag each with exactly one of check or test:" $untagged >&2; exit 1; fi
 """
 
 [tests.quest-check-mise]

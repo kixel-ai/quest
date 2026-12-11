@@ -867,7 +867,7 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	if (tags !== null) {
 		// A misspelt tag would otherwise read as no affected test.
 		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
-		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE} tags no test ${unknown.join(", ")}`);
+		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
 		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
