@@ -90,21 +90,33 @@ function claim(steps: Step[], repository: string): Posted[] {
 			continue;
 		}
 		const { call } = step;
-		for (const entry of new Set(call.text.flatMap((text) => [...writtenItems(text), ...quotedItems(text)]))) {
+		// A failed call wrote and posted nothing, leaving its entries to a retry.
+		if (call.failed) continue;
+		const written = [...new Set(call.text.flatMap((text) => [...writtenItems(text), ...quotedItems(text)]))];
+		for (const entry of written) {
 			const own = seen(entry);
 			const reworded = known.some((other) => rewords(own, other));
 			known.push(own);
 			if (!reworded) wrote.set(entry, call);
 		}
-		// A draft entry a later write removes before any post carries it was never posted.
-		for (const entry of call.dropped) if (wrote.get(entry) !== call) wrote.delete(entry);
+		// A draft entry a later write removes before any post carries it was never posted, but one it rewords there
+		// passes to its new wording.
+		const remove = (entry: string) => {
+			if (claimed.has(entry) || !wrote.has(entry) || wrote.get(entry) === call) return;
+			wrote.delete(entry);
+			const reworded = written.find(
+				(other) => !call.dropped.includes(other) && !wrote.has(other) && rewords(seen(other), seen(entry)),
+			);
+			if (reworded !== undefined && !claimed.has(reworded)) wrote.set(reworded, call);
+		};
+		for (const entry of call.dropped) remove(entry);
 		if (call.whole !== null) {
 			const { path, entries } = call.whole;
-			for (const [entry, by] of wrote)
-				if (!entries.includes(entry) && !claimed.has(entry) && writes(by, basename(path))) wrote.delete(entry);
+			for (const [entry, by] of [...wrote])
+				if (!entries.includes(entry) && writes(by, basename(path))) remove(entry);
 		}
 		const post = postOf(call, repository);
-		if (post === null || call.failed) continue;
+		if (post === null) continue;
 		const file = post.file === null ? null : basename(post.file);
 		const entries = [...wrote]
 			.filter(([entry, by]) => !claimed.has(entry) && (by === call || (file !== null && writes(by, file))))
@@ -231,8 +243,29 @@ function shellPost(line: string): Arguments | null {
 						commands[i - 1],
 					);
 		if (post !== null) return post;
+		// A command substitution, as `url=$(gh pr create …)` runs, is a script of its own.
+		for (const script of simple.argv.flatMap(substitutions)) {
+			const inner = shellPost(script);
+			if (inner !== null) return inner;
+		}
 	}
 	return null;
+}
+
+/** The scripts of the `$(…)` command substitutions in a word, as the shell parser leaves them. */
+function substitutions(word: string): string[] {
+	const found: string[] = [];
+	for (let start = word.indexOf("$("); start >= 0; start = word.indexOf("$(", start + 2)) {
+		let depth = 0;
+		for (let i = start + 1; i < word.length; i++) {
+			if (word[i] === "(") depth++;
+			else if (word[i] === ")" && --depth === 0) {
+				found.push(word.slice(start + 2, i));
+				break;
+			}
+		}
+	}
+	return found;
 }
 
 /**
@@ -438,7 +471,8 @@ type Input = Pick<Call, "id" | "at" | "name" | "text" | "commands" | "script" | 
 
 /** A call from what its harness read of `input`, or null for one that can neither write an entry nor post one. */
 function call(input: Input): Call | null {
-	if (!FORGE_POST.test(input.name) && !input.text.some((text) => RELEVANT.test(text))) return null;
+	// A whole write matters even with no entry left, for those it removes.
+	if (!FORGE_POST.test(input.name) && !input.whole && !input.text.some((text) => RELEVANT.test(text))) return null;
 	const patches = input.text.filter((text) => text.includes(PATCH));
 	return {
 		paths: patches.flatMap(patchPaths),
@@ -480,6 +514,7 @@ function eachRecord(path: string, wanted: (line: string) => boolean, visit: (rec
 const wanted = (calls: Map<string, Call>, key: string) => (line: string) =>
 	line.includes("Agent:") ||
 	RELEVANT.test(line) ||
+	line.includes('"name":"Write"') ||
 	(calls.size > 0 &&
 		[...line.matchAll(new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, "g"))].some((match) => calls.has(match[1]!)));
 

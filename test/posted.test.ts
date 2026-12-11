@@ -347,6 +347,48 @@ describe("postedEntries", () => {
 		]);
 	});
 
+	test("a whole write with no entries left removes the draft's", () => {
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("drafted") }),
+				call("Write", { file_path: "/w/.tmp/pr.md", content: "Summary only.\n" }),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+			),
+		).toEqual([]);
+	});
+
+	test("a draft entry reworded before its first post counts once, as its new wording", () => {
+		const post = call("Bash", { command: "gh pr create --title T --body-file .tmp/pr.md" }, "p");
+		const opened = result("p", "https://github.com/acme/proj/pull/12\n");
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("kept the old flag") }),
+				call("Edit", {
+					file_path: "/w/.tmp/pr.md",
+					old_string: "- Agent: kept the old flag",
+					new_string: "- Agent: kept the old flag for one release",
+				}),
+				post,
+				opened,
+			),
+		).toEqual([[12, ["kept the old flag for one release"]]]);
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("kept the old flag") }),
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("kept the old flag for one release") }),
+				post,
+				opened,
+			),
+		).toEqual([[12, ["kept the old flag for one release"]]]);
+	});
+
+	test("an inline post retried after it failed counts for the retry", () => {
+		const command = `gh pr edit 7 --body "${body("one")}"`;
+		expect(claude(call("Bash", { command }, "f"), failure("f", "HTTP 502"), call("Bash", { command }))).toEqual([
+			[7, ["one"]],
+		]);
+	});
+
 	test("a body file counts only the calls that write it, not ones naming it in passing", () => {
 		expect(
 			claude(
@@ -378,6 +420,7 @@ describe("postedEntries", () => {
 		expect(posts("gh pr -R acme/proj edit 7 \\\n  --body-file .tmp/pr.md")).toEqual([[7, ["one"]]]);
 		expect(posts("gh pr -R other/repo edit 7 --body-file .tmp/pr.md")).toEqual([]);
 		expect(posts("nix develop --command bash -c 'gh pr edit 7 --body-file .tmp/pr.md'")).toEqual([[7, ["one"]]]);
+		expect(posts("url=$(gh pr edit 7 --body-file .tmp/pr.md) && echo $url")).toEqual([[7, ["one"]]]);
 		expect(posts("gh api repos/acme/proj/pulls/7/comments -f body=@.tmp/pr.md")).toEqual([]);
 	});
 
