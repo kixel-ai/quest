@@ -275,7 +275,7 @@ export function parseTaskUpload(value: unknown): TaskUpload {
 	};
 }
 
-/** A lookup's answer for `units`, or an error naming what it malforms. Which hit URLs get fetched is the caller's call. */
+/** A lookup's answer for `units`, or an error naming what it malforms. */
 export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]): TaskLookupAnswer {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("the answer is not an object");
@@ -286,7 +286,7 @@ export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]
 		if (hit === null) return null;
 		if (!isObject(hit)) return fail(`results[${index}] is not an object`);
 		exact(hit, ["seconds", "url"], `results[${index}]`);
-		if (typeof hit.url !== "string" || !/^https?:\/\//.test(hit.url)) fail(`results[${index}]'s url`);
+		if (typeof hit.url !== "string" || !hit.url.startsWith("https://")) fail(`results[${index}]'s url`);
 		return { seconds: wire.count(hit.seconds, `results[${index}]'s seconds`), url: hit.url as string };
 	});
 	return { results };
