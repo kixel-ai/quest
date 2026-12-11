@@ -87,6 +87,8 @@ export interface TestOptions {
 	tier: TaskTier;
 	/** Pick every task of the tier, with no base. */
 	all: boolean;
+	/** Exact workspace members, even an empty set, in place of diff selection. */
+	units?: ReadonlySet<string>;
 	/** Run these tasks whatever their tier or the change, or null to pick by tier. */
 	only: string[] | null;
 	/** The ref to diff against, or undefined for `$QUEST_LAND_BASE`, then `origin/<[repo] merge>`. */
@@ -481,7 +483,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const manifest = readManifest(top);
 	let base: string | null = null;
 	let changed: string[] | null = null;
-	if (!options.all) {
+	if (!options.all && options.units === undefined) {
 		const ref = options.base ?? (io.env.QUEST_LAND_BASE || `origin/${manifest.repo.merge}`);
 		({ base, changed } = changes(top, ref));
 		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
@@ -489,6 +491,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const pick = (os: Host[], only: string[] | null) => pickTasks(manifest, { tier: options.tier, only, changed, os });
 	// Checks --only against every requested operating system at once.
 	const tasks = pick(options.os, options.only);
+	const prerequisites = new Set(tasks.flatMap((task) => task.after));
+	if (options.units !== undefined) {
+		if (tasks.length === 0) throw new Error("explicit units need a workspace task");
+		for (const task of tasks) {
+			if (prerequisites.has(task.name)) {
+				if (options.only?.includes(task.name))
+					throw new Error(`cannot select units of ${task.name}: another requested task needs it in full`);
+			} else if (task.workspace === null)
+				throw new Error(`cannot select units of ${task.name}: it has no workspace`);
+		}
+		if (options.units.size === 0) {
+			io.stderr("quest: no unit to run\n");
+			return 0;
+		}
+	}
 	const startedAt = io.now();
 
 	if (options.query) {
@@ -694,15 +711,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean),
 			)
 		: null;
-	/** The members of a workspace task's workspace, and every directory a file belongs to a member of. */
-	const membersOf = (task: ManifestTask): { members: WorkspaceMember[]; dirs: string[] } =>
-		task.workspace === "cargo"
-			? { members: workspace!.crates, dirs: workspace!.dirs }
-			: { members: js!.packages, dirs: js!.dirs };
 	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
-		dirs: membersOf(task).dirs,
+		dirs: task.workspace === "cargo" ? workspace!.dirs : js!.dirs,
 	});
 	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
 	// change to the manifest or an invalidate_all path, which reaches every task.
@@ -717,24 +729,31 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
-	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	const selections = tasks.flatMap<Unit[]>((task) => {
 		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
-		const members = membersOf(task).members.filter(
-			(member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)),
-		);
-		const selected =
-			wide || prerequisites.has(task.name) || reachedWhole(task)
-				? members
-				: members.filter((member) =>
-						unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!),
-					);
+		const all = task.workspace === "cargo" ? workspace!.crates : js!.forTask(task);
+		for (const name of Object.keys(task.unitInputs))
+			if (!all.some((member) => member.name === name))
+				throw new Error(`${MANIFEST_FILE}: ${task.name} unit_inputs names unknown unit ${name}`);
+		const members = all.filter((member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)));
+		const explicit = prerequisites.has(task.name) ? undefined : options.units;
+		let selected: WorkspaceMember[] = members;
+		if (explicit !== undefined) {
+			for (const name of explicit)
+				if (!members.some((member) => member.name === name))
+					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
+			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
+			selected = members.filter((member) => explicit.has(member.name));
+		} else if (!wide && !prerequisites.has(task.name) && !reachedWhole(task))
+			selected = members.filter((member) =>
+				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!),
+			);
 		if (selected.length < members.length) {
 			narrowed.add(task.name);
 			const kind = task.workspace === "cargo" ? "crates" : "packages";
 			io.stderr(`quest: ${task.name} selects ${selected.length} of ${members.length} ${kind}\n`);
 			for (const member of members)
-				if (!selected.includes(member))
+				if (explicit === undefined && !selected.includes(member))
 					deselected.push(
 						blankSaving(
 							{ unit: `${task.name}:${member.name}`, task: task.name, crate: member.name },
@@ -1273,7 +1292,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						);
 						rediscovered.set(files, workspace);
 					}
-					const again = workspace.packages.find(({ name }) => name === unit.member!.name);
+					const again = workspace.forTask(unit.task).find(({ name }) => name === unit.member!.name);
 					if (JSON.stringify(again?.packages) !== JSON.stringify(unit.member!.packages))
 						return "its locked packages changed while it ran";
 				}

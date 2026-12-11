@@ -1021,6 +1021,44 @@ function metadata(
 
 const ran = (out: { stdout: string }) => out.stdout.split("\n").filter(Boolean).sort();
 
+test.if(posix)(
+	"unit_inputs follows Cargo dependencies and preserves exact batches across selection modes",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": "",
+			"Cargo.lock": "",
+			"a/Cargo.toml": "",
+			"b/Cargo.toml": "",
+			"c/Cargo.toml": "",
+			"schema/a.json": "{}",
+			"quest.toml": `[tests.rs]
+tier = "pr"
+workspace = "cargo"
+run = 'echo "$QUEST_UNITS"'
+paths = ["**/*.rs"]
+[tests.rs.unit_inputs]
+a = ["schema/*.json"]
+`,
+		});
+		writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, { a: {}, b: {}, c: { deps: ["a"] } }));
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (options: Partial<TestOptions>) => runIn(dir, { cache: true, ...options }, env);
+		expect(ran(await go({ all: true }))).toEqual(["rs | a b c"]);
+		const explicit = (...names: string[]) => go({ units: new Set(names) });
+		expect(ran(await explicit("c", "a"))).toEqual(["rs | a c"]);
+		expect(ran(await explicit("a", "c"))).toEqual([]);
+		expect(ran(await explicit("c"))).toEqual(["rs | c"]);
+		expect(ran(await explicit("b"))).toEqual(["rs | b"]);
+		write(dir, { "schema/a.json": "changed" });
+		expect(ran(await go({}))).toEqual(["rs | a c"]);
+		expect(ran(await explicit("c", "a"))).toEqual([]);
+		expect(ran(await explicit("c"))).toEqual(["rs | c"]);
+		expect(ran(await explicit("b"))).toEqual([]);
+		expect(ran(await go({ all: true }))).toEqual(["rs | a b c"]);
+	},
+);
+
 // Set QUEST_TEST_CARGO_PATH to a PATH with real Cargo, rustc, and cargo-nextest to exercise feature unification.
 test.if(posix && Boolean(process.env.QUEST_TEST_CARGO_PATH))(
 	"a cached Cargo pass cannot hide a failure caused by unified features",
@@ -2412,6 +2450,114 @@ const jsWorkspaceFiles = (padVersion = "1.0.0") =>
 		},
 		{ "left-pad": { resolution: `left-pad@${padVersion}` } },
 	);
+
+test.if(posix)("explicit units skip the diff and run only the named packages with their setup", async () => {
+	const dir = repository({
+		...jsWorkspaceFiles(),
+		"quest.toml":
+			'[repo]\nmerge = "missing"\n[setup.prep]\nrun = "echo prep"\nnix = false\n' +
+			task("js", 'echo "$QUEST_BUN_FILTERS"', 'workspace = "js"\nexclude_units = ["b"]\nafter = ["prep"]') +
+			task("lint", "exit 1"),
+	});
+	const cli = async (...args: string[]) => {
+		let stdout = "";
+		let stderr = "";
+		const code = await main(["--root", dir, "test", ...args], {
+			stdout: (text) => void (stdout += text),
+			stderr: (text) => void (stderr += text),
+		});
+		return { code, stdout, stderr };
+	};
+	const previous = process.env.PATH;
+	process.env.PATH = `${stubs().bin}:${previous}`;
+	try {
+		const js = (...args: string[]) => cli("--only", "js", ...args);
+		const both = await js("--unit", "c", "--unit", "@s/a", "--unit", "c");
+		expect(both.code, both.stderr).toBe(0);
+		expect(ran(both)).toEqual(["js   | --filter=@s/a", "js   | --filter=c", "prep | prep"]);
+		expect(ran(await js("--unit", "@s/a"))).toEqual(["js   | --filter=@s/a", "prep | prep"]);
+		const empty = await js("--units-empty");
+		expect(empty).toMatchObject({ code: 0, stdout: "", stderr: "quest: no unit to run\n" });
+		for (const name of ["typo", "b"]) {
+			const bad = await js("--unit", "c", "--unit", name);
+			expect(bad.code).not.toBe(0);
+			expect(bad.stderr).toContain(name);
+			expect(bad.stdout).toBe("");
+		}
+		expect((await cli("--unit", "c")).stderr).toContain("lint");
+		for (const flag of ["--all", "--units-empty", "--query"]) {
+			const conflict = await js("--unit", "c", flag);
+			expect(conflict.code).not.toBe(0);
+			expect(conflict.stderr).toContain(flag);
+		}
+	} finally {
+		process.env.PATH = previous;
+	}
+});
+
+test.if(posix)("unit_inputs selects and invalidates just the JS package and its dependents", async () => {
+	const manifest = `[tests.js]
+tier = "pr"
+workspace = "js"
+run = 'echo "$QUEST_UNITS"'
+paths = ["packages/"]
+[tests.js.unit_inputs]
+"@s/a" = ["schemas/*.json"]
+`;
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsWorkspaceFiles(),
+		"schemas/a.json": "{}",
+		"quest.toml": manifest,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const all = () => runIn(dir, { all: true, cache: true }, env);
+	expect(ran(await all())).toEqual(["js | @s/a", "js | b", "js | c"]);
+	write(dir, { "schemas/a.json": "changed" });
+	expect(ran(await runIn(dir))).toEqual(["js | @s/a", "js | c"]);
+	expect(ran(await all())).toEqual(["js | @s/a", "js | c"]);
+	expect((await all()).stderr).toContain("3 passed (3 cached)");
+	write(dir, { "quest.toml": manifest + 'typo = ["fixtures/"]\n' });
+	await expect(runIn(dir, { units: new Set(["b"]) })).rejects.toThrow(/unit_inputs.*typo/);
+});
+
+test.if(posix)("unit_inputs covers sources and lock resolutions behind a second JS dev-dependency", async () => {
+	const libs = (version: string) =>
+		jsFiles(
+			{
+				"packages/doc": { name: "doc", devDependencies: { api: "workspace:*" } },
+				"packages/api": { name: "api", devDependencies: { "@s/lib": "workspace:*" } },
+				"packages/lib": { name: "@s/lib", dependencies: { format: "^1" } },
+				"packages/other": { name: "other" },
+			},
+			{ format: { resolution: `format@${version}` } },
+		);
+	const task = `[tests.js]
+tier = "pr"
+workspace = "js"
+run = 'echo "$QUEST_UNITS"'
+exclude_units = ["api", "@s/lib"]
+`;
+	const dir = repository({
+		"flake.nix": "{}",
+		...libs("1.0.0"),
+		"packages/lib/src/api.ts": "v1",
+		"quest.toml": task,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const all = () => runIn(dir, { all: true, cache: true }, env);
+	expect(ran(await all())).toEqual(["js | doc", "js | other"]);
+	// Without the declaration, neither the library nor its locked dependency reaches doc.
+	write(dir, { "packages/lib/src/api.ts": "v2", ...libs("1.0.1") });
+	expect(ran(await all())).toEqual([]);
+	write(dir, { "quest.toml": task + 'unit_inputs.doc = ["packages/lib/src/"]\n' });
+	expect(ran(await all())).toEqual(["js | doc"]);
+	write(dir, { "packages/lib/src/api.ts": "v3" });
+	expect(ran(await all())).toEqual(["js | doc"]);
+	write(dir, libs("1.0.2"));
+	expect(ran(await all())).toEqual(["js | doc"]);
+	expect((await all()).stderr).toContain("2 passed (2 cached)");
+});
 
 test.if(posix)(
 	"a JS workspace task runs each missed package at once in a run of its own, and reruns only the packages a change reaches",

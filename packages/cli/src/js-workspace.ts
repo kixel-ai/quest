@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { isNpmPackageName } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, isNpmPackageName, matches } from "@kixel-ai/quest-core/core";
 import type { WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */
@@ -16,6 +16,8 @@ export interface JsPackage extends WorkspaceMember {
 export interface JsWorkspace {
 	packages: JsPackage[];
 	dirs: string[];
+	/** Include the runtime resolutions of packages whose files this task's unit_inputs reach. */
+	forTask(task: Pick<ManifestTask, "unitInputs" | "exclude">): JsPackage[];
 }
 
 const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -253,7 +255,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 			resolve(names, meta.peerDependencies ?? {}, false, entry[0]);
 		}
 	};
-	/** The lock packages `names`, workspace packages, load through `fields`, with the root package's hoisted ones. */
+	/** The lock entries each workspace package loads through the given fields, plus the root's hoisted ones. */
 	const external = (loads: Map<string, readonly (typeof DEPENDENCIES)[number][]>): string[] => {
 		resolved.clear();
 		for (const field of DEPENDENCIES)
@@ -272,7 +274,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 					name,
 					name,
 				);
-		return [...new Set([...resolved].map((each) => each.slice(each.indexOf("\0") + 1)))].sort();
+		return [...resolved];
 	};
 
 	const sources = new Set(files.filter((path) => SOURCES.some((ext) => path.endsWith(ext))));
@@ -374,10 +376,11 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		return {
 			name,
 			dir,
+			units: [...loads.keys()],
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
 			reads: [...reads].sort(),
-			packages: external(loads),
+			packages: [...new Set(external(loads).map((each) => each.slice(each.indexOf("\0") + 1)))].sort(),
 			unlisted: [],
 		};
 	});
@@ -386,5 +389,31 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		all.add(dir);
 		all.add(`${dir}/bench`);
 	}
-	return { packages: packages.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...all].sort() };
+	packages.sort((a, b) => (a.name < b.name ? -1 : 1));
+	return {
+		packages,
+		dirs: [...all].sort(),
+		forTask({ unitInputs, exclude }) {
+			// Resolve each declaration once, including those of excluded members a selected package still uses.
+			const extra = new Map<string, string[]>();
+			for (const [name, patterns] of Object.entries(unitInputs)) {
+				const loads = new Map<string, typeof RUNTIME>();
+				for (const path of files) {
+					if (!patterns.some((p) => matches(p, path)) || exclude.some((p) => matches(p, path))) continue;
+					const from = owner(path);
+					if (from === undefined || loads.has(from)) continue;
+					for (const dep of internal(from, RUNTIME)) loads.set(dep, RUNTIME);
+				}
+				// Keep lock keys alongside versions so a resolution moving between two owners changes the digest.
+				if (loads.size > 0) extra.set(name, external(loads));
+			}
+			if (extra.size === 0) return packages;
+			return packages.map((member) => {
+				const locks = member.units.flatMap((name) => extra.get(name) ?? []);
+				return locks.length === 0
+					? member
+					: { ...member, packages: [...member.packages, ...new Set(locks)].sort() };
+			});
+		},
+	};
 }

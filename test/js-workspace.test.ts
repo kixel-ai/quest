@@ -107,6 +107,35 @@ test("a package resolves the version nested under its own name, so bumping it le
 	expect(b!.packages).toEqual(["left-pad@2.0.0 sha512-left-pad@2.0.0"]);
 });
 
+test("unit_inputs follows only the matching owner's runtime resolutions, scoped to one task", () => {
+	const workspace = discover({
+		...jsFiles(
+			{
+				"packages/doc": { name: "doc" },
+				"packages/lib": {
+					name: "lib",
+					dependencies: { util: "workspace:*" },
+					devDependencies: { vitest: "5.0.0" },
+				},
+				"packages/util": { name: "util", dependencies: { "left-pad": "^1" } },
+				"packages/app": { name: "app", dependencies: { doc: "workspace:*" } },
+			},
+			lock,
+		),
+		"packages/lib/src/index.ts": "",
+	});
+	const unitInputs = { doc: ["packages/*/src/"] };
+	const packages = workspace.forTask({ unitInputs, exclude: [] });
+	for (const name of ["doc", "app"]) {
+		const resolutions = packages.find((each) => each.name === name)!.packages;
+		expect(resolutions.join()).toContain("left-pad@1.0.0");
+		expect(resolutions.join()).not.toContain("vitest");
+	}
+	const excluded = workspace.forTask({ unitInputs, exclude: ["packages/lib/src/"] });
+	expect(excluded).toEqual(workspace.packages);
+	expect(workspace.packages.find(({ name }) => name === "doc")!.packages).toEqual([]);
+});
+
 test("the root package's dependencies, which Bun hoists, are in every package's closure", () => {
 	const files = jsFiles(
 		{ "packages/a": { name: "a" } },
@@ -189,7 +218,7 @@ test("a package reads the files its sources name outside its tree, and the sourc
 	expect(byName.server!.packages).toEqual(["commander@1.0.0 sha512-commander@1.0.0"]);
 	expect(byName.other!.reads).toEqual([]);
 
-	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
 	const unit: WorkspaceUnit = {
 		kind: "js",
 		member: byName.cli!,
@@ -239,7 +268,7 @@ test("a dependent reads what its workspace dependencies' sources read outside th
 	// Deleting the TypeScript source still reaches its importers, through the specifier's stem.
 	const { "shared/util.ts": _, ...deleted } = files;
 	const c = discover(deleted).packages.find(({ name }) => name === "c")!;
-	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
 	const unit: WorkspaceUnit = { kind: "js", member: c, dirs: ["packages/a", "packages/c"] };
 	expect(unitSelected(task, [], unit, ["shared/util.ts"])).toBe(true);
 });

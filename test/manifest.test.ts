@@ -77,6 +77,7 @@ nix = false
 		nix: true,
 		workspace: null,
 		excludeUnits: [],
+		unitInputs: {},
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
 		releaseGate: true,
@@ -152,6 +153,34 @@ metrics = "out/bench.json"
 		"quest.toml: [tests.a] environment: quest test sets `QUEST_UNITS` itself",
 		"quest.toml: [tests.a] cache: nothing pins the toolchain of a task without Nix, so its result cannot be reused",
 	]);
+});
+
+test("unit_inputs selects a workspace task and its consumers outside paths, respecting exclusions", () => {
+	const task = '[tests.t]\ntier = "pr"\nrun = "test"\npaths = []\n';
+	const js = task + 'workspace = "js"\nexclude = ["schemas/old/"]\n';
+	const parsed = manifest(
+		js +
+			`
+[tests.t.unit_inputs]
+"@s/a" = ["schemas/**/*.json"]
+[tests.consumer]
+tier = "pr"
+run = "check"
+after = ["t"]
+paths = []
+`,
+	);
+	const picked = (path: string) =>
+		pickTasks(parsed, { tier: "pr", only: null, changed: [path], os: ["linux"] }).map(({ name }) => name);
+	expect(picked("schemas/a.json")).toEqual(["t", "consumer"]);
+	expect(picked("schemas/old/a.json")).toEqual([]);
+	expect(picked("schemas/a.txt")).toEqual([]);
+	expect(problems(task + "unit_inputs = {}")).toEqual([
+		"quest.toml: [tests.t] unit_inputs: applies only to a task with `workspace`",
+	]);
+	expect(problems(js + "unit_inputs = []").join()).toContain("expected a table");
+	expect(problems(js + 'unit_inputs.a = "schema"').join()).toContain("expected a list of strings");
+	expect(problems(js + 'unit_inputs.a = ["../schema"]').join()).toContain("segment");
 });
 
 test("a workspace test runs its selected units at once, so per-unit metrics are refused", () => {

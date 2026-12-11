@@ -361,9 +361,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
 				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
 				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
-				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
+				"Unless given --all or explicit units, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
-				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
+				"test is affected when a changed path matches its paths, inputs or unit_inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
 				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
@@ -377,8 +377,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
 				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
+				"Repeat --unit to run exactly those units of each selected workspace task, without a diff. " +
+				"Prerequisites run as usual, in full. Unknown or excluded names fail the run. --units-empty skips " +
+				"the entire run. Neither form combines with --all, --base or --query. A workspace task's unit_inputs " +
+				"table maps member names to extra input patterns for that member and its dependents.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
-				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
+				"QUEST_BASE (the merge base, only with a diff), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
 				"root and every variable nix derivation show gives for its flake's shell matches, it runs directly; " +
 				"otherwise it runs in the dev shell's captured environment over the caller's whole one, or through " +
@@ -471,6 +475,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
+		.addOption(
+			new Option("--unit <name>", "Run exactly this crate or package instead of diffing (repeatable)")
+				.argParser((value: string, previous: string[] = []) => [...previous, nonEmpty(value)])
+				.conflicts(["all", "base", "query", "unitsEmpty"]),
+		)
+		.addOption(
+			new Option("--units-empty", "Select no workspace units and run nothing").conflicts([
+				"all",
+				"base",
+				"query",
+			]),
+		)
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
@@ -498,6 +514,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(options: {
 				tier: TaskTier;
 				all?: boolean;
+				unit?: string[];
+				unitsEmpty?: boolean;
 				only: string[];
 				base?: string;
 				os: Host[];
@@ -514,6 +532,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						root: root(),
 						tier: options.tier,
 						all: options.all ?? false,
+						units: options.unitsEmpty || options.unit ? new Set(options.unit) : undefined,
 						only: options.only.length === 0 ? null : options.only,
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
