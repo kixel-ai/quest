@@ -766,16 +766,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const cacheKey = (unit: Unit) =>
 		unit.task.workspace === "cargo" ? digest([unit.digest, unit.member!.name]) : unit.digest!;
 	/**
-	 * The digest of everything a cache group reads, including the digests of the groups it runs after. `now`, when
-	 * checking a pass against what changed since, gives each file's id as it stands, and the Cargo configuration is
-	 * read again rather than taken from the run's start.
+	 * The digest of everything a cache group reads in `files`, including the digests of the groups it runs after. For
+	 * any listing but the run's start, as when checking a pass against what changed since, the Cargo configuration is
+	 * read again rather than taken from the start.
 	 */
 	let digestOf:
 		| ((
 				group: Unit[],
 				files: TreeFile[],
 				prior: Map<Unit, string | null>,
-				now?: (file: TreeFile) => string,
 		  ) => { digest: string } | { uncached: string })
 		| null = null;
 	/** The working tree as the run read it at its start, which every digest names. */
@@ -784,7 +783,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const cargoFiles = workspace === null ? [] : ["Cargo.lock", ...workspace.manifests];
 		const cargoInputs = new WeakMap<TreeFile[], string>();
 		const cargoHomes = new Map<string, CargoConfigs>();
-		digestOf = (group, files, prior, now) => {
+		digestOf = (group, files, prior) => {
 			const { task, member } = group[0]!;
 			const isCargo = task.workspace === "cargo";
 			const read = new Set<TreeFile>();
@@ -815,7 +814,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				...Object.fromEntries(variables(taskEnv, task.pass)),
 				...task.environment,
 			};
-			const cargoConfig = cargoConfigs(top, effective, now === undefined ? cargoHomes : undefined);
+			const cargoConfig = cargoConfigs(top, effective, files === tree!.files ? cargoHomes : undefined);
 			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
@@ -844,9 +843,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					: member === null
 						? null
 						: { kind: task.workspace, name: member.name, packages: member.packages, manifest: null },
-				files: files
-					.filter((file) => read.has(file))
-					.map((file) => [file.path, file.mode, now?.(file) ?? file.oid]),
+				files: files.filter((file) => read.has(file)).map((file) => [file.path, file.mode, file.oid]),
 				after,
 			});
 			return { digest: key };
@@ -920,7 +917,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			keyed.add(unit);
 	// How a Nix task the cache keys none of enters the dev shell: directly when the caller already entered it, else in
 	// the captured shell's environment, else through `nix develop`.
-	const enters = !units.some((unit) => unit.task.nix && !keyed.has(unit))
+	const enters = !units.some((unit) => unit.task.nix && !keyed.has(unit) && !omitSetup(unit))
 		? null
 		: direct()
 			? "direct"
@@ -1188,31 +1185,45 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			};
 			/**
 			 * The working tree as it stands, for checking a batch's passes against the digests the run's start read: each
-			 * file then listed, with its id while its stamp holds, and each one since added, which may be read.
+			 * file then listed, hashed again only once its stamp moved, and each one since added, which may be read.
 			 */
-			const current = (): Current => {
+			const current = (): TreeFile[] => {
 				const start = tree!;
 				// A submodule's commit can move with no stamp changing, so a tree holding one is read again whole.
-				if (start.files.some((file) => file.mode === "160000")) return { files: treeFiles(top).files };
-				const added: TreeFile[] = [];
-				for (const path of git(top, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"))
+				if (start.files.some((file) => file.mode === "160000")) return treeFiles(top).files;
+				const moved: { file: TreeFile; was: string }[] = [];
+				const files = start.files.map((file) => {
+					if (stamp(top, file.path) === start.stamps.get(file.path)) return file;
+					const again = { ...file, oid: CHANGED };
+					moved.push({ file: again, was: file.oid });
+					return again;
+				});
+				// A file rewritten with the same bytes and mode, such as by a generator, keeps its id.
+				const rehash = moved.filter(({ file }) => {
+					if (!file.mode.startsWith("100") || file.path.includes("\n")) return false;
+					const info = lstatSync(join(top, file.path), { throwIfNoEntry: false });
+					return info?.isFile() === true && (info.mode & 0o100 ? "100755" : "100644") === file.mode;
+				});
+				if (rehash.length > 0) {
+					const paths = rehash.map(({ file }) => file.path).join("\n");
+					const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
+					rehash.forEach(({ file, was }, index) => {
+						if (oids[index] === was) file.oid = was;
+					});
+				}
+				// Each file added since, staged or not, and each tracked one deleted when the run started, then restored.
+				const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0");
+				for (const path of listed)
 					if (path !== "" && !path.endsWith("/") && !start.stamps.has(path))
-						added.push({ path, mode: "100644", oid: CHANGED });
-				// A tracked file deleted when the run started, then restored.
+						files.push({ path, mode: "100644", oid: CHANGED });
 				for (const [path, was] of start.stamps)
-					if (was === null && stamp(top, path) !== null) added.push({ path, mode: "100644", oid: CHANGED });
-				const held = new Map<string, boolean>();
-				const now = ({ path, oid }: TreeFile): string => {
-					let same = held.get(path);
-					if (same === undefined) held.set(path, (same = stamp(top, path) === start.stamps.get(path)));
-					return same ? oid : CHANGED;
-				};
-				return { files: added.length === 0 ? start.files : [...start.files, ...added], now };
+					if (was === null && stamp(top, path) !== null) files.push({ path, mode: "100644", oid: CHANGED });
+				return files;
 			};
-			/** The JS workspace read again for each tree a batch's passes are checked against, once per batch. */
-			const rediscovered = new WeakMap<Current, JsWorkspace>();
+			/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
+			const rediscovered = new WeakMap<TreeFile[], JsWorkspace>();
 			/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
-			const changedSince = (unit: Unit, files: Current): string | null => {
+			const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
 				const fresh = new Map<Unit, string | null>();
 				const prerequisites = new Set<string>([unit.task.name]);
 				for (const each of [...tasks].reverse())
@@ -1220,7 +1231,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const group of cacheGroups) {
 					const { task } = group[0]!;
 					if (!prerequisites.has(task.name) || (task === unit.task && !group.includes(unit))) continue;
-					const again = digestOf!(group, files.files, fresh, files.now);
+					const again = digestOf!(group, files, fresh);
 					for (const each of group) fresh.set(each, "digest" in again ? again.digest : null);
 				}
 				if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
@@ -1231,7 +1242,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (workspace === undefined) {
 						workspace = jsWorkspace(
 							top,
-							files.files.map(({ path }) => path),
+							files.map(({ path }) => path),
 						);
 						rediscovered.set(files, workspace);
 					}
@@ -1372,26 +1383,25 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
 						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
 						// this handler would end the run while other tasks still run.
-						let files: Current | string | null = null;
+						let files: TreeFile[] | string | null = null;
 						if (batch.some(record))
 							try {
 								files = current();
 							} catch (error) {
 								files = `its inputs could not be read again: ${(error as Error).message}`;
 							}
-						const recheck = (unit: Unit, files: Current): string | null => {
+						const recheck = (unit: Unit, files: TreeFile[]): string | null => {
 							try {
 								return changedSince(unit, files);
 							} catch (error) {
 								return `its inputs could not be read again: ${(error as Error).message}`;
 							}
 						};
-						if (task.workspace === "cargo" && typeof files === "object" && files !== null)
-							files = recheck(first, files);
+						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
 						for (const unit of batch) {
 							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
 							if (!record(unit)) continue;
-							const changed = typeof files === "object" && files !== null ? recheck(unit, files) : files;
+							const changed = Array.isArray(files) ? recheck(unit, files) : files;
 							if (changed !== null) {
 								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
 								continue;
@@ -1466,15 +1476,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		);
 	if (cancel.signal.aborted) return cancelled(cancel.signal);
 	return counts.has("failed") || counts.has("cancelled") || refused.length > 0 ? 1 : 0;
-}
-
-/**
- * The working tree as a batch's passes are checked against it: its files, and, unless they were all read again, each
- * one's id as it now stands, which {@link CHANGED} replaces once its stamp moved.
- */
-interface Current {
-	files: TreeFile[];
-	now?: (file: TreeFile) => string;
 }
 
 /** The id of a file changed or added since the run read the tree, which no digest names. */

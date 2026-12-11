@@ -2124,7 +2124,10 @@ checkout of the same shell, such as each agent's worktree, shares one capture. A
 delta that names the checkout anywhere else, or replaces the caller's `PATH`
 rather than only putting the shell's tools in front of it, is keyed by the
 canonical repository root and the caller's `PATH` too. A repository whose
-custom `shellHook` reads mutable untracked files outside the derivation opts out
+custom `shellHook` reads mutable untracked files outside the derivation, acts on
+the checkout (such as installing dependencies), names the checkout other than by
+its path (such as `basename "$PWD"`), or reads caller variables besides those
+inputs opts out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
 `--no-local-cache` neither reads nor writes it;
 those options capture fresh with the original carried inputs. Quest also captures

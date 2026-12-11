@@ -195,7 +195,8 @@ export function stamp(top: string, path: string): string | null {
 	try {
 		info = lstatSync(join(top, path), { bigint: true, throwIfNoEntry: false });
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return null;
+		// One Git can list but no one can stat, such as under an unsearchable directory, reads as no file, as Git skips it.
+		if ((error as NodeJS.ErrnoException).code !== undefined) return null;
 		throw error;
 	}
 	return info === undefined ? null : `${info.mode} ${info.size} ${info.ino} ${info.mtimeNs} ${info.ctimeNs}`;

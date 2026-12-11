@@ -181,6 +181,8 @@ const compiled = { matches: new Map<string, RegExp>(), names: new Map<string, Re
 function compile(cache: Map<string, RegExp>, pattern: string, source: () => string): RegExp {
 	let regex = cache.get(pattern);
 	if (regex === undefined) {
+		// Bounded, since a long-lived Worker matches the patterns of every repository it serves.
+		if (cache.size >= 1024) cache.clear();
 		regex = new RegExp(source(), "s");
 		cache.set(pattern, regex);
 	}

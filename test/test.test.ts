@@ -1765,6 +1765,36 @@ test.if(posix)("a pass is not recorded when a file it reads appears or comes bac
 	});
 	const restored = await runIn(dir, { all: true, cache: true }, env);
 	expect(restored.stderr).toContain("quest: odd is not cached, since its inputs changed while it ran\n");
+	// So is a file added and staged as it runs, which Git no longer lists as untracked.
+	write(dir, {
+		"quest.toml": `[tests.odd]\ntier = "pr"\nrun = "echo ran; touch src/c; git add src/c"\npaths = ["src/"]\n`,
+	});
+	const staged = await runIn(dir, { all: true, cache: true }, env);
+	expect(staged.stderr).toContain("quest: odd is not cached, since its inputs changed while it ran\n");
+	rmSync(join(dir, "src", "c"));
+	execFileSync("git", ["-C", dir, "rm", "-q", "--cached", "src/c"]);
+	// A file rewritten with the same bytes, as a generator may, is unchanged.
+	write(dir, {
+		"quest.toml": `[tests.odd]\ntier = "pr"\nrun = "echo ran; cp src/a src/a.new; mv src/a.new src/a"\npaths = ["src/"]\n`,
+	});
+	expect((await runIn(dir, { all: true, cache: true }, env)).stderr).toContain("quest: odd passed in");
+	expect((await runIn(dir, { all: true, cache: true }, env)).stdout).toBe("");
+});
+
+test.if(posix)("a Cargo pass is not recorded when the lockfile changes as it runs", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": '[workspace]\nmembers = ["a"]\n',
+		"a/Cargo.toml": "",
+		"a/src/lib.rs": "",
+		"Cargo.lock": "version = 4\n",
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "# updated" >> Cargo.lock'\nworkspace = "cargo"\n`,
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	writeFileSync(file, metadata(dir, { a: {} }));
+	const out = await runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("quest: test:a is not cached, since its inputs changed while it ran\n");
 });
 
 test.if(posix)(
