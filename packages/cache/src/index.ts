@@ -1,4 +1,4 @@
-import { TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
+import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { allowedOwner, job, nixCredential, orgsFor } from "./auth";
@@ -28,7 +28,7 @@ app.post("/mbx/credentials", async (c) => {
 });
 
 for (const [path, limit, handle] of [
-	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
+	["/tasks/lookup", TASK_LOOKUP_BODY_LIMIT, tasks.lookup],
 	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
 ] as const) {
 	app.post(

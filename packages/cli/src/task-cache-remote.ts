@@ -184,7 +184,8 @@ type Credential = {
 	visibility: TaskVisibility;
 } & ({ kind: "org" } | { kind: "oidc"; write: boolean } | { kind: "host"; write: boolean });
 
-function bearerToken(name: string, value: string): string {
+/** The base64url token a host reads from its file or a client from its environment. */
+export function bearerToken(name: string, value: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error(`${name} must be a base64url bearer token`);
 	return value;
 }
