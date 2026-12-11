@@ -403,8 +403,6 @@ export interface CargoCrate extends WorkspaceMember {
 	local: string[];
 	/** Each registry or git package it depends on, by name, version, source, and enabled features. */
 	packages: string[];
-	/** The name of every package in its closure, itself included. */
-	names: string[];
 	/**
 	 * The directory of each path crate its closure declares that `cargo metadata` lists nowhere, such as an optional
 	 * one only a task's `--features` enables on a crate outside the workspace, whose files no digest could name.
@@ -416,6 +414,8 @@ export interface CargoCrate extends WorkspaceMember {
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
+	/** The root manifest and every local package manifest, relative to the workspace root. */
+	manifests: string[];
 }
 
 interface Metadata {
@@ -460,9 +460,12 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	};
 	/** A path crate's directory, the target directories its dependents read, and those only its own tests read. */
 	const layout = new Map<string, { dir: string; shared: string[]; local: string[] }>();
+	const manifests = new Set(["Cargo.toml"]);
 	for (const each of metadata.packages) {
 		if (each.source !== null) continue;
-		const dir = inside(dirname(each.manifest_path), `crate ${each.name} is a path dependency`);
+		const manifest = inside(each.manifest_path, `crate ${each.name} is a path dependency`);
+		manifests.add(manifest);
+		const dir = manifest.slice(0, Math.max(0, manifest.lastIndexOf("/")));
 		const shared = new Set<string>();
 		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
 		for (const target of each.targets ?? []) {
@@ -524,7 +527,6 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 				external.push(`${name} ${version} ${source} [${features}]`);
 			}
 		}
-		const names = [...new Set([...seen].map((id) => packages.get(id)!.name))].sort();
 		const own = packages.get(member)!;
 		return {
 			name: own.name,
@@ -533,30 +535,16 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			local: [...layout.get(member)!.local].sort(),
 			reads: [],
 			packages: external.sort(),
-			names,
 			unlisted: [...unlisted].sort(),
 		};
 	});
 	const dirs = new Set<string>();
 	for (const { dir, shared, local } of layout.values()) for (const each of [dir, ...shared, ...local]) dirs.add(each);
-	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
-}
-
-/**
- * The root `Cargo.toml` as a crate reads it: `[workspace.dependencies]` keeps only the entries for packages in its
- * closure, which `names` lists, so bumping or retuning one crate's dependency leaves the others' digests alone.
- */
-export function workspaceManifest(text: string, names: readonly string[]): string {
-	const manifest = parse(text) as Record<string, unknown>;
-	const workspace = manifest.workspace as Record<string, unknown> | undefined;
-	const dependencies = workspace?.dependencies as Record<string, unknown> | undefined;
-	if (dependencies !== undefined)
-		for (const [key, entry] of Object.entries(dependencies)) {
-			// An entry may rename its package.
-			const renamed = (entry as { package?: unknown } | null)?.package;
-			if (!names.includes(typeof renamed === "string" ? renamed : key)) delete dependencies[key];
-		}
-	return JSON.stringify(manifest);
+	return {
+		crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)),
+		dirs: [...dirs].sort(),
+		manifests: [...manifests].sort(),
+	};
 }
 
 /**

@@ -15,12 +15,11 @@ import {
 	inputFiles,
 	nixSystem,
 	treeFiles,
-	workspaceManifest,
 } from "../packages/cli/src/task-cache";
 import { type ManifestTask, parseTaskLookup, parseTaskUpload, readJunit, splitJunit } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
-const cargoUnit = (crate: CargoCrate, workspace: CargoWorkspace): WorkspaceUnit => ({
+const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({
 	kind: "cargo",
 	member: crate,
 	dirs: workspace.dirs,
@@ -155,6 +154,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 		},
 	});
 	const workspace = cargoWorkspace(output, top);
+	expect(workspace.manifests).toEqual(["Cargo.toml", "app/Cargo.toml", "lib/Cargo.toml", "lib/fixtures/Cargo.toml"]);
 	expect(workspace.dirs).toEqual([
 		"app",
 		"app/benches",
@@ -171,7 +171,6 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			dirs: ["app", "lib"],
 			local: ["app/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
-			names: ["app", "lib", "serde"],
 			reads: [],
 			unlisted: [],
 		},
@@ -181,7 +180,6 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			dirs: ["lib/fixtures"],
 			local: ["lib/fixtures/benches"],
 			packages: [],
-			names: ["fixtures"],
 			reads: [],
 			unlisted: [],
 		},
@@ -191,7 +189,6 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			dirs: ["lib", "lib/fixtures"],
 			local: ["lib/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
-			names: ["fixtures", "lib", "serde"],
 			reads: [],
 			unlisted: [],
 		},
@@ -202,16 +199,6 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 	);
 	const outside = output.replace("/repo/lib/fixtures/Cargo.toml", "/vendor/fixtures/Cargo.toml");
 	expect(() => cargoWorkspace(outside, top)).toThrow("crate fixtures is a path dependency outside the repository");
-});
-
-test("the root manifest a crate reads keeps only the workspace dependencies its closure uses", () => {
-	const base =
-		'[workspace]\nmembers = ["a"]\n\n[workspace.dependencies]\nserde = "1"\njson = { package = "serde_json", version = "1" }\nb = { path = "b" }\n\n[profile.release]\nlto = true\n';
-	const read = (text: string) => workspaceManifest(text, ["a", "serde_json"]);
-	// serde and b are outside a's closure; serde_json is in it under another name.
-	expect(read(base)).toBe(read(base.replace('serde = "1"', 'serde = "2"').replace('path = "b"', 'path = "b2"')));
-	expect(read(base)).not.toBe(read(base.replace('version = "1" }', 'version = "1", features = ["std"] }')));
-	expect(read(base)).not.toBe(read(base.replace("lto = true", "lto = false")));
 });
 
 test("a declared path dependency the resolve graph has no edge to still joins the closure", () => {
@@ -282,7 +269,6 @@ const crateOf = (name: string, dirs: string[], local: string[] = []) => ({
 	local,
 	reads: [],
 	packages: [],
-	names: [name],
 	unlisted: [],
 });
 
@@ -404,7 +390,7 @@ test("a batch's JUnit report splits into each crate's testsuites", () => {
 
 test("a crate inside a submodule reads the submodule's commit", () => {
 	const crate = crateOf("a", ["a", "vendor/lib"]);
-	const workspace = { crates: [crate], dirs: ["a", "vendor/lib"] };
+	const workspace = { dirs: ["a", "vendor/lib"] };
 	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
 	const files = [
 		{ path: "a/src/lib.rs", mode: "100644", oid: "1" },
@@ -422,7 +408,7 @@ test("a crate inside a submodule reads the submodule's commit", () => {
 
 test("a crate reads shared Cargo files and the task's selected files even where a root package owns them", () => {
 	const crate = crateOf("a", ["a"]);
-	const workspace = { crates: [crate], dirs: ["", "a"] };
+	const workspace = { dirs: ["", "a"] };
 	const task = { paths: ["rs/", "Cargo.*", "tests/"], inputs: [], exclude: [] } as unknown as ManifestTask;
 	const files = [
 		"Cargo.lock",

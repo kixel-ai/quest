@@ -395,8 +395,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
 				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
-				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
+				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
+				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
@@ -420,9 +421,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
-				"uncached. A Cargo crate reads its own directory and those of the path crates it depends on, the " +
-				"registry and git packages it resolves to with their features, the root Cargo.toml with only the " +
-				"[workspace.dependencies] entries it uses, .cargo/config.toml, rust-toolchain.toml, " +
+				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
+				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
+				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
 				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +

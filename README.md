@@ -1868,7 +1868,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
-workspace = "cargo"               # cache per crate, running the missed ones at once; or "js"
+workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -2101,13 +2101,14 @@ binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
 `flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
-`Cargo.lock` take every crate, whose digests then tell which ones changed. So
+`Cargo.lock` take every crate. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
 files hold.
 
-Each selected crate takes its own cached pass. The crates that miss run at
-once, in one run of the task, so one Cargo builds them in parallel, with
+The cache reuses passes only for the same complete selection and build inputs.
+Cargo unifies dependency features across the crates it builds together, so a
+miss for any selected crate runs the entire selection in one invocation, with
 `QUEST_UNITS` naming them, space-separated, and `QUEST_CARGO_PACKAGES` holding
 a `-p <package ID>` for each, such as `cargo nextest run
 $QUEST_CARGO_PACKAGES`. A package ID names a workspace crate even where a
@@ -2123,28 +2124,25 @@ report. The task's declared report holds the last run's whole
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 
-Each crate's digest reads:
+The batch digest reads:
 
-- its own directory, and those of the path crates it depends on, without
-  their dev-dependencies or their `benches/`, plus the directories of targets
-  they build that lie outside them
-- the registry and git packages they resolve to, with their features
-- the root `Cargo.toml`, with only the `[workspace.dependencies]` entries its closure uses
+- each selected crate's directory and those of its path dependencies, without
+  those dependencies' dev-dependencies or `benches/`, plus the directories of
+  targets they build outside them
+- the registry and Git packages the selected crates resolve to, with their features
+- the full `Cargo.lock`, the root `Cargo.toml`, and every local package manifest
+  discovered by Cargo
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
 - the task's `inputs`
 - the digests of the tasks it runs `after`
 
-A crate whose closure declares a path crate that `cargo metadata` lists
-nowhere, such as an optional one only a task's `--features` enables on a
-crate outside the workspace, runs uncached.
+A batch runs uncached if any selected crate's closure declares a path crate
+that `cargo metadata` lists nowhere, such as an optional one enabled only
+by a task's `--features` on a crate outside the workspace.
 
-Editing crate B or bumping its dependency leaves crate A's pass in place
-unless A depends on B, or the task runs `after` one whose inputs B is among,
-such as a workspace-wide build.
-
-A task with `workspace = "js"` works the same way over the packages the root
+A task with `workspace = "js"` selects and caches individual packages the root
 `package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,
 less those its `exclude_units` patterns match. Each package's name must be a
 valid lowercase npm name, and `bun.lock` must hold every package's
