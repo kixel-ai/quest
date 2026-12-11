@@ -1627,16 +1627,20 @@ otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
-while the host's CPU load exceeds its CPU count, or while available memory is
-below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
-on smaller hosts, where RAM is capped by any container memory limit, or less
-once the command's recent runs measured their peak (see below).
+while the host's CPU load exceeds twice its CPU count, or while available memory is
+below the command's reservation: one command's budget, 2 GiB or a quarter of RAM
+on smaller hosts, where RAM is capped by any container memory limit, or, once
+the command's recent runs measured their peak, that peak plus a quarter, from
+256 MiB up to 4 GiB or a quarter of RAM, which can exceed the budget (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
 wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so a host with less than one CPU idle counts as over its limit.
+waits for them, so the load adds the runnable tasks beyond the CPU count,
+`/proc/stat`'s `procs_running` at that reading: a saturated host with a run
+queue longer than its CPUs exceeds the limit of twice the CPUs and holds the
+next command back.
 Gates share their samples beside the admissions ledger, and each running gate
 that a systemd scope owns samples every 5 seconds, so a command arriving while
 one runs measures at once;
@@ -1653,9 +1657,12 @@ bounded too, and fails on an answer it cannot read. Load and memory count
 work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
-Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and, while it runs, takes its reservation from
-available memory: one budget, or less for a command with recorded peaks (see
+Both measures lag new work, so each command admitted recently counts
+as one more unit of load: in the last 15 seconds on Linux, whose busy CPUs show
+a new command within a sample, and in the last minute elsewhere, as the 1-minute
+load average lags that long (on Windows, with no load average, admissions alone
+measure the load). While it runs, each one also takes its reservation from
+available memory for a minute, as a build's setup can outlast that window: one budget, or what its recorded peaks call for (see
 below). A command that ended takes nothing, since available memory already
 shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
@@ -1673,7 +1680,7 @@ its gate is cancelled, or its gate process exits.
 The load limit applies only while a gated command is still running. Otherwise
 the load comes from work the gate cannot wait out, so commands start one at a
 time as if the raw load had room. A freshly booted hosted macOS runner is one
-such host: work outside the job holds its load above its CPU count for the
+such host: work outside the job can hold its load above its limit for the
 whole job. Available memory is still required.
 
 A running command's load can lull, as between a build's phases, though it will
@@ -1683,7 +1690,8 @@ command kept busy over one sample in the last minute. While gated commands run,
 the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Nothing starts while they kept every CPU busy. Its
+ended counts for nothing. That counts as load like any other: commands start at
+once only while it, plus recent and queued admissions, stays under the limit. Its
 memory can lull the same way, so on Linux with cgroup v2 memory accounting the
 gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
@@ -1705,11 +1713,11 @@ memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
 builders, which the gate's CPU count misses too. A cache that cannot be read or
 written only warns, and the command reserves a whole budget.
 A later run reserves the most of its last 8 recorded peaks from the last 7
-days, plus a quarter, at least 256 MiB and at most one budget. A command with
+days, plus a quarter, at least 256 MiB and at most 4 GiB or a quarter of RAM. A command with
 none, such as a first run, one that never succeeded uncut, or one on a host
 with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command still running decides there, with the
+available memory less one budget per command admitted in the last minute and still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
