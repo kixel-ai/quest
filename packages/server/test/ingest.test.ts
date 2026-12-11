@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
@@ -927,6 +927,171 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 			tests: [{ ...ciPost().tests[0], message: "x".repeat(16 * 1024 + 1) }],
 		}),
 	).toBe(400);
+});
+
+/** A transcript chunk of `text` from `offset` in kixel-ai/transcripts' session `t1`. */
+const chunk = (text: string, offset: number, fields: Record<string, unknown> = {}) => ({
+	repositoryId: repositoryId("kixel-ai/transcripts"),
+	harness: "claude",
+	session: "t1",
+	file: "t1.jsonl",
+	offset,
+	text,
+	...fields,
+});
+
+/** Rows `sql` returns through `/api/query` as the read-only user, whose profile reads every table with FINAL. */
+async function read(sql: string): Promise<Record<string, unknown>[]> {
+	const response = await fetch(`${origin}/api/query?format=json`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${QUERY_TOKEN}` },
+		body: sql,
+	});
+	expect(response.status).toBe(200);
+	const text = await response.text();
+	return text === ""
+		? []
+		: text
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** A file's text as read back from the stored rows of `session`'s `file`, in offset order. */
+async function stored(session: string, file: string): Promise<string> {
+	const lines = await read(
+		`SELECT line FROM transcripts WHERE repository_id = ${repositoryId("kixel-ai/transcripts")} AND harness = 'claude'
+		AND session = '${session}' AND file = '${file}' ORDER BY byte_offset`,
+	);
+	return lines.map((row) => `${String(row.line)}\n`).join("");
+}
+
+/** The UTF-8 bytes of `lines`, each with its newline. */
+const bytes = (lines: string[]) => Buffer.byteLength(lines.map((line) => `${line}\n`).join(""));
+
+test("transcript chunks store one row per line, a retried or overlapping one replacing its own, byte for byte", async () => {
+	await admit(db, "kixel-ai/transcripts");
+	const lines = [
+		'{"type":"user","text":"héllo 中文 😀"}',
+		"",
+		'{"tab":"\t","cr":"x\r","quote":"\\"\\\\"}',
+		"\r",
+		'{"type":"assistant","n":4}',
+	];
+	const file = lines.map((line) => `${line}\n`).join("");
+	const first = lines
+		.slice(0, 3)
+		.map((line) => `${line}\n`)
+		.join("");
+	// Starts at the second line, so it overlaps the first chunk's last two.
+	const overlap = lines
+		.slice(1)
+		.map((line) => `${line}\n`)
+		.join("");
+	expect(await postTwice(INGEST.transcripts.path, chunk(first, 0))).toEqual({ rows: { transcripts: 3 } });
+	expect((await post(INGEST.transcripts.path, chunk(overlap, bytes(lines.slice(0, 1))))).status).toBe(200);
+	expect(await stored("t1", "t1.jsonl")).toBe(file);
+	expect(await read("SELECT count() AS n, any(host) AS host FROM transcripts WHERE session = 't1'")).toEqual([
+		{ n: lines.length, host: "laptop" },
+	]);
+	// The table's comment pages a session by (file, byte_offset), here from its third line.
+	const page = await read(
+		`SELECT line FROM transcripts WHERE repository_id = ${repositoryId("kixel-ai/transcripts")} AND harness = 'claude'
+		AND session = 't1' AND (file, byte_offset) > ('t1.jsonl', ${bytes(lines.slice(0, 1))})
+		ORDER BY file, byte_offset LIMIT 2`,
+	);
+	expect(page.map((row) => row.line)).toEqual(lines.slice(2, 4));
+});
+
+test("any chunking of a file, resent and reordered, reads back as the file", async () => {
+	await admit(db, "kixel-ai/transcripts");
+	// A seeded generator, so a failure reruns as it failed.
+	// Park-Miller, whose products stay under 2^53 so every draw is exact.
+	let seed = 12345;
+	const random = (n: number) => {
+		seed = (seed * 48_271) % 2_147_483_647;
+		return seed % n;
+	};
+	const alphabet = ["a", "Z", " ", "é", "中", "😀", "\t", "\r", '"', "\\", "{", "}", "\u0000", "\u2028"];
+	for (let trial = 0; trial < 20; trial++) {
+		const lines = Array.from({ length: 1 + random(30) }, () =>
+			Array.from({ length: random(40) }, () => alphabet[random(alphabet.length)]).join(""),
+		);
+		// Chunks over random line ranges, overlapping and repeating, which together cover every line.
+		const ranges: [number, number][] = [];
+		for (let start = 0; start < lines.length;) {
+			const end = Math.min(lines.length, start + 1 + random(8));
+			ranges.push([start, end]);
+			start = Math.max(start + 1, end - random(3));
+		}
+		for (let i = 0; i < 3; i++) {
+			const start = random(lines.length);
+			ranges.push([start, start + 1 + random(lines.length - start)]);
+		}
+		for (let i = ranges.length - 1; i > 0; i--) {
+			const j = random(i + 1);
+			[ranges[i], ranges[j]] = [ranges[j]!, ranges[i]!];
+		}
+		const file = `trial-${trial}.jsonl`;
+		for (const [start, end] of ranges) {
+			const text = lines
+				.slice(start, end)
+				.map((line) => `${line}\n`)
+				.join("");
+			const response = await post(
+				INGEST.transcripts.path,
+				chunk(text, bytes(lines.slice(0, start)), { session: "t2", file }),
+			);
+			expect(response.status).toBe(200);
+		}
+		expect(await stored("t2", file)).toBe(lines.map((line) => `${line}\n`).join(""));
+	}
+});
+
+test("a transcript chunk without an ingest token, for an unadmitted repository, malformed, or oversized stores nothing", async () => {
+	await admit(db, "kixel-ai/transcripts", "kixel-ai/withdrawn");
+	const text = '{"n":1}\n';
+	const status = async (body: unknown, token: string | null = TOKEN) =>
+		(await post(INGEST.transcripts.path, body, token)).status;
+	expect(await status(chunk(text, 0, { session: "refused" }), null)).toBe(401);
+	expect(await status(chunk(text, 0, { session: "refused" }), QUERY_TOKEN)).toBe(401);
+	const elsewhere = { repositoryId: repositoryId("kixel-ai/elsewhere") };
+	expect(await status(chunk(text, 0, { session: "refused", ...elsewhere }))).toBe(403);
+	// An App removal withdraws the repository, as the seed records one.
+	const withdrawn = { repositoryId: repositoryId("kixel-ai/withdrawn") };
+	expect(await status(chunk(text, 0, { session: "withdrawn", ...withdrawn }))).toBe(200);
+	await insert(db, "app_repositories", [
+		{ repository_id: withdrawn.repositoryId, installation: 1, admitted: false, at: iso(Date.now()) },
+	]);
+	expect(await status(chunk(text, 9, { session: "withdrawn", ...withdrawn }))).toBe(403);
+	expect(await status(chunk(text, 0, { session: "refused", file: "../t1.jsonl" }))).toBe(400);
+	expect(await status(chunk(text, 0, { session: "refused", file: ".." }))).toBe(400);
+	expect(await status(chunk(text, 0, { session: "refused", file: "f".repeat(257) }))).toBe(400);
+	// A byte that is not UTF-8 would decode to a 3-byte replacement, moving every later line's offset.
+	const utf8 = Buffer.from(JSON.stringify(chunk("café\n", 0, { session: "refused" })));
+	const at = utf8.indexOf(Buffer.from("é"));
+	const latin1 = Buffer.concat([utf8.subarray(0, at), Buffer.from([0xe9]), utf8.subarray(at + 2)]);
+	const raw = await fetch(`${origin}${INGEST.transcripts.path}`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${TOKEN}` },
+		body: latin1,
+	});
+	expect(raw.status).toBe(400);
+	expect(await status(chunk('{"n":1}', 0, { session: "refused" }))).toBe(400);
+	expect(await status(chunk(`${text}\ud800\n`, 0, { session: "refused" }))).toBe(400);
+	expect(await status(chunk(text, -1, { session: "refused" }))).toBe(400);
+	// Many short lines would expand a small post into far more row data.
+	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT + 1), 0, { session: "refused" }))).toBe(400);
+	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT), 0, { session: "refused", ...elsewhere }))).toBe(403);
+	expect(await status({ ...chunk(text, 0, { session: "refused" }), path: "/home/me/t1.jsonl" })).toBe(400);
+	// Whole lines, but over the limit, refused before any is read.
+	const over = '{"n":1}\n'.repeat(Math.ceil(INGEST.transcripts.limit / 8));
+	expect(await status(chunk(over, 0, { session: "refused" }))).toBe(413);
+	expect(
+		await select(
+			"SELECT session, count() AS n FROM transcripts FINAL WHERE session IN ('refused', 'withdrawn') GROUP BY session",
+		),
+	).toEqual([{ session: "withdrawn", n: 1 }]);
 });
 
 test("ingest token lists name each holder by GitHub login, user ID, and host", () => {

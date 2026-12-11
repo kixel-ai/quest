@@ -28,6 +28,3 @@ Implementation design (`nix/mk-flake.nix`, `packages/core/src/core/manifest.ts`,
    - Add manifest, `test.test.ts`, and `checks.mk-flake` tests verifying both that changing one named shell leaves independent tasks (with no direct or transitive `after` dependency on it) cached AND that changing a prerequisite setup shell invalidates dependent consumers.
    - Document `dev_shell` in `README.md`.
 
-## Required
-
-- [Eliminate quest test hashing, parsing, and worktree env-cache overhead](/quest/m0/ci/test-engine-overhead.md) - establishes the worktree-safe per-`drvPath` dev-shell env caching that multi-shell resolution builds on

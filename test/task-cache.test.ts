@@ -12,6 +12,7 @@ import {
 	DIRTY,
 	type WorkspaceUnit,
 	applyShellEnvironmentDelta,
+	cargoConfigs,
 	cargoWorkspace,
 	devShellEnvCache,
 	devShellEnvKey,
@@ -19,7 +20,7 @@ import {
 	inputFiles,
 	isSensitiveOrEphemeralEnv,
 	nixSystem,
-	parseDevShellEnvDelta,
+	parseDevShellEnvEntry,
 	sanitizeShellBase,
 	treeFiles,
 	unitSelected,
@@ -138,26 +139,26 @@ test.if(posix)("a checkout's files hash the same committed, modified, or untrack
 	const committed = files();
 	execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
 	execFileSync("git", ["-C", committed, "commit", "-q", "-m", "files"], { stdio: "ignore" });
-	const clean = treeFiles(committed);
+	const clean = treeFiles(committed).files;
 	expect(clean.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
 		"100644 .gitignore",
 		"120000 link",
 		"100755 run.sh",
 		"100644 src/a.rs",
 	]);
-	expect(treeFiles(untracked)).toEqual(clean);
+	expect(treeFiles(untracked).files).toEqual(clean);
 
 	// A modification counts as it is, and a deleted file is gone.
 	writeFileSync(join(committed, "src", "a.rs"), "fn b() {}\n");
 	rmSync(join(committed, "run.sh"));
 	writeFileSync(join(untracked, "src", "a.rs"), "fn b() {}\n");
 	rmSync(join(untracked, "run.sh"));
-	const modified = treeFiles(committed);
+	const modified = treeFiles(committed).files;
 	expect(modified.map(({ path }) => path)).toEqual([".gitignore", "link", "src/a.rs"]);
 	expect(modified.find(({ path }) => path === "src/a.rs")!.oid).not.toBe(
 		clean.find(({ path }) => path === "src/a.rs")!.oid,
 	);
-	expect(treeFiles(untracked)).toEqual(modified);
+	expect(treeFiles(untracked).files).toEqual(modified);
 });
 
 test("a crate's closure takes every kind of its own dependencies, and only what its dependencies build with", () => {
@@ -481,9 +482,9 @@ test.if(posix)("a file whose bytes differ from its commit's only by Git's filter
 	writeFileSync(join(dir, "run.sh"), "#!/bin/sh\n");
 	execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
 	execFileSync("git", ["-C", dir, "commit", "-q", "-m", "lf"], { stdio: "ignore" });
-	const clean = treeFiles(dir).find(({ path }) => path === "run.sh")!.oid;
+	const clean = treeFiles(dir).files.find(({ path }) => path === "run.sh")!.oid;
 	writeFileSync(join(dir, "run.sh"), "#!/bin/sh\r\n");
-	expect(treeFiles(dir).find(({ path }) => path === "run.sh")!.oid).not.toBe(clean);
+	expect(treeFiles(dir).files.find(({ path }) => path === "run.sh")!.oid).not.toBe(clean);
 });
 
 test.if(posix)("a clean file that checkout writes with CRLF endings counts as its own bytes", () => {
@@ -493,7 +494,7 @@ test.if(posix)("a clean file that checkout writes with CRLF endings counts as it
 	for (const name of ["run.sh", "keep.lf", "data.bin", "plain"]) writeFileSync(join(dir, name), "#!/bin/sh\n");
 	git("add", "-A");
 	git("commit", "-q", "-m", "lf");
-	const oids = () => Object.fromEntries(treeFiles(dir).map(({ path, oid }) => [path, oid]));
+	const oids = () => Object.fromEntries(treeFiles(dir).files.map(({ path, oid }) => [path, oid]));
 	const lf = oids();
 	const crlf = execFileSync("git", ["hash-object", "--stdin"], { input: "#!/bin/sh\r\n" }).toString().trim();
 	const checkout = (...config: string[]) => {
@@ -520,11 +521,36 @@ test.if(posix)("a submodule with uncommitted changes has no id, and an untracked
 		stdio: "ignore",
 	});
 	execFileSync("git", ["-C", outer, "commit", "-q", "-m", "outer"], { stdio: "ignore" });
-	expect(treeFiles(outer).map(({ path, mode }) => `${mode} ${path}`)).toEqual(["100644 .gitmodules", "160000 sub"]);
+	expect(treeFiles(outer).files.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
+		"100644 .gitmodules",
+		"160000 sub",
+	]);
 	writeFileSync(join(outer, "sub", "file"), "2");
 	initRepository(join(outer, "agent"));
 	writeFileSync(join(outer, "agent", "file"), "");
-	expect(treeFiles(outer).map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([".gitmodules", DIRTY]);
+	expect(treeFiles(outer).files.map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([
+		".gitmodules",
+		DIRTY,
+	]);
+});
+
+test("a run reads each Cargo home's configuration once, and a check without its memo reads it again", () => {
+	const top = tempDir();
+	const [a, b] = [tempDir(), tempDir()];
+	writeFileSync(join(a, "config.toml"), "[build]\njobs = 1\n");
+	writeFileSync(join(b, "config.toml"), "[build]\njobs = 2\n");
+	const memo = new Map();
+	const first = cargoConfigs(top, { CARGO_HOME: a }, memo);
+	expect(first).toEqual([["home:config.toml", "[build]\njobs = 1\n", null]]);
+	// Each task's own Cargo home is its own.
+	expect(cargoConfigs(top, { CARGO_HOME: b }, memo)).toEqual([["home:config.toml", "[build]\njobs = 2\n", null]]);
+	writeFileSync(join(a, "config.toml"), "[build]\njobs = 3\n");
+	expect(cargoConfigs(top, { CARGO_HOME: a }, memo)).toEqual(first);
+	expect(cargoConfigs(top, { CARGO_HOME: a })).toEqual([["home:config.toml", "[build]\njobs = 3\n", null]]);
+	// A lockfile override is the task's own, whatever its home found.
+	expect(cargoConfigs(top, { CARGO_HOME: a, CARGO_RESOLVER_LOCKFILE_PATH: "other.lock" }, memo)).toEqual({
+		uncached: "it uses a Cargo lockfile override",
+	});
 });
 
 test("the Nix system names the host's CPU and OS as flakes do", () => {
@@ -547,7 +573,7 @@ test.if(posix)("a clean file a checkout filter or encoding converts counts as it
 	writeFileSync(join(dir, "note.txt"), utf16);
 	git("add", "-A");
 	git("commit", "-q", "-m", "filtered");
-	const oid = (path: string) => treeFiles(dir).find((file) => file.path === path)!.oid;
+	const oid = (path: string) => treeFiles(dir).files.find((file) => file.path === path)!.oid;
 	const checkout = () => {
 		rmSync(join(dir, "fixture.dat"));
 		git("checkout", "--", "fixture.dat");
@@ -599,9 +625,10 @@ test("dev-shell env delta excludes secrets and session variables and merges live
 		GH_TOKEN: "should-never-persist",
 		TMPDIR: "/nix-build-tmp",
 	};
-	const delta = diffShellEnvironment(base, captured);
+	const delta = diffShellEnvironment(base, captured, "/repo");
 	expect(delta).toEqual({
 		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		kind: "delta",
 		set: {
 			CARGO_HOME: "/repo/.git/cargo-home",
 			IN_NIX_SHELL: "impure",
@@ -613,6 +640,7 @@ test("dev-shell env delta excludes secrets and session variables and merges live
 		},
 		unset: ["USER"],
 		mbxShim: null,
+		rooted: [],
 	});
 	const serialized = JSON.stringify(delta);
 	for (const forbidden of ["should-never-persist", "GH_TOKEN", "AWS_", "TMPDIR", "CUSTOM_API_TOKEN"])
@@ -631,7 +659,7 @@ test("dev-shell env delta excludes secrets and session variables and merges live
 		TMPDIR: "/tmp/sess-2",
 		CARGO_HOME: "/caller/cargo-home",
 	};
-	const merged = applyShellEnvironmentDelta(liveCarried, delta);
+	const merged = applyShellEnvironmentDelta(liveCarried, delta, "/repo");
 	expect(merged).toEqual({
 		PATH: ["/nix/store/dev/bin", "/other/bin", "/usr/bin"].join(delimiter),
 		HOME: "/home/tester",
@@ -663,17 +691,24 @@ test("dev-shell env cache key invalidates on drvPath or stable inputs and parser
 
 	const valid = {
 		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		kind: "delta",
 		set: { A: "1" },
 		prepend: { PATH: "/nix/bin" },
 		unset: [],
 		mbxShim: null,
+		rooted: ["QUEST_DEV_SHELL", "out"],
 	};
-	expect(parseDevShellEnvDelta(valid)).toEqual(valid);
-	expect(parseDevShellEnvDelta({ ...valid, version: 999 })).toBeUndefined();
-	expect(parseDevShellEnvDelta({ ...valid, extra: true })).toBeUndefined();
-	expect(parseDevShellEnvDelta({ ...valid, set: { GH_TOKEN: "x" } })).toBeUndefined();
-	expect(parseDevShellEnvDelta({ ...valid, prepend: { AWS_FOO: "x" } })).toBeUndefined();
-	expect(parseDevShellEnvDelta({ ...valid, unset: ["SSH_AUTH_SOCK"] })).toBeUndefined();
+	expect(parseDevShellEnvEntry(valid)).toEqual(valid);
+	expect(parseDevShellEnvEntry({ ...valid, version: 999 })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, extra: true })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, kind: "live" })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, set: { GH_TOKEN: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, prepend: { AWS_FOO: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, unset: ["SSH_AUTH_SOCK"] })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, rooted: ["GH_TOKEN"] })).toBeUndefined();
+	const live = { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" };
+	expect(parseDevShellEnvEntry(live)).toEqual(live);
+	expect(parseDevShellEnvEntry({ ...live, set: {} })).toBeUndefined();
 });
 
 test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers from corrupt entries", async () => {
@@ -684,10 +719,12 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	const key = "a".repeat(64);
 	const delta = {
 		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		kind: "delta" as const,
 		set: { IN_NIX_SHELL: "impure" },
 		prepend: {},
 		unset: [],
 		mbxShim: null,
+		rooted: [],
 	};
 	await cache.set(key, delta);
 	const file = join(dir, key);

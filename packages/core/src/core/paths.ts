@@ -49,10 +49,24 @@ export function patternError(pattern: string): string | null {
 const escape = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 const segmentSource = (segment: string) => escape(segment).replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
 
+/** Each pattern's compiled expressions, by what it is matched as, since callers match one pattern against many paths. */
+const compiled = { matches: new Map<string, RegExp>(), names: new Map<string, RegExp>() };
+
+/** `pattern`'s expression in `cache`, built with `source` once; `s`, so a path holding a line break matches like any other. */
+function compile(cache: Map<string, RegExp>, pattern: string, source: () => string): RegExp {
+	let regex = cache.get(pattern);
+	if (regex === undefined) {
+		// Bounded, since a long-lived Worker matches the patterns of every repository it serves.
+		if (cache.size >= 1024) cache.clear();
+		regex = new RegExp(source(), "s");
+		cache.set(pattern, regex);
+	}
+	return regex;
+}
+
 /** Whether `path` matches `pattern`, as {@link patternError} defines one, or lies under a directory it matches. */
 export function matches(pattern: string, path: string): boolean {
-	// `s`, so a path holding a line break matches like any other.
-	return new RegExp(`^${patternSource(pattern)}(?:/.*)?$`, "s").test(path);
+	return compile(compiled.matches, pattern, () => `^${patternSource(pattern)}(?:/.*)?$`).test(path);
 }
 
 /**
@@ -61,13 +75,14 @@ export function matches(pattern: string, path: string): boolean {
  * such as `*` + `/**` never a file whose name does.
  */
 export function names(pattern: string, path: string): boolean {
-	const directory = pattern.endsWith("/**")
-		? pattern.slice(0, -3)
-		: pattern.endsWith("/")
-			? pattern.slice(0, -1)
-			: null;
-	const source = directory === null ? patternSource(pattern) : `${patternSource(directory)}/.+`;
-	return new RegExp(`^${source}$`, "s").test(path);
+	return compile(compiled.names, pattern, () => {
+		const directory = pattern.endsWith("/**")
+			? pattern.slice(0, -3)
+			: pattern.endsWith("/")
+				? pattern.slice(0, -1)
+				: null;
+		return `^${directory === null ? patternSource(pattern) : `${patternSource(directory)}/.+`}$`;
+	}).test(path);
 }
 
 /** A regular expression's source for the paths `pattern` matches, not counting what lies under them. */

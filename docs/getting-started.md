@@ -41,10 +41,7 @@ What this project is working toward.
 Invoke `/quest-plan` in Claude Code or `$quest-plan` in Codex with an outcome you
 want to work toward. The skill helps settle the scope, then writes the quests,
 grouped into epics and milestones, with what each one requires. Milestones run
-in path order (`m0` before `m1`, or `0.22.0` before `0.23.0`). Init already
-planted one quest per [recurring audit](../README.md#run-recurring-audits),
-such as `quest/m1/audit-deps.md`. In a fresh tree they are ready at once; to hold
-one until other work lands, add a `Required` link to that work. See the
+in path order (`m0` before `m1`, or `0.22.0` before `0.23.0`). See the
 [CSV export example](../examples/export/quest/README.md) for a populated tree.
 
 From your repository root, validate the result and list the ready quests:
@@ -83,8 +80,7 @@ can become ready.
 Upgrade by changing the pin, then rerun `quest init` to add stubs for new
 skills, refresh the unmodified stubs whose description or setup link changed,
 and remove the unmodified stubs of retired ones; a stub you edited stays as it
-is. It also plants a quest for each new audit in the pack, which never changes
-once planted. To remove Quest, ask
+is. To remove Quest, ask
 your agent to follow SETUP.md to remove Quest. It exports active quests to
 GitHub issues, runs `quest uninstall`, and drops the pin. Uninstall never
 deletes your quest tree, and completed plans remain in Git history.

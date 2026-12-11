@@ -4,11 +4,11 @@
 
 Quest's shipped engineering rules, language packs, and planning/brainstorming skills reflect the ecosystem's actual determinism bar (code-level proofs over drifting standalone specs, seeded deterministic simulation, continuous debug invariant checks, and AST codemods), add explicit 10x / delusional forcing functions to `assets/skills/plan.md` and `assets/skills/brainstorm.md` without loosening `[XS]`-`[S]` implementation scope in `assets/CONTEXT.md`, and enforce a 2-week evidence-backed prose-sunset loop in [mistake-audit.md](/quest/m1/mistake-audit.md).
 
-Non-goals: putting delusional rewrite prompts into `assets/CONTEXT.md`; editing deleted `assets/audits/*` templates (scheduled for removal in [delete-shipped-audits.md](/quest/m1/delete-shipped-audits.md)); building repo-specific simulators or proof harnesses here (owned by `moq`, `rind`, `swole`, and `rust2`); adding offline synthetic evals (retired 2026-11-23); or A/B-testing `CONTEXT.md` / `REVIEW.md` variants.
+Non-goals: putting delusional rewrite prompts into `assets/CONTEXT.md`; editing the deleted `assets/audits/*` templates; building repo-specific simulators or proof harnesses here (owned by `moq`, `rind`, `swole`, and `rust2`); adding offline synthetic evals (retired 2026-11-23); or A/B-testing `CONTEXT.md` / `REVIEW.md` variants.
 
 ## Plan
 
-Decided 2026-12-09 (maintainer, `/quest-plan`), retargeted 2026-12-10 away from `assets/audits/*` after shipped audits were scheduled for deletion in [delete-shipped-audits.md](/quest/m1/delete-shipped-audits.md):
+Decided 2026-12-09 (maintainer, `/quest-plan`), retargeted 2026-12-10 away from `assets/audits/*` after shipped audits were scheduled for deletion:
 
 - ✅ **Overall scope:** upgrade shipped rules/skills + add 2-week prose-sunset loop here alongside the separate [Adversarial Breaker pilot](/quest/m1/adversarial-breaker/README.md) (rejected: rules only without Breaker; adding `CONTEXT.md`/`REVIEW.md` 75/25 A/B experimentation now; dropping).
 - ✅ **Delusional / 10x framing placement:** put 10x forcing functions in `/quest-plan` (`assets/skills/plan.md`) and `/quest-brainstorm` (`assets/skills/brainstorm.md`) while keeping delusional framing out of `assets/CONTEXT.md` so implementation PRs stay tightly scoped and safe (rejected: bounded 10x framing in `CONTEXT.md`; aggressive delusional prompts in `CONTEXT.md`; brainstorming only without `/quest-plan`).

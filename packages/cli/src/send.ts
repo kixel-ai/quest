@@ -40,12 +40,13 @@ import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
 	type BodyVersion,
-	askedDecisions,
 	bodyHistory,
 	firstSent,
 	pruneFirstSent,
-	unsent,
 	sessionAnswers,
+	sessionDecisions,
+	sessionPosts,
+	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
 import { destination } from "./claims";
@@ -53,6 +54,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
+import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
@@ -1344,10 +1346,10 @@ interface GroupDecisions {
 }
 
 /**
- * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
- * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
- * reported separately, so it never holds back its records. No question's words or option labels leave
- * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
+ * The decisions the sessions of `records` made, asked and unasked, each with what it was first sent with, and its
+ * PR's body as it stood then, read from GitHub. A session whose transcript quest cannot read for them is sent without
+ * them and reported separately, so it never holds back its records. No question's words, option labels, or entry text
+ * leave this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const { env, repository, records, pulls, notes, started, known } = read;
@@ -1355,12 +1357,13 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
 		try {
-			const answers = sessionAnswers(session, name);
-			if (!answers?.length) continue;
-			sessions.push({ session, record, answers });
+			const answers = sessionAnswers(session, name) ?? [];
+			const posts = sessionPosts(session, name) ?? [];
+			if (answers.length + posts.length === 0) continue;
+			sessions.push({ session, record, answers, posts });
 		} catch (error) {
 			notes.push(
 				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
@@ -1370,7 +1373,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	if (sessions.length === 0) return [];
 	const build = (history: Map<number, BodyVersion[]>) =>
 		sessions.map((each) =>
-			askedDecisions({
+			sessionDecisions({
 				repository: name,
 				...each,
 				pulls,
