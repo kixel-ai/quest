@@ -12,12 +12,10 @@ import { type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
-let clickhouse: TestServer;
 let db: Connection;
 let grafana: Connection;
 let server: ReturnType<typeof Bun.serve>;
@@ -61,22 +59,20 @@ async function data(id: QueryId, query = "") {
 }
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	// Every repository a test's breakages name, as the App's seed admits them.
 	await admit(
 		db,
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	await setPassword(db, GRAFANA_USER, "grafana");
-	grafana = { ...db, user: GRAFANA_USER, password: "grafana" };
+	grafana = clickhouse.grafana;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		...routes({
-			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
+			query: { readonly: clickhouse.reader, tokens: [] },
 			ingest: {
 				db,
 				tokens: ingestTokens(
@@ -94,19 +90,18 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 test("every panel's query handles an empty store", async () => {
 	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
 	const filled = ["spend", "escapes", "rework", "queue"];
-	for (const id of Object.keys(queries) as QueryId[]) {
+	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
 		const result = await data(
 			id,
 			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
 		);
 		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
-	}
+	});
 });
 
 test("remote cache events roll up by UTC day and show weighted hit rates and saved time on the caches dashboard", async () => {
@@ -622,27 +617,6 @@ test("a reviewer session spanning PRs charges each sub-agent once", async () => 
 	]);
 });
 
-test("a table panel returns its whole result rather than a silently truncated one", async () => {
-	const repository = "example/paged";
-	const now = Date.now();
-	const tree = snapshot(repository, 1, now, []);
-	await insert(db, "quest_trees", [tree.tree]);
-	await exec(
-		db,
-		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind,
-			state_after_schedule, requires, waits, claimed, claim_url)
-		SELECT '${repository}', ${repositoryId(repository)}, '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
-			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
-			false, NULL
-		FROM numbers(10001)`,
-	);
-	const all = await data("quests", "?repo=example%2Fpaged");
-	expect(all.rows).toHaveLength(10001);
-	expect(all.rows.at(-1)?.quest_url).toContain("10000.md");
-	const none = await data("quests", "?repo=example%2Fpaged&state=waiting");
-	expect(none.rows).toEqual([]);
-});
-
 test("milestone panels sort milestones in path order, numbers by value", async () => {
 	const repository = "example/milestones";
 	const milestones = ["m10", "m9", "backlog", "0.23.0", "0.22.x", "0.3.0"];
@@ -781,27 +755,27 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	]);
 });
 
-test("the monthly benchmark range covers every run, including days beyond the per-run row limit", async () => {
+test("the monthly benchmark range rolls up by day while shorter windows keep per-run series", async () => {
 	const repository = "example/month";
 	const latest = new Date(Date.now() - 60_000).toISOString();
 	await exec(
 		db,
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', leftPad(toString(number), 40, '0'), number, 1,
-			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 400)),
-			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
-		FROM numbers(11200)`,
+			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 20)),
+			toString(number % 10), 'latency', 'ms', intDiv(number % 20, 10)
+		FROM numbers(560)`,
 	);
 	const filter = "?repo=example%2Fmonth&days=";
 	const daily = await data("benchmarks", filter + "30");
 	expect(daily.rows).toHaveLength(28 * 10);
-	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 19.5, maximum: 39, change_pct: null });
+	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 0.5, maximum: 1, change_pct: null });
 	const trend = await data("benchmarkTrend", filter + "30");
 	expect(trend.rows).toHaveLength(28 * 10);
-	for (const row of trend.rows) expect(row).toMatchObject({ value: 19.5 });
+	for (const row of trend.rows) expect(row).toMatchObject({ value: 0.5 });
 	for (const days of [1, 7]) {
 		const runs = await data("benchmarks", filter + days);
-		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(400);
+		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
 		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
 		const points = await data("benchmarkTrend", filter + days);

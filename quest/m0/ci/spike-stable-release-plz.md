@@ -25,7 +25,7 @@ Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the sh
 
 Implementation notes:
 
-- Once the `main`-only flaky-disable guard ([land-flaky-main-only.md](/quest/m0/ci/land-flaky-main-only.md)) is deployed, in `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
+- Once a `quest` release with the merge-branch-only flaky-disable guard is deployed, in `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
   - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` on every candidate.
   - Run the scheduled publish on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes), admitting the release App as `stable`'s only bypass actor (a `repo-settings` change), and drop rind's `release_always = false`, which would skip a bump that did not come from a Release PR.
   - Wire the green coalesced nightly on `main` to check exact tip-tree equality (`main^{tree} == stable^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree stable main` against `stable^{tree}`, with no `git diff --quiet` precheck): if it conflicts or differs, advance `quest-sync/main-to-stable` to the verified green SHA and ensure one `quest-sync/main-to-stable -> stable` Promotion PR is open (with a required `release-plz` dry-run version preview in the PR body, breaking bumps marked, without committing bumps); otherwise close any stale open Promotion PR from an earlier SHA.
@@ -37,7 +37,6 @@ Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
 ## Required
 
-- [Guard automatic flaky-disable PRs in quest land to the merge branch only](/quest/m0/ci/land-flaky-main-only.md) - ensures `stable`'s merge queue never auto-opens flaky-disable PRs
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
 
 ## Related

@@ -18,7 +18,7 @@ test("a task takes its defaults and every declared field", () => {
 	const parsed = manifest(`
 [repo]
 merge = "trunk"
-release = "release"
+stable = "release"
 cache = ["devShells.default", "packages.default"]
 invalidate_all = ["flake.lock"]
 shell = ["nix/"]
@@ -52,8 +52,9 @@ nix = false
 `);
 	expect(parsed.repo).toEqual({
 		merge: "trunk",
-		release: "release",
+		stable: "release",
 		cache: ["devShells.default", "packages.default"],
+		taskCache: null,
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
 		shellEnvCache: true,
@@ -77,6 +78,7 @@ nix = false
 		excludeUnits: [],
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
+		releaseGate: true,
 		environment: {},
 		pass: [],
 		junit: null,
@@ -195,9 +197,18 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", release: null, cache: [], invalidateAll: [], shell: [], shellEnvCache: true },
+		repo: {
+			merge: "main",
+			stable: "stable",
+			cache: [],
+			taskCache: null,
+			invalidateAll: [],
+			shell: [],
+			shellEnvCache: true,
+		},
 		tasks: [],
 		fmt: null,
+		land: { generated: null },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -223,7 +234,7 @@ tier = "pr"
 run = "x"
 
 [tests.a]
-tier = "weekly"
+tier = "monthly"
 run = ""
 paths = "src/"
 os = ["linux", "linux", "beos"]
@@ -244,7 +255,7 @@ after = ["a"]
 		"quest.toml: [repo] invalidate_all: `/abs`: it starts with /, but a pattern is a path from the repository root",
 		"quest.toml: [tests.bad name]: a task name holds only letters, digits, `_`, and `-`",
 		"quest.toml: [tests.a]: unknown key `runs`",
-		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate",
+		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 		"quest.toml: [tests.a] run: expected a non-empty string",
 		"quest.toml: [tests.a] nix: expected true or false",
 		"quest.toml: [tests.a] os: `beos`: expected one of linux, macos, windows",
@@ -288,7 +299,7 @@ test("after names a declared task of the same or an earlier tier that runs where
 		),
 	).toEqual([
 		"quest.toml: [tests.a] after: no test or setup step is named `missing`",
-		"quest.toml: [tests.b] after: `c` is in the later tier nightly, so a pr run would pull it in",
+		"quest.toml: [tests.b] after: `c` is a nightly test, which a pr run must not pull in",
 		"quest.toml: [tests.d] after: `e` does not run on macos",
 		"quest.toml: [tests.f] after: cycle `f` -> `g` -> `f`",
 		"quest.toml: [tests.h] after: cycle `h` -> `h`",
@@ -412,7 +423,7 @@ test("a run of a tier also runs the tiers before it", () => {
 
 test("the release tier and the [tasks.*] table are gone", () => {
 	expect(problems('[tests.a]\ntier = "release"\nrun = "x"\n')).toEqual([
-		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate",
+		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 	]);
 	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual([
 		"quest.toml: top level: `[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
@@ -579,4 +590,207 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		QUEST_TIER: "x",
 	});
 	expect(problems("fmt = 1\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
+});
+
+test("[repo] task_cache accepts public or private and rejects other values", () => {
+	expect(manifest('[repo]\ntask_cache = "public"\n').repo.taskCache).toBe("public");
+	expect(manifest('[repo]\ntask_cache = "private"\n').repo.taskCache).toBe("private");
+	expect(problems('[repo]\ntask_cache = "internal"\n')).toEqual([
+		'quest.toml: [repo] task_cache: expected "public" or "private"',
+	]);
+});
+
+test("[repo] stable names the branch main promotes into, and the old release key says so", () => {
+	expect(manifest('[repo]\nstable = "lts"\n').repo.stable).toBe("lts");
+	expect(problems('[repo]\nrelease = "release"\n')).toEqual([
+		"quest.toml: [repo] release: is now `stable`, the branch `main` promotes into (`stable` unless set)",
+	]);
+});
+
+const tiers = manifest(`
+[tests.lint]
+tier = "pr"
+run = "x"
+
+[tests.e2e]
+tier = "gate"
+run = "x"
+
+[tests.interop]
+tier = "nightly"
+run = "x"
+
+[tests.soak]
+tier = "nightly"
+run = "x"
+release_gate = false
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+
+[tests.corpus]
+tier = "weekly"
+run = "x"
+
+[tests.fuzz]
+tier = "weekly"
+run = "x"
+after = ["corpus"]
+`);
+
+const byTier = (tier: TaskPick["tier"]) =>
+	pickTasks(tiers, { tier, only: null, changed: null, os: ["linux"] }).map((task) => task.name);
+
+test("a weekly run runs only weekly tests, with what they run after, and no other tier's run includes them", () => {
+	expect(byTier("pr")).toEqual(["lint"]);
+	expect(byTier("gate")).toEqual(["lint", "e2e"]);
+	expect(byTier("nightly")).toEqual(["lint", "e2e", "interop", "soak"]);
+	expect(byTier("weekly")).toEqual(["corpus", "fuzz"]);
+	// A weekly test runs after only weekly tests and setup steps, and no other test runs after a weekly one: either
+	// would pull a test into a run its tier leaves out.
+	expect(
+		problems('[tests.b]\ntier = "gate"\nrun = "x"\n[tests.w]\ntier = "weekly"\nrun = "x"\nafter = ["b"]\n'),
+	).toEqual(["quest.toml: [tests.w] after: `b` is a gate test, which a weekly run must not pull in"]);
+	expect(
+		problems('[tests.w]\ntier = "weekly"\nrun = "x"\n[tests.n]\ntier = "release-gate"\nrun = "x"\nafter = ["w"]\n'),
+	).toEqual(["quest.toml: [tests.n] after: `w` is a weekly test, which a release-gate run must not pull in"]);
+});
+
+test("a release-gate run skips a signal-only nightly test, which no release-gating test may run after", () => {
+	expect(byTier("release-gate")).toEqual(["lint", "e2e", "interop", "package"]);
+	expect(tiers.tasks.map(({ name, releaseGate }) => ({ name, releaseGate }))).toEqual([
+		{ name: "lint", releaseGate: true },
+		{ name: "e2e", releaseGate: true },
+		{ name: "interop", releaseGate: true },
+		{ name: "soak", releaseGate: false },
+		{ name: "package", releaseGate: true },
+		{ name: "corpus", releaseGate: false },
+		{ name: "fuzz", releaseGate: false },
+	]);
+	expect(
+		problems(`
+[tests.soak]
+tier = "nightly"
+run = "x"
+release_gate = false
+
+[tests.build]
+tier = "nightly"
+run = "x"
+after = ["soak"]
+release_gate = true
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+after = ["build"]
+
+[tests.chaos]
+tier = "nightly"
+run = "x"
+after = ["soak"]
+release_gate = false
+
+[tests.gate]
+tier = "gate"
+run = "x"
+release_gate = false
+
+[tests.e2e]
+tier = "gate"
+run = "x"
+after = ["soak"]
+
+[setup.gen]
+run = "x"
+release_gate = false
+
+[tests.bad]
+tier = "nightly"
+run = "x"
+release_gate = "no"
+`),
+	).toEqual([
+		"quest.toml: [tests.gate] release_gate: applies only to a nightly test: pr, gate, and release-gate tests always gate a release, and weekly tests never do",
+		"quest.toml: [tests.bad] release_gate: expected true or false",
+		"quest.toml: [setup.gen]: unknown key `release_gate`",
+		"quest.toml: [tests.e2e] after: `soak` is a nightly test, which a gate run must not pull in",
+		"quest.toml: [tests.build] after: runs after `soak`, which sets `release_gate = false`, so a release-gate run would pull it in",
+		"quest.toml: [tests.package] after: runs after `soak`, which sets `release_gate = false`, through `build`, so a release-gate run would pull it in",
+	]);
+});
+
+test("a deterministic nightly or release-gate test may reuse a pass, but a weekly test never does", () => {
+	const parsed = manifest(`
+[tests.interop]
+tier = "nightly"
+run = "x"
+
+[tests.matrix]
+tier = "nightly"
+run = "x"
+cache = true
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+
+[tests.bench]
+tier = "release-gate"
+run = "x"
+metrics = "out/bench.json"
+
+[tests.fuzz]
+tier = "weekly"
+run = "x"
+`);
+	expect(parsed.tasks.map(({ name, cache }) => ({ name, cache }))).toEqual([
+		{ name: "interop", cache: false },
+		{ name: "matrix", cache: true },
+		{ name: "package", cache: true },
+		{ name: "bench", cache: false },
+		{ name: "fuzz", cache: false },
+	]);
+	expect(problems('[tests.fuzz]\ntier = "weekly"\nrun = "x"\ncache = true\n')).toEqual([
+		"quest.toml: [tests.fuzz] cache: a weekly test must run again on the same code, so its result cannot be reused",
+	]);
+});
+
+test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
+	expect(manifest("").land).toEqual({ generated: null });
+	expect(
+		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
+	).toEqual({
+		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
+	});
+	// An empty argument is an argument; only the program must be named.
+	expect(
+		manifest('[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "x", ""]\n').land.generated?.command,
+	).toEqual(["sh", "-c", "x", ""]);
+	expect(
+		problems(
+			'[land.generated]\npaths = ["nix/", "*.lock", "../x", "/abs", "a/.git/b", "nix", "nix/hashes", ""]\ncommand = []\nextra = 1\n',
+		),
+	).toEqual([
+		"quest.toml: [land.generated]: unknown key `extra`",
+		"quest.toml: [land.generated] paths: `nix/`: expected a file or directory path, not a pattern",
+		"quest.toml: [land.generated] paths: `*.lock`: expected a file or directory path, not a pattern",
+		"quest.toml: [land.generated] paths: `../x`: it has an empty, `.`, or `..` segment",
+		"quest.toml: [land.generated] paths: `/abs`: it starts with /, but a pattern is a path from the repository root",
+		"quest.toml: [land.generated] paths: `a/.git/b`: names Git's own metadata",
+		"quest.toml: [land.generated] paths: ``: it is empty",
+		"quest.toml: [land.generated] paths: `nix/hashes` lies under another listed path",
+		"quest.toml: [land.generated] command: expected a non-empty list of strings, the command's argv",
+	]);
+	expect(problems("[land.generated]\n")).toEqual([
+		"quest.toml: [land.generated]: missing `paths`",
+		"quest.toml: [land.generated]: missing `command`",
+	]);
+	expect(problems('[land.generated]\npaths = []\ncommand = [" "]\n')).toEqual([
+		"quest.toml: [land.generated] paths: names no path",
+		"quest.toml: [land.generated] command: names no program",
+	]);
+	expect(problems("[land]\nother = 1\n")).toEqual(["quest.toml: [land]: unknown key `other`"]);
+	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
 });

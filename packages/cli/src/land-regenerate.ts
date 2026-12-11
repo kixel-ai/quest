@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Land's runner leaves out hooks and global and system configuration, so checking out the parent runs none of its code.
+import type { Regeneration } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./land";
 import { fixHeadings, fixLinks } from "./move";
 
@@ -17,7 +18,7 @@ export const REGENERATIONS = "`quest check --fix`";
  * `head`'s tree byte for byte, else why not. It checks out the parent in a worktree of its own, removed after. A replay
  * that fails shows nothing, so it says why, leaving the head's own review to the gate.
  */
-export function regeneratedFrom(root: string, head: string): { parent: string } | { not: string } {
+export function regeneratedFrom(root: string, head: string): Regeneration | { not: string } {
 	try {
 		return replay(root, head);
 	} catch (error) {
@@ -26,7 +27,7 @@ export function regeneratedFrom(root: string, head: string): { parent: string } 
 	}
 }
 
-function replay(root: string, head: string): { parent: string } | { not: string } {
+function replay(root: string, head: string): Regeneration | { not: string } {
 	const [, ...parents] = git(root, ["rev-list", "--parents", "-n", "1", head]).split(" ");
 	if (parents.length !== 1) return { not: `${head} has ${parents.length} parents, so it is no regeneration of one` };
 	const parent = parents[0]!;
@@ -49,7 +50,7 @@ function replay(root: string, head: string): { parent: string } | { not: string 
 			fixLinks(tree);
 			git(tree, ["add", "--all"]);
 			return git(tree, ["write-tree"]) === git(root, ["rev-parse", `${head}^{tree}`])
-				? { parent }
+				? { kind: "check-fix", parent }
 				: { not: `${head} is not ${REGENERATIONS} replayed on ${parent}` };
 		} finally {
 			git(root, ["worktree", "remove", "--force", tree]);

@@ -7,7 +7,7 @@
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
 # The root package.json and bun.lock are each root-level task's inputs instead, so test-packages caches each package
 # against only the locked packages it resolves to.
-invalidate_all = ["bunfig.toml", "packages/web/bunfig.toml"]
+invalidate_all = ["bunfig.toml"]
 # The Nix the flake imports. This and flake.nix and flake.lock always run every Nix test, whose digest names the dev
 # shell's derivation rather than those files, so an edit that leaves the shell alone reuses its passes.
 shell = ["nix/"]
@@ -42,7 +42,7 @@ run = "bun run tsc"
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
 tier = "gate"
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/server"
 
@@ -138,45 +138,6 @@ inputs = ["package.json", "bun.lock"]
 cache = false
 run = "nix build --no-link --print-build-logs .#quest"
 
-# These write ignored build products, so they run uncached whenever a test after them does, and a change to their
-# inputs reaches those tests' selection and digests. Tailwind scans all of src/, including the browser code.
-[setup.web-assets]
-inputs = ["package.json", "bun.lock", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/package.json", "packages/web/tsconfig.json"]
-run = "cd packages/web && bun --no-env-file scripts/assets.ts"
-
-[setup.web-types]
-inputs = ["package.json", "bun.lock", "packages/web/wrangler.jsonc", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/tsconfig.json", "packages/web/package.json"]
-run = "cd packages/web && node ../../node_modules/wrangler/bin/wrangler.js types --strict-vars=false --env-file /dev/null"
-
-[tests.web-biome]
-tier = "gate"
-paths = ["packages/web/", ".gitignore"]
-inputs = ["package.json", "bun.lock"]
-run = "cd packages/web && bun --no-env-file biome check --error-on-warnings ."
-
-[tests.tsc-web]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/", "packages/cache/src/"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json"]
-after = ["web-assets", "web-types"]
-run = "cd packages/web && bun --no-env-file tsc -p tsconfig.json"
-
-[tests.tsc-web-client]
-tier = "gate"
-paths = ["packages/web/src/client/", "packages/web/tsconfig.json"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json"]
-run = "cd packages/web && bun --no-env-file tsc -p src/client/tsconfig.json"
-
-# The merge base is not part of the pass digest, so every selected skew check compares the two trees.
-[tests.web-skew]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/", "packages/cache/src/"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json"]
-exclude = ["packages/web/src/client/"]
-cache = false
-after = ["web-assets", "web-types"]
-run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
-
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
 [tests.server-skew]
@@ -185,30 +146,6 @@ paths = ["packages/core/", "packages/server/src/wire.ts", "packages/server/test/
 inputs = ["package.json", "bun.lock"]
 cache = false
 run = "bun --no-env-file packages/server/scripts/check-skew.ts"
-
-[tests.test-web-unit]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/core/", "packages/cache/src/"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/web/wrangler.jsonc", "tsconfig.json"]
-after = ["web-assets"]
-run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
-
-[tests.test-web-integration]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json", "tsconfig.json"]
-exclude = ["packages/web/src/client/", "packages/web/test/unit/", "packages/web/test/workers/"]
-after = ["web-assets"]
-run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers --exclude 'test/workers/**'"
-
-[tests.test-web-workerd]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
-inputs = ["package.json", "bun.lock", "packages/web/package.json", "tsconfig.json"]
-# Shared test helpers affect both suites. The integration test files sit directly under test/.
-exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
-after = ["web-assets"]
-run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers test/workers/"
 
 [setup.cache-types]
 inputs = ["package.json", "bun.lock", "packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json", "packages/cache/package.json"]
@@ -229,7 +166,7 @@ run = "bun --no-env-file tsc -p packages/cache"
 tier = "gate"
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
-inputs = ["test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts"]
+inputs = ["test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one

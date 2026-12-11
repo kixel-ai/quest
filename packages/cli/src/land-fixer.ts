@@ -120,7 +120,7 @@ export interface Process {
  * commit for a failure the fixer found no cause of outside the PR (`unchanged`), an unchanged re-enqueue
  * for the cause it named (`flaky`, `base`, or `environment`), a parked base failure, or a handback.
  */
-export type Outcome = "fixed" | "merged" | "unchanged" | Cause | "parked" | "handback";
+export type Outcome = "fixed" | "merged" | "generated" | "unchanged" | Cause | "parked" | "handback";
 
 /** One failure a pick was blamed for, and what came of it. */
 export interface Round {
@@ -222,22 +222,25 @@ const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly stri
  * The stop rule `round` fires after `rounds`, the pick's earlier rounds, if any. A re-enqueue resets
  * neither of the other rules: the failure a fix addressed recurring after flaky rounds is still a
  * repeat. A runner's environment gets one retry per pick, in case a healthy runner takes the build,
- * and spends none of the requeue budget. Parked rounds neither fire nor reset a stop rule.
+ * and spends none of the requeue budget. Parked rounds neither fire nor reset a stop rule, nor do
+ * `[land.generated]` passes, which ran no model, so a failure one left still gets the fixer's round.
  */
-export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
-	if (round.outcome === "handback" || round.outcome === "parked") return undefined;
+export function stopRule(all: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
+	const inert = (outcome: Outcome) => outcome === "parked" || outcome === "generated";
+	if (round.outcome === "handback" || inert(round.outcome)) return undefined;
+	const rounds = all.filter((item) => !inert(item.outcome));
 	if (round.outcome === "unchanged") return "unchanged";
 	// The runner's verdict stands even on a step a fix just addressed: a broken cache fails that step too.
 	if (round.outcome === "environment")
 		return rounds.some((item) => item.outcome === "environment") ? "environment" : undefined;
-	const last = rounds.filter((item) => !requeue(item.outcome) && item.outcome !== "parked").at(-1);
+	const last = rounds.filter((item) => !requeue(item.outcome)).at(-1);
 	if (
 		(last?.outcome === "fixed" || last?.outcome === "merged") &&
 		signature(last.failure) === signature(round.failure)
 	)
 		return "repeated";
 	if (!requeue(round.outcome)) return undefined;
-	const counted = rounds.filter((item) => item.outcome !== "environment" && item.outcome !== "parked");
+	const counted = rounds.filter((item) => item.outcome !== "environment");
 	let streak = 1;
 	for (let index = counted.length - 1; index >= 0 && requeue(counted[index].outcome); index--) streak++;
 	return streak >= REQUEUE_LIMIT ? "requeued" : undefined;
@@ -401,6 +404,12 @@ export async function launch(
 	child.unref();
 }
 
+/** Whether the daemon restarted since it launched `job`: a restart stops its whole unit, fixers included, unless the host keeps them running. */
+export function daemonRestarted(job: Process): boolean {
+	const daemon = identity(process.pid);
+	return Boolean(job.daemon && daemon && job.daemon !== daemon);
+}
+
 /** Whether the fixer process ended, recording its error or, on a clean exit, reading its result with `read`. */
 export function settle(
 	path: string,
@@ -409,9 +418,7 @@ export function settle(
 	timeout: number,
 	read: () => void,
 ): boolean {
-	// A restart stops the daemon's whole unit, fixers included, unless the host keeps them running.
-	const daemon = identity(process.pid);
-	const restarted = job.daemon && daemon && job.daemon !== daemon ? "; the daemon restarted while it ran" : "";
+	const restarted = daemonRestarted(job) ? "; the daemon restarted while it ran" : "";
 	if (existsSync(`${path}.exit`)) {
 		const code = readFileSync(`${path}.exit`, "utf8");
 		if (job.terminating === undefined && code === "0")
@@ -562,7 +569,7 @@ export function validateFix(root: string, entry: Pick<Entry, "head">, head: stri
  * `git merge-tree --write-tree --name-only -z`'s output: the merged tree, the conflicted files, and the first path a
  * conflict message names when none of its paths is a conflicted file.
  */
-function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
+export function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
 	const fields = output.split("\0");
 	const tree = fields[0];
 	if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid protected merge tree");

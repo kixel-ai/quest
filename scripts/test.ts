@@ -10,6 +10,7 @@
 // (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI.
 
 import { spawn } from "node:child_process";
+import { availableParallelism } from "node:os";
 
 import fixers from "../test/fixers";
 import scopes from "../test/scopes";
@@ -30,7 +31,10 @@ if (live && given.length > 0 && !filter)
 const args = live
 	? ["--timeout", String(30 * 60_000), "test/live/", ...given]
 	: [
-			"--parallel",
+			// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
+			// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
+			// `--parallel=<n>` argument overrides it.
+			process.platform === "win32" ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
 			// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
 			// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
 			"--timeout",
