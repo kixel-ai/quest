@@ -488,7 +488,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		({ base, changed } = changes(top, ref));
 		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
 	}
-	const pick = (os: Host[], only: string[] | null) => pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, os });
+	const pick = (os: Host[], only: string[] | null) =>
+		pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, os });
 	// Checks --only against every requested operating system at once.
 	const tasks = pick(options.os, options.only);
 	const startedAt = io.now();
@@ -531,7 +532,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const skipped =
 			changed === null || options.only !== null
 				? deselected
-				: pickTasks(manifest, { tier: options.tier, only: null, tags: options.tags, changed: null, os: options.os })
+				: pickTasks(manifest, {
+						tier: options.tier,
+						only: null,
+						tags: options.tags,
+						changed: null,
+						os: options.os,
+					})
 						.filter((each) => !tasks.some((task) => task.name === each.name))
 						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
 						.concat(deselected);

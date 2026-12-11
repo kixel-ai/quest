@@ -1,6 +1,6 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { type Manifest, type TaskPick, parseQuestManifest, pickTasks, unitMatches } from "../packages/core/src/core";
@@ -469,7 +469,9 @@ run = "gen"
 inputs = ["schema/"]
 `;
 	const selected = (changed: string[]) =>
-		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map(
+			(task) => task.name,
+		);
 	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
@@ -909,7 +911,7 @@ run = "x"
 });
 
 test("each of this repository's tests carries the check or test tag its just recipe selects it by", () => {
-	const own = manifest(readFileSync(join(import.meta.dir, "..", "quest.toml"), "utf8"));
+	const own = manifest(readFileSync(fileURLToPath(new URL("../quest.toml", import.meta.url)), "utf8"));
 	const untagged = own.tasks.filter(
 		(task) => task.kind === "test" && task.tags.filter((tag) => tag === "check" || tag === "test").length !== 1,
 	);

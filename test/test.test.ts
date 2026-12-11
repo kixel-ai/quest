@@ -539,7 +539,16 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 	expect(out.code).toBe(0);
 	expect(JSON.parse(out.stdout)).toEqual({
 		include: [
-			{ task: "build", os: "linux", tier: "pr", tags: [], after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{
+				task: "build",
+				os: "linux",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
 			{
 				task: "test",
 				os: "linux",
@@ -550,7 +559,16 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 				capabilities: ["kvm"],
 				caches: [],
 			},
-			{ task: "build", os: "macos", tier: "pr", tags: [], after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{
+				task: "build",
+				os: "macos",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
 		],
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
