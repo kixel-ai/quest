@@ -359,7 +359,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run the tests the repository's quest.toml declares in [tests.<name>] for a tier, and the [setup.<name>] " +
 				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
-				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
+				"nix = false. Both tests and setup steps can select a Nix shell with dev_shell (default: default). " +
+				"A task (a test or a setup step) starts once every task it runs after passed, so " +
 				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +

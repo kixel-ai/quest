@@ -75,6 +75,7 @@ nix = false
 		os: ["linux", "macos"],
 		capabilities: [],
 		nix: true,
+		devShell: "default",
 		workspace: null,
 		excludeUnits: [],
 		// test runs after it, and a reused pass would restore none of its files.
@@ -102,6 +103,31 @@ nix = false
 	});
 	// Without Nix a task runs everywhere by default.
 	expect(parsed.tasks[2]!.os).toEqual(["linux", "macos", "windows"]);
+	expect(parsed.tasks[2]!.devShell).toBeNull();
+});
+
+test("dev_shell names one flake attribute on a Nix test or setup step", () => {
+	const parsed = manifest(`
+[setup.build]
+run = "build"
+dev_shell = "_rust-1"
+[tests.test]
+tier = "gate"
+after = ["build"]
+run = "test"
+dev_shell = "js"
+`);
+	expect(Object.fromEntries(parsed.tasks.map((task) => [task.name, task.devShell]))).toEqual({
+		build: "_rust-1",
+		test: "js",
+	});
+	for (const value of ["", "js.test", "js#test", "js task", "1", true])
+		expect(problems(`[setup.a]\nrun="x"\ndev_shell=${JSON.stringify(value)}`)).toEqual([
+			expect.stringContaining("[setup.a] dev_shell:"),
+		]);
+	expect(problems('[tests.a]\ntier="pr"\nrun="x"\nnix=false\ndev_shell="default"')).toEqual([
+		expect.stringContaining("[tests.a] dev_shell:"),
+	]);
 });
 
 test("a Nix task's pass is cached unless another task runs after it or it says otherwise; never one without Nix", () => {

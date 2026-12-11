@@ -139,7 +139,7 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
  * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
-export interface ManifestTask {
+export type ManifestTask = {
 	name: string;
 	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
@@ -162,8 +162,6 @@ export interface ManifestTask {
 	os: Host[];
 	/** What a runner's host needs beyond the OS, such as `kvm`, for a dispatcher to route on. */
 	capabilities: string[];
-	/** Whether the task runs in the repository's Nix dev shell. */
-	nix: boolean;
 	/**
 	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
 	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
@@ -197,7 +195,7 @@ export interface ManifestTask {
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
 	metrics: string | null;
-}
+} & ({ nix: true; devShell: string } | { nix: false; devShell: null });
 
 /** A manifest, or every reason it cannot be read. */
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
@@ -220,6 +218,7 @@ const SETUP_KEYS = [
 	"os",
 	"capabilities",
 	"nix",
+	"dev_shell",
 	"workspace",
 	"exclude_units",
 	"environment",
@@ -511,6 +510,13 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
 	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
+	let devShell = "default";
+	if (table.dev_shell !== undefined) {
+		if (!nix) read.problem(field("dev_shell"), "cannot select a dev shell with `nix = false`");
+		else if (typeof table.dev_shell !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(table.dev_shell))
+			read.problem(field("dev_shell"), "expected a single Nix attribute name, such as `rust`");
+		else devShell = table.dev_shell;
+	}
 
 	const list = (key: string, parse: (where: string, value: unknown) => string[]) =>
 		table[key] === undefined ? [] : parse(field(key), table[key]);
@@ -528,7 +534,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		caches: list("caches", (where, value) => read.labels(where, value)),
 		os,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
-		nix,
+		...(nix ? { nix, devShell } : { nix, devShell: null }),
 		workspace: null,
 		excludeUnits: [],
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark

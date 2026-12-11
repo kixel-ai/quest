@@ -1828,13 +1828,14 @@ the `justfile`.
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
 stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
-cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
+dev_shell = "rust"
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
@@ -1852,6 +1853,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
@@ -1870,6 +1872,7 @@ release_gate = false              # signal only: runs nightly, never holds a rel
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
+dev_shell = "rust"
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
 ```
@@ -1924,6 +1927,17 @@ dependencies can be direct or through other tasks. Its `inputs`, less its
 `exclude` patterns, select and key only the tests after it. A setup step runs
 after only other setup steps. Tests and setup steps share one name space, so
 each `after` entry names one. In this section, a task is either.
+
+Tests and setup steps can set `dev_shell = "rust"` to run in
+`devShells.<system>.rust`. Use a single attribute name starting with a letter
+or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
+`nix develop` shell. A missing named shell fails the run. Tasks with
+`nix = false` cannot set `dev_shell`.
+
+Each task's digest includes its own shell derivation and the digests of its
+`after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
+unless that task also depends on a step using the Rust shell. `[repo] shell`
+still selects every Nix task when the flake's inputs change.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
@@ -2289,6 +2303,8 @@ also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
+List each task shell in `[repo] cache` to publish it, for example
+`cache = ["devShells.default", "devShells.js", "devShells.lint"]`.
 `quest cache push` builds the flake outputs `[repo] cache` lists, each named
 without its system (`devShells.default` builds
 `devShells.<system>.default`, through `nix develop --profile` so the closure
@@ -2515,6 +2531,13 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
+- `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
+  language presets, and `devShells.lint` for the shell, Nix, TOML and
+  GitHub linters and formatters. Each includes Git, `util-linux` on Linux
+  and the checkout marker. Rust also runs the mbx hook. Interactive tools,
+  the combined `treefmt` wrapper and `shell` extras stay in `default`.
+  A `perSystem.devShells` entry can replace a preset or add a shell.
+  To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
