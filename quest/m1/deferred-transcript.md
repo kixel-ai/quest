@@ -10,9 +10,9 @@ Completing a transcript line after token-max scans it leaves the stop eligible f
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the scanner consumer and park it until token-max exports its scan-time signal. The existing follow-up pass can then recover the reproduced split-write undercount. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
-## Parked
+## Waiting
 
-- until a supported token-max release exports scan-time deferred data - verify [the upstream issue](https://github.com/kixel-ai/token-max/issues/378) and the scanner version Quest uses before starting.
+- kixel-ai/token-max: export scan-time deferred data in [kixel-ai/token-max#378](https://github.com/kixel-ai/token-max/issues/378) and verify Quest's pinned `token-max` release includes it before starting.
 
 ## Closes
 
