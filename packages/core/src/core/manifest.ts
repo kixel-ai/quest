@@ -56,7 +56,31 @@ export interface Manifest {
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
 	fmt: ManifestFmt | null;
+	/** The `[land]` table: how `quest land watch` treats the base's PRs. */
+	land: ManifestLand;
 }
+
+/** The manifest's `[land]` table. */
+export interface ManifestLand {
+	/** The `[land.generated]` table, or null. */
+	generated: LandGenerated | null;
+}
+
+/**
+ * `[land.generated]`: files a command regenerates from the rest of the tree, such as Nix hashes from lockfiles, which
+ * `quest land watch` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
+ * stale. Only the base's copy counts, never a PR's.
+ */
+export interface LandGenerated {
+	/** The generated files and directories, each a path from the repository root that also covers what it holds. */
+	paths: string[];
+	/** The command, as argv, run from the repository root of the merged tree. */
+	command: string[];
+}
+
+/** Whether `path` is one of `generated`'s paths or lies under one. */
+export const isGenerated = (generated: Pick<LandGenerated, "paths">, path: string): boolean =>
+	generated.paths.some((item) => path === item || path.startsWith(`${item}/`));
 
 /** The `[fmt]` table: the formatter `quest fmt` runs instead of treefmt. */
 export interface ManifestFmt {
@@ -189,6 +213,7 @@ const SETUP_KEYS = [
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
+const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
 const TABLE = { test: "tests", setup: "setup" } as const;
 
@@ -284,9 +309,10 @@ export function parseQuestManifest(text: string): ParsedManifest {
 			"top level",
 			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
 		);
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "tasks"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land", "tasks"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
+	const land = readLand(read, root.land ?? Object.create(null));
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
@@ -323,7 +349,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 	checkReports(read, tasks);
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
-		: { ok: true, manifest: { repo, tasks, fmt } };
+		: { ok: true, manifest: { repo, tasks, fmt, land } };
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {
@@ -391,6 +417,53 @@ function readCommand(
 			}
 	}
 	return { run: run ?? "", nix, os: HOST.filter((host) => os.includes(host)), environment };
+}
+
+function readLand(read: Reader, table: unknown): ManifestLand {
+	if (!isTable(table)) {
+		read.problem("[land]", "expected a table");
+		return { generated: null };
+	}
+	read.keys("[land]", table, ["generated"]);
+	if (table.generated === undefined) return { generated: null };
+	const generated = table.generated;
+	if (!isTable(generated)) {
+		read.problem("[land.generated]", "expected a table");
+		return { generated: null };
+	}
+	read.keys("[land.generated]", generated, GENERATED_KEYS);
+	const where = (key: string) => `[land.generated] ${key}`;
+	let paths: string[] = [];
+	if (generated.paths === undefined) read.problem("[land.generated]", "missing `paths`");
+	else {
+		// Exact paths, since the watcher's validator allows a change to exactly these and nothing a pattern might reach.
+		const error = (path: string) =>
+			/[*?]/.test(path) || path.endsWith("/")
+				? "expected a file or directory path, not a pattern"
+				: path.split("/").includes(".git")
+					? "names Git's own metadata"
+					: patternError(path);
+		paths = read.list(where("paths"), generated.paths, error);
+		if (Array.isArray(generated.paths) && generated.paths.length === 0)
+			read.problem(where("paths"), "names no path");
+		const valid = paths.filter((path) => error(path) === null);
+		for (const path of valid)
+			if (valid.some((other) => other !== path && path.startsWith(`${other}/`)))
+				read.problem(where("paths"), `\`${path}\` lies under another listed path`);
+	}
+	let command: string[] = [];
+	if (generated.command === undefined) read.problem("[land.generated]", "missing `command`");
+	else if (
+		!Array.isArray(generated.command) ||
+		generated.command.length === 0 ||
+		generated.command.some((arg) => typeof arg !== "string")
+	)
+		read.problem(where("command"), "expected a non-empty list of strings, the command's argv");
+	else {
+		command = generated.command as string[];
+		if (command[0]!.trim() === "") read.problem(where("command"), "names no program");
+	}
+	return { generated: { paths, command } };
 }
 
 function readFmt(read: Reader, table: unknown): ManifestFmt | null {

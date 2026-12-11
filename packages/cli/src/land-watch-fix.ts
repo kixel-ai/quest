@@ -13,7 +13,8 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
-import { contributorClearance, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { contributorClearance, type Regeneration, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { generatedBy, generatedHead, generation, type Generation } from "./land-generated";
 import { REGENERATIONS, regeneratedFrom } from "./land-regenerate";
 import { type Carried, describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
@@ -28,7 +29,17 @@ import {
 	tryGit,
 } from "./land";
 import { checksSection } from "./land-checks";
-import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
+import {
+	type Cause,
+	EFFORT_VARIABLE,
+	type FixResult,
+	GENERATE_BRANCH,
+	GENERATE_INPUT,
+	GENERATOR,
+	knownFlaky,
+	parseFixResult,
+	readFixResult,
+} from "./land-fix";
 import {
 	author,
 	COLLECTION_ATTEMPTS,
@@ -144,8 +155,10 @@ interface WatchJob extends Process {
 	signaled?: boolean;
 	/** The head is high and no `quest review` status covers it, so its marker says `unreviewed` and the handback asks for a review round. */
 	unreviewed?: boolean;
-	/** The fix's parent, whose quest review covers the fix because the watcher replayed it there, byte for byte. */
-	regenerated?: string;
+	/** A `[land.generated]` pass with no agent, which the fixer takes over unless it settles the PR. */
+	generate?: Generation;
+	/** The regeneration the watcher proved, whose regenerated commit's quest review covers the head it put back. */
+	regenerated?: Regeneration;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
 	/** Epoch milliseconds of the last failed collection attempt, so retries wait at least {@link IDLE_DELAY}. */
@@ -492,7 +505,7 @@ export async function advanceFixes(
 	for (const removal of waiting) {
 		if (pausedUntil(state, deps.now())) break;
 		const line = await take(github, repository, base, state, context, deps, removal, running < context.jobs);
-		if (line?.startsWith("fixing ")) running++;
+		if (line?.startsWith("fixing ") || line?.startsWith("generating ")) running++;
 		if (line) output.push(line);
 	}
 	output.push(...(await collectAll(github, base, state, context, deps, queue, true)));
@@ -788,6 +801,17 @@ async function take(
 			...branches.map((branch) => branch.sha),
 		]);
 
+	// A base declaring `[land.generated]` first regenerates its files with no agent, once per base: on a conflict only
+	// in them, or on a failed build, which stale ones may explain. Whatever that pass leaves goes to the fixer.
+	let pass: Generation | undefined;
+	if (removal.generated !== base.sha) {
+		try {
+			const found = generation(context.root, removal.head, base.sha);
+			if ("merge" in found) pass = found;
+		} catch (error) {
+			deps.warn(`quest land watch: no [land.generated] pass for ${number}: ${String(error)}`);
+		}
+	}
 	const checkout = mkdtempSync(join(state, "fix-"));
 	try {
 		const packs = prepare(
@@ -796,14 +820,17 @@ async function take(
 			[
 				`${removal.head}:refs/heads/batch`,
 				`${removal.head}:refs/heads/pr-${number}`,
+				...(pass ? [`${pass.merge}:refs/heads/${GENERATE_BRANCH}`] : []),
 				...tags,
 				...branches.map((branch) => `${branch.sha}:refs/remotes/origin/${branch.name}`),
 			],
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
 		);
+		if (pass)
+			writeFileSync(join(checkout, ".git", GENERATE_INPUT), JSON.stringify(pass.generated), { mode: 0o600 });
 		// Off the merge branch the fixer hears of no known flaky test, so it may commit no disable.
-		if (!conflict && mergeBranch(context.root, base.sha) === base.ref)
+		else if (!conflict && mergeBranch(context.root, base.sha) === base.ref)
 			writeKnownFlaky(state, checkout, context.root, base.sha);
 		const job: WatchJob = {
 			checkout,
@@ -826,6 +853,7 @@ async function take(
 						),
 					}),
 			...(dropSig ? { dropSignature: dropSig } : {}),
+			...(pass ? { generate: pass } : {}),
 		};
 		const name = `job-${basename(checkout)}`;
 		await launch(
@@ -837,8 +865,8 @@ async function take(
 				env: { [EFFORT_VARIABLE]: context.effort },
 			},
 		);
-		mark(`fixer watch-${name}.json`);
-		return `fixing ${number}`;
+		mark(`${pass ? "generate" : "fixer"} watch-${name}.json`);
+		return `${pass ? "generating" : "fixing"} ${number}`;
 	} catch (error) {
 		rmSync(checkout, { recursive: true, force: true });
 		throw error;
@@ -911,10 +939,35 @@ async function collect(
 		!job.error &&
 		!job.handback &&
 		!settle(path, job, deps, context.timeout, () => {
-			job.result = parseFixResult(readFixResult(job.checkout), [number], knownFlaky(job.checkout))[0];
+			const result = parseFixResult(readFixResult(job.checkout), [number], knownFlaky(job.checkout))[0]!;
+			job.result = job.generate
+				? generatedHead(
+						context.root,
+						state,
+						number,
+						job.generate,
+						job.checkout,
+						job.packs,
+						result,
+						job.reason === "merge_conflict",
+					)
+				: result;
 		})
 	)
 		return [];
+	// A generate pass that failed, or changed nothing a failed build needs, hands its PR to the fixer, not back.
+	if (job.generate && !job.result) {
+		const removal = readRemoval(state, number);
+		if (removal?.at === job.dropped)
+			save(removalPath(state, number), {
+				...removal,
+				taken: undefined,
+				generated: job.base.sha,
+			} satisfies Removal);
+		deps.warn(`quest land watch: the [land.generated] pass on ${number} left it to the fixer: ${job.error}`);
+		finish(path, job);
+		return [`escalated ${number}`];
+	}
 	const name = basename(path);
 	const result = job.result;
 	const head = result?.action === "fixed" ? result.head : entry.head;
@@ -944,15 +997,19 @@ async function collect(
 			? `unchanged, after ${fixerText(job.base.ref)} advanced past ${job.base.sha.slice(0, 12)} to ${currentBase.sha.slice(0, 12)}`
 			: job.merged
 				? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
-				: result.action === "fixed"
-					? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
-					: result.agent === MERGER
-						? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
-						: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
+				: job.generate
+					? `with ${fixerText(job.generate.generated.paths.join(", "))} regenerated by the base's [land.generated] command, which ran with no agent`
+					: result.action === "fixed"
+						? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
+						: result.agent === MERGER
+							? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
+							: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
 		const carried =
 			job.regenerated === undefined
 				? ""
-				: `; ${head} replays ${REGENERATIONS} on ${job.regenerated} byte for byte, so that commit's quest review covers it`;
+				: job.regenerated.kind === "check-fix"
+					? `; ${head} replays ${REGENERATIONS} on ${job.regenerated.parent} byte for byte, so that commit's quest review covers it`
+					: `; ${head} only regenerates [land.generated] files on ${job.regenerated.parents.join(" merged with ")}, so ${job.regenerated.parents[0]}'s quest review covers it`;
 		const how =
 			requeued === "armed"
 				? `armed auto-merge on this pull request at ${head}, so it joins the back of the merge queue once its required checks pass`
@@ -1134,7 +1191,8 @@ async function collect(
 		try {
 			if (result.action === "fixed") {
 				if (job.published === undefined) {
-					if (job.merged) {
+					// The watcher validated a generate pass's tree and wrote its commit at collection.
+					if (job.merged || job.generate) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
 					} else
@@ -1163,9 +1221,13 @@ async function collect(
 			delete job.regenerated;
 			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
 				carried: carriedBy(state, number, head),
-				regenerate: () => regeneratedFrom(context.root, head),
-				covered: (parent) => {
-					job.regenerated = parent;
+				// Only the watcher's own record of a generate pass shows one, whichever round put the head back.
+				regenerate: () => {
+					const parents = generatedBy(state, number, head);
+					return parents ? { kind: "generated", parents } : regeneratedFrom(context.root, head);
+				},
+				covered: (regeneration) => {
+					job.regenerated = regeneration;
 					save(path, job);
 				},
 			});
@@ -1225,7 +1287,7 @@ async function collect(
 		plan,
 		marked,
 		// A failed fixer's own output names its failure, so it comes before the queue's log, which gets the room left.
-		`${attribution === MERGER ? MERGER : `${attribution} land fixer`}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
+		`${attribution === MERGER || attribution === GENERATOR ? attribution : `${attribution} land fixer`}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
 		`handback ${name}`,
 		attribution,
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,
@@ -1244,8 +1306,8 @@ async function collect(
  * no enqueue: a restart finds its own request, and a workflow may pick the fixer's push first. A
  * refusal, or a PR retargeted from `base`, hands the PR back; a hold leaves it to the session that holds it. A signal
  * on `head` or on the `carried` pick it replaces, or a high head no `quest review` status covers, queued or not, takes
- * it out of the queue and hands it back, unless `regenerate` replays the head deterministically on its only parent,
- * whose review then covers it.
+ * it out of the queue and hands it back, unless `regenerate` proves the head a deterministic regeneration, whose
+ * regenerated commit's review then covers it.
  */
 async function requeue(
 	github: GitHub,
@@ -1260,9 +1322,9 @@ async function requeue(
 		covered,
 	}: {
 		carried?: Carried;
-		regenerate?: () => ReturnType<typeof regeneratedFrom>;
-		/** Called with the replayed parent once its review covers the head. */
-		covered?: (parent: string) => void;
+		regenerate?: () => Regeneration | { not: string };
+		/** Called with the proven regeneration once its regenerated commit's review covers the head. */
+		covered?: (regeneration: Regeneration) => void;
 	} = {},
 ): Promise<LandingReceipt["outcome"]> {
 	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
@@ -1283,10 +1345,10 @@ async function requeue(
 	let unreviewed = held.signals.length > 0 ? null : await unreviewedHigh(github, pr, head);
 	if (unreviewed !== null && regenerate !== undefined) {
 		const replayed = regenerate();
-		if (!("parent" in replayed)) unreviewed = `${unreviewed}; ${replayed.not}`;
+		if ("not" in replayed) unreviewed = `${unreviewed}; ${replayed.not}`;
 		else {
-			unreviewed = await unreviewedHigh(github, pr, head, replayed.parent);
-			if (unreviewed === null) covered?.(replayed.parent);
+			unreviewed = await unreviewedHigh(github, pr, head, replayed);
+			if (unreviewed === null) covered?.(replayed);
 		}
 	}
 	// A contributor's new head, as the fixer's repair or the watcher's base merge makes it, goes back for a security pass

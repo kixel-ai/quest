@@ -1,0 +1,137 @@
+// `[land.generated]`: the watcher regenerates a repository's declared generated files with no agent. The base's
+// command runs in the fixer's sandbox on the host's own merge; the host checks the tree it returns and writes the
+// commit itself, so the watcher's own records, never the commit, show what made it.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
+import { BOT, contains, git, mergeBase, tryGit } from "./land";
+import { save } from "./land-daemon";
+import { type FixResult, GENERATE_BRANCH, GENERATOR } from "./land-fix";
+import { importFixer } from "./land-fixer-repository";
+import { mergeResult } from "./land-fixer";
+
+/** A generate pass: what the base declared, the host's merge it starts at, and the parents its commit takes. */
+export interface Generation {
+	generated: LandGenerated;
+	/** The host's merge of the base into the PR head, or the head itself when it already holds the base. */
+	merge: string;
+	/** The PR head the queue dropped, then the base when `merge` merged it. */
+	parents: string[];
+}
+
+/** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
+export function declaredGenerated(root: string, commit: string): LandGenerated | null {
+	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
+	const parsed = parseQuestManifest(tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]).stdout);
+	if (!parsed.ok) throw new Error(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
+	return parsed.manifest.land.generated;
+}
+
+/**
+ * The generate pass for PR head `head` on `base`, or why there is none: the base declares no `[land.generated]`, or the
+ * merge conflicts outside its paths. A conflict only in them takes the base's side, which the command then replaces.
+ * The manifest is read from `base`, never from the head, so no PR chooses the command or the paths it may change.
+ */
+export function generation(root: string, head: string, base: string): Generation | { not: string } {
+	const generated = declaredGenerated(root, base);
+	if (generated === null) return { not: `${base} declares no [land.generated]` };
+	if (contains(root, base, head)) return { generated, merge: head, parents: [head] };
+	// A conflict Git names no file for, such as a directory rename split, may fall anywhere.
+	const plain = tryGit(root, ["merge-tree", "--write-tree", "--name-only", "-z", head, base]);
+	if (plain.status !== 0 && plain.status !== 1) throw new Error(`git merge-tree failed: ${plain.stderr.trim()}`);
+	const { unlisted } = mergeResult(plain.stdout);
+	if (unlisted !== undefined) return { not: `the merge conflicts at ${unlisted}, naming no conflicted file` };
+	let not = "";
+	const merged = mergeBase(root, head, base, (dir) => {
+		const entries = tryGit(dir, ["ls-files", "--unmerged", "-z"])
+			.stdout.split("\0")
+			.filter(Boolean)
+			.map((line) => {
+				const [mode, oid, stage] = line.slice(0, line.indexOf("\t")).split(" ");
+				return { mode: mode!, oid: oid!, stage: stage!, path: line.slice(line.indexOf("\t") + 1) };
+			});
+		const outside = entries.find((entry) => !isGenerated(generated, entry.path) || entry.mode === "160000");
+		if (entries.length === 0 || outside !== undefined) {
+			not = outside
+				? `the merge conflicts at ${outside.path}, which [land.generated] leaves to the fixer`
+				: "the merge failed with no conflicted file";
+			return false;
+		}
+		// The worktree starts at the base, so stage 2 is its side; a path the base deleted goes.
+		const paths = [...new Set(entries.map((entry) => entry.path))];
+		const info = paths.map((path) => {
+			const ours = entries.find((entry) => entry.path === path && entry.stage === "2");
+			return ours ? `${ours.mode} ${ours.oid} 0\t${path}` : `0 ${"0".repeat(entries[0]!.oid.length)} 0\t${path}`;
+		});
+		git(dir, ["update-index", "-z", "--index-info"], { input: `${info.join("\0")}\0` });
+		return true;
+	});
+	if (!("head" in merged)) return { not: not || merged.detail };
+	return { generated, merge: merged.head, parents: [head, base] };
+}
+
+/**
+ * Check a generate pass's commit `head`, imported from the fixer's `checkout`, and write the commit the watcher
+ * publishes in its place: `head` must descend from the host's merge and change only declared paths, no gitlink among
+ * them. A failed build's pass that changed nothing explains nothing, so it throws too, as does any result an agent
+ * wrote: the payload stamps its own identity on those, never {@link GENERATOR}.
+ */
+export function generatedHead(
+	root: string,
+	state: string,
+	number: number,
+	pass: Generation,
+	checkout: string,
+	packs: string[] | undefined,
+	result: FixResult,
+	conflict: boolean,
+): FixResult {
+	if (result.action !== "fixed" || result.agent !== GENERATOR || result.model !== undefined)
+		throw new Error(`the generate pass returned no ${GENERATOR} commit, so an older quest land fix ran an agent`);
+	importFixer(root, state, checkout, GENERATE_BRANCH, result.head, packs);
+	if (!contains(root, pass.merge, result.head))
+		throw new Error(`the generated head ${result.head} does not descend from the merge ${pass.merge}`);
+	const changed = tryGit(root, [
+		"diff-tree",
+		"-r",
+		"-z",
+		"--no-renames",
+		"--ignore-submodules=none",
+		pass.merge,
+		result.head,
+	]).stdout.split("\0");
+	// Each change is its raw line, `:<mode> <mode> <oid> <oid> <status>`, then its path.
+	for (let at = 0; at + 1 < changed.length; at += 2) {
+		const [from, to] = changed[at]!.slice(1).split(" ");
+		const path = changed[at + 1]!;
+		if (!isGenerated(pass.generated, path))
+			throw new Error(`the generate pass changed ${path}, which [land.generated] does not declare`);
+		if (from === "160000" || to === "160000") throw new Error(`the generate pass changed the gitlink ${path}`);
+	}
+	const tree = git(root, ["rev-parse", `${result.head}^{tree}`]);
+	if (!conflict && tree === git(root, ["rev-parse", `${pass.merge}^{tree}`]))
+		throw new Error("regenerating changed nothing, so it does not explain the failure");
+	const head = git(root, ["commit-tree", tree, ...pass.parents.flatMap((parent) => ["-p", parent])], {
+		input: `quest land: regenerate ${pass.generated.paths.join(", ")}\n\nRan the base's [land.generated] command with no agent.\n`,
+		env: BOT,
+	});
+	save(recordPath(state, number, head), pass.parents satisfies string[]);
+	return {
+		number,
+		action: "fixed",
+		head,
+		reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
+		agent: GENERATOR,
+	};
+}
+
+const recordPath = (state: string, number: number, head: string) => join(state, `generated-${number}-${head}.json`);
+
+/**
+ * The parents of PR `number`'s `head` when the watcher itself wrote it from a validated generate pass, the PR head it
+ * regenerated first, else undefined. Only its own record shows that, never the commit, which anyone could copy.
+ */
+export function generatedBy(state: string, number: number, head: string): string[] | undefined {
+	const path = recordPath(state, number, head);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as string[]) : undefined;
+}

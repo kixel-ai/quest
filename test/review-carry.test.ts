@@ -176,6 +176,7 @@ describe("the land gate's trust", () => {
 		return new GitHubReader(deps);
 	}
 	const base = { ...pr, base: "main" };
+	const fix = (parent: string) => ({ kind: "check-fix" as const, parent });
 
 	test("names the carried commit in the status, as the gate reads it back", () => {
 		const risk = { tier: "medium" as const, riskFile: "none" };
@@ -209,11 +210,11 @@ describe("the land gate's trust", () => {
 	test("covers a regenerated head with its parent's review, and nothing else does", async () => {
 		const statuses = { [A]: reviewStatus("SUCCESS", passing, A) };
 		expect(await unreviewedHigh(gate(statuses), base, B)).toContain(`${B} is high`);
-		expect(await unreviewedHigh(gate(statuses), base, B, A)).toBeNull();
+		expect(await unreviewedHigh(gate(statuses), base, B, fix(A))).toBeNull();
 		// Another parent than the one replayed, or a parent no writer passed, leaves the head uncovered.
-		expect(await unreviewedHigh(gate(statuses, MERGE_BASE), base, B, A)).toContain("is not its only parent");
+		expect(await unreviewedHigh(gate(statuses, MERGE_BASE), base, B, fix(A))).toContain("is not its only parent");
 		const app = { [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") };
-		expect(await unreviewedHigh(gate(app), base, B, A)).toContain(`it regenerates ${A}, but for that commit`);
+		expect(await unreviewedHigh(gate(app), base, B, fix(A))).toContain(`it regenerates ${A}, but for that commit`);
 	});
 
 	test("refuses a pass a later round did not keep, but not one awaiting its post", async () => {
@@ -268,14 +269,63 @@ describe("the land gate's trust", () => {
 		expect(await unreviewedHigh(reader(), base, merged)).toContain(`the quest review status on ${b}`);
 	});
 
+	test("carries any passing tier across a [land.generated] commit on exactly its parents, and nothing else does", async () => {
+		const generated = (...parents: string[]) => ({ kind: "generated" as const, parents });
+		/** The PR's statuses as GitHub reads them, with `B` a merge of `parents`. */
+		const merged = (statuses: Record<string, ReturnType<typeof reviewStatus>>, parents: string[]) =>
+			new GitHubReader(
+				statusSetup([{ data: { repository: { object: null } } }, { data: { repository: { object: null } } }], {
+					statuses,
+					diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff" },
+					git: (url) =>
+						url.pathname === `/repos/example/project/git/commits/${B}`
+							? Response.json({
+									sha: B,
+									tree: { sha: "1".repeat(40) },
+									parents: parents.map((sha) => ({ sha })),
+								})
+							: undefined,
+				}).deps,
+			);
+		// C's failed round rates the PR high; the reviewed head A passed at medium. The regenerated files may be high
+		// paths, yet only the base's command made them, so A's medium pass carries.
+		const medium = {
+			[C]: reviewStatus("FAILURE", open, C),
+			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
+		};
+		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B)).toContain(`${B} is high`);
+		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B, generated(A, MERGE_BASE))).toBeNull();
+		expect(await unreviewedHigh(merged(medium, [A]), base, B, generated(A))).toBeNull();
+		// The same commit as a quest check --fix replay needs a high parent, and its two parents are not one.
+		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B, fix(A))).toContain(
+			"is not its only parent",
+		);
+		// GitHub's parents must be exactly the pass's, in order.
+		expect(await unreviewedHigh(merged(medium, [MERGE_BASE, A]), base, B, generated(A, MERGE_BASE))).toContain(
+			`its parents are not ${A} then ${MERGE_BASE}, so its [land.generated] regeneration carries nothing`,
+		);
+		expect(await unreviewedHigh(merged(medium, [A]), base, B, generated(A, MERGE_BASE))).toContain(
+			"regeneration carries nothing",
+		);
+		// A reviewed head no writer passed carries nothing, and a review of the head's own diff outranks the pass.
+		const app = { [C]: reviewStatus("FAILURE", open, C), [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") };
+		expect(await unreviewedHigh(merged(app, [A]), base, B, generated(A))).toContain(
+			`it regenerates ${A}, but for that commit`,
+		);
+		const own = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
+		expect(await unreviewedHigh(merged(own, [A]), base, B, generated(A))).toContain(
+			"a review of its own diff outranks",
+		);
+	});
+
 	test("never lets a regeneration outrank the head's own review or a lower-tier parent's", async () => {
 		const own = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
-		expect(await unreviewedHigh(gate(own), base, B, A)).toContain("a review of its own diff outranks");
+		expect(await unreviewedHigh(gate(own), base, B, fix(A))).toContain("a review of its own diff outranks");
 		// C's failed round rates the PR high, while the parent passed at medium.
 		const medium = {
 			[C]: reviewStatus("FAILURE", open, C),
 			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
 		};
-		expect(await unreviewedHigh(gate(medium), base, B, A)).toContain(`${A}'s review is medium, not high`);
+		expect(await unreviewedHigh(gate(medium), base, B, fix(A))).toContain(`${A}'s review is medium, not high`);
 	});
 });

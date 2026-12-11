@@ -848,7 +848,7 @@ describe("regeneratedFrom", () => {
 	test("names the parent of a commit that is quest check --fix on it, byte for byte", () => {
 		const { tree, parent } = misleveled();
 		const head = fixed(tree);
-		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		expect(regeneratedFrom(tree.path, head)).toEqual({ kind: "check-fix", parent });
 		// The replay's worktree is gone.
 		expect(git(tree.path, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
 	});
@@ -866,7 +866,7 @@ describe("regeneratedFrom", () => {
 		const parent = git(tree.path, "rev-parse", "HEAD");
 		git(tree.path, "config", "core.hooksPath", ".githooks");
 		const head = fixed(tree);
-		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		expect(regeneratedFrom(tree.path, head)).toEqual({ kind: "check-fix", parent });
 		expect(existsSync(join(tree.path, "hooked"))).toBe(false);
 	});
 

@@ -562,7 +562,7 @@ export function validateFix(root: string, entry: Pick<Entry, "head">, head: stri
  * `git merge-tree --write-tree --name-only -z`'s output: the merged tree, the conflicted files, and the first path a
  * conflict message names when none of its paths is a conflicted file.
  */
-function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
+export function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
 	const fields = output.split("\0");
 	const tree = fields[0];
 	if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid protected merge tree");

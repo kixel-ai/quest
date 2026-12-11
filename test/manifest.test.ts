@@ -199,6 +199,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 		repo: { merge: "main", stable: "stable", cache: [], invalidateAll: [], shell: [], shellEnvCache: true },
 		tasks: [],
 		fmt: null,
+		land: { generated: null },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -737,4 +738,38 @@ run = "x"
 	expect(problems('[tests.fuzz]\ntier = "weekly"\nrun = "x"\ncache = true\n')).toEqual([
 		"quest.toml: [tests.fuzz] cache: a weekly test must run again on the same code, so its result cannot be reused",
 	]);
+});
+
+test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
+	expect(manifest("").land).toEqual({ generated: null });
+	expect(
+		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
+	).toEqual({
+		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
+	});
+	expect(
+		problems(
+			'[land.generated]\npaths = ["nix/", "*.lock", "../x", "/abs", "a/.git/b", "nix", "nix/hashes", ""]\ncommand = []\nextra = 1\n',
+		),
+	).toEqual([
+		"quest.toml: [land.generated]: unknown key `extra`",
+		"quest.toml: [land.generated] paths: `nix/`: expected a file or directory path, not a pattern",
+		"quest.toml: [land.generated] paths: `*.lock`: expected a file or directory path, not a pattern",
+		"quest.toml: [land.generated] paths: `../x`: it has an empty, `.`, or `..` segment",
+		"quest.toml: [land.generated] paths: `/abs`: it starts with /, but a pattern is a path from the repository root",
+		"quest.toml: [land.generated] paths: `a/.git/b`: names Git's own metadata",
+		"quest.toml: [land.generated] paths: ``: it is empty",
+		"quest.toml: [land.generated] paths: `nix/hashes` lies under another listed path",
+		"quest.toml: [land.generated] command: expected a non-empty list of strings, the command's argv",
+	]);
+	expect(problems("[land.generated]\n")).toEqual([
+		"quest.toml: [land.generated]: missing `paths`",
+		"quest.toml: [land.generated]: missing `command`",
+	]);
+	expect(problems('[land.generated]\npaths = []\ncommand = [" "]\n')).toEqual([
+		"quest.toml: [land.generated] paths: names no path",
+		"quest.toml: [land.generated] command: names no program",
+	]);
+	expect(problems("[land]\nother = 1\n")).toEqual(["quest.toml: [land]: unknown key `other`"]);
+	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
 });

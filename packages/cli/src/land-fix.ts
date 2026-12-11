@@ -77,6 +77,16 @@ export interface KnownFlaky {
 	jobs: string[];
 }
 
+/**
+ * The input a daemon writes in the checkout's `.git` to make the run a `[land.generated]` pass instead of an agent's:
+ * the base's `paths` and `command`, which run on the `generate` branch, the daemon's merge, with no agent.
+ */
+export const GENERATE_INPUT = "quest-land-generate.json";
+/** The branch a generate pass starts at and commits its regeneration on. */
+export const GENERATE_BRANCH = "generate";
+/** The identity a generate pass's result carries. An agent's never can: the payload stamps its own on those. */
+export const GENERATOR = "quest land generate";
+
 /** A regular file of at most 100 KB, never through a link. */
 function readBounded(path: string, what: string): string {
 	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -287,6 +297,8 @@ export async function fix(
 		new Set(numbers).size !== numbers.length
 	)
 		throw new Error("fix needs one or more distinct positive PR numbers");
+	const generate = generateInput(root);
+	if (generate) return regenerate(root, numbers, generate);
 	if (!args && (!process.env.ANTHROPIC_BASE_URL || !process.env.ANTHROPIC_API_KEY))
 		throw new Error("fix needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY from the container wrapper");
 	readFileSync(log); // Fail before starting an agent when the wrapper did not expose the log.
@@ -385,5 +397,74 @@ export async function fix(
 	};
 	const result = JSON.stringify(results.map((item) => ({ ...item, ...identity })));
 	parseFixResult(result, numbers, flaky);
+	writeFileSync(join(root, FIX_RESULT), result);
+}
+
+/** The `[land.generated]` pass the daemon asked for in `root`'s `.git`, if any. */
+function generateInput(root: string): { paths: string[]; command: string[] } | null {
+	const path = join(root, ".git", GENERATE_INPUT);
+	if (!existsSync(path)) return null;
+	let value: unknown;
+	try {
+		value = JSON.parse(readBounded(path, "generate input"));
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		throw new Error("generate input is not valid JSON");
+	}
+	const strings = (list: unknown): list is string[] =>
+		Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === "string" && item !== "");
+	if (
+		!value ||
+		typeof value !== "object" ||
+		!strings((value as { paths?: unknown }).paths) ||
+		!strings((value as { command?: unknown }).command)
+	)
+		throw new Error("invalid generate input");
+	return value as { paths: string[]; command: string[] };
+}
+
+/**
+ * Run the base's `[land.generated]` command on the daemon's merge with no agent and commit the declared paths on the
+ * `generate` branch, even unchanged, so the daemon always gets a commit to compare. The daemon checks the tree and
+ * writes the commit it publishes itself, so nothing here is trusted: the command runs the PR's code.
+ */
+async function regenerate(root: string, numbers: number[], input: { paths: string[]; command: string[] }) {
+	if (numbers.length !== 1) throw new Error("a generate pass regenerates one PR");
+	const git = (...args: string[]) => {
+		const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+			cwd: root,
+			encoding: "utf8",
+			env: discoveryEnv(),
+		});
+		if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+		return result.stdout.trim();
+	};
+	rmSync(join(root, FIX_RESULT), { force: true });
+	git("checkout", "--quiet", "--force", GENERATE_BRANCH, "--");
+	// It runs no model, so it gets no model credential.
+	const env = { ...process.env };
+	delete env.ANTHROPIC_API_KEY;
+	delete env.ANTHROPIC_BASE_URL;
+	const [name, ...args] = input.command as [string, ...string[]];
+	const program = name.includes("/") ? resolve(root, name) : requireProgram(name, env);
+	await new Promise<void>((done, reject) => {
+		// Piped rather than inherited, as the agent's output is, so the command cannot mark our pipes non-blocking.
+		const child = spawn(program, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.pipe(process.stdout, { end: false });
+		child.stderr.pipe(process.stderr, { end: false });
+		child.once("error", reject);
+		child.once("close", (code) =>
+			code === 0 ? done() : reject(new Error(`the [land.generated] command exited ${code ?? "on a signal"}`)),
+		);
+	});
+	// A declared path the command left absent, with nothing tracked there, is no pathspec Git accepts.
+	const present = input.paths.filter((path) => existsSync(join(root, path)) || git("ls-files", "--", path) !== "");
+	if (present.length) git("add", "--all", "--", ...present);
+	const head = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "quest land: regenerate");
+	git("update-ref", `refs/heads/${GENERATE_BRANCH}`, head);
+	const result = JSON.stringify([
+		{ number: numbers[0], action: "fixed", head, reason: "regenerated the declared files", agent: GENERATOR },
+	]);
+	parseFixResult(result, numbers, []);
 	writeFileSync(join(root, FIX_RESULT), result);
 }
