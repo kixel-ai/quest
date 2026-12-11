@@ -152,7 +152,10 @@ export const SETTLE_MS = 5000;
  */
 export const RECENT_MS = 15_000;
 
-/** How long a running command, and on Linux the host, count at their busiest, so a lull between phases frees nothing. */
+/**
+ * How long a running command, and on Linux the host, count at their busiest, so a lull between phases frees nothing,
+ * and how long a running command's reservation counts against available memory while it ramps up.
+ */
 export const PEAK_MS = 60_000;
 
 /** The step a command's recorded memory peak rounds up to, so a growing build rewrites the ledger only per step. */
@@ -690,20 +693,21 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 }
 
 /**
- * The memory a caller is admitted against while the `running` admissions hold the host and the
- * `recent` ones are not yet reflected in it. `memory` is the host's available memory less what each
+ * The memory a caller is admitted against while the `running` admissions hold the host, those admitted within
+ * PEAK_MS not yet fully reflected in it, as a build's setup can take longer than RECENT_MS. `memory` is the host's available memory less what each
  * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
- * available memory already reflects. `reserved` is what the recent running admissions take from it
+ * available memory already reflects. `reserved` is what those running admissions take from it
  * on top: each one's reservation (see `reserveOf`), or for a measured one, what the larger of that
  * and its peak adds beyond what it holds now, less what `memory` already took. A command that ended,
  * its gate gone or its scope removed, freed its memory, which available memory shows at once, so it
  * takes nothing.
  */
-function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
+function standing(limits: Limits, host: Host, running: Admission[]) {
+	const since = host.now() - PEAK_MS;
 	let grows = 0;
 	let reserved = 0;
 	for (const admission of running) {
-		const isRecent = recent.includes(admission);
+		const isRecent = admission.at > since;
 		if (admission.group === undefined) {
 			// Not measured yet, or on a host whose kernel accounts no memory to cgroups.
 			if (isRecent) reserved += reserveOf(limits, admission);
@@ -762,8 +766,7 @@ function busiest(host: Host, running: Iterable<Admission>): number {
  * waiting for CPUs never holds back what only needs memory.
  */
 export function memoryRoom(limits: Limits, host: Host, reserved: number): boolean {
-	const { running, recent } = snapshot(host);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const { memory, reserved: recentMemory } = standing(limits, host, snapshot(host).running);
 	return memory - recentMemory - reserved * limits.memory >= limits.memory;
 }
 
@@ -782,7 +785,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
 	if (measured === undefined) return "load";
 	const used = busiest(host, running);
 	const load = running.length > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const { memory, reserved: recentMemory } = standing(limits, host, running);
 	if (load > limits.load || used >= limits.load) return "load";
 	if (memory < limits.memory) return "memory";
 	const pending = queued + reserved;
@@ -807,8 +810,8 @@ export interface AdmitOptions {
 /**
  * Wait until the host has room for a command, then record its admission. The
  * load and available memory lag new work, so each admission from the last
- * RECENT_MS counts as one more unit of load, and each one still running as its
- * reservation taken from available memory:
+ * RECENT_MS counts as one more unit of load, and each one from the last PEAK_MS
+ * still running as its reservation taken from available memory:
  *
  * 1. While load and memory have room even counting those, admit at once.
  * 2. While only the raw load and memory have room, admit one command at a
@@ -922,7 +925,7 @@ export async function admit(
 		const used = priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
 		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
-		const { memory, reserved } = standing(limits, host, [...running], recent);
+		const { memory, reserved } = standing(limits, host, [...running]);
 		// Every caller queued ahead takes a slot before this one, so it starts first only while
 		// the host has room for them all.
 		const taken = recent.length + ahead;
@@ -1578,11 +1581,12 @@ async function gated(
 			};
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
-			const limits = hostLimits(undefined, usableMemory(user));
+			const memory = usableMemory(user);
+			const limits = hostLimits(undefined, memory);
 			const { id, waited } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
 				priority: process.env[PRIORITY] === "1",
-				reserve: reservation(limits.memory, peaks && advisory(() => peaks.read(work))),
+				reserve: reservation(limits.memory, memory, peaks && advisory(() => peaks.read(work))),
 			});
 			admitted = { host, id };
 			observed.admitted = Date.now();

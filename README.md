@@ -1653,7 +1653,7 @@ counts reclaimable cache as used memory, so those signals are skipped there.
 
 Both measures lag new work, so each command admitted in the last 15 seconds counts
 as one more unit of load and, while it runs, takes its reservation from
-available memory: one budget, or less for a command with recorded peaks (see
+available memory for a minute, as a build's setup can outlast that window: one budget, or what its recorded peaks call for (see
 below). A command that ended takes nothing, since available memory already
 shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
@@ -1687,7 +1687,7 @@ gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
 the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
 less what each running command's peak adds beyond what it holds now. A command
-admitted in the last 15 seconds that has a peak takes that, or its reservation if
+admitted in the last minute that has a peak takes that, or its reservation if
 more, instead of its reservation on top of it. The kernel's own peak is not used
 for what a running command holds: it counts every file a command read or wrote
 as held, which for a build fills its slice. A spike shorter than 5 seconds can
@@ -1703,11 +1703,11 @@ memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
 builders, which the gate's CPU count misses too. A cache that cannot be read or
 written only warns, and the command reserves a whole budget.
 A later run reserves the most of its last 8 recorded peaks from the last 7
-days, plus a quarter, at least 256 MiB and at most one budget. A command with
+days, plus a quarter, at least 256 MiB and at most 4 GiB or a quarter of RAM. A command with
 none, such as a first run, one that never succeeded uncut, or one on a host
 with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command still running decides there, with the
+available memory less one budget per command admitted in the last minute and still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
