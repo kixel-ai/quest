@@ -4498,8 +4498,8 @@ context at 10,000 characters, so its packs come from a second `SessionStart`
 and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
 packs in full, rather than spilling them to a file, through the hook's
 `additionalContextLimit`. Quest loads no rule files: Claude Code reads its
-native `.claude/rules/`, and Codex only `AGENTS.md` files, nested ones
-included. A new session's `SessionStart` (startup or clear) and a Claude Code
+native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
+overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its

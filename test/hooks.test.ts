@@ -316,6 +316,8 @@ test.each(["SessionStart", "SubagentStart"])(
 		for (const file of ["Cargo.toml", "flake.nix"]) writeFileSync(join(root, file), "");
 		// A manifest below the root names no primary language.
 		writeFileSync(join(cwd, "package.json"), "{}");
+		// A directory with a manifest's name is no manifest.
+		mkdirSync(join(root, "package.json"));
 		const input = { hook_event_name: event, cwd, source: "compact" };
 		const packs = contextPacks(["nix", "rust"]);
 		expect(JSON.parse(hook(input, { env: {}, packs: true }))).toEqual({

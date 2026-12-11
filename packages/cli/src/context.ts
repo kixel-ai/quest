@@ -2,7 +2,7 @@
 // packs `quest hook` adds once at session start for the manifests a checkout's
 // root holds.
 
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 
 import ci from "../../../assets/context/ci.md";
@@ -87,6 +87,6 @@ export function contextPacks(names: readonly string[]): string {
 
 /** The primary language packs whose manifests the checkout at `root` holds at its root, joined, or "" for none. */
 export function languageContext(root: string): string {
-	const found = CONTEXT_PACKS.filter((pack) => pack.manifests?.some((file) => existsSync(join(root, file))));
+	const found = CONTEXT_PACKS.filter((pack) => pack.manifests?.some((file) => statSync(join(root, file), { throwIfNoEntry: false })?.isFile()));
 	return found.length === 0 ? "" : contextPacks(found.map((pack) => pack.name));
 }
