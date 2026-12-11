@@ -30,4 +30,3 @@ Tests: seeded ClickHouse + Grafana SQL tests in `packages/server/test/` verifyin
 
 - [Surface decision convergence and closed-unmerged spend in ClickHouse](/quest/m1/insight/operator-decisions-and-convergence.md) - companion Cost & Routing panels for decision agreement, auto-merge outcomes, and wasted unmerged spend
 - [Accept a run's tier before the maintainer's override](/quest/m0/telemetry/posted-override.md) - separates reviewer tier raises from maintainer overrides in classifier override rate
-- [Read posted reviews across repository renames](/quest/m0/telemetry/posted-review-renames.md) - adds `repository_id` resolution to `v_finding_outcomes`
