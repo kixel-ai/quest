@@ -11,6 +11,7 @@ import {
 	landed,
 } from "../core";
 import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { QUEUE_CHECK } from "./land";
 
 /** The permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
@@ -166,19 +167,33 @@ export const landedComment = (base: string, commit: string, tested: string, url:
 /** The hidden line of the queue's landing comment for `commit`, landed from the PR head `tested`. */
 export const landedMarker = (commit: string, tested: string) => `<!-- quest land: landed ${commit} ${tested} -->`;
 
-/** The commit and tested head each landing comment of Kixel Quest's queue on PR `number` names, unedited ones only. */
+/**
+ * The commit and tested head each unedited landing comment on PR `number` names, from Kixel Quest's queue, or from
+ * another App whose own queue check is on the head the comment names, as a `quest land watch` running as that App
+ * posts on each head it tests. A `[bot]` login names one App, and only that App can post a check run as itself.
+ */
 async function receipts(
 	github: GitHubReader,
 	repository: Repository,
 	number: number,
 ): Promise<{ commit: string; tested: string }[]> {
-	const comments = await github.all(`${repositoryPath(repository)}/issues/${number}/comments?per_page=100`);
-	return comments.flatMap((comment) => {
-		if (comment.user == null || object(comment.user).login !== QUEUE_APP) return [];
-		if (comment.updated_at !== comment.created_at) return [];
+	const path = repositoryPath(repository);
+	const comments = await github.all(`${path}/issues/${number}/comments?per_page=100`);
+	const found: { commit: string; tested: string }[] = [];
+	for (const comment of comments) {
+		if (comment.user == null || comment.updated_at !== comment.created_at) continue;
 		const marker = LANDED.exec(String(comment.body ?? ""));
-		return marker === null ? [] : [{ commit: marker[1]!, tested: marker[2]! }];
-	});
+		if (marker === null) continue;
+		const receipt = { commit: marker[1]!, tested: marker[2]! };
+		const app = comment.performed_via_github_app == null ? null : object(comment.performed_via_github_app).id;
+		if (object(comment.user).login === QUEUE_APP) found.push(receipt);
+		else if (typeof app === "number" && string(object(comment.user).login).endsWith("[bot]")) {
+			const query = new URLSearchParams({ check_name: QUEUE_CHECK, app_id: String(app), per_page: "1" });
+			const response = await github.request(`${path}/commits/${receipt.tested}/check-runs?${query}`);
+			if (Number(object(await response.json()).total_count) > 0) found.push(receipt);
+		}
+	}
+	return found;
 }
 
 /**

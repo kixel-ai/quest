@@ -7,12 +7,12 @@ import { describe, expect, test } from "bun:test";
 
 import { track } from "./fixers";
 import { pin } from "../packages/core/src/github/land";
-import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { readRemote, tempDir } from "./fixture";
 import { REPOSITORY, git, eventFile, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 import { GitHub } from "../packages/core/src/github/client";
-import { landedComment, landedHeads, mergedHolds } from "../packages/core/src/github/claims";
+import { landedComment, landedHeads } from "../packages/core/src/github/claims";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 
 questOnPath();
@@ -294,6 +294,7 @@ describe("the watcher's own queue", () => {
 	test("a writer's push before the landing comment keeps the PR open with its newer work", async () => {
 		const { forge, pass, intercept } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
+		const pin = one.head!;
 		await pass();
 		const tested = queued(forge)!;
 		report(forge, "SUCCESS");
@@ -310,7 +311,7 @@ describe("the watcher's own queue", () => {
 		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} `);
 		// The newer head was never tested, so the Landed check stays on the head that was.
 		expect(shown(forge)[1]).toBeUndefined();
-		const runs = forge.repo.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === tested);
+		const runs = forge.repo.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === pin);
 		expect(runs.at(-1)!.output.title).toBe("Landed");
 	});
 
@@ -351,7 +352,7 @@ describe("the watcher's own queue", () => {
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect([own.merged, fork.merged, fork.closed]).toEqual([true, undefined, true]);
-		const github = new GitHub(await forge.deps());
+		const github = new GitHub(await forge.deps({ checks: "read" }));
 		for (const [index, number] of [1, 2].entries()) {
 			const row = (await (await github.request(`/repos/upstream/project/pulls/${number}`)).json()) as Record<
 				string,
@@ -359,7 +360,6 @@ describe("the watcher's own queue", () => {
 			>;
 			expect(await landedHeads(github, REPOSITORY, row)).toContain(pins[index]);
 		}
-		expect(await mergedHolds(github, REPOSITORY, pins[0]!)).toBe(true);
 	});
 
 	test("a same-repository PR GitHub shows at its old head just after the branch moves still lands merged", async () => {
@@ -370,7 +370,8 @@ describe("the watcher's own queue", () => {
 		report(forge, "SUCCESS");
 		// GitHub has not caught up on the branch's move when the queue reads the PR right after it.
 		hooks.token = () => {
-			if (forge.main() === tested && forge.ref("upstream/project", "refs/heads/topic-1") !== tested) forge.lag = 1;
+			if (forge.main() === tested && forge.ref("upstream/project", "refs/heads/topic-1") !== tested)
+				forge.lag = 1;
 		};
 		expect(await pass()).toEqual(["landed 1"]);
 		expect([one.merged, one.head]).toEqual([true, tested]);

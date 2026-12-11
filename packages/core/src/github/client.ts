@@ -805,7 +805,8 @@ export async function requirements(
 ): Promise<Requirements> {
 	const base = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
 	const ref = encodeURIComponent(branch);
-	const protection = object(object(await (await github.request(`${base}/branches/${ref}`)).json()).protection ?? {});
+	const found = object(await (await github.request(`${base}/branches/${ref}`)).json());
+	const protection = object(found.protection ?? {});
 	const legacy = object(protection.required_status_checks ?? {});
 	const source = (app: unknown) => (typeof app === "number" && app > 0 ? app : null);
 	// Classic protection may list only `contexts`, without the newer `checks`.
@@ -833,8 +834,9 @@ export async function requirements(
 		),
 		workflows: await requiredWorkflows(github, rules),
 		rules,
-		// Unknown counts as on, so a reader that needs the settings reads them rather than assume none.
-		classic: protection.enabled !== false,
+		// Unknown counts as on, so a reader that needs the settings reads them rather than assume none, unless GitHub
+		// says the branch is unprotected.
+		classic: typeof protection.enabled === "boolean" ? protection.enabled : found.protected !== false,
 	};
 }
 

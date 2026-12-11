@@ -381,9 +381,10 @@ head is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
-when GitHub marks it so, or when Kixel Quest's queue closed it with its landing
-comment, at the head the queue tested or the commit that landed, with that
-commit on its base; `quest review` and `quest advise` read a saved review's PR
+when GitHub marks it so, or when Kixel Quest's queue, or a `quest land watch`
+running as another App that posted its `quest queue` check on the head it
+tested, closed it with its landing comment, at the head the queue tested or the
+commit that landed, with that commit on its base; `quest review` and `quest advise` read a saved review's PR
 the same way. A landing by the retiring host `quest land` daemon, which comments
 under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 
@@ -1397,7 +1398,8 @@ reads it.
 ### The watcher's own queue
 
 On a base without GitHub's merge queue, the watcher runs a batch-and-bisect
-queue of its own: it tests up to `--batch-size` picks (default 1) in one
+queue of its own: it tests up to `--batch-size` picks (default 8 with
+`--method squash`, 1 with `--method merge`) in one
 candidate build, lands them together once it passes, and bisects a failed
 candidate until one pick fails alone. A clean batch of N costs one build
 instead of N, and no build is ever thrown away for a predecessor's failure.
@@ -1429,7 +1431,8 @@ identifies the lines to fix. Edit the description and pick the same head again.
 In the daemon's private repository it merges each pick's head onto the one
 before it with the quest merge driver, starting from the base, and commits it
 as one squash commit titled `<title> (#<number>)`, authored by the PR's author,
-with markers such as `[skip ci]` unbracketed. With `--method merge`, which
+with a `Co-authored-by:` trailer for each other author and co-author of its
+commits, and with markers such as `[skip ci]` unbracketed. With `--method merge`, which
 allows only `--batch-size 1`, the one pick's candidate is the merge commit of
 its head on the base. It pushes the chain to `quest-queue/<base>/candidate`,
 which the repository's queue workflow builds on push, diffing against the
@@ -1442,14 +1445,19 @@ commits, with fresh dates, so GitHub fires a new run for it.
 The base's required checks other than `quest land`, reported on the
 candidate's tip, decide it. Once they pass, and the base is still the one it
 tested, the watcher checks each pick again live: still open, armed with the
-same pick at the same head, unheld, and cleared. It then records the landing
+same pick at the same head, with no changes requested, unheld, and cleared; a
+pick that fails this gives the candidate up, and the next pass ejects it. It then records the landing
 and fast-forwards the base to the tip in one push leased on the tested base, so
 every pick lands as exactly the tested tree or none does. It comments on each
 PR with the commit that landed and the head it tested, then, for a squash of a
-branch in the repository still at that head, pushes the branch to that commit,
-now on the base, so GitHub marks the PR merged, as a merge commit's push
-already does. A PR GitHub does not mark merged within about 15 seconds, as a
-fork's, is closed, unless it was pushed to since. An interrupted landing
+topic branch in the repository still at that head, pushes the branch to that
+commit, now on the base, so GitHub marks the PR merged, as a merge commit's
+push already does. It never moves the default branch, or one with classic
+protection or rules guarding its history, such as `main` as the head of a PR
+into `release`. A PR GitHub does not mark merged within about 15 seconds, as a
+fork's, is closed, unless it was pushed to since. Its `quest queue` check shows
+`Landed` on the PR's head, or on the head it tested once the PR was pushed to
+since. An interrupted landing
 resumes from its record: a fast-forward whose answer was lost settles, and one
 that never happened lands or rebuilds as the candidate stands. A base that
 moved during the build, or a pick that left the queue, rebuilds the rest at no
@@ -1514,8 +1522,10 @@ workflow build `quest-queue/<base>/**` with its diff base from `merge-base`
 rather than `HEAD^2`, move any classic protection or ruleset the App cannot
 bypass to one it can, and upgrade only with the queue idle, with no
 `queue.json` or `fallback.json` in the state directory, since neither carries
-over. Raise `--batch-size` (4 to 8) once it runs clean at 1; lowering it rolls
-back, and downgrading the binary needs `queue.json` removed first.
+over; a daemon finding either refuses to start a pass. Upgrade a squash daemon
+with an explicit `--batch-size 1` first, and drop the flag once it runs clean so
+the default of 8 takes over; passing `--batch-size 1` rolls back, and
+downgrading the binary needs `queue.json` removed first.
 
 ### Pin bumps
 

@@ -18,13 +18,8 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import {
-	activeBuildChanged,
-	LOST_PUSH_GRACE,
-	LOST_PUSH_RETRIES,
-	ownPass,
-	QUEUE_CHECK,
-} from "../packages/cli/src/land-queue";
+import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../packages/cli/src/land-queue";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import { memoryResponseCache } from "../packages/cli/src/land-daemon";
 import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
@@ -329,7 +324,7 @@ describe("the watcher's own queue", () => {
 	});
 
 	test("lands merge commits with --method merge", async () => {
-		const { forge, pass } = setup({ method: "merge" });
+		const { forge, pass, intercept } = setup({ method: "merge" });
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const pin = one.head!;
 		forge.advance({ "other.txt": "moved\n" });
@@ -338,6 +333,9 @@ describe("the watcher's own queue", () => {
 		const tested = queued(forge)!;
 		expect(git(forge.origin, "show", "-s", "--format=%P", tested)).toBe(`${base} ${pin}`);
 		report(forge, "SUCCESS");
+		// GitHub marks the PR merged only once the queue asks whether it has, after its first read of the PR.
+		forge.indirect = false;
+		intercept.push((url) => void (url.endsWith("/graphql") && forge.settle()));
 		expect(await pass()).toEqual(["landed 1"]);
 		// The base fast-forwards to the tested merge commit, which brings the head in, so GitHub marks it merged.
 		expect(forge.main()).toBe(tested);

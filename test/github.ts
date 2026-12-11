@@ -684,6 +684,7 @@ export function fakeGitHub(world: World) {
 											headRefName: pull.branch,
 											merged: !!pull.merged,
 											mergeStateStatus: mergeState(pull),
+											reviewDecision: pull.review,
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,
 											labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
 											headRepository: pull.headDeleted

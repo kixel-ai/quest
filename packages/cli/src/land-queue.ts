@@ -15,7 +15,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { landedComment, landedMarker } from "@kixel-ai/quest-core/github/claims";
+import { landedComment } from "@kixel-ai/quest-core/github/claims";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
@@ -39,7 +39,7 @@ import {
 	tryGit,
 	unclearedPick,
 } from "./land";
-import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
+import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
 import { carriedBy, fixerText, post } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
 import { push, remoteHead } from "./land-head";
@@ -57,7 +57,7 @@ import {
 	type Removal,
 	removalLog,
 } from "./land-watch";
-import { excerpt, type PassState, save } from "./land-daemon";
+import { type PassState, save } from "./land-daemon";
 import {
 	activeFixes,
 	advanceFixes,
@@ -69,9 +69,6 @@ import {
 	runnerFailure,
 } from "./land-watch-fix";
 import { noteGreenBase } from "./land-watch-base";
-
-/** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
-export const QUEUE_CHECK = "quest queue";
 
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
 const queuePrefix = (base: string) => `quest-queue/${base}/`;
@@ -191,9 +188,17 @@ interface Shown {
 const statePath = (state: string) => join(state, "queue.json");
 const shownPath = (state: string) => join(state, "queue-checks.json");
 
+/** The queue's saved state, refusing what an older daemon left, whose formats do not carry over. */
 function readState(state: string): QueueState {
+	const older = (path: string) =>
+		new Error(`${path} is from an older quest's queue; finish that queue with the older quest, or remove the file`);
+	const fallback = join(state, "fallback.json");
+	if (existsSync(fallback)) throw older(fallback);
 	const path = statePath(state);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as QueueState) : { suspects: [] };
+	if (!existsSync(path)) return { suspects: [] };
+	const data = JSON.parse(readFileSync(path, "utf8")) as QueueState;
+	if (!Array.isArray(data.suspects)) throw older(path);
+	return data;
 }
 
 /**
@@ -202,6 +207,27 @@ function readState(state: string): QueueState {
  */
 const unskipped = (message: string) =>
 	message.replace(/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]/gi, (_, marker: string) => `(${marker})`);
+
+/**
+ * The `Co-authored-by:` trailers a squash of `head` onto `base` keeps, as GitHub's squash merge does: one for each
+ * other author of its own commits, and each co-author they name, empty when there are none.
+ */
+function coAuthors(root: string, base: string, head: string, author: Author): string {
+	const range = ["--no-merges", `${base}..${head}`];
+	const people = [
+		...git(root, ["log", "--format=%an <%ae>", ...range]).split("\n"),
+		...git(root, ["log", "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x0A)", ...range]).split("\n"),
+	].filter((line) => /<[^>]+>$/.test(line.trim()));
+	const seen = new Set([author.email.toLowerCase()]);
+	const trailers: string[] = [];
+	for (const person of people.map((line) => line.trim())) {
+		const email = /<([^>]+)>$/.exec(person)![1]!.toLowerCase();
+		if (seen.has(email)) continue;
+		seen.add(email);
+		trailers.push(`Co-authored-by: ${person}`);
+	}
+	return trailers.length ? `\n\n${trailers.join("\n")}` : "";
+}
 
 const numbers = (members: { entry: Entry }[]) => members.map((member) => member.entry.number).join(",");
 
@@ -264,6 +290,16 @@ export async function activeBuildChanged(
 	return digest !== active.digest;
 }
 
+/** Rule types that mark a branch as long-lived, whose history the queue must never rewrite. */
+const GUARDED_RULES = new Set([
+	"deletion",
+	"non_fast_forward",
+	"update",
+	"pull_request",
+	"required_status_checks",
+	"merge_queue",
+]);
+
 /** The pass's GitHub, its repository's name, the App's login, and the queue's own settings. */
 class Queue {
 	readonly github: GitHub;
@@ -279,6 +315,8 @@ class Queue {
 	settled = false;
 	data: QueueState;
 	private shown: Record<number, Shown>;
+	/** The repository's default branch, read once a landing needs it. */
+	private defaultBranch?: string;
 
 	constructor(
 		readonly repository: Repository,
@@ -516,7 +554,9 @@ class Queue {
 			const notes = merged.pruned.length
 				? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
 				: "";
-			const message = unskipped(`${entry.title} (#${entry.number})${notes}`);
+			const message = unskipped(
+				`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
+			);
 			const parents = this.queue.method === "merge" ? [tip, entry.approved] : [tip];
 			const commit = this.commit(merged.tree, parents, author, message, date);
 			members.push({ entry, pick, author, message, commit, tree: merged.tree });
@@ -681,7 +721,7 @@ class Queue {
 	 * fast-forward the base to the tested tip in one leased push, so every member lands, as exactly the tested tree, or
 	 * none does. A member that no longer stands gives the candidate up at no cost to the rest.
 	 */
-	async land(plan: Plan, runs: ObjectValue[]): Promise<void> {
+	async land(runs: ObjectValue[]): Promise<void> {
 		const active = this.data.active!;
 		for (const { entry } of active.members) {
 			const pull = await readPull(this.github, entry.id);
@@ -691,24 +731,14 @@ class Queue {
 				request !== null &&
 				string(request.enabledAt) === entry.enabledAt &&
 				string(pull.headRefOid) === entry.approved &&
+				pull.reviewDecision !== "CHANGES_REQUESTED" &&
 				!isHeld(pull);
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
-			const refusal = standing ? (causedByRefusal(pull) ?? (await this.uncleared(entry))) : null;
-			if (standing && refusal === null) continue;
+			if (standing && (causedByRefusal(pull) ?? (await this.uncleared(entry))) === null) continue;
+			// The next pass's checks eject a pick that no longer qualifies, and rebuild the rest.
 			this.lines.push(`refused ${entry.number}`);
 			this.settled = true;
-			await this.abandon();
-			if (refusal === null) return;
-			const reason = causedByRefusal(pull) === null ? "security_pass" : "caused_by";
-			if (await eject(this.github, plan, ejection(entry, reason, excerpt(refusal))))
-				this.lines.push(`ejected ${entry.number} ${reason}`);
-			this.ended.add(entry.number);
-			return this.show(entry.number, entry.head, {
-				status: "completed",
-				conclusion: "failure",
-				title: "Removed from the queue",
-				summary: excerpt(refusal),
-			});
+			return this.abandon();
 		}
 		const workflows = runs.flatMap((run) =>
 			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
@@ -789,48 +819,70 @@ class Queue {
 
 	/**
 	 * Tell PR `member` it landed, each step safe to repeat: the landing comment, which names the commit and the head the
-	 * queue tested; then, for a squash of a same-repository branch still at that head, a leased push of the branch to the
-	 * landed commit, now on the base, so GitHub marks it merged, as a merge commit's push already did. A PR GitHub does
-	 * not mark merged is closed, unless it was pushed to since. Returns the PR's head once settled.
+	 * queue tested; then, for a squash of a same-repository topic branch still at that head, a leased push of the branch
+	 * to the landed commit, now on the base, so GitHub marks it merged, as a merge commit's push already did. A PR GitHub
+	 * does not mark merged is closed, unless it was pushed to since. Returns the head to show the landing on: the PR's,
+	 * unless it was pushed to since, when it is the head the queue tested.
 	 */
 	async settleMember({ entry, commit }: Member): Promise<string> {
 		const issue = `/repos/${this.name}/issues/${entry.number}`;
+		const url = `https://github.com/${this.name}/commit/${commit}`;
+		const receipt = landedComment(this.base, commit, entry.approved, url);
 		const comments = await this.github.all(`${issue}/comments?per_page=100`);
-		const marker = landedMarker(commit, entry.approved);
-		if (!comments.some((comment) => string(comment.body).includes(marker))) {
-			const url = `https://github.com/${this.name}/commit/${commit}`;
-			await this.github.request(`${issue}/comments`, {
-				body: { body: landedComment(this.base, commit, entry.approved, url) },
-			});
-		}
+		// Only the App's own receipt counts, so no one can keep it from posting one by posting its text first.
+		if (!comments.some((comment) => login(comment.user) === `${this.app}[bot]` && comment.body === receipt))
+			await this.github.request(`${issue}/comments`, { body: { body: receipt } });
 		const path = `/repos/${this.name}/pulls/${entry.number}`;
 		const read = async () => object(await (await this.github.request(path)).json());
 		let pull = await read();
 		const head = () => string(object(pull.head).sha);
 		// A head at either holds nothing that did not land; one pushed since holds newer work, which stays open.
 		const landed = [entry.approved, commit];
-		if (pull.state !== "open" || !landed.includes(head())) return head();
+		const shown = () => (landed.includes(head()) ? head() : entry.approved);
+		if (pull.state !== "open" || !landed.includes(head())) return shown();
 		const holder = object(pull.head).repo == null ? null : object(object(pull.head).repo);
 		const own = holder !== null && string(holder.full_name).toLowerCase() === this.name.toLowerCase();
-		if (this.queue.method === "squash" && own && head() === entry.approved) {
+		const ref = string(object(pull.head).ref);
+		let moved = false;
+		if (this.queue.method === "squash" && own && head() === entry.approved && !(await this.longLived(ref))) {
 			const workflows = touchesWorkflows(this.queue.root, entry.approved, commit);
-			await push(this.github, this.queue.root, {
+			const pushed = await push(this.github, this.queue.root, {
 				remote: this.remote,
 				from: entry.approved,
 				to: commit,
-				ref: `refs/heads/${string(object(pull.head).ref)}`,
+				ref: `refs/heads/${ref}`,
 				token: (more) => this.queue.token(more || workflows),
 			});
-			// Refused, as for a rule the App does not bypass, it is closed as a fork's is.
-			pull = await read();
-			if (pull.state !== "open" || !landed.includes(head())) return head();
+			moved = pushed.status === 0;
+			// Refused, as for a rule the App does not bypass or a writer's push, it is closed as a fork's is.
+			if (!moved) {
+				pull = await read();
+				if (pull.state !== "open" || !landed.includes(head())) return shown();
+			}
 		}
-		if ((this.queue.method === "merge" || head() === commit) && (await this.markedMerged(entry))) return commit;
+		// GitHub records a pushed head after the push answers, so a read right after it can still show the old one.
+		if (this.queue.method === "merge" || moved || head() === commit) {
+			if (await this.markedMerged(entry)) return this.queue.method === "merge" ? entry.approved : commit;
+		}
 		await this.github.request(path, { method: "PATCH", body: { state: "closed" } });
 		// GitHub's close takes no expected head, so a push that beat it is found after, and the PR opened again.
 		pull = await read();
 		if (!landed.includes(head())) await this.github.request(path, { method: "PATCH", body: { state: "open" } });
-		return head();
+		return shown();
+	}
+
+	/**
+	 * Whether head branch `ref` is one the queue must never move, though the App may bypass its rules: the default
+	 * branch, or one with classic protection or rules guarding its history, as `main` is when it is the head of a PR
+	 * into `release`.
+	 */
+	async longLived(ref: string): Promise<boolean> {
+		this.defaultBranch ??= string(
+			object(await (await this.github.request(`/repos/${this.name}`)).json()).default_branch,
+		);
+		if (ref === this.defaultBranch) return true;
+		const { classic, rules } = await requirements(this.github, this.repository, ref);
+		return classic || rules.some((rule) => GUARDED_RULES.has(string(rule.type)));
 	}
 
 	/** Whether GitHub marks the PR merged within its settling time after the push that landed it. */
@@ -1067,7 +1119,7 @@ export async function ownPass(
 						await own.show(entry.number, entry.head, building(base, active, bisecting, waits, url));
 				}
 			} else {
-				await own.land(plan, status.runs);
+				await own.land(status.runs);
 				again = true;
 			}
 		}

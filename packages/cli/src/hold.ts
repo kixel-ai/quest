@@ -37,7 +37,7 @@ import {
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
 import { rerunUnrecorded } from "./status";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { QUEUE_CHECK } from "./land-queue";
+import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
 import type { LandingCheck } from "./landed";
 import { classifyCheck } from "@kixel-ai/quest-core/github/status";
 import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-core/github/hold";

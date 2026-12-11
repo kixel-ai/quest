@@ -15,7 +15,8 @@ import { type Pull, type World, fakeGitHub } from "./github";
 import { type GitHubDependencies } from "../packages/core/src/github/client";
 import { type Target } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
-import { candidateBranch, type OwnQueue, ownPass, QUEUE_CHECK } from "../packages/cli/src/land-queue";
+import { candidateBranch, type OwnQueue, ownPass } from "../packages/cli/src/land-queue";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
 

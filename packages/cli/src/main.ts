@@ -1411,9 +1411,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--batch-size <count>",
-			"On the own queue, the most picks one candidate builds and lands together; above 1 only with --method squash",
+			"On the own queue, the most picks one candidate builds and lands together; above 1 only with --method squash (default: 8 with --method squash, 1 with --method merge)",
 			positiveInteger("batch-size"),
-			1,
 		)
 		.option(
 			"--timeout <minutes>",
@@ -1460,10 +1459,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--bump",
 			"Keep this repository's flake input, in every other repository the App is installed on whose flake.lock locks this repository through exactly one root input, at this repository's base: each pass opens or updates that repository's quest-bump PR as the App and lands it, or leaves one touching a high path for a quest review and a maintainer's pick",
 		)
-		.action((options: WatchOptions) => {
+		.action((given: Omit<WatchOptions, "batchSize"> & { batchSize?: number }) => {
 			// A merge commit's candidate has a second parent the queue workflow's squash chain check refuses.
-			if (options.batchSize > 1 && options.method === "merge")
+			if (given.batchSize !== undefined && given.batchSize > 1 && given.method === "merge")
 				throw new UsageError("--batch-size above 1 needs --method squash");
+			const options: WatchOptions = {
+				...given,
+				batchSize: given.batchSize ?? (given.method === "squash" ? 8 : 1),
+			};
 			const origin = readRemote(root(), "origin");
 			const repository = origin && remoteRepository(origin).repository;
 			if (!repository) throw new Error("origin must name a github.com repository");
