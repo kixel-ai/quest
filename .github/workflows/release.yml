@@ -270,19 +270,13 @@ jobs:
               if [[ $tag == v[0-9]* ]]; then gh api -X DELETE "repos/$GH_REPO/releases/$id"; fi
             done
           cd release
-          range=(-f tag_name="$TAG" -f target_commitish="$GITHUB_SHA")
-          if [[ -n $RELEASED ]]; then range+=(-f previous_tag_name="$RELEASED"); fi
-          body=$(gh api "repos/$GH_REPO/releases/generate-notes" "${range[@]}" --jq .body)
-          # Keep the id the create returns: the release list can omit a draft
-          # for seconds after its creation, so looking it up by tag can miss.
-          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
-            -f name="$TAG" -f body="$body" -F draft=true --jq .id)
-          for asset in quest-*.tar.gz quest-*.zip quest-installer.sh SHA256SUMS; do
-            gh api "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$asset" \
-              -H 'Content-Type: application/octet-stream' --input "$asset" --silent
-          done
-          # Publishing the draft creates its tag at this run's commit, with every asset already attached.
-          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest=true --jq .html_url
+          notes=(--generate-notes)
+          if [[ -n $RELEASED ]]; then notes+=(--notes-start-tag "$RELEASED"); fi
+          # With assets, create stages a draft, uploads each with retries, and publishes by the
+          # URL the create returned, so no list lookup can miss the draft and the tag appears only
+          # on publish, with every asset attached. A failed upload or publish deletes the draft.
+          gh release create "$TAG" --latest --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}" \
+            quest-*.tar.gz quest-*.zip quest-installer.sh SHA256SUMS
 
   # Mise and the installer need the published release, so they check it last and
   # fail loudly; their fix ships as the next release.
