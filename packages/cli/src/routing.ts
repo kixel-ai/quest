@@ -327,14 +327,16 @@ function parseStarted(value: unknown): KeptStart | null {
 }
 
 /**
- * Note a claimed branch for the Codex session running `quest start`, which a Codex rollout never records once it
- * starts working in the claim's worktree. A Claude Code transcript names each branch itself, and where the
- * environment names sessions of both harnesses, as when one started the other, which one claimed is unknown, so
- * only a lone Codex session is noted. Returns whether one was.
+ * Note a claimed branch for the Codex or Antigravity session running `quest start`, which neither transcript records
+ * once the session works in the claim's worktree while its own checkout stays on another branch. A Claude Code
+ * transcript names each branch itself, and where the environment names sessions of several harnesses, as when one
+ * started another, which one claimed is unknown, so only a lone Codex or Antigravity session is noted. Returns whether
+ * one was.
  */
 export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now()): boolean {
-	const named = envSessions(env);
+	const agy = env.ANTIGRAVITY_CONVERSATION_ID;
+	const named = [...envSessions(env), ...(agy ? [{ harness: "agy", session: agy }] : [])];
 	const [only] = named;
-	if (named.length !== 1 || only!.harness !== "codex") return false;
-	return reachBranch(env, "codex", only!.session, branch, now);
+	if (named.length !== 1 || only!.harness === "claude") return false;
+	return reachBranch(env, only!.harness, only!.session, branch, now);
 }
