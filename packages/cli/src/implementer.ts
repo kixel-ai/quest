@@ -59,7 +59,7 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
 
 /**
  * The running session's writer, `named` by {@link invokingSession}, else the routed entry of the Antigravity
- * conversation `ANTIGRAVITY_CONVERSATION_ID` names, whose transcript quest cannot price. Fails when no session is
+ * conversation `ANTIGRAVITY_CONVERSATION_ID` names. Fails when no session is
  * named, without its transcript, routing, or token-max, and when the session's spend records no model or effort.
  */
 export function sessionWriter(named: TranscriptSession | null, deps: WriterDependencies): SessionWriter {

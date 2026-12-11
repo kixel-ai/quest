@@ -455,7 +455,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				'--report. Repositories that set [repo] task_cache = "public" or "private" in quest.toml check Kixel Quest ' +
 				"after a disk miss. Protected GitHub Actions pushes and schedules on main, nightly, and stable publish " +
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
-				"lookups; public lookups also work anonymously). --no-cache bypasses both caches. " +
+				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
+				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"--no-cache bypasses both caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
 				"environments) and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
@@ -1087,9 +1090,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
-				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
-				"Quest's hooks kept, it notes the claimed branch in $XDG_STATE_HOME/quest/started, so the session's " +
-				"record names the PR though its rollout names only the branch it started on.\n\n" +
+				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
+				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
+				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
+				"the branch it started in and token-max names none for an Antigravity conversation.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
@@ -2192,8 +2196,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
-				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
-				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex, last reached as Quest noted, else the one it started on, when " +
+				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
+				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -3173,8 +3177,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"names case-insensitively passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
 				"One call runs on a branch (or quest) at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
-				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
-				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
+				"with its level, the models it passed over, and each session it started and, for agy, the tokens it reported, which " +
+				"count, priced at the model's API list rate or marked incomplete where no rate is known, only where token-max " +
+				"lists no transcript for the session. Each " +
 				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
@@ -3571,7 +3576,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a timeout: just under the 1h prompt-cache TTL. " +
 				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
 				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
-				"The start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
+				"Claude Code's and Codex's start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
 				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
@@ -3675,16 +3680,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
-				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's PreToolUse, whose run_command, write_file, edit_file, and ask_question " +
-				"calls get the same checks, with no context, sampling, or routing. Antigravity runs a call whose hook fails, " +
-				"so instead of exiting 1 it denies the call, naming why.",
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
+				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
+				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.option("--agy", "The event is Antigravity's PreToolUse")
+		.option("--agy", "The event is Antigravity's")
 		.action((options: { codex?: boolean; agy?: boolean }) => {
 			if (options.agy) {
 				if (options.codex) throw new UsageError("--agy and --codex name different agents");

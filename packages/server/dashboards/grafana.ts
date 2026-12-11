@@ -12,7 +12,7 @@ export const TAG = "quest";
 /** The `/design/theme.md` quest size colors. */
 export const SIZE_COLORS = { XS: "#9ba5b4", S: "#4ade80", M: "#4da3ff", L: "#b98cff", XL: "#ff9a3c" } as const;
 
-/** Quest and review states, colored by what they ask of a reader. */
+/** Quest, review and host states, colored by what they ask of a reader. */
 export const STATE_COLORS = {
 	ready: "green",
 	claimed: "blue",
@@ -22,6 +22,10 @@ export const STATE_COLORS = {
 	low: "green",
 	medium: "orange",
 	high: "red",
+	active: "green",
+	stale: "red",
+	"no heartbeat": "orange",
+	unattributed: "text",
 } as const;
 
 /** A ClickHouse query as the data source's SQL editor saves it; format 0 is a time series and 1 a table. */
@@ -209,7 +213,7 @@ function tableOverrides(): Override[] {
 				{ id: "custom.cellOptions", value: { type: "color-text" } },
 			],
 		},
-		...["state", "risk_tier", "culprit_tier", "tier"].map((name) => ({
+		...["state", "risk_tier", "culprit_tier", "tier", "host_status"].map((name) => ({
 			matcher: { id: "byName" as const, options: name },
 			properties: [
 				{ id: "mappings", value: [colors(STATE_COLORS)] },

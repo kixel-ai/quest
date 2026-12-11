@@ -68,7 +68,7 @@ test("maps published versions and tag prefixes, skipping wrappers and explicitly
 	);
 });
 
-// moq-dev/moq.pro's default dev shell (3405c1a), pnames and versions only.
+// moq-dev/moq.pro's default dev shell (3405c1a plus its later local dev-stack services), pnames and versions only.
 const moqPro: { pname: string | null; version?: string }[] = JSON.parse(
 	readFileSync(new URL("fixtures/moqpro-shell.json", import.meta.url), "utf8"),
 );
