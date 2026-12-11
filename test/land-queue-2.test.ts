@@ -1,6 +1,6 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -12,7 +12,7 @@ import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { readRemote, tempDir } from "./fixture";
 import { REPOSITORY, git, eventFile, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 import { GitHub } from "../packages/core/src/github/client";
-import { landedHeads } from "../packages/core/src/github/claims";
+import { landedComment, landedHeads, mergedHolds } from "../packages/core/src/github/claims";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 
 questOnPath();
@@ -257,7 +257,7 @@ describe("the watcher's own queue", () => {
 		expect(pull.closed).toBe(true);
 	});
 
-	test.each(["edited", "held"])(
+	test.each(["edited", "held", "changes requested"])(
 		"a member %s between the pass's checks and its landing gives the candidate up",
 		async (mode) => {
 			const { forge, pass, intercept } = setup();
@@ -272,19 +272,22 @@ describe("the watcher's own queue", () => {
 			intercept.push((url) => {
 				if (!url.includes(`/commits/${tested}/check-runs`)) return;
 				if (mode === "held") one.labels = ["quest:active"];
+				else if (mode === "changes requested") one.review = "CHANGES_REQUESTED";
 				else one.body = body.replace(" Pullfrog", "");
 				return undefined;
 			});
-			expect(await pass()).toEqual(mode === "held" ? ["refused 1"] : ["refused 1", "ejected 1"]);
+			// The landing only gives the candidate up; the next pass's checks eject a pick that no longer qualifies.
+			expect(await pass()).toEqual(["refused 1"]);
 			expect(forge.main()).toBe(base);
 			expect(queued(forge)).toBeNull();
-			if (mode === "held") {
-				expect(one.autoMerge).toEqual(pick);
-				expect(one.comments).toBeUndefined();
-			} else {
-				expect(one.landing).toBe(false);
-				expect(forge.comment(1)).toContain("<!-- quest land: caused_by -->");
-			}
+			expect(one.autoMerge).toEqual(pick);
+			expect(one.comments).toBeUndefined();
+			if (mode === "held") return;
+			expect(await pass()).toEqual(["ejected 1"]);
+			expect(one.landing).toBe(false);
+			expect(forge.comment(1)).toContain(
+				mode === "edited" ? "<!-- quest land: caused_by -->" : "<!-- quest land: changes_requested -->",
+			);
 		},
 	);
 
@@ -305,6 +308,10 @@ describe("the watcher's own queue", () => {
 		expect(one.closed).toBeFalsy();
 		expect(one.head).not.toBe(tested);
 		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} `);
+		// The newer head was never tested, so the Landed check stays on the head that was.
+		expect(shown(forge)[1]).toBeUndefined();
+		const runs = forge.repo.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === tested);
+		expect(runs.at(-1)!.output.title).toBe("Landed");
 	});
 
 	test("a pass mid-settlement finishes it first, ejecting no landed member", async () => {
@@ -332,9 +339,8 @@ describe("the watcher's own queue", () => {
 	});
 
 	test("landedHeads counts a squash-landed PR at the head the queue tested, merged or closed", async () => {
+		// The watcher runs as its own App, not Kixel Quest's: its receipts count by its queue checks on the tested heads.
 		const { forge, pass } = setup();
-		// The queue's comments are Kixel Quest's word only from its own App.
-		forge.world.app.slug = "kixel-quest";
 		const own = forge.pull("Own", { "own.txt": "o\n" });
 		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "friend", edits: true });
 		const pins = [own.head!, fork.head!];
@@ -353,5 +359,59 @@ describe("the watcher's own queue", () => {
 			>;
 			expect(await landedHeads(github, REPOSITORY, row)).toContain(pins[index]);
 		}
+		expect(await mergedHolds(github, REPOSITORY, pins[0]!)).toBe(true);
+	});
+
+	test("a same-repository PR GitHub shows at its old head just after the branch moves still lands merged", async () => {
+		const { forge, pass, hooks } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		// GitHub has not caught up on the branch's move when the queue reads the PR right after it.
+		hooks.token = () => {
+			if (forge.main() === tested && forge.ref("upstream/project", "refs/heads/topic-1") !== tested) forge.lag = 1;
+		};
+		expect(await pass()).toEqual(["landed 1"]);
+		expect([one.merged, one.head]).toEqual([true, tested]);
+	});
+
+	test("never moves a long-lived head branch, closing its PR instead", async () => {
+		const { forge, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const pin = one.head!;
+		// A branch whose rules forbid a force push, as `main` is when it is the head of a PR into `release`.
+		forge.repo.branchRules = { "topic-1": [{ type: "non_fast_forward", ruleset_id: 2 }] };
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(forge.main()).toBe(tested);
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pin);
+		expect([one.closed, one.merged]).toEqual([true, undefined]);
+		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} ${pin} -->`);
+	});
+
+	test("posts its own landing receipt even when someone else posted its marker first", async () => {
+		const { forge, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" }, { contributor: "friend", edits: false });
+		const pin = one.head!;
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		const marker = landedComment("main", tested, pin, `https://github.com/upstream/project/commit/${tested}`);
+		one.comments = [{ author: "friend", body: marker, at: "2026-11-07T12:00:00Z" }];
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(one.comments.filter(({ author, body }) => author === "gate[bot]" && body === marker)).toHaveLength(1);
+	});
+
+	test("refuses a queue state an older daemon left, naming the file to remove", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		writeFileSync(join(queue.state, "queue.json"), JSON.stringify({ entry: { number: 1 }, base: "a".repeat(40) }));
+		await expect(pass()).rejects.toThrow(/queue\.json .*older quest/);
+		rmSync(join(queue.state, "queue.json"));
+		writeFileSync(join(queue.state, "fallback.json"), "{}");
+		await expect(pass()).rejects.toThrow(/fallback\.json .*older quest/);
 	});
 });

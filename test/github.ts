@@ -144,6 +144,8 @@ export type Repo = {
 	queue?: boolean;
 	/** The default branch's other ruleset rules, as `GET /rules/branches/<default>` lists them. */
 	rules?: Record<string, unknown>[];
+	/** Another branch's ruleset rules, as `GET /rules/branches/<branch>` lists them; none when absent. */
+	branchRules?: Record<string, Record<string, unknown>[]>;
 	/** The default branch's classic protection, as `GET /branches/<default>/protection` returns it; none when absent. */
 	protection?: Record<string, any>;
 	/** Rulesets by ID, as `GET /rulesets/<id>` returns them; any other ID is one the App can always bypass. */
@@ -814,6 +816,12 @@ export function fakeGitHub(world: World) {
 					: { enabled: false },
 			});
 		}
+		// Any other branch has no classic protection.
+		const other = /^\/branches\/([^/]+)$/.exec(tail);
+		if (other && method === "GET") {
+			const name = decodeURIComponent(other[1]!);
+			return json({ name, protected: (repo.branchRules?.[name] ?? []).length > 0, protection: {} });
+		}
 		if (tail === `/branches${trunk}/protection` && method === "GET") {
 			if (!scope.permissions.administration) return forbidden();
 			return repo.protection ? json(repo.protection) : json({ message: "Branch not protected" }, 404);
@@ -969,6 +977,8 @@ export function fakeGitHub(world: World) {
 				...(repo.rules ?? []),
 			]);
 		}
+		const otherRules = /^\/rules\/branches\/([^/]+)$/.exec(tail);
+		if (otherRules && method === "GET") return json(repo.branchRules?.[decodeURIComponent(otherRules[1]!)] ?? []);
 		const ruleset = /^\/rulesets\/(\d+)$/.exec(tail);
 		if (ruleset && method === "GET") {
 			const id = Number(ruleset[1]);

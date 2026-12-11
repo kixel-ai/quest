@@ -265,6 +265,13 @@ describe("quest land watch --batch-size", () => {
 		const zero = run("land", "watch", "--app-id", "1", "--batch-size", "0");
 		expect(zero.code).toBe(2);
 		expect(zero.stderr).toContain("batch-size must be a positive safe integer");
+		// --method merge defaults to 1, and --method squash to 8.
+		const merged = run("land", "watch", "--app-id", "1", "--method", "merge");
+		expect(merged.code).not.toBe(2);
+		expect(merged.stderr).not.toContain("batch-size");
+		expect(run("land", "watch", "--help").stdout.replace(/\s+/g, " ")).toContain(
+			"(default: 8 with --method squash, 1 with --method merge)",
+		);
 	});
 });
 

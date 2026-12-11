@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ACTIONS_APP, type Pull } from "./github";
 import { commandEnvironment, UPHELD, mergeBase, resolveQueue } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
+import { GitHub, requirements } from "../packages/core/src/github/client";
 import type {} from "../packages/cli/src/land-watch-fix";
 import {
 	ACTIVE_MAX_DELAY,
@@ -426,6 +427,14 @@ describe("quest land", () => {
 			"has classic branch protection, which the queue's fast-forward of main cannot bypass",
 		);
 		expect(forge.repo.pulls[0].landing).toBe(true);
+	});
+
+	test("reads classic protection as off when GitHub says the branch is unprotected without saying it is off", async () => {
+		const forge = new Forge();
+		const github = new GitHub(await forge.deps());
+		expect((await requirements(github, REPOSITORY, "topic")).classic).toBe(false);
+		forge.repo.branchRules = { topic: [{ type: "deletion", ruleset_id: 2 }] };
+		expect((await requirements(github, REPOSITORY, "topic")).classic).toBe(true);
 	});
 
 	test("refuses merge commits on a base that requires linear history or disallows them", async () => {

@@ -343,6 +343,19 @@ describe("the watcher's own queue", () => {
 		expect(forge.main()).toBe(tested);
 		expect(one.merged).toBe(true);
 		expect(one.head).toBe(pin);
+		// The PR's own head shows it landed, and the base's commit carries no queue check.
+		expect(shown(forge)[1]).toBe("success Landed");
+		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === tested)).toEqual([]);
+	});
+
+	test("keeps each commit's co-authors on the squash commit", async () => {
+		const { forge, pass } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		expect(git(forge.origin, "show", "-s", "--format=%B", tested)).toBe(
+			"One (#1)\n\nCo-authored-by: Helper <helper@example.test>",
+		);
 	});
 
 	test("a fork's pick lands by fast-forwarding the base, and its PR is closed with the landing comment", async () => {
