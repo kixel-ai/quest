@@ -1269,7 +1269,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Hand a PR this session holds to reviewers")
 		.description(
 			"Hand a PR this session holds to reviewers: remove the body's Waiting section and mark a " +
-				"draft ready for review. The hold stays; it prints the token again. Without a token, it only marks " +
+				"draft ready for review. Refuses a PR whose ## Caused by section names a culprit without an allowed finder. " +
+				"The hold stays; it prints the token again. Without a token, it only marks " +
 				`a draft ready, refusing while any session holds the PR, and prints nothing.\n\n${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -1293,7 +1294,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
-				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
+				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests, or whose ## Caused by section names a culprit without an allowed finder. It also refuses while an unanswered finding on the head from an online reviewer " +
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
