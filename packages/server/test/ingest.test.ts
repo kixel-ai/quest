@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
@@ -1052,6 +1052,10 @@ test("a transcript chunk without an ingest token, for an unadmitted repository, 
 	expect(await status(chunk('{"n":1}', 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(`${text}\ud800\n`, 0, { session: "refused" }))).toBe(400);
 	expect(await status(chunk(text, -1, { session: "refused" }))).toBe(400);
+	// Many short lines or a long repository name would expand a small post into far more row data.
+	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT + 1), 0, { session: "refused" }))).toBe(400);
+	expect(await status(chunk("\n".repeat(TRANSCRIPT_LINE_LIMIT), 0, { session: "refused", ...elsewhere }))).toBe(403);
+	expect(await status(chunk(text, 0, { session: "refused", repository: `kixel-ai/${"r".repeat(101)}` }))).toBe(400);
 	expect(await status({ ...chunk(text, 0, { session: "refused" }), path: "/home/me/t1.jsonl" })).toBe(400);
 	// Whole lines, but over the limit, refused before any is read.
 	const over = '{"n":1}\n'.repeat(Math.ceil(INGEST.transcripts.limit / 8));

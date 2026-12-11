@@ -28,6 +28,12 @@ const { fail, isObject, text, exact, whole, pull, repository } = parser("transcr
 /** The longest harness, session, or file name a post keeps, in characters; each is part of the table's sort key. */
 export const TRANSCRIPT_NAME_LIMIT = 256;
 
+/**
+ * The most lines a post holds. Each becomes a row repeating the post's names, so this bounds what a post of many short
+ * lines expands to; a sender splits a longer run of lines across posts.
+ */
+export const TRANSCRIPT_LINE_LIMIT = 10_000;
+
 const name = (value: unknown, field: string): string => {
 	const named = text(value, field);
 	return named.length <= TRANSCRIPT_NAME_LIMIT
@@ -37,8 +43,9 @@ const name = (value: unknown, field: string): string => {
 
 /**
  * A transcript post's body, failing whole on any missing or extra field, an overlong name, a file name that is a path,
- * or text that is not whole lines or holds a lone surrogate. The server derives each line's byte offset from its UTF-8
- * length, so a sender must post the file's bytes exactly as UTF-8 text, never decoded with replacements.
+ * or text that is not whole lines, holds more than {@link TRANSCRIPT_LINE_LIMIT} of them, or holds a lone surrogate.
+ * The server derives each line's byte offset from its UTF-8 length, so a sender must post the file's bytes exactly as
+ * UTF-8 text, never decoded with replacements.
  */
 export function parseTranscript(value: unknown): TranscriptUpload {
 	if (!isObject(value)) return fail("not an object");
@@ -47,6 +54,9 @@ export function parseTranscript(value: unknown): TranscriptUpload {
 	if (/[/\\\0]/.test(file) || file === "." || file === "..") fail("the file is not a file name");
 	const body = text(value.text, "the text");
 	if (!body.endsWith("\n")) fail("the text does not end in a whole line");
+	let lines = 0;
+	for (let at = body.indexOf("\n"); at !== -1; at = body.indexOf("\n", at + 1))
+		if (++lines > TRANSCRIPT_LINE_LIMIT) fail(`the text holds more than ${TRANSCRIPT_LINE_LIMIT} lines`);
 	// Under `u`, a surrogate pair reads as one code point, so only a lone surrogate matches.
 	if (/\p{Surrogate}/u.test(body)) fail("the text is not well-formed Unicode");
 	return {

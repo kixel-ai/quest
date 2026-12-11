@@ -34,9 +34,12 @@ export function parser(what: string) {
 			? (value as number)
 			: fail(field);
 	const ordinal = (value: unknown, field: string): number => whole(value, field, Number.MAX_SAFE_INTEGER, 1);
+	/** A lowercase `owner/repo` within GitHub's 39- and 100-character limits, so no post carries an unbounded name. */
 	const repository = (value: unknown, field: string): string => {
 		const name = text(value, field);
-		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);
+		return /^[a-z\d._-]{1,39}\/[a-z\d._-]{1,100}$/.test(name)
+			? name
+			: fail(`${field} is not a lowercase owner/repo`);
 	};
 	const sha = (value: unknown, field: string): string =>
 		typeof value === "string" && /^[0-9a-f]{40}$/.test(value)

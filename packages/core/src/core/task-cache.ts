@@ -130,13 +130,7 @@ function repositoryOf(value: unknown): string {
 	const { fail, repository } = wire;
 	const name = repository(value, "repository");
 	const [owner = "", repo = ""] = name.split("/");
-	if (
-		owner.length > 39 ||
-		!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(owner) ||
-		repo === "." ||
-		repo === ".." ||
-		repo.length > 100
-	) {
+	if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(owner) || repo === "." || repo === "..") {
 		fail("repository is not a GitHub owner/repo");
 	}
 	return name;
