@@ -2,7 +2,7 @@
 
 ## Goal
 
-Confirm the visibility server is deployed with the `HostGateRun` and `WAIT_REASONS` expansion from [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md) (and its ClickHouse migration applied) before [gate-wait-telemetry.md](/quest/m1/gate-wait-telemetry.md) emits the new fields and enum values from `packages/cli`.
+Confirm the visibility server is deployed with the `HostGateRun` per-reason wait duration fields from [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md) (and its ClickHouse migration applied) before [gate-wait-telemetry.md](/quest/m1/gate-wait-telemetry.md) emits them from `packages/cli`.
 
 ## Plan
 
