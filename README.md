@@ -1292,7 +1292,7 @@ rename split, and keeps that set as a plain merge of the base leaves it. It cove
 the watcher puts it back in the queue only when a `quest review` status covers
 the new head's diff, as `quest merge --land` requires, or when the fix commit is
 `quest check --fix` replayed byte for byte on its only parent, whose review then
-covers it; no other status, such as one an App set, stands in for a review.
+covers it, or a [regeneration](#regenerated-files) the watcher wrote itself; no other status, such as one an App set, stands in for a review.
 Otherwise it hands the PR back
 for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
 no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
@@ -1318,6 +1318,44 @@ base moved is a rename, not a deletion. A build GitHub's queue failed with
 `link does not resolve` in its log gets the same merge of the base it was built
 on before any fixer: when that merge edits a link and leaves none dangling, the
 merged head goes back to the queue with no fixer round.
+
+### Regenerated files
+
+A repository whose files a command derives from the rest of its tree, such as
+Nix hashes from lockfiles, declares them in `quest.toml`, and the watcher
+regenerates them with no agent instead of handing a conflict in them back:
+
+```toml
+[land.generated]
+paths = ["nix"]                          # exact files or directories, never patterns
+command = ["nix", "run", ".#regenerate"] # argv, run from the root of the merged tree
+```
+
+Only the base's copy counts, read from the base commit the round works on, so
+no PR chooses the command or the paths it may change. With one declared, a
+conflict confined to its paths, or a failed build, first gets a generate
+pass: the watcher merges the base into the dropped head itself with the quest
+merge driver, taking the base's side of each declared conflict, and the
+wrapper runs that merge as a fixer round, whose `quest land fix` finds
+`.git/quest-land-generate.json`, checks out the `generate` branch, runs the
+command with no agent and no model credential, and commits only the declared
+paths there. No conflict elsewhere, in a gitlink, or one Git names no file
+for gets a pass. The watcher then requires the result to carry the
+`quest land generate` identity, which a payload never stamps on an agent's,
+to descend from its merge, and to differ from it only in declared paths with
+no gitlink among them, and writes the commit it pushes itself: the dropped
+head, then the base it merged, if the head lacked it, as parents.
+`[land.generated]` exempts nothing for the fixer's agent, whose edits of
+declared paths in the protected set are refused as before. A command that
+fails, a result that does not pass, or a failed build's pass that changes
+nothing hands the PR to the fixer on the next pass instead, once per base.
+
+A high head the watcher wrote from a validated pass needs no new review: its
+own record of the pass, never the commit, lets the dropped head's passing
+`quest review` cover it, at any tier, even where the regenerated files are
+high paths, since only the base's command derived them from the reviewed tree
+and the merged base; the queue's build still checks them. A contributor's head
+still goes back for a security pass, as any head the watcher moves does.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation
