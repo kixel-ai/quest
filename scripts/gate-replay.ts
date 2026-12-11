@@ -1,6 +1,6 @@
 // Replay this host's logged `quest gate` runs through the weighted CPU and memory budgets, against the 10-slot pool.
 //
-//   bun scripts/gate-replay.ts [--cpus N] [--memory GiB] [--slots N] [directory]
+//   bun scripts/gate-replay.ts [--cpus N] [--memory GiB] [--slots N] [--working-set] [directory]
 //
 // Reads every gate run in the host-runs log (`$XDG_STATE_HOME/quest/host-runs`, kept with host metrics on) and
 // prints what they waited in the log, then what they would have waited with the gate's budgets (this host's unless
@@ -13,7 +13,8 @@
 // The replay is open loop: a run never speeds up with fewer neighbours, and its agent never waits to send the next
 // one, so too little room grows the queue without bound where real agents would slow down. It reads no stage, so
 // finish work ranks with the rest, and no live memory or pressure, so only the budgets hold runs back. Linux logs
-// `memory.peak`, which counts file cache the gate's own working-set samples leave out, so it overstates memory there.
+// `memory.peak`, which counts file cache the gate's own working-set samples leave out, so a run's memory is its logged
+// `peakWorkingSetBytes` where present and its `memory.peak` otherwise; `--working-set` replays only runs carrying one.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -49,7 +50,12 @@ interface Run {
 }
 
 const { values, positionals } = parseArgs({
-	options: { cpus: { type: "string" }, memory: { type: "string" }, slots: { type: "string", default: "10" } },
+	options: {
+		cpus: { type: "string" },
+		memory: { type: "string" },
+		slots: { type: "string", default: "10" },
+		"working-set": { type: "boolean", default: false },
+	},
 	allowPositionals: true,
 });
 // The budgets a gate run from here would have, its `background.slice` cap included.
@@ -73,6 +79,8 @@ for (const day of logDays(directory))
 			continue; // A line cut short, as by a full disk.
 		}
 		if (entry.kind !== "gate" || entry.admitted === null) continue;
+		if (values["working-set"] && typeof entry.peakWorkingSetBytes !== "number") continue;
+		const memory: number | null = entry.peakWorkingSetBytes ?? entry.peakMemBytes;
 		const start = Date.parse(entry.start);
 		const admitted = Date.parse(entry.admitted);
 		const ms = Date.parse(entry.end) - admitted;
@@ -80,10 +88,7 @@ for (const day of logDays(directory))
 		runs.push({
 			start,
 			ms,
-			use:
-				entry.cpuMs === null || entry.peakMemBytes === null || ms <= 0
-					? undefined
-					: { cpu: entry.cpuMs / ms, memory: entry.peakMemBytes },
+			use: entry.cpuMs === null || memory === null || ms <= 0 ? undefined : { cpu: entry.cpuMs / ms, memory },
 			key: JSON.stringify([entry.repository, entry.command, entry.recipe, entry.task, entry.crate]),
 			priority: entry.context === "land",
 			teaches: (entry.exit === 0 && !entry.cancelled) || ms >= LIGHT_MS,
@@ -130,9 +135,15 @@ function replay(admission: Pool) {
 	const queue: { run: Run; lane: Lane; held: Held }[] = [];
 	let waited = 0;
 	let long = 0;
+	// CPU- and memory-milliseconds charged and measured, for the mean each holds over the log.
+	const offered = { cpu: 0, measuredCpu: 0, charged: 0, measured: 0 };
 	const peak = { cpu: 0, memory: 0 };
 	const begin = (run: Run, held: Held, now: number) => {
 		waited += now - run.start;
+		offered.cpu += held.cpu * run.ms;
+		offered.measuredCpu += (run.use?.cpu ?? 0) * run.ms;
+		offered.charged += held.memory * run.ms;
+		offered.measured += (run.use?.memory ?? 0) * run.ms;
 		if (now - run.start > 60_000) long++;
 		running = [...running, { end: now + run.ms, run, held }].sort((a, b) => a.end - b.end);
 		const measured = running.flatMap(({ run }) => (run.use === undefined ? [] : [run.use]));
@@ -189,11 +200,12 @@ function replay(admission: Pool) {
 		queue.push({ run, lane, held: admission.held(run, past, lane) });
 		drain(run.start);
 	}
-	return { waited, long, peak };
+	return { waited, long, peak, offered };
 }
 
 const hours = (ms: number) => (ms / 3_600_000).toFixed(1);
 const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
+const span = runs.length === 0 ? 0 : Math.max(...runs.map(({ start, ms }) => start + ms)) - runs[0]!.start;
 const report = (name: string, { waited, long, peak }: ReturnType<typeof replay>) =>
 	console.log(
 		`${name}: ${hours(waited)} h waited, ${long} runs over a minute; at most ${peak.cpu.toFixed(1)} CPUs and ` +
@@ -203,5 +215,11 @@ console.log(
 	`${runs.length} runs from ${directory} (${runs.filter(({ use }) => use === undefined).length} unmeasured); ` +
 		`logged wait ${hours(logged)} h`,
 );
-report(`budgets of ${limits.cpu} CPUs and ${gib(limits.memory)} GiB`, replay(budgets));
+const weighted = replay(budgets);
+report(`budgets of ${limits.cpu} CPUs and ${gib(limits.memory)} GiB`, weighted);
+console.log(
+	`over ${hours(span)} h, the budgets' runs held a mean of ${(weighted.offered.measuredCpu / span).toFixed(1)} CPUs ` +
+		`and ${gib(weighted.offered.measured / span)} GiB measured, and were charged a mean of ` +
+		`${(weighted.offered.cpu / span).toFixed(1)} CPUs and ${gib(weighted.offered.charged / span)} GiB`,
+);
 report(`${slots} slots`, replay(pool));
