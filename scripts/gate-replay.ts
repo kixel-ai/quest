@@ -160,7 +160,7 @@ function replay() {
 					held,
 					running.map(({ held }) => held),
 					ahead,
-				)
+				) !== undefined
 			) {
 				queue.splice(i, 1);
 				waited += now - run.start;

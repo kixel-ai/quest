@@ -226,11 +226,16 @@ test("a gate whose start is unknown keeps its admission by refreshing it while i
 		state.now += ms;
 		// Another caller drops it as stale, as after the host slept past REFRESH_MS, while its command still runs.
 		if (++refreshes === 2) expect(host.publish(host.ledger(), [])).toBe(true);
-		if (refreshes === 4) stop.abort();
+		if (refreshes === 4) {
+			expect(host.ledger().admissions).toEqual([{ ...build, seen: (3 * REFRESH_MS) / 2 }]);
+			expect(gateCounts(host)).toEqual({ running: 1, queued: 0 });
+			// Its command ends and its gate releases it just as the sleep resolves: nothing puts it back.
+			release(host, build.id);
+			stop.abort();
+		}
 	};
 	await hold(host, build, stop.signal);
-	expect(host.ledger().admissions).toEqual([{ ...build, seen: 2 * REFRESH_MS }]);
-	expect(gateCounts(host)).toEqual({ running: 1, queued: 0 });
+	expect(host.ledger().admissions).toEqual([]);
 });
 
 test("a burst cannot all start on one reading of available memory, each claiming its own charge", async () => {
@@ -424,7 +429,7 @@ test("an idle queue's head and a priority caller need at most one command's memo
 	expect(await atOnce({ cpu: 64, memory: 64 * GiB }, idle, { charge: { cpu: 1, memory: 0 } })).toBe("memory");
 });
 
-test("a queued caller waits for the memory of every caller ranked ahead, as well as its own", async () => {
+test("a caller in its turn waits for the memory of every caller ranked ahead, as well as its own", async () => {
 	const state = { now: RAMP_MS, memory: GiB };
 	const host = testHost(tempDir(), state);
 	const limits = { cpu: 64, memory: 64 * GiB };
@@ -432,8 +437,9 @@ test("a queued caller waits for the memory of every caller ranked ahead, as well
 	const build = { id: "build", at: 0, ...recorded, ...unit };
 	const ahead = { id: "ahead", at: 0, seen: RAMP_MS, ...me, ...unit, queued: "finish" as const };
 	expect(host.publish(host.ledger(), [build, ahead])).toBe(true);
-	// One GiB available is the caller ahead's, not this one's.
+	// One GiB available is the caller ahead's, not this one's, even for a light caller the CPU budget fits in its turn.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
+	expect(await atOnce(limits, host, { lane: "light", charge: unit })).toBe("memory");
 	state.memory = 2 * GiB;
 	expect(await atOnce(limits, host, { charge: unit })).toBe("started");
 });

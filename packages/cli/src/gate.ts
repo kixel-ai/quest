@@ -583,9 +583,6 @@ function remove(file: string) {
  */
 const DRAFT_MS = 60_000;
 
-/** How long a caller reuses systemd's answer for the cap of a `background.slice` that has no cgroup yet. */
-const SLICE_MS = 5000;
-
 /**
  * The ledger is a directory of numbered versions, each the JSON list of entries. A caller publishes version N + 1 by
  * linking a complete draft to that name, which only one caller can create. No lock is held, so a caller that dies at
@@ -640,18 +637,12 @@ function ledgerHost<T extends Entry>(
 			return { version, admissions };
 		}
 	};
-	// A slice with no cgroup yet is asked of systemd, which a waiting caller would otherwise spawn at every poll.
-	let shown: { at: number; text: string } | undefined;
-	const show = (user: number) => {
-		if (shown === undefined || shown.at <= now() - SLICE_MS) shown = { at: now(), text: showSlice(user) };
-		return shown.text;
-	};
 	return {
 		memory: () =>
 			process.platform === "darwin"
 				? readDarwinMemory()
 				: process.platform === "linux"
-					? linuxMemory({ uid, show }).available
+					? linuxMemory({ uid }).available
 					: process.availableMemory(),
 		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
 		now,
@@ -760,6 +751,8 @@ export async function hold(host: Host, admission: Admission, signal: AbortSignal
 			if (signal.aborted) return;
 			throw error;
 		}
+		// Released while the sleep resolved: putting the admission back would hold room until the gate exits.
+		if (signal.aborted) return;
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
 			const now = host.now();
 			const kept = ledger.admissions.some((entry) => entry.id === admission.id);
@@ -801,21 +794,28 @@ export type Held = Charge & Pick<Admission, "light">;
 
 /**
  * Whether the CPU budget has room for a caller of `lane` charged `charge` beside the `admitted` commands, with `ahead`
- * the callers queued ahead of it in rank order (see `admit`).
+ * the callers queued ahead of it in rank order (see `admit`): in its turn, as a light caller's `backfill` of room the
+ * head of the queue cannot use, or not at all (undefined).
  */
-export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[], ahead: Held[]): boolean {
-	if (lane === "priority") return true;
+export function room(
+	limits: Limits,
+	lane: Lane,
+	charge: Charge,
+	admitted: Held[],
+	ahead: Held[],
+): "turn" | "backfill" | undefined {
+	if (lane === "priority") return "turn";
 	const heavy = admitted.filter((entry) => !entry.light);
-	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return true;
-	if (lane === "queue") return false;
+	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return "turn";
+	if (lane === "queue") return undefined;
 	// A light caller also backfills what the head of the queue could not use even once the light commands running end.
 	const first = ahead[0];
-	return (
-		first !== undefined &&
+	return first !== undefined &&
 		heavy.length > 0 &&
 		!fits(limits, [...heavy, first]) &&
 		fits(limits, [...admitted, charge])
-	);
+		? "backfill"
+		: undefined;
 }
 
 /**
@@ -833,7 +833,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
  * the head by at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the CPU budget.
  * Every admission counts against the CPU budget for everyone else.
  *
- * Every caller then waits for available memory of its own memory charge, and a queued one also for the charges of
+ * Every caller then waits for available memory of its own memory charge, and one in its turn also for the charges of
  * those ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet,
  * so a burst cannot all start on one reading. The head of the queue with nothing heavy running, and a priority caller,
  * need at most one command's memory. Every other caller also waits while memory pressure is at least PRESSURE.
@@ -897,10 +897,12 @@ export async function admit(
 		const ahead = mine === undefined ? [] : queued.slice(0, queued.indexOf(mine));
 		// The head of the queue with nothing heavy running always has room, and needs at most one command's memory.
 		const head = lane !== "priority" && ahead.length === 0 && admitted.every((entry) => entry.light);
-		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
+		const fit = room(limits, lane, charge, admitted, ahead);
+		let reason: Waiting | null = fit === undefined ? "queue" : null;
 		let read = now;
 		if (reason === null) {
-			const reserve = sum(lane === "queue" ? [...ahead, charge] : [charge], "memory");
+			// A caller in its turn leaves those ranked ahead their memory; a backfill only uses room they cannot.
+			const reserve = sum(fit === "backfill" ? [charge] : [...ahead, charge], "memory");
 			const ramp = sum(
 				admitted.filter((entry) => entry.at > now - RAMP_MS),
 				"memory",
