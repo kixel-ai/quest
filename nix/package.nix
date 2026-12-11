@@ -36,13 +36,18 @@ let
     };
 
     nativeBuildInputs = [ bun ];
+    # The bundle is self-contained, so a build-time path it embeds fails here instead of growing the closure.
+    allowedReferences = [ bun ];
 
     configurePhase = ''
       runHook preConfigure
-      ${questLock.link [
-        ../packages/cli
-        ../packages/core
-      ]}
+      ${questLock.nodeModules {
+        workspaces = [
+          ../packages/cli
+          ../packages/core
+        ];
+        copy = true;
+      }}
       runHook postConfigure
     '';
 

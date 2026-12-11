@@ -1,6 +1,6 @@
-# bun.lock's npm packages for a Nix build: the tarball of each, and the node_modules a set of workspaces reaches,
-# laid out as `bun install` would. flake.nix's overlay calls this once per nixpkgs, as `pkgs.questLock`, so the lock
-# is parsed once however many derivations read it.
+# bun.lock's npm packages for a Nix build: the tarball of each, and the node_modules a set of workspaces reaches, laid
+# out as `bun install` would. flake.nix's overlay calls this once per nixpkgs, as `pkgs.questBunLock`, so the lock is
+# parsed once however many derivations read it.
 {
   lib,
   fetchurl,
@@ -56,12 +56,17 @@ in
 {
   inherit tarball;
 
-  # The shell that links each workspace into ./node_modules and links in every lock entry the workspaces reach
+  # The shell that links each workspace into ./node_modules and puts in every lock entry the workspaces reach
   # through their npm dependencies, a dependency nested under a workspace into that workspace's own node_modules. The
-  # entries come unpacked from one derivation whose inputs are only their tarballs, so a source edit relinks them
-  # instead of unpacking them again. The lockfile also covers the Worker and the test tooling, which no Nix build needs.
-  link =
-    workspaces:
+  # entries come unpacked from one derivation whose inputs are only their tarballs, so a source edit puts them in again
+  # instead of unpacking them again. They are symlinked, or with `copy` copied, as a bundle needs: Bun's bundler names
+  # each module's real path in a comment, which would keep a symlinked tree in the bundle's runtime closure. The
+  # lockfile also covers the Worker and the test tooling, which no Nix build needs.
+  nodeModules =
+    {
+      workspaces,
+      copy ? false,
+    }:
     let
       manifests = map (dir: {
         inherit dir;
@@ -102,7 +107,7 @@ in
             + lib.concatMapStringsSep "/" (name: "node_modules/${name}") (
               if nested then lib.tail chain else chain
             );
-          # An entry whose parent is a workspace or the root, which the build links in; deeper ones come with it.
+          # An entry whose parent is a workspace or the root, which the build puts in; deeper ones come with it.
           top = lib.length chain == (if nested then 2 else 1);
         };
       unpacked = runCommand "quest-node-modules" { } (
@@ -129,7 +134,7 @@ in
       in
       lib.optionalString top ''
         mkdir -p ${dirOf path}
-        ln -s ${unpacked}/${path} ${path}
+        ${if copy then "cp -r" else "ln -s"} ${unpacked}/${path} ${path}
       ''
     ) closure;
 }

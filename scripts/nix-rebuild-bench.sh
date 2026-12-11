@@ -17,6 +17,8 @@
 # scratch output, outside the daemon, which is how a build without a sandbox (macOS's default) runs. On Linux that replay runs the server check
 # against the host's loopback ports 18123 and 18080.
 set -euo pipefail
+# A `.` decimal point in $EPOCHREALTIME and printf, whatever the caller's locale.
+export LC_ALL=C
 
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 refs=("$(git -C "$root" rev-parse "$1")" "$(git -C "$root" rev-parse "$2")")
@@ -29,6 +31,18 @@ trap 'rm -rf "$work"' EXIT
 nix=(nix --extra-experimental-features 'nix-command flakes' --accept-flake-config)
 system=$("${nix[@]}" eval --raw --impure --expr builtins.currentSystem)
 scenarios=(docs asset cli)
+
+# Builds the installables, printing the log's tail if the build fails.
+build() {
+    if ! "${nix[@]}" build --no-link "$@" >"$work/build.log" 2>&1; then
+        tail -n 40 "$work/build.log" >&2
+        echo "building $* failed" >&2
+        return 1
+    fi
+}
+
+# Prints the sum of two decimals.
+add() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", a + b }'; }
 
 # Runs a derivation's builder with its own environment and its outputs redirected to a scratch directory, and prints
 # the builder's user + system CPU seconds.
@@ -85,12 +99,12 @@ trial() {
     # Only the derivations, so the flake's evaluation, which copies the clone to the store, stays out of the time.
     if ((${#drvs[@]})); then
         start=$EPOCHREALTIME
-        "${nix[@]}" build --no-link "${drvs[@]/%/^*}" 2>/dev/null
-        wall=$(echo "$EPOCHREALTIME - $start" | bc)
+        build "${drvs[@]/%/^*}"
+        wall=$(add "$EPOCHREALTIME" "-$start")
     fi
     for drv in "${drvs[@]}"; do
         cpu=$(replay "$drv")
-        total=$(echo "$total + $cpu" | bc)
+        total=$(add "$total" "$cpu")
         lines+=$(printf '\n    %6.2fs CPU  %s' "$cpu" "${drv#/nix/store/*-}")
     done
     printf '  %-6s %-5s %d derivations, wall %.2fs, CPU %.2fs%s\n' "$side" "$scenario" "${#drvs[@]}" "$wall" "$total" "$lines"
@@ -109,7 +123,7 @@ for i in 0 1; do
     git clone -q --shared --no-checkout "$root" "$work/${sides[i]}"
     git -C "$work/${sides[i]}" checkout -q --detach "${refs[i]}"
     mapfile -t warm < <(targets "$work/${sides[i]}")
-    "${nix[@]}" build --no-link "${warm[@]}" 2>/dev/null
+    build "${warm[@]}"
     echo "${sides[i]}: ${refs[i]}"
 done
 echo "system: $system, runs: $runs"

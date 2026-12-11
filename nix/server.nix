@@ -10,7 +10,7 @@
   questLock ? callPackage ./lock.nix { },
 }:
 let
-  # Workspaces whose code the server imports by package name. Its imports from other trees are relative.
+  # Workspaces whose code the server imports, by package name or relative path.
   workspaces = [
     ../packages/server
     ../packages/core
@@ -22,29 +22,24 @@ stdenvNoCC.mkDerivation {
 
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions (
-      [
-        ../package.json
-        ../bunfig.toml
-        ../tsconfig.json
-        ../packages/server/package.json
-        ../packages/server/tsconfig.json
-        ../packages/server/src
-        ../packages/server/dashboards
-        ../packages/server/migrations
-        ../packages/core
-        # Bun reads a module's nearest manifest for its module type.
-        ../packages/cli/package.json
-      ]
-      # Only the files the server imports from the CLI and the cache Worker, so an edit to another rebuilds neither the
-      # server nor its check; packages/server/test/imports.test.ts holds the list to the server's import graph.
-      ++ map (path: ../. + "/${path}") (lib.importJSON ../packages/server/imports.json)
-    );
+    fileset = lib.fileset.unions [
+      ../package.json
+      ../bunfig.toml
+      ../tsconfig.json
+      ../packages/server/package.json
+      ../packages/server/tsconfig.json
+      ../packages/server/src
+      ../packages/server/dashboards
+      ../packages/server/migrations
+      ../packages/core
+      # The GitHub App's key handling, shared with the cache Worker.
+      ../packages/cache/src/shared
+    ];
   };
 
   configurePhase = ''
     runHook preConfigure
-    ${questLock.link workspaces}
+    ${questLock.nodeModules { inherit workspaces; }}
     runHook postConfigure
   '';
 
