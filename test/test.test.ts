@@ -2766,6 +2766,23 @@ test.if(posix)(
 			pub.fetch,
 		);
 		expect(forkOut.code, forkOut.stderr).toBe(0);
+		expect(forkOut.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+
+		// The same owner under a protected Actions OIDC token gets HTTP 403 JSON: still a miss, and nothing is uploaded.
+		pub.setLookupStatus(403);
+		const forkOidcBefore = pub.calls.length;
+		const forkOidc = await runIn(
+			pub.dir,
+			{ all: true, cache: true },
+			{ XDG_CACHE_HOME: tempDir(), ...pub.producer },
+			undefined,
+			undefined,
+			pub.fetch,
+		);
+		expect(forkOidc.code, forkOidc.stderr).toBe(0);
+		expect(forkOidc.stdout).toContain("ran");
+		expect(forkOidc.stderr).toContain("quest: skipping remote task cache, since Kixel Quest does not serve");
+		expect(pub.calls.slice(forkOidcBefore).map((call) => call.op)).toEqual(["lookup"]);
 
 		// OIDC visibility mismatch (public quest.toml on a private fork) skips remote cleanly without anonymous leakage.
 		pub.setLookupStatus(null);

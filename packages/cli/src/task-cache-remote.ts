@@ -268,9 +268,13 @@ export async function remoteTaskCache(
 			body,
 		});
 
+	// Whether Kixel Quest serves this repository, until a public lookup learns its owner is not allowlisted (e.g. a
+	// fork): HTTP 404 JSON to an anonymous or org-token caller, 403 JSON to an Actions OIDC token. The run then misses
+	// remotely and publishes nothing, rather than failing.
+	let served = true;
 	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
 		const all: (RemoteHit | null)[] = [];
-		for (let i = 0; i < units.length; i += TASK_LOOKUP_LIMIT) {
+		for (let i = 0; i < units.length && served; i += TASK_LOOKUP_LIMIT) {
 			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
 			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
 			const start = io.now();
@@ -278,10 +282,12 @@ export async function remoteTaskCache(
 			const text = await receive("lookup", response, CONTROL_LIMIT);
 			if (!response.ok) {
 				const json = response.headers.get("content-type")?.startsWith("application/json");
-				// For public lookups, HTTP 404 JSON means the checkout's owner is not allowlisted on Kixel Quest (e.g. a fork).
-				if (visibility === "public" && response.status === 404 && json)
-					return [...all, ...units.slice(i).map(() => null)];
-				throw refused("lookup", response.status);
+				const unallowed = auth?.kind === "oidc" ? 403 : 404;
+				if (visibility !== "public" || response.status !== unallowed || !json)
+					throw refused("lookup", response.status);
+				io.stderr(`quest: skipping remote task cache, since Kixel Quest does not serve ${repository}\n`);
+				served = false;
+				break;
 			}
 			const { results } = parseTaskLookupAnswer(JSON.parse(text ?? "null"), batch);
 			for (let j = 0; j < results.length; j += DOWNLOADS) {
@@ -297,7 +303,7 @@ export async function remoteTaskCache(
 				);
 			}
 		}
-		return all;
+		return [...all, ...units.slice(all.length).map(() => null)];
 	};
 
 	const writer = auth?.kind === "oidc" && auth.write ? auth : undefined;
@@ -305,7 +311,7 @@ export async function remoteTaskCache(
 		writer === undefined
 			? undefined
 			: async (unit: TaskUnit, result: TaskResult) => {
-					if (!taskNamesFit(unit)) return;
+					if (!served || !taskNamesFit(unit)) return;
 					const payload = parseTaskUpload({
 						...scope,
 						visibility: writer.visibility,

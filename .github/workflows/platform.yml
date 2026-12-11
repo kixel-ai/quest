@@ -237,8 +237,9 @@ jobs:
 
   # Protected macOS pushes and schedules with no-cache: false run in their own job so only they receive id-token: write
   # to publish task-cache passes; Windows, merge_group, and uncached runs stay in `platform` with contents: read only.
+  # Its name differs from `platform`'s `macos` leg, so neither job's skipped check can stand in for the other's result.
   platform-cache:
-    name: macos
+    name: macos-cache
     if: >-
       ${{ !inputs.no-cache && github.ref_protected &&
           (github.event_name == 'push' || github.event_name == 'schedule') &&
