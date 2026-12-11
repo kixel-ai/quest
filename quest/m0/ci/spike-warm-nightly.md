@@ -23,7 +23,6 @@ Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in
 
 - [Serve the loopback and tailnet HTTP task cache via quest cache serve](/quest/m0/ci/task-cache-serve.md) - prioritized ahead of hosted-nightly rollout to unblock `moq-dev/moq.pro` and `moq-dev/moq` onboarding
 - [Eliminate quest gate per-invocation subprocess overhead](/quest/m0/ci/gate-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
-- [Eliminate quest test hashing, parsing, and worktree env-cache overhead](/quest/m0/ci/test-engine-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
 - [Cache Nix node_modules, decouple package rev, and narrow server fileset](/quest/m0/ci/nix-build-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
 - [Cache passing JS packages on partial failure and add gate-tier fail-fast phases](/quest/m0/ci/partial-batch-and-phases.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
 - [Export per-language dev shells from mkFlake and add optional dev_shell key to quest.toml](/quest/m0/ci/per-task-shells.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding

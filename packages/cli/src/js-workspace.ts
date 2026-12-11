@@ -39,26 +39,32 @@ type Manifest = Partial<Record<(typeof DEPENDENCIES)[number], Record<string, str
 	workspaces?: unknown;
 };
 
+/** The whitespace JSON allows between tokens. */
+const JSON_SPACE = new Set([" ", "\t", "\n", "\r"]);
+
 /** `bun.lock`'s text as JSON: Bun writes trailing commas, which JSON refuses, and no comments. */
 export function parseBunLock(text: string): unknown {
-	let out = "";
+	// One pass, copying the text between the trailing commas it drops.
+	const kept: string[] = [];
+	let from = 0;
 	let inString = false;
 	for (let at = 0; at < text.length; at++) {
-		const c = text[at]!;
+		const c = text[at];
 		if (inString) {
-			out += c;
-			if (c === "\\") out += text[++at] ?? "";
+			if (c === "\\") at++;
 			else if (c === '"') inString = false;
-			continue;
-		}
-		if (c === '"') inString = true;
+		} else if (c === '"') inString = true;
 		else if (c === ",") {
-			const next = text.slice(at + 1).match(/^\s*(.)/)?.[1];
-			if (next === "}" || next === "]") continue;
+			let next = at + 1;
+			while (next < text.length && JSON_SPACE.has(text[next]!)) next++;
+			if (text[next] === "}" || text[next] === "]") {
+				kept.push(text.slice(from, at));
+				from = at + 1;
+			}
 		}
-		out += c;
 	}
-	return JSON.parse(out);
+	kept.push(text.slice(from));
+	return JSON.parse(kept.join(""));
 }
 
 interface Lock {

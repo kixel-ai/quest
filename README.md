@@ -2008,16 +2008,16 @@ Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
 repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it, and through `nix develop
---command` otherwise. The dev shell names the repository it was entered for by setting
+is already inside it, otherwise in the dev shell's environment [the cache](#cached-passes) captured, over the
+caller's whole environment, as `nix develop` would run it, and through `nix develop --command` when the run
+captured none or the shell can only be entered live. The dev shell names the repository it was entered for by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
 the repository's dev shell (all but its name and outputs), reusing
 [the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
-the repository, or one entered before a toolchain change, gets `nix develop` all the
-same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
+the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
@@ -2115,16 +2115,24 @@ captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
 non-secret environment delta under `$XDG_CACHE_HOME/quest/dev-shell-env` (never
-secrets or session IDs), keyed by the derivation path, canonical repository
-root, and stable non-secret inputs, and merges live carried credentials and
-session variables from the caller's environment at runtime. A repository whose
+secrets or session IDs), keyed by the derivation path and the stable non-secret
+inputs but `PATH`, and merges live carried credentials and session variables
+from the caller's environment at runtime. `QUEST_DEV_SHELL` and each output
+variable, such as `out`, which `nix develop` points at the checkout's
+`outputs/out`, are set again for the checkout that applies the delta, so every
+checkout of the same shell, such as each agent's worktree, shares one capture. A
+delta that names the checkout anywhere else, or replaces the caller's `PATH`
+rather than only putting the shell's tools in front of it, is keyed by the
+canonical repository root and the caller's `PATH` too. A repository whose
 custom `shellHook` reads mutable untracked files outside the derivation opts out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
 `--no-local-cache` neither reads nor writes it;
 those options capture fresh with the original carried inputs. Quest also captures
 fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
 shim changes. A capture that exports live-only variables, or receives an inline
-`NIX_CONFIG`, uses the original carried inputs and stays in memory.
+`NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
+whose hook exports live-only variables is marked so later runs capture it that
+way at once.
 `--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
@@ -2181,7 +2189,12 @@ CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked n
 agent's worktree, counts as nothing.
 A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
-filed under the old contents. A task
+filed under the old contents: the run `lstat`s each file Git listed as it
+started, before Git compared or hashed it, and once a batch finishes, checks
+that each one the digest read is unchanged and that no untracked file appeared
+that it reads, rather than hashing the tree again. A repository with
+submodules hashes the tree again, since a submodule's commit can move with
+nothing it `lstat`s changing. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 
