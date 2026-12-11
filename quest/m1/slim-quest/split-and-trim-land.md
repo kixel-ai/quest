@@ -22,7 +22,3 @@ Implementation notes:
 - Delete fixer and bump tests (`test/land-fixer.test.ts`, `test/land-bump.test.ts`, `test/quest-pins.test.ts`) and keep batch-and-bisect queue, `[land.generated]`, and deterministic base-merge tests under `packages/land`.
 - Host service switch to `.#quest-land`, removal of fixer container NixOS modules, and scheduled release-tag pin-update rollout tracked in [kixel-ai/dotfiles#877](https://github.com/kixel-ai/dotfiles/issues/877).
 - Verification: `just check`, `just test`, and `nix build --no-link .#quest-land` pass.
-
-## Required
-
-- [Batch-and-bisect own queue with atomic fast-forward landing](/quest/m0/land-speculative-queue.md) - unifies the queue onto the single candidate branch before moving and trimming `land*.ts`

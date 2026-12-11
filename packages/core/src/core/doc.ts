@@ -212,7 +212,7 @@ export function hosts(doc: Doc): Host[] {
 /** The section naming the model role a quest uses. */
 export const ROLE = "Role";
 
-/** The model roles a quest's `## Role` section may name (`code` is default; `## Audit` quests default to `advice`). */
+/** The model roles a quest's `## Role` section may name (`code` is default). */
 export const QUEST_ROLES = ["code", "advice"] as const;
 export type QuestRole = (typeof QUEST_ROLES)[number];
 
@@ -223,13 +223,12 @@ export function roleOf(entry: Entry): QuestRole | null {
 	return QUEST_ROLES.find((r) => r === role) ?? null;
 }
 
-/** The model role a quest uses: its explicit `## Role` entry, else `advice` when it names a `## Audit`, else `code`. */
+/** The model role a quest uses: its explicit `## Role` entry, else `code`. */
 export function questRole(doc: Doc): QuestRole {
 	const explicit = entries(doc, ROLE)
 		.map(roleOf)
 		.find((r): r is QuestRole => r !== null);
-	if (explicit !== undefined) return explicit;
-	return entries(doc, "Audit").length > 0 ? "advice" : "code";
+	return explicit ?? "code";
 }
 
 /** The section holding the date a quest waits for before it can start. */

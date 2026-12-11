@@ -90,14 +90,6 @@ try {
 		}
 		// What the stubs call prints from the bundled assets.
 		for (const skill of skills) assert.match(run(root, "skill", skill), /\n# Quest guide\n\n## /);
-		// Init plants a stub per audit, and the stub names a definition the binary prints.
-		for (const audit of run(root, "audit")
-			.trim()
-			.split("\n")
-			.map((line) => line.split(" - ")[0])) {
-			assert.match(read(root, `quest/m1/audit-${audit}.md`), new RegExp(`\n## Audit\n\n- ${audit}\n`));
-			assert.match(run(root, "audit", audit), /\n# Running an audit\n/);
-		}
 		write(root, "quest/README.md", "# Lifecycle\r\n\r\n## Goal\r\n\r\nKeep plans.\r\n");
 		write(root, "quest/m0/README.md", "# First\r\n\r\n## Goal\r\n\r\nA milestone.\r\n");
 		write(root, "quest/m0/one.md", "# [S] One\r\n\r\n## Goal\r\n\r\nFirst.\r\n");
@@ -107,10 +99,7 @@ try {
 			"# [S] Two\r\n\r\n## Goal\r\n\r\nSecond.\r\n\r\n## Required\r\n\r\n- [One](/quest/m0/one.md)\r\n",
 		);
 		run(root, "check");
-		assert.equal(
-			run(root, "unblocked"),
-			"1\tquest/m0/one.md\n0\tquest/m1/audit-brainstorm.md\n0\tquest/m1/audit-ci.md\n0\tquest/m1/audit-code.md\n0\tquest/m1/audit-cost.md\n0\tquest/m1/audit-deps.md\n0\tquest/m1/audit-docs.md\n0\tquest/m1/audit-instructions.md\n0\tquest/m1/audit-invariants.md\n",
-		);
+		assert.equal(run(root, "unblocked"), "1\tquest/m0/one.md\n");
 		assert.equal(run(root, "unblocked", join(root, "quest", "m0", "one.md")), "");
 		assert.equal(run(root, "unblocked", join("quest", "m0", "one.md")), "");
 		assert.match(run(root, "unblocked", "quest/m0/two.md"), /quest\/m0\/one.md/);

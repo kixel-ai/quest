@@ -4,7 +4,7 @@
 
 Diff `Cargo.lock` and `bun.lock` structurally inside `quest test`'s workspace unit selection (`unitSelected()`) so a lockfile update selects only the Cargo crates or JS packages whose resolved dependency closure actually changed, instead of invalidating every member of the workspace, while falling back to all workspace units whenever parsing, base comparison, or resolver metadata is uncertain.
 
-Non-goals: building a standalone `quest impact` CLI, suppressing checks via AST/tree-sitter analysis (unsound under macros, `#[cfg]`, `build.rs`, and doctests; test impact is handled empirically by [Coverage-indexed Test Impact Analysis](/quest/m1/tia/README.md)), handling `flake.lock` (already isolated by [Export per-language dev shells from mkFlake and add optional dev_shell key to quest.toml](/quest/m0/ci/per-task-shells.md)), or changing Cargo's complete-batch cache key (`#1769`).
+Non-goals: building a standalone `quest impact` CLI, suppressing checks via AST/tree-sitter analysis (unsound under macros, `#[cfg]`, `build.rs`, and doctests; the [coverage-indexed TIA spike](/docs/spikes/tia.md) found that even sound per-test selection saves under 1% of moq's test CPU), handling `flake.lock` (already isolated by [Export per-language dev shells from mkFlake and add optional dev_shell key to quest.toml](/quest/m0/ci/per-task-shells.md)), or changing Cargo's complete-batch cache key (`#1769`).
 
 ## Plan
 

@@ -2088,6 +2088,73 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
+test("the sender posts each Agent: entry its session introduced into a PR body it posted as one unasked decision", async () => {
+	const env = home();
+	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
+	queue(stopped(checkout()), env);
+	const lines = [
+		// The session read an entry another session already posted, which it carries without claiming.
+		{
+			type: "user",
+			timestamp: "2026-11-06T10:20:00Z",
+			message: {
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "v",
+						content: "## Decisions\n\n- Agent: kept the old flag\n",
+					},
+				],
+			},
+		},
+		{
+			type: "assistant",
+			timestamp: "2026-11-06T10:21:00Z",
+			message: {
+				content: [
+					{
+						type: "tool_use",
+						id: "e",
+						name: "Bash",
+						input: {
+							command:
+								"gh pr edit 7 --body \"$(cat <<'EOF'\n## Decisions\n\n- Agent: kept the old flag\n- Agent: named the new one plainly\nEOF\n)\"",
+						},
+					},
+				],
+			},
+		},
+	];
+	const transcript =
+		readFileSync(askedTranscript(), "utf8") + lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcriptFile(transcript)] })]);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 2 })]);
+	expect((posts[0]!.body as { decisions: unknown[] }).decisions).toEqual([
+		expect.objectContaining({
+			number: 7,
+			index: 1,
+			surfaced: true,
+			category: "scope",
+		}),
+		// Indexed apart from the asked one, so neither replaces the other.
+		expect.objectContaining({
+			number: 7,
+			session: "s1",
+			index: 1,
+			at: "2026-11-06T10:21:00.000Z",
+			title: "local-choice entry",
+			category: "local-choice",
+			surfaced: false,
+			answer: null,
+			load: { prompts: 1, waiting: 0, answerMs: null },
+		}),
+	]);
+	expect(JSON.stringify(posts)).not.toContain("flag");
+	expect(JSON.stringify(posts)).not.toContain("plainly");
+});
+
 test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
 	const env = home();
 	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));

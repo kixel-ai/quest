@@ -433,12 +433,12 @@ export function hook(
 					typeof value.agent_id === "string" ? value.agent_id : null,
 					deps.env,
 				);
-			// The rules load even when the stub comparison cannot read the tree, such as a quest removed mid-walk.
+			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 			let note = "";
 			try {
 				const stubs = stubFindings(root).length;
 				if (stubs > 0)
-					note = `\nQuest's skill stubs, audit stubs, or managed configs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older. An audit the maintainer declines goes under \`## Skipped audits\` in \`quest/README.md\` instead.\n`;
+					note = `\nQuest's skill stubs or managed configs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older.\n`;
 			} catch {
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;

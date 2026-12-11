@@ -805,7 +805,8 @@ export async function requirements(
 ): Promise<Requirements> {
 	const base = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
 	const ref = encodeURIComponent(branch);
-	const protection = object(object(await (await github.request(`${base}/branches/${ref}`)).json()).protection ?? {});
+	const found = object(await (await github.request(`${base}/branches/${ref}`)).json());
+	const protection = object(found.protection ?? {});
 	const legacy = object(protection.required_status_checks ?? {});
 	const source = (app: unknown) => (typeof app === "number" && app > 0 ? app : null);
 	// Classic protection may list only `contexts`, without the newer `checks`.
@@ -833,8 +834,9 @@ export async function requirements(
 		),
 		workflows: await requiredWorkflows(github, rules),
 		rules,
-		// Unknown counts as on, so a reader that needs the settings reads them rather than assume none.
-		classic: protection.enabled !== false,
+		// Unknown counts as on, so a reader that needs the settings reads them rather than assume none, unless GitHub
+		// says the branch is unprotected.
+		classic: typeof protection.enabled === "boolean" ? protection.enabled : found.protected !== false,
 	};
 }
 
@@ -874,36 +876,6 @@ export async function currentChecks<T extends RollupContext>(
 	if (!latest.some(cancelled)) return { checks: latest };
 	const runs = await workflowRuns(github, repository, head);
 	return { checks: currentContexts(contexts, runs), runs };
-}
-
-/**
- * Whether a merged PR in `repository` had `commit` as its head or below it, as when `quest land` merged
- * the base into the head before squashing; false for a commit GitHub does not have.
- */
-export async function mergedHolds(github: GitHubReader, repository: Repository, commit: string): Promise<boolean> {
-	const data = await github.graphql(
-		"query($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { " +
-			"object(oid: $oid) { ... on Commit { associatedPullRequests(first: 100) { nodes { merged headRefOid } } } } } }",
-		{ owner: repository.owner, name: repository.repo, oid: commit },
-	);
-	const found = object(data.repository).object;
-	const pulls = found === null || found === undefined ? undefined : object(found).associatedPullRequests;
-	if (pulls === null || pulls === undefined) return false; // Unknown, or not a commit.
-	for (const pull of array(object(pulls).nodes)) {
-		if (pull.merged !== true) continue;
-		const head = string(pull.headRefOid);
-		if (head === commit) return true;
-		// Association alone is no proof the merged head still reaches the commit, such as after a force push.
-		// Comparing from the head leaves no commits or files to send when it does.
-		const response = await github.request(
-			`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/compare/${head}...${commit}`,
-			{
-				allow: [404],
-			},
-		);
-		if (response.ok && Number(object(await response.json()).ahead_by) === 0) return true;
-	}
-	return false;
 }
 
 /** A login, a committer name without spaces, or `-` for a deleted account. */
