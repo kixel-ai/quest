@@ -110,8 +110,13 @@ describe("postedEntries", () => {
 				call("Edit", {
 					file_path: "/w/.tmp/pr.md",
 					old_string: "- Agent: kept the old flag for one more release",
+					new_string: "- Agent: kept the old flag for one more release because downstream pins it",
+				}),
+				call("Edit", {
+					file_path: "/w/.tmp/pr.md",
+					old_string: "- Agent: kept the old flag for one more release because downstream pins it",
 					new_string:
-						"- Agent: kept the old flag for one more release, since downstream pins it until their migration lands",
+						"- Agent: kept the old flag for one more release, until their migration lands next week",
 				}),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
@@ -279,6 +284,21 @@ describe("postedEntries", () => {
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
 		).toEqual([[7, ["named it plainly"]]]);
+	});
+
+	test("an entry sharing only the first eight words of one the session was given rewords it", () => {
+		expect(
+			claude(
+				call("Bash", { command: "gh pr view 7 --json body" }, "v"),
+				result(
+					"v",
+					JSON.stringify({ body: body("kept the old flag for one more release because downstream pins it") }),
+				),
+				call("Bash", {
+					command: `gh pr edit 7 --body "${body("kept the old flag for one more release, until their migration lands next week")}"`,
+				}),
+			),
+		).toEqual([]);
 	});
 
 	test("a short entry that only starts like one the session was given is new", () => {
