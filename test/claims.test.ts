@@ -3,6 +3,7 @@ import { skipped } from "../packages/cli/src/start";
 import type { Claim, OpenPull } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
 import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/core/src/github/claims";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import type { ObjectValue } from "../packages/core/src/github/client";
 
 const upstream = { owner: "example", repo: "project" };
@@ -75,6 +76,7 @@ test("held reads both sources' quest branches through GitHub when the caller pas
 					head: { sha: "b".repeat(40) },
 					base: { ref: "main" },
 					merged_at: "2026-10-20T00:00:00Z",
+					merge_commit_sha: "c".repeat(40),
 					html_url: "https://github.com/example/project/pull/3",
 				},
 			],
@@ -197,6 +199,8 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	const tested = "d".repeat(40);
 	const comments: object[] = [];
 	const onBase = new Set([`${commit}...main`]);
+	/** The Apps that posted a queue check on the tested head. */
+	const queueChecks: number[] = [];
 	const client = new GitHub({
 		token: "test-token",
 		quota: "wait",
@@ -206,6 +210,13 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 		fetch: async (input) => {
 			const path = new URL(String(input)).pathname;
 			if (path === "/repos/example/project/issues/4/comments") return Response.json(comments);
+			if (path === `/repos/example/project/commits/${tested}/check-runs`) {
+				const url = new URL(String(input));
+				const found = url.searchParams.get("check_name") === QUEUE_CHECK ? queueChecks : [];
+				const app = url.searchParams.get("app_id");
+				const runs = found.filter((id) => app === null || String(id) === app).map((id) => ({ app: { id } }));
+				return Response.json({ total_count: runs.length, check_runs: runs });
+			}
 			const compared = /\/compare\/(.+)$/.exec(path)?.[1];
 			if (compared !== undefined)
 				return onBase.has(compared)
@@ -245,6 +256,14 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 		},
 	);
 	expect(await landed(row(tested))).toBe(false);
+	// Another App's receipt counts once that App's own queue checked the head it names, as a watcher's queue does.
+	const watcher = { user: { login: "gate[bot]" }, performed_via_github_app: { id: 9 }, body: marker };
+	comments.push({ ...watcher, created_at: at, updated_at: at });
+	queueChecks.push(8);
+	expect(await landed(row(tested))).toBe(false);
+	queueChecks.push(9);
+	expect(await landed(row(tested))).toBe(true);
+	comments.pop();
 	comments.push({ user: { login: QUEUE_APP }, body: marker, created_at: at, updated_at: at });
 	// Both the tested head and the landed commit landed, so a local branch at either has nothing left.
 	expect(await landedHeads(client, upstream, row(tested))).toEqual([tested, commit]);
@@ -258,4 +277,9 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	// An open PR has not landed, whatever its comments say.
 	onBase.add(`${commit}...main`);
 	expect(await landed({ ...row(tested), state: "open" })).toBe(false);
+	// The queue moved the branch to the commit that landed, which GitHub then marked merged: the tested head landed too.
+	const marked = { ...row(commit, at), merge_commit_sha: commit };
+	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
+	// A merge GitHub made itself names no queue's tested head, and reads no comments.
+	expect(await landedHeads(client, upstream, { ...marked, merge_commit_sha: "e".repeat(40) })).toEqual([commit]);
 });

@@ -15,7 +15,8 @@ import { type Pull, type World, fakeGitHub } from "./github";
 import { type GitHubDependencies } from "../packages/core/src/github/client";
 import { type Target } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
-import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import { candidateBranch, type OwnQueue, ownPass } from "../packages/cli/src/land-queue";
+import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
 
@@ -325,16 +326,29 @@ export class Forge {
 
 	/** GitHub's view after a landing: a PR whose head it had synced and that reached main merged. */
 	settle(): void {
-		const main = this.main();
+		// It runs before every request in `indirect` mode, so it reads main's ref from disk and remembers each
+		// ancestry answer (immutable for a pair of commits) instead of spawning git per request and open PR.
+		const main = readRefs(this.origin).get("refs/heads/main");
+		if (main === undefined) throw new Error("the upstream has no main");
 		this.repo.branches.main = main;
 		for (const pull of this.repo.pulls) {
-			if (
-				!pull.closed &&
-				spawnSync("git", ["-C", this.origin, "merge-base", "--is-ancestor", pull.head!, main]).status === 0
-			) {
+			if (!pull.closed && this.reached(pull.head!, main)) {
 				pull.closed = pull.merged = true;
+				pull.mergeCommit ??= pull.head;
 			}
 		}
+	}
+
+	private readonly ancestry = new Map<string, boolean>();
+	/** Whether `head` is an ancestor of `main`. */
+	private reached(head: string, main: string): boolean {
+		const key = `${head} ${main}`;
+		let found = this.ancestry.get(key);
+		if (found === undefined) {
+			found = spawnSync("git", ["-C", this.origin, "merge-base", "--is-ancestor", head, main]).status === 0;
+			this.ancestry.set(key, found);
+		}
+		return found;
 	}
 
 	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
@@ -525,7 +539,7 @@ ${options.raw ? `exec '${agent}' "$@"` : options.pipe ? `quest land fix --agent 
 	const ready = options.blocked ? eventFile(tools, (name) => name === "ready") : undefined;
 	if (!options.conflict) {
 		expect(await pass(0, fix)).toEqual(["building 1"]);
-		report(forge, 1, "FAILURE", "FAIL gate check\n");
+		report(forge, "FAILURE", "FAIL gate check\n");
 	}
 	expect(await pass(0, fix)).toContain("fixing 1");
 	const jobs = () => readdirSync(queue.state).filter((name) => /^watch-job-.*\.json$/.test(name));
@@ -542,17 +556,27 @@ git commit -qm 'mechanical conflict resolution'
 head=$(git rev-parse HEAD)
 printf '[{"number":1,"action":"fixed","head":"%s","reason":"preserve both conflict sides"}]' "$head" > quest-land-result.json`;
 
-/** The test commit the own queue pushed for PR `number`, if its branch exists. */
-export function queued(forge: Forge, number: number): string | null {
-	const found = spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${queueBranch("main", number)}`], {
+/** The candidate the own queue pushed, if its branch exists. */
+export function queued(forge: Forge): string | null {
+	const found = spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${candidateBranch("main")}`], {
 		encoding: "utf8",
 	});
 	return found.status === 0 ? found.stdout.trim() : null;
 }
 
-/** The queue workflow's run on PR `number`'s queue branch, reporting the required `test` check there. */
-export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FAILURE" | null, log = "") {
-	const sha = queued(forge, number)!;
+/** The PRs the pushed candidate holds, in order, from its commits' `(#<number>)` titles. */
+export function members(forge: Forge): number[] {
+	const tip = queued(forge);
+	if (tip === null) return [];
+	return git(forge.origin, "log", "--reverse", "--format=%s", `${forge.main()}..${tip}`)
+		.split("\n")
+		.filter(Boolean)
+		.map((subject) => Number(/ \(#(\d+)\)$/.exec(subject)![1]));
+}
+
+/** The queue workflow's run on the candidate branch, reporting the required `test` check on its tip. */
+export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | null, log = "") {
+	const sha = queued(forge)!;
 	if (conclusion)
 		forge.repo.commitRuns = {
 			...forge.repo.commitRuns,
@@ -563,7 +587,7 @@ export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FA
 		id,
 		workflow_id: 1,
 		name: "Queue",
-		head_branch: queueBranch("main", number),
+		head_branch: candidateBranch("main"),
 		head_sha: sha,
 		status: conclusion ? "completed" : "in_progress",
 		conclusion: conclusion?.toLowerCase() ?? null,
@@ -601,10 +625,13 @@ export function queueSetup(
 	scoped = false,
 ) {
 	const forge = new Forge();
+	// GitHub marks a PR merged once a push brings its head into the base, as the queue's landing does.
+	forge.indirect = true;
 	const queue: OwnQueue = {
 		root: forge.clone(),
 		state: tempDir(),
 		method: "squash",
+		batch: 1,
 		timeout: 60,
 		token: async () => "",
 		read: readRemote,
@@ -656,11 +683,9 @@ export function queueSetup(
 		if (fix) fix.token = queue.token;
 		const result = await ownPass(REPOSITORY, "main", queue, deps, fix);
 		forge.settle();
-		// GitHub knows each pushed queue commit, with no checks until the workflow reports them.
-		for (const pull of forge.repo.pulls) {
-			const sha = queued(forge, pull.number);
-			if (sha) (forge.repo.commitRuns ??= {})[sha] ??= [];
-		}
+		// GitHub knows the pushed candidate, with no checks until the workflow reports them.
+		const sha = queued(forge);
+		if (sha) (forge.repo.commitRuns ??= {})[sha] ??= [];
 		return result.lines.map((line) => line.split(" ").slice(0, 2).join(" "));
 	};
 	return { forge, queue, pass, refuse, intercept, warnings, pauses, scopes, hooks };
@@ -671,6 +696,6 @@ export async function behind(context: ReturnType<typeof queueSetup>) {
 	const pull = context.forge.pull("Old", { "old.txt": "yes" });
 	context.forge.advance({ "new.txt": "yes" });
 	expect(await context.pass()).toEqual(["building 1"]);
-	report(context.forge, 1, "SUCCESS");
+	report(context.forge, "SUCCESS");
 	return pull;
 }

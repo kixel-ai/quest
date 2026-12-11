@@ -1,5 +1,5 @@
 // The merge queue watcher: notice each PR GitHub's merge queue drops unmerged, record why, and say so on it,
-// or, on a base without GitHub's merge queue, run the watcher's own serial queue (`land-queue.ts`).
+// or, on a base without GitHub's merge queue, run the watcher's own batch-and-bisect queue (`land-queue.ts`).
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -92,6 +92,8 @@ export interface WatchOptions {
 	gate?: string;
 	/** On the own queue, eject fork picks before pushing their build, so a fork's code never reaches a private runner. */
 	refuseForks?: boolean;
+	/** On the own queue, the most picks one candidate builds and lands together. */
+	batchSize: number;
 }
 
 /**
@@ -1037,7 +1039,7 @@ type Permissions = Record<string, "read" | "write">;
  * signaled PR's auto-merge, which needs `contents: write`; with a fixer it also re-enqueues, edits the PR body's Review,
  * and reads the PR's own checks for the fixer. The `own` queue
  * also disarms and arms auto-merge, cancels a build's runs (`actions: write`), posts each pick's queue
- * check (`checks: write`), and reads the base's classic protection (`administration: read`). `push` lease-pushes a fix, a merge, a queue branch, or a landing, and
+ * check (`checks: write`). `push` lease-pushes a fix, a merge, a candidate, a landing, or a landed PR's branch, and
  * `pushWorkflows` one that carries a workflow change; `read` fetches.
  */
 export function watchPermissions(
@@ -1058,7 +1060,6 @@ export function watchPermissions(
 				actions: "write",
 				checks: "write",
 				statuses: "read",
-				administration: "read",
 			},
 			push,
 			pushWorkflows: { ...push, workflows: "write" },
@@ -1267,6 +1268,7 @@ export async function watch(
 			root: trusted,
 			state: options.state,
 			method: options.method,
+			batch: options.batchSize,
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
 			token,

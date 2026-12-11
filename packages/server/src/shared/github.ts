@@ -47,7 +47,8 @@ export async function github(id: number, pem: string) {
 		const cached = credentials.get(installation);
 		if (!fresh && cached && cached.expires > Date.now() + 60_000) return cached.value;
 		const response = await app(`/app/installations/${installation}/access_tokens`, "POST", {
-			permissions: { contents: "read", pull_requests: "read" },
+			// Checks read lets claim reads verify a landing receipt by its watcher App's queue check runs.
+			permissions: { contents: "read", pull_requests: "read", checks: "read" },
 		});
 		if (!response.ok) throw new Error(`installation token: HTTP ${response.status}`);
 		const minted = object(await response.json());

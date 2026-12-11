@@ -296,7 +296,13 @@ function claimsGitHub(): GitHubReadDependencies {
 		...extra,
 	});
 	const open = [pull(1, "quest/m0/one"), pull(2, "quest/m0/two"), pull(3, "feature", { draft: false, body: null })];
-	const merged = [pull(4, "quest/m0/done", { head: { ref: "quest/m0/done", sha: "d".repeat(40) }, merged_at: "x" })];
+	const merged = [
+		pull(4, "quest/m0/done", {
+			head: { ref: "quest/m0/done", sha: "d".repeat(40) },
+			merged_at: "x",
+			merge_commit_sha: "e".repeat(40),
+		}),
+	];
 	return {
 		readToken: "test-token",
 		quota: "fail",
