@@ -15,8 +15,8 @@ Decided 2026-12-07 (maintainer, `/quest-plan` after observing ~190h of 238h week
 Implementation notes:
 
 - Accumulate per-reason wait intervals continuously inside `admit()` (`packages/cli/src/gate.ts`) and flush the final in-progress interval on **both** admission and pre-admission exit/cancellation (`admitted === null`), so cancelled waits are attributed identically to admitted waits and match ClickHouse's existing `end - start` queue-wait metric.
-- Extend `Waited` in `packages/cli/src/gate.ts` and `GateLine` in `packages/cli/src/waits.ts` so every millisecond between `start` and `admitted ?? end` is attributed to one of the existing `WAIT_REASONS`; gate-slot-pool reports its waits as `queue` and `memory`, and no `priority` reason exists (decided 2026-12-11 in [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md)).
-- Extend `logHostRun` in `packages/cli/src/host-runs.ts` to emit the per-reason wait duration fields accepted by [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md), and remove them from `Unsent` in `packages/server/test/wire.ts`.
+- Extend `Waited` in `packages/cli/src/gate.ts` and `GateLine` in `packages/cli/src/waits.ts` so every millisecond between `start` and `admitted ?? end` is attributed to one of the existing `WAIT_REASONS`; gate-slot-pool reports its waits as `queue` and `memory`, and no `priority` reason exists (decided 2026-12-11 in https://github.com/kixel-ai/quest/pull/1838).
+- Extend `logHostRun` in `packages/cli/src/host-runs.ts` to emit the optional `waited: { load, memory, queue }` object (whole milliseconds) that https://github.com/kixel-ai/quest/pull/1838 added to `HostGateRun`, and remove `waited` from `Unsent` in `packages/server/test/wire.ts`.
 - Add unit and ingest round-trip tests in `test/gate.test.ts`, `test/wait.test.ts`, and `packages/server` verifying that the sum of attributed wait durations matches wall wait for both admitted and cancelled runs and passes `server-skew`.
 
 ## Required

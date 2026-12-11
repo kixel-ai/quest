@@ -1181,6 +1181,7 @@ test("host uploads, late events and record retries reach the distilled operation
 						session: sessionId,
 						exit: 0,
 						waitReason: "queue",
+						waited: { load: 0, memory: 200, queue: 500 },
 					},
 					{
 						...manual,
@@ -1205,6 +1206,18 @@ test("host uploads, late events and record retries reach the distilled operation
 	).toEqual([
 		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
 		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
+	]);
+	// A sender's per-reason split lands beside its single reason; an older sender's run, without one, reads null.
+	expect(
+		await rows(
+			db,
+			`SELECT wait_reason, wait_ms, waited_load_ms, waited_memory_ms, waited_queue_ms
+			 FROM v_host_waits WHERE host = 'ops-fixture' AND kind = 'gate-queue' ORDER BY start DESC, wait_reason`,
+		),
+	).toEqual([
+		{ wait_reason: "load", wait_ms: 500, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
+		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 500 },
+		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 	]);
 	expect(
 		await rows(

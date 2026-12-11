@@ -21,7 +21,7 @@ Implementation design:
    - Keep the memory safety floor cgroup-aware by reading the existing `linuxMemory({ uid }).available` (which accounts for `background.slice`'s `memory.high`/`memory.max` headroom) on Linux and `process.availableMemory()` on Windows, rather than raw host `MemAvailable`.
    - Replace the `SETTLE_MS`/`RECENT_MS` polling heuristic with a slot ledger so a freed slot admits the next queued caller immediately (sub-second handoff, no 5s settle delay, no ghost slots after exit, and no 1-minute `loadavg` lag on macOS).
    - Keep `gate-peaks.ts` for per-command reservations; delete the `cpuLoad` / `busiest()` CPU estimation once slots supersede it, and fix the page-cache inflation in `memory.peak` readings rather than dropping peaks.
-   - Report slot waits as `"queue"` in `HostGateRun.waitReason`; `WAIT_REASONS` stays `load`, `memory`, `queue` (decided 2026-12-11 in [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md)), so server validation keeps accepting every upload.
+   - Report slot waits as `"queue"` in `HostGateRun.waitReason`; `WAIT_REASONS` stays `load`, `memory`, `queue` (decided 2026-12-11 in https://github.com/kixel-ai/quest/pull/1838), so server validation keeps accepting every upload.
 2. **Preserve `land` bypass & add finish-first priority (`gate.ts`, `main.ts`, `assets/skills/`):**
    - Keep `QUEST_GATE_PRIORITY=1` (merge-queue and land-daemon checks) admitted immediately past the slot cap, waiting only for the cgroup-aware memory floor and exempt from any starvation guard, matching `gate.ts:1030-1035` and `main.ts:302`.
    - Order non-land waiting callers in two tiers (FIFO within each tier, with a bounded starvation guard so lower-tier work still makes progress):

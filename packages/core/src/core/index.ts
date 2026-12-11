@@ -297,6 +297,7 @@ export {
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
+	type GateWaited,
 	type HostGateRun,
 	type LoggedGateRun,
 	type HostLogEntry,

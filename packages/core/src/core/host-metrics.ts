@@ -159,6 +159,9 @@ export interface HostRollup {
 export const WAIT_REASONS = ["load", "memory", "queue"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
+/** Whole milliseconds a gate run waited for admission, by the reason that held it. */
+export type GateWaited = Record<WaitReason, number>;
+
 export const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
 export type GateContext = (typeof GATE_CONTEXTS)[number];
 
@@ -223,6 +226,8 @@ export type HostGateRun = {
 	admitted: string | null;
 	end: string;
 	waitReason: WaitReason | null;
+	/** Its wait split by reason; older senders omit it. */
+	waited?: GateWaited;
 	exit: number;
 	cancelled: boolean;
 } & CommandMetrics &
@@ -579,9 +584,15 @@ function checks(now: number) {
 		"cancelled",
 		...COMMAND_METRICS,
 	];
+	const gateWaited = (v: unknown): GateWaited => {
+		const w = object(v, WAIT_REASONS, "a gate run's waited");
+		return Object.fromEntries(
+			WAIT_REASONS.map((reason) => [reason, whole(w[reason], `a gate run's waited ${reason}`)]),
+		) as GateWaited;
+	};
 	const gateRun = (v: unknown): HostGateRun => {
 		if (!isObject(v)) return fail("a gate run is not an object");
-		const g = object(v, [...GATE_KEYS, ...callerKeys(v)], "a gate run");
+		const g = object(v, [...GATE_KEYS, ...callerKeys(v), ...("waited" in v ? ["waited"] : [])], "a gate run");
 		if (g.kind !== "gate") fail("a gate run's kind is not gate");
 		const command = typeof g.command === "string" && isCommandName(g.command) ? g.command : null;
 		if (command === null) fail("a gate run's command is not a program name");
@@ -610,6 +621,7 @@ function checks(now: number) {
 			admitted,
 			end,
 			waitReason: maybe(g.waitReason, (r, f) => oneOf(r, WAIT_REASONS, f), "a gate run's waitReason"),
+			...(g.waited !== undefined && { waited: gateWaited(g.waited) }),
 			exit: exit as number,
 			cancelled: flag(g.cancelled, "a gate run's cancelled"),
 			...metrics,
