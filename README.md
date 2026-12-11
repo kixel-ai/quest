@@ -2309,8 +2309,8 @@ or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
 to look up and upload each pass the run records (never under
 `--no-local-cache`); without one, a public repository looks up anonymously and a
 private one skips it. Give a write token only to accounts that never run code no
-one reviewed. A hit may name the server's own URL, fetched with its token, or a
-presigned storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
+one reviewed. A hit may name a URL below the server's base, fetched with its token, or a
+presigned Kixel Quest storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 `https://kixel.quest`, is looked up read-only for what the first server misses,
 and its hits are not copied back.
 

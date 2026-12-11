@@ -2993,7 +2993,7 @@ const HOST_CACHE = "http://127.0.0.1:8123";
 
 /**
  * A loopback or tailnet cache server at `base` in front of `inner`: it stores passes itself, answers hits with its own
- * URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
+ * `tasks/pass/` URLs (or, with `presign`, Kixel Quest storage URLs), and refuses uploads without the write token.
  */
 function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = false) {
 	const passes = new Map<string, TaskResult>();
@@ -3006,7 +3006,7 @@ function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = 
 	const fetch = (async (input: string | URL, init?: RequestInit) => {
 		const url = new URL(String(input));
 		const auth = new Headers(init?.headers).get("authorization");
-		const stored = url.origin === TASK_STORAGE ? url.pathname : url.pathname.slice(prefix.length);
+		const stored = url.origin === TASK_STORAGE ? url.pathname : url.pathname.slice(`${prefix}/tasks/pass`.length);
 		if (url.origin === origin && url.pathname === `${prefix}/tasks/lookup`) {
 			const asked = parseTaskLookup(JSON.parse(String(init?.body)));
 			calls.push({ op: "lookup", url: url.href, auth, visibility: asked.visibility });
@@ -3018,7 +3018,7 @@ function hostCache(inner: typeof globalThis.fetch, base = HOST_CACHE, presign = 
 				if (pass === undefined) return null;
 				return {
 					seconds: pass.seconds,
-					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `${base.replace(/\/+$/, "")}${path}`,
+					url: presign ? `${TASK_STORAGE}${path}?sig=1` : `${origin}${prefix}/tasks/pass${path}`,
 				};
 			});
 			return Response.json({ results });
@@ -3182,8 +3182,22 @@ test.if(posix)("cache server URLs refuse plain public HTTP, and configured serve
 			`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
 		);
 	}
-	// So does a fallback's.
+	// A hit outside the server's base path is refused, before its token is sent there.
 	server.setStatus(null);
+	const based = hostCache(inner, "https://cache.example/cache");
+	const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
+	const call = (fetch: typeof globalThis.fetch) =>
+		runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
+	expect((await call(based.fetch)).code).toBe(0);
+	const escaping = (async (input: string | URL, init?: RequestInit) => {
+		const response = await based.fetch(input, init);
+		if (!String(input).endsWith("/tasks/lookup")) return response;
+		return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
+	}) as typeof globalThis.fetch;
+	await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
+	expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
+
+	// So does a fallback's.
 	const failing = (async (input: string | URL, init?: RequestInit) =>
 		new URL(String(input)).origin === "https://kixel.quest"
 			? Response.json({ error: "down" }, { status: 503 })

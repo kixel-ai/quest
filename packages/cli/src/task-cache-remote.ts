@@ -243,8 +243,8 @@ function refused(label: string, operation: string, status: number): Error {
 }
 
 /**
- * A hit's pass: from Kixel Quest's task storage by presigned URL with no credential, or from the cache server itself,
- * under the same object path below its base, with the server's bearer token.
+ * A hit's pass: from Kixel Quest's task storage at the unit's object path by presigned URL with no credential, or from
+ * anywhere below the cache server's own base, which already holds its passes, with the server's bearer token.
  */
 async function download(
 	send: Send,
@@ -258,9 +258,8 @@ async function download(
 	// Matches `objectUrl` in `packages/cache/src/tasks.ts`: single-segment package names keep their percent escapes literal.
 	const segment = encodeURIComponent(unitNameSegment(key.crate ?? "-"));
 	const object = `/tasks-${visibility}/${key.repository}/${key.os}/${key.arch}/${key.task}/${segment}/${key.digest}.json`;
-	const own = url.origin === server.url.origin;
-	const expected = own ? `${server.url.pathname.replace(/\/+$/, "")}${object}` : object;
-	if ((url.origin !== STORAGE && !own) || url.username !== "" || url.password !== "" || url.pathname !== expected)
+	const own = url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
+	if ((!own && (url.origin !== STORAGE || url.pathname !== object)) || url.username !== "" || url.password !== "")
 		throw new Error(`${server.label} returned a download URL outside its task storage`);
 	const headers: Record<string, string> =
 		own && auth !== null ? { Authorization: `Bearer ${await auth.bearer()}` } : {};
