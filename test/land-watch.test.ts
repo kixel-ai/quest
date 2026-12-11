@@ -1429,9 +1429,9 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 	const state = tempDir();
 	const none = commit({ "quest/README.md": readme, "quest/notes.md": "# [S] Loose\n\n## Goal\n\nG.\n" });
 	expect(firstMilestone(root, none)).toBeNull();
-	expect(recordFlaky(root, state, round(none, "just test: render_timeout"))).toEqual({
-		output: ["flaky unfiled 5: the base keeps no milestone under quest/"],
-	});
+	expect(recordFlaky(root, state, round(none, "just test: render_timeout"))).toEqual([
+		"flaky unfiled 5: the base keeps no milestone under quest/",
+	]);
 	expect(readFlaky(state)).toMatchObject([{ failure: "just test: render_timeout", verdicts: [{ number: 5 }] }]);
 	expect(readFlaky(state)[0].quest).toBeUndefined();
 
@@ -1443,16 +1443,16 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 		"quest/0.22.x/epic/README.md": readme,
 	});
 	expect(firstMilestone(root, named)).toBe("quest/0.22.x");
-	expect(recordFlaky(root, state, round(named, "just test: render_timeout"))).toEqual({ output: [] });
+	expect(recordFlaky(root, state, round(named, "just test: render_timeout"))).toEqual([]);
 	expect(readFlaky(state)[0].quest).toBe("quest/0.22.x/flaky/render-timeout.md");
 	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/0.22.x", "quest/0.23.0"]);
 	const retired = commit({});
 	expect(firstMilestone(root, retired)).toBe("quest/m9");
 	// Its milestone retired before a disable, the pending test moves, refusing the disable whose skip names the old path.
 	const old = { quest: "quest/0.22.x/flaky/render-timeout.md", disable: "a".repeat(40) };
-	expect(recordFlaky(root, state, round(retired, "render_timeout", old))).toEqual({
-		output: ["disable refused 5: its quest moved to quest/m9/flaky/render-timeout.md"],
-	});
+	expect(recordFlaky(root, state, round(retired, "render_timeout", old))).toEqual([
+		"disable refused 5: its quest moved to quest/m9/flaky/render-timeout.md",
+	]);
 	expect(readFlaky(state)[0].quest).toBe("quest/m9/flaky/render-timeout.md");
 	// A round's known tests are moved off a retired milestone before its fixer is told them.
 	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/m9"]);
@@ -1465,52 +1465,21 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 	expect(readFlaky(state)[0].quest).toBe("quest/m10/flaky/render-timeout.md");
 });
 
-test("off the merge branch a flaky test is never disabled, and a repeated flake hands the PR back", () => {
+test("the merge branch is quest.toml's [repo] merge, read alone so another release's manifest still names it", () => {
 	const root = initRepository();
-	const commit = (files: Record<string, string>) => {
-		for (const [path, text] of Object.entries(files)) {
-			mkdirSync(join(root, path, ".."), { recursive: true });
-			writeFileSync(join(root, path), text);
-		}
+	const commit = (text: string | null) => {
+		if (text === null) rmSync(join(root, "quest.toml"), { force: true });
+		else writeFileSync(join(root, "quest.toml"), text);
 		execFileSync("git", ["-C", root, "add", "-A"]);
 		execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "tree"]);
 		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 	};
-	const sha = commit({ "quest/README.md": "# Q\n\n## Goal\n\nG.\n", "quest/m0/README.md": "# M\n\n## Goal\n\nW.\n" });
-	expect(mergeBranch(root, sha)).toBe("main");
-	const quest = "quest/m0/flaky/render-timeout.md";
-	const round = (number: number, ref: string, extra: { quest?: string; disable?: string } = {}) => ({
-		job: `job-${number}.json`,
-		number,
-		dropped: at(number),
-		jobs: [],
-		base: { ref, sha },
-		checkout: root,
-		failure: "just test: render_timeout",
-		result: {
-			number,
-			action: "requeue" as const,
-			reason: "healthy; flaky test",
-			cause: "flaky" as const,
-			...extra,
-		},
-		attribution: "Claude",
-	});
-	const state = tempDir();
-	// The first verdict only re-enqueues, on either branch.
-	expect(recordFlaky(root, state, round(5, "stable"))).toEqual({ output: [] });
-	// A repeat on stable takes no disable, and hands the PR back for a fix or revert on main.
-	expect(recordFlaky(root, state, round(6, "stable", { quest, disable: "a".repeat(40) }))).toEqual({
-		output: [],
-		handback:
-			"the land fixer judged just test: render_timeout flaky 2 times, and stable takes no automatic disable, unlike main: fix the test or revert its cause on main, then port the change to stable",
-	});
-	expect(readFlaky(state)).toMatchObject([{ quest, verdicts: [{ number: 5 }, { number: 6 }] }]);
-	expect(readFlaky(state)[0].disable).toBeUndefined();
-	// A manifest naming another merge branch, or a malformed one, takes no disable on main either.
-	const trunk = commit({ "quest.toml": '[repo]\nmerge = "trunk"\n' });
-	expect(mergeBranch(root, trunk)).toBe("trunk");
-	expect(mergeBranch(root, commit({ "quest.toml": "[repo]\nmerge = 1\n" }))).toBeNull();
+	expect(mergeBranch(root, commit(null))).toBe("main");
+	expect(mergeBranch(root, commit("[repo]\nshell = []\n"))).toBe("main");
+	// Keys and tables this release does not know leave [repo] merge readable.
+	expect(mergeBranch(root, commit('[repo]\nmerge = "trunk"\nfuture = 1\n[tests.a]\nbogus = true\n'))).toBe("trunk");
+	expect(mergeBranch(root, commit("[repo]\nmerge = 1\n"))).toBeNull();
+	expect(mergeBranch(root, commit("[repo\n"))).toBeNull();
 });
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
@@ -2695,49 +2664,48 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(warnings).toHaveLength(1);
 	});
 
-	test("off the merge branch a test flaking twice hands the PR back and opens no disable", async () => {
+	test("off the merge branch a flaky test is never recorded or disabled, and the requeue limit hands the PR back", async () => {
 		const { repo, state, fix, context } = setup();
 		// quest.toml names another merge branch, so main's queue stands in for stable's.
 		const base = repo.advance({ "quest.toml": '[repo]\nmerge = "trunk"\n' });
-		const heads = [5, 6].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
-		const github = { ...world([], []), origin: repo.origin };
-		// Neither fixer is told of a known flaky test, so neither may name one to disable.
-		const told = `[ ! -e .git/quest-land-flaky.json ]\n`;
-		fix.round(5, told + flakyScript);
-		fix.round(6, told + flakyScript);
-		const said: string[][] = [];
-		for (const [index, number] of [5, 6].entries()) {
-			const minute = (index + 1) * 10;
-			github.pulls.push({
-				number,
-				head: heads[index],
-				enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
-				removals: [
-					{
-						id: `R${number}`,
-						createdAt: at(minute),
-						reason: "failed_checks",
-						actor: "github-merge-queue",
-						before: heads[index],
-					},
-				],
+		const head = repo.pull(7, { "feature.txt": "new\n" });
+		const pull: Pull = { number: 7, head, enqueues: [{ createdAt: at(1), actor: "maintainer" }], removals: [] };
+		const github = { ...world([pull], []), origin: repo.origin };
+		// A test the merge branch's queue saw flake, in the state both queues share, is known there only.
+		const known = { failure: "just test: render_timeout", quest: "quest/m0/flaky/render-timeout.md" };
+		saveFlaky(state, [{ ...known, verdicts: [{ job: "watch-job-a.json", number: 5, at: at(0), jobs: [] }] }]);
+		// So each round here is told of no known flaky test, and may disable nothing.
+		fix.round(7, `[ ! -e .git/quest-land-flaky.json ]\n${flakyScript}`);
+		for (let round = 1; round <= REQUEUE_LIMIT; round++) {
+			const minute = round * 10;
+			pull.queued = undefined;
+			pull.removals.push({
+				id: `R${round}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: head,
 			});
-			github.runs.push({ ...failedRun(number, at(minute - 2), base), id: number * 10 });
+			github.runs.push({ ...failedRun(7, at(minute - 2), base), id: round });
 			github.now = Date.parse(at(minute + 1));
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
-				`removed ${number} failed_checks fix`,
-				`fixing ${number}`,
+				"removed 7 failed_checks fix",
+				"fixing 7",
 			]);
 			await exited(state);
 			github.now = Date.parse(at(minute + 2));
-			said.push(await watchPass(REPOSITORY, { state }, deps(github), context));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				round < REQUEUE_LIMIT ? `requeued 7 ${head}` : "handback 7",
+			]);
 		}
-		expect(said).toEqual([[`requeued 5 ${heads[0]}`], ["handback 6"]]);
-		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${heads[0]}`]);
-		expect(github.pulls.some((pull) => pull.number === 9)).toBe(false);
-		expect(github.comments[6].at(-1)!.body).toContain("revert its cause on trunk, then port the change to main");
-		expect(history(state, 6)!.rounds.map((round) => round.outcome)).toEqual(["handback"]);
-		expect(readFlaky(state)[0].disable).toBeUndefined();
+		// Its verdicts here are not recorded, so none counts toward a disable on the merge branch.
+		expect(readFlaky(state)).toMatchObject([{ ...known, verdicts: [{ number: 5 }] }]);
+		expect(github.mutations).toEqual([`enqueuePullRequest 7 ${head}`, `enqueuePullRequest 7 ${head}`]);
+		const comment = github.comments[7].at(-1)!.body;
+		expect(comment).toContain("stop rule (requeue limit)");
+		expect(comment).toContain(
+			"revert its cause on trunk, then port the change to main, whose queue never disables a test.",
+		);
 	});
 
 	test("a test seen flaking twice is disabled in its own pull request, which the watcher enqueues", async () => {

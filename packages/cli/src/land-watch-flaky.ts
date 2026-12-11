@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { comparePaths, isMilestone, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
+import { parse as parseToml, TomlError } from "smol-toml";
 import { BOT, git, tryGit } from "./land";
 import { FLAKY_INPUT, type FixResult, type KnownFlaky, signature } from "./land-fix";
 import { validateFix } from "./land-fixer";
@@ -104,15 +105,32 @@ function questFor(root: string, base: string, tests: FlakyTest[], failure: strin
 	}
 }
 
+/** The merge branch a `quest.toml` without `[repo] merge` has. */
+const DEFAULT_MERGE = (parseQuestManifest("") as { ok: true; manifest: { repo: { merge: string } } }).manifest.repo
+	.merge;
+
 /**
  * The branch PRs merge into, as `[repo] merge` in `quest.toml` at `commit` names it (`main` without one), or null
- * when that manifest is malformed. Only a queue on it disables a flaky test: on another, such as `stable`, a skip
- * would land a change `main` never had, so a repeated flake there goes to a person to fix or revert on `main`.
+ * when that file is not TOML or `merge` is not a string. Only this key is read, so a manifest written for another
+ * quest release still names it. Only a queue on this branch records flaky verdicts and disables a test: on another,
+ * such as `stable`, a skip would land a change the merge branch never had.
  */
 export function mergeBranch(root: string, commit: string): string | null {
 	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
-	const parsed = parseQuestManifest(shown.status === 0 ? shown.stdout : "");
-	return parsed.ok ? parsed.manifest.repo.merge : null;
+	if (shown.status !== 0) return DEFAULT_MERGE;
+	let merge: unknown;
+	try {
+		const repo = parseToml(shown.stdout).repo;
+		merge =
+			typeof repo === "object" && repo !== null && !Array.isArray(repo)
+				? (repo as { merge?: unknown }).merge
+				: undefined;
+	} catch (error) {
+		if (error instanceof TomlError) return null;
+		throw error;
+	}
+	if (merge === undefined) return DEFAULT_MERGE;
+	return typeof merge === "string" && merge.trim() !== "" ? merge : null;
 }
 
 /** GitHub's own job URLs, the only links a quest takes from the fixer's round. */
@@ -216,17 +234,16 @@ export interface FlakyRound {
 /**
  * Record a flaky verdict on `round.failure`, and, once the test has `FLAKY_VERDICTS` of them, take the
  * round's disabling commit for its own PR: imported into the daemon's `root` and validated as a fix of
- * the base is, adding one follow-up quest. Off the merge branch it takes no disable (its fixer, told of no
- * known flaky test, may commit none), and a repeated flake hands the PR back with `handback`. Returns what it did, if anything worth saying.
+ * the base is, adding one follow-up quest. Returns what it did, if anything worth saying.
  */
-export function recordFlaky(root: string, state: string, round: FlakyRound): { output: string[]; handback?: string } {
+export function recordFlaky(root: string, state: string, round: FlakyRound): string[] {
 	const tests = readFlaky(state);
 	const quest = round.result.quest;
 	let test =
 		quest === undefined
 			? tests.find((item) => signature(item.failure) === signature(round.failure))
 			: tests.find((item) => item.quest === quest);
-	if (!test && quest !== undefined) return { output: [`flaky ignored ${round.number}: no record of ${quest}`] };
+	if (!test && quest !== undefined) return [`flaky ignored ${round.number}: no record of ${quest}`];
 	if (!test) {
 		test = { failure: round.failure, verdicts: [] };
 		tests.push(test);
@@ -241,16 +258,6 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): { o
 		...test.verdicts.filter((verdict) => verdict.job !== round.job),
 		{ job: round.job, number: round.number, at: round.dropped, jobs: round.jobs },
 	];
-	const merge = mergeBranch(root, round.base.sha);
-	if (merge !== round.base.ref) {
-		saveFlaky(state, tests);
-		const branch = merge === null ? `the merge branch (${MANIFEST_FILE} at ${round.base.sha} is malformed)` : merge;
-		if (test.verdicts.length < FLAKY_VERDICTS) return { output };
-		return {
-			output,
-			handback: `the land fixer judged ${test.failure} flaky ${test.verdicts.length} times, and ${round.base.ref} takes no automatic disable, unlike ${branch}: fix the test or revert its cause on ${branch}, then port the change to ${round.base.ref}`,
-		};
-	}
 	const head = round.result.disable;
 	if (head !== undefined && test.disable === undefined && test.quest !== undefined) {
 		if (test.verdicts.length < FLAKY_VERDICTS) output.push(`disable ignored ${round.number}: first flaky verdict`);
@@ -278,7 +285,7 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): { o
 			}
 	}
 	saveFlaky(state, tests);
-	return { output };
+	return output;
 }
 
 /**
