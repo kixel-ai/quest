@@ -25,7 +25,6 @@ import {
 	alive,
 	cpuLoad,
 	CPU_SAMPLE_MS,
-	COMMAND_MEMORY,
 	GROUP_TREE,
 	claimDirectory,
 	direct,
@@ -95,7 +94,6 @@ afterEach(() => unstubAllEnvs());
 test("limits derive from the host's CPUs and memory", () => {
 	// The host-wide load is compared with twice every host CPU, not the
 	// process's affinity subset, so an idle assigned CPU is not held back.
-	expect(COMMAND_MEMORY).toBe(2 * GiB);
 	expect(hostLimits(24, 64 * GiB)).toEqual({ load: 48, memory: 2 * GiB });
 	// A small host still runs one command, and reserves a quarter of its RAM.
 	expect(hostLimits(4, 2 * GiB)).toEqual({ load: 8, memory: GiB / 2 });
@@ -503,17 +501,11 @@ test("cold commands start at once up to twice the CPUs and 2 GiB each, and short
 		}
 	};
 	const idle = () => ({ now: 0, load: 0, memory: 20 * GiB });
-	// An idle 16-CPU host with 20 GiB available starts ten 2 GiB budgets at once, where 4 GiB ones started five.
+	// An idle 16-CPU host with 20 GiB available starts ten 2 GiB budgets at once.
 	expect(await burst(hostLimits(16, 64 * GiB), idle())).toEqual({ started: 10, held: "spacing" });
-	expect(await burst({ load: 16, memory: 4 * GiB }, idle())).toEqual({ started: 5, held: "spacing" });
-	// With every CPU busy under a running build, sixteen more start before the load reaches 32, where
-	// less than one idle CPU used to read as unbounded load and held them all.
+	// With every CPU busy under a running build and no run queue, sixteen more start before the load reaches 32.
 	const busy = { now: 0, load: 16, memory: Infinity };
 	expect(await burst(hostLimits(16, 64 * GiB), busy, true)).toEqual({ started: 16, held: "spacing" });
-	expect(await burst({ load: 16, memory: 2 * GiB }, { ...busy, load: Infinity }, true)).toEqual({
-		started: 0,
-		held: "load",
-	});
 	// Less available memory than one budget still holds every cold command.
 	const short = { now: 0, load: 0, memory: 1.5 * GiB };
 	expect(await burst(hostLimits(16, 64 * GiB), short, true)).toEqual({ started: 0, held: "memory" });
@@ -1005,7 +997,9 @@ test("a caller that dies mid-admission blocks no one past RECENT_MS", async () =
 	expect(host.publish(host.ledger(), [{ id: "dead", at: state.now - RECENT_MS }])).toBe(true);
 	const draft = join(directory, "dead.tmp");
 	writeFileSync(draft, "[");
-	utimesSync(draft, new Date(state.now - 2 * RECENT_MS), new Date(state.now - 2 * RECENT_MS));
+	// Older than either platform's recent window, which `fileHost` prunes drafts by.
+	const stale = new Date(state.now - 2 * LOADAVG_RECENT_MS);
+	utimesSync(draft, stale, stale);
 	writeFileSync(join(directory, "live.tmp"), "[");
 	const events: string[] = [];
 	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);

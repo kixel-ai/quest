@@ -307,8 +307,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for a minute its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
-				"that reaches the limit, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
+				"use in the last minute, capped on Linux at the host's own peak then, so a lull between a command's " +
+				"phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
 				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +

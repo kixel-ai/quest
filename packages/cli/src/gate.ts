@@ -191,8 +191,8 @@ export function usableMemory(uid?: number): number {
  * Derive the limits from the host: no configuration. The load counts every
  * CPU of the host, including ones outside this process's affinity, and its
  * limit is two per host CPU, so commands that wait on I/O or on each other overlap.
- * Each admission reserves one command's memory, though never more than a
- * quarter of a small host's RAM.
+ * A cold admission reserves one command's memory, though never more than a
+ * quarter of a small host's RAM; one with recorded peaks reserves from those (see `reservation`).
  */
 export function hostLimits(
 	processors = Math.max(availableParallelism(), cpus().length),
@@ -848,7 +848,8 @@ export interface AdmitOptions {
  * `measure`), the load counts as at least the CPUs those commands kept busy at
  * their busiest in the last minute, capped on Linux at the most the host kept
  * busy then (see `busiest`), and nothing is admitted while that reaches the
- * load limit. Likewise its memory can lull, so available memory counts
+ * load limit; on Linux that cap never exceeds the CPU count, so the floor only
+ * shrinks the headroom under twice the CPUs. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
  * measured recent admission reserves that, or its reservation if more, rather
  * than its reservation on top of it.

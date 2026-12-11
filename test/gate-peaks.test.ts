@@ -4,7 +4,6 @@ import { expect, test } from "bun:test";
 import {
 	filePeaks,
 	PEAK_AGE_MS,
-	PEAK_CAP,
 	PEAK_FLOOR,
 	PEAK_HEADROOM,
 	PEAK_RUNS,
@@ -21,10 +20,9 @@ test("a command reserves its recent peak with headroom, within a floor and a cap
 	expect(reservation(2 * GiB, 64 * GiB, undefined)).toBe(2 * GiB);
 	expect(reservation(2 * GiB, 64 * GiB, 0)).toBe(PEAK_FLOOR);
 	expect(reservation(2 * GiB, 64 * GiB, 400 * MiB)).toBe(Math.ceil(400 * MiB * PEAK_HEADROOM));
-	// A heavy build reserves more than a cold command, up to PEAK_CAP.
+	// A heavy build reserves more than a cold command, up to 4 GiB.
 	expect(reservation(2 * GiB, 64 * GiB, 3 * GiB)).toBe(Math.ceil(3 * GiB * PEAK_HEADROOM));
-	expect(reservation(2 * GiB, 64 * GiB, 20 * GiB)).toBe(PEAK_CAP);
-	expect(PEAK_CAP).toBe(4 * GiB);
+	expect(reservation(2 * GiB, 64 * GiB, 20 * GiB)).toBe(4 * GiB);
 	// A small host's quarter caps it, and the floor too.
 	expect(reservation(GiB, 4 * GiB, 20 * GiB)).toBe(GiB);
 	expect(reservation(128 * MiB, 512 * MiB, 0)).toBe(128 * MiB);

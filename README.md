@@ -1625,8 +1625,9 @@ variables a gated build was given.
 Admission is sized from the host, with no configuration. Every platform waits
 while the host's CPU load exceeds twice its CPU count, or while available memory is
 below the command's reservation: one command's budget, 2 GiB or a quarter of RAM
-on smaller hosts, where RAM is capped by any container memory limit, or less
-once the command's recent runs measured their peak (see below).
+on smaller hosts, where RAM is capped by any container memory limit, or, once
+the command's recent runs measured their peak, that peak plus a quarter, from
+256 MiB up to 4 GiB or a quarter of RAM, which can exceed the budget (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
@@ -1634,7 +1635,7 @@ wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
 waits for them, so the load adds the runnable tasks beyond the CPU count,
 `/proc/stat`'s `procs_running` at that reading: a saturated host with a run
-queue as long as its CPUs reaches the limit of twice the CPUs and holds the
+queue longer than its CPUs exceeds the limit of twice the CPUs and holds the
 next command back.
 Gates share their samples beside the admissions ledger, and each running gate
 that a systemd scope owns samples every 5 seconds, so a command arriving while
@@ -1685,7 +1686,8 @@ command kept busy over one sample in the last minute. While gated commands run,
 the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Nothing starts while that reaches the load limit. Its
+ended counts for nothing. Commands start only while that, plus recent and
+queued admissions, stays under the load limit. Its
 memory can lull the same way, so on Linux with cgroup v2 memory accounting the
 gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
