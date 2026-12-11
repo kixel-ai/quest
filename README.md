@@ -2113,14 +2113,16 @@ The digest a pass is recorded under covers:
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
-- the Git ids of the files it reads: its `paths` and `inputs`, or every file
+- the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
 
 A modified or untracked file counts as its own bytes, unfiltered, as does a
 clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
-agent's worktree, counts as nothing.
+agent's worktree, counts as nothing. Git flakes omit untracked files, so
+`git add` on a new file or `git rm --cached` changes the digest even when
+the file's bytes stay the same.
 A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
 filed under the old contents: the run `lstat`s each file Git listed as it
