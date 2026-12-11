@@ -1511,9 +1511,13 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		{ days: 30, heartbeats: 2, host_status: "stale" },
 	]);
 	expect(
-		await rows(grafana, "SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')", {
-			use_query_cache: "0",
-		}),
+		await rows(
+			grafana,
+			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
+			{
+				use_query_cache: "0",
+			},
+		),
 	).toEqual([{ n: 0 }]);
 
 	const counts = (result: typeof before) =>
