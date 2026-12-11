@@ -8,6 +8,7 @@ import {
 	isQuest,
 	parse,
 	size,
+	standingWaits,
 	waits,
 } from "@kixel-ai/quest-core/core";
 import { type Connection, insert } from "./clickhouse";
@@ -34,7 +35,11 @@ export async function writeTree(
 		const scheduled_until = dates.sort().at(-1) ?? null;
 		const waiting = waits(doc).map((w) => w.text);
 		const epic = isEpic(docs, doc);
-		const state_after_schedule = !afterSchedules.has(doc.path) ? "blocked" : waiting.length ? "waiting" : "ready";
+		const state_after_schedule = !afterSchedules.has(doc.path)
+			? "blocked"
+			: standingWaits(docs, doc).length
+				? "waiting"
+				: "ready";
 		const state =
 			scheduled_until && scheduled_until > today
 				? "scheduled"

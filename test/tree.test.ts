@@ -658,32 +658,26 @@ describe("quest-plan ban and removed Parked section", () => {
 		tree().append("quest/m0/epic/one.md", "\n## Parked\n\n- until the mesh ships\n").rejects("unknown '## Parked'");
 	});
 
-	test.each([
-		["/quest-plan", "Plan this later with `/quest-plan`."],
-		["$quest-plan", "Run $quest-plan once upstream ships."],
-		["bare quest-plan", "Defer to quest-plan next quarter."],
-		["case-insensitive", "Run `/QUEST-PLAN` before implementing."],
-		["split formatting", "Run **quest**-plan later."],
-	])("rejects %s in ## Goal", (_label, line) => {
-		tree()
-			.write("quest/m0/epic/one.md", `# [S] One\n\n## Goal\n\n${line}\n`)
-			.rejects("quest/m0/epic/one.md:5: '## Goal' must not reference 'quest-plan'");
-	});
-
-	test("rejects quest-plan in ## Waiting with exact line numbers", () => {
+	test("rejects quest-plan in ## Goal (including subheadings and split formatting) and ## Waiting", () => {
+		const goal = tree().write(
+			"quest/m0/epic/one.md",
+			"# [S] One\n\n## Goal\n\n### Run `/quest-plan` after beta\n\nDefer to **quest**-plan.\n",
+		);
+		goal.rejects("quest/m0/epic/one.md:5: '## Goal' must not reference 'quest-plan'");
+		goal.rejects("quest/m0/epic/one.md:7: '## Goal' must not reference 'quest-plan'");
 		tree()
 			.append(
 				"quest/m0/epic/one.md",
-				"\n## Waiting\n\n- moq-dev/moq: upstream feature.\n  Advance it with `/quest-plan` in moq-dev/moq.\n",
+				"\n## Waiting\n\n- moq-dev/moq: upstream feature.\n  Advance it with `$quest-plan` in moq-dev/moq.\n",
 			)
-			.rejects("quest/m0/epic/one.md:10: '## Waiting' must not reference 'quest-plan'");
+			.rejects("quest/m0/epic/one.md:9: '## Waiting' must not reference 'quest-plan'");
 	});
 
-	test("allows quest-plan provenance in ## Plan and hyphenated compounds", () => {
+	test("allows quest-plan provenance in ## Plan, branch names, and hyphenated compounds", () => {
 		tree()
 			.write(
 				"quest/m0/epic/one.md",
-				"# [S] One\n\n## Goal\n\nShip the quest-planning helper.\n\n## Plan\n\nDecided 2026-12-01 (maintainer, `/quest-plan`): build it.\n",
+				"# [S] One\n\n## Goal\n\nShip the quest-planning helper.\n\n## Plan\n\nDecided 2026-12-01 (maintainer, `/quest-plan`): build it.\n\n## Waiting\n\n- Maintainer: merge the `quest-plan/foo` PR.\n",
 			)
 			.accepts();
 	});

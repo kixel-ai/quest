@@ -289,8 +289,9 @@ than `(action)` or `(PC)`, a malformed choice list (one outside a plain
 `Maintainer:` item, with fewer than two choices, without exactly one
 `(Recommended)` ending a label, with an empty or repeated label, or a second
 one in the same item), and any `quest-plan` reference in `## Goal` or
-`## Waiting` (unplanned work belongs in a GitHub issue, while historical
-provenance in `## Plan` stays allowed). Only that marker makes a nested list a choice list, so
+`## Waiting` (drop unready ideas and re-file an issue only once ready to
+design; historical provenance in `## Plan` and `quest-plan/<slug>` branch
+names stay allowed). Only that marker makes a nested list a choice list, so
 checklists and detail lists stay prose.
 
 ```markdown

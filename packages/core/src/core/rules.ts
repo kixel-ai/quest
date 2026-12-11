@@ -319,13 +319,16 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 			found.push({ path: doc.path, line: problem.line, message: `'## ${WAITING}' ${problem.message}` });
 	}
 
-	// A quest is settled work to build, never a deferred planning task; unplanned work belongs in an issue.
-	for (const mention of doc.planMentions) {
-		found.push({
-			path: doc.path,
-			line: mention.line,
-			message: `'## ${mention.section}' must not reference 'quest-plan'; file unplanned work as a GitHub issue instead of a quest`,
-		});
+	// A quest is settled work to build, never a deferred planning task; branch prefixes like `quest-plan/<slug>` stay allowed.
+	const QUEST_PLAN = /(?:^|[^\w-])quest-plan(?![\w-/])/i;
+	for (const block of doc.blocks) {
+		if ((block.section === "Goal" || block.section === "Waiting") && QUEST_PLAN.test(block.text)) {
+			found.push({
+				path: doc.path,
+				line: block.line,
+				message: `'## ${block.section}' must not reference 'quest-plan'; settle the design now or drop the quest until it is ready to plan`,
+			});
+		}
 	}
 }
 

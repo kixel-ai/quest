@@ -129,10 +129,10 @@ export interface Doc {
 	 */
 	entries: Entry[];
 	/**
-	 * Lines inside `## Goal` or `## Waiting` that reference `quest-plan`,
-	 * which `quest check` rejects so unplanned work becomes an issue instead.
+	 * Every top-level block (or top-level list item) and its rendered text,
+	 * with its enclosing `## ` section, for rules that inspect section prose.
 	 */
-	planMentions: { line: number; section: "Goal" | "Waiting" }[];
+	blocks: { line: number; section: string | null; text: string }[];
 }
 
 /**
@@ -457,7 +457,7 @@ export function parse(path: string, text: string): Doc {
 	const offLevel: Heading[] = [];
 	const links: Link[] = [];
 	const found: Entry[] = [];
-	const planMentions: { line: number; section: "Goal" | "Waiting" }[] = [];
+	const blocks: { line: number; section: string | null; text: string }[] = [];
 	let entry: Entry | null = null;
 	let section: string | null = null;
 
@@ -668,33 +668,19 @@ export function parse(path: string, text: string): Doc {
 		if (block && entry && !heading) entry.text += " ";
 	};
 
-	const QUEST_PLAN = /(?:^|[^\w-])quest-plan(?![\w-])/i;
-	const checkPlanMention = (node: Nodes, sec: "Goal" | "Waiting") => {
-		if (!QUEST_PLAN.test(rendered(node))) return;
-		const start = node.position?.start.line ?? 1;
-		const end = node.position?.end.line ?? start;
-		let matched = false;
-		for (let line = start; line <= end; line++) {
-			if (QUEST_PLAN.test(lines[line - 1] ?? "")) {
-				planMentions.push({ line, section: sec });
-				matched = true;
-			}
-		}
-		if (!matched) planMentions.push({ line: start, section: sec });
-	};
-
 	for (const child of tree.children) {
 		walk(child, false);
-		if ((section === "Goal" || section === "Waiting") && child.type !== "heading" && child.type !== "definition") {
-			if (child.type === "list") {
-				for (const item of child.children) checkPlanMention(item, section);
-			} else {
-				checkPlanMention(child, section);
+		if (child.type === "definition" || (child.type === "heading" && child.depth <= 2)) continue;
+		if (child.type === "list") {
+			for (const item of child.children) {
+				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)) });
 			}
+		} else {
+			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)) });
 		}
 	}
 
-	return { path, title, headings, offLevel, links, entries: found, planMentions };
+	return { path, title, headings, offLevel, links, entries: found, blocks };
 }
 
 /**

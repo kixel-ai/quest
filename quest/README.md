@@ -46,11 +46,10 @@ when low, Sol when medium, and Sol and Opus when high, each at its size's
 effort; Opus writes every size above XS, S's Sonnet arm aside while the
 writer A/B runs; and no rung, shadow, or vendor
 quorum runs. A high head waits for both: while either cannot run, its round
-fails as an outage (rejected: review with the one left). Excepted 2026-11-28
-(maintainer, `/quest-plan`): half of level `M`–`L` PRs run Sol alone while the
-second-seat ablation measures what the
-second seat buys (parked later on 2026-11-28 while raising the review bar:
-"never lower rungs").
+fails as an outage (rejected: review with the one left). The 2026-11-28
+second-seat ablation on level `M`–`L` was parked the same day while raising the
+review bar ("never lower rungs"), superseded by two cross-family seats on
+2026-12-05, and deleted 2026-12-10 when `## Parked` was removed.
 Narrowed 2026-11-25 (maintainer, closing
 [kixel-ai/quest#898](https://github.com/kixel-ai/quest/pull/898) and
 [kixel-ai/quest#891](https://github.com/kixel-ai/quest/pull/891)): ✅ "keep it
@@ -85,7 +84,7 @@ make writers adversarial in review and replace the fixed round-3 cap with
 cross-session score-progress (judged strictly by review score, never findings
 count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
 parser, and one lowest-effort review round on the nit fixes completes review,
-leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` stalls), parking second-seat ablation
+leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` stalls), dropping the second-seat ablation
 ([cross-host stall detection](/quest/m0/advise-stop-sender.md));
 make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
