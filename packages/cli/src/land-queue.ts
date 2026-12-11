@@ -35,7 +35,7 @@ import {
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { fixerText, post } from "./land-fixer";
-import { gitAuthentication } from "./land-git";
+import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import {
 	finishFallback,
 	forgetHeads,

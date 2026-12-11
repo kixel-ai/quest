@@ -2,7 +2,7 @@
 
 ## Goal
 
-Every `quest-*` skill session's telemetry lands in Kixel Quest's ClickHouse store through `quest`, and curated SQL views plus provisioned Grafana dashboards (`packages/server/dashboards/`) distill it so the maintainer sees how the software factory performs and what to improve without running ad-hoc host scripts. Each model decision is visible with its outcome: who wrote, fixed, classified, and reviewed each PR (harness, model, effort, A/B arm), its quest size and risk tier, what it cost including later fix PRs, how its reviews went round by round, and what escaped and who found it.
+Every `quest-*` skill session's telemetry lands in Kixel Quest's ClickHouse store through `quest`, and curated SQL views plus provisioned Grafana dashboards (`packages/server/dashboards/`) distill it so the maintainer sees how the software factory performs and what to improve without running ad-hoc host scripts. Each model decision is visible with its outcome: who wrote, fixed, and reviewed each PR (harness, model, effort, A/B arm), its quest size (with historical `risk_tier` rows remaining readable), what it cost including later fix PRs, how its reviews went round by round, and what escaped and who found it.
 
 GitHub keeps only what starting and landing a quest needs (`quest/`, PRs, `## Models`, `## Caused by`); `## Review` and `Implementer:` lines already post to Kixel Quest telemetry.
 

@@ -168,7 +168,7 @@ describe("the land gate's trust", () => {
 				statuses,
 				permissions,
 				diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff" },
-				git: (url) =>
+				git: async (url) =>
 					url.pathname === `/repos/example/project/git/commits/${B}`
 						? Response.json({ sha: B, tree: { sha: "1".repeat(40) }, parents: [{ sha: parent }] })
 						: undefined,
@@ -278,7 +278,7 @@ describe("the land gate's trust", () => {
 			statusSetup([{ data: { repository: { object: null } } }, { data: { repository: { object: null } } }], {
 				statuses,
 				diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff", [REGENERATED]: "a fourth diff" },
-				git: (url) =>
+				git: async (url) =>
 					url.pathname === `/repos/example/project/git/commits/${B}`
 						? Response.json({
 								sha: B,
