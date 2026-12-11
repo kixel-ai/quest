@@ -158,7 +158,6 @@ let
 
       presetPackages = [
         questPackage
-        pkgs.mise
         treefmt
         pkgs.just
         pkgs.jq

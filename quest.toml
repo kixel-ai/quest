@@ -74,13 +74,6 @@ bun run --silent quest check
 bun run --silent quest --root examples/export check
 """
 
-[tests.quest-check-mise]
-tier = "gate"
-phase = "fast"
-paths = ["packages/cli/", "flake.nix", "flake.lock", "mise.toml", "mise.lock"]
-inputs = ["package.json", "bun.lock"]
-run = "bun run --silent quest mise --check"
-
 [tests.actionlint]
 tier = "gate"
 phase = "fast"

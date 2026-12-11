@@ -156,7 +156,6 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
-	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -170,23 +169,6 @@ export {
 	planAudits,
 	planInit,
 } from "./init";
-export {
-	BIOME_BASE,
-	type DetectedRepo,
-	EDITORCONFIG,
-	ENVRC,
-	LF_ATTRIBUTES_LINE,
-	MANAGED_MARKER,
-	RUSTFMT,
-	TSCONFIG_BASE,
-	configDriftFindings,
-	configInvariantFindings,
-	detectRepo,
-	hasManagedConfigs,
-	isManagedContent,
-	managedConfigFiles,
-	planManagedConfigs,
-} from "./configs";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export { parser } from "./parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
