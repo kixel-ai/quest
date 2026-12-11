@@ -54,6 +54,7 @@ nix = false
 		merge: "trunk",
 		stable: "release",
 		cache: ["devShells.default", "packages.default"],
+		taskCache: null,
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
 		shellEnvCache: true,
@@ -196,7 +197,15 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", stable: "stable", cache: [], invalidateAll: [], shell: [], shellEnvCache: true },
+		repo: {
+			merge: "main",
+			stable: "stable",
+			cache: [],
+			taskCache: null,
+			invalidateAll: [],
+			shell: [],
+			shellEnvCache: true,
+		},
 		tasks: [],
 		fmt: null,
 	});
@@ -580,6 +589,14 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		QUEST_TIER: "x",
 	});
 	expect(problems("fmt = 1\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
+});
+
+test("[repo] task_cache accepts public or private and rejects other values", () => {
+	expect(manifest('[repo]\ntask_cache = "public"\n').repo.taskCache).toBe("public");
+	expect(manifest('[repo]\ntask_cache = "private"\n').repo.taskCache).toBe("private");
+	expect(problems('[repo]\ntask_cache = "internal"\n')).toEqual([
+		'quest.toml: [repo] task_cache: expected "public" or "private"',
+	]);
 });
 
 test("[repo] stable names the branch main promotes into, and the old release key says so", () => {

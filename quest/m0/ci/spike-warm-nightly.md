@@ -19,10 +19,6 @@ Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI rede
 
 Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in `moq-dev/moq` or `kixel-ai/rind` showing warm Nix, `mbx`, and remote task-cache hits on unchanged crates/tasks.
 
-## Required
-
-- [Share task results across hosts through Kixel Quest](/quest/m0/ci/task-cache-remote.md) - provides the OIDC remote task-result lookup and upload this spike wires and measures
-
 ## Related
 
 - [Nightly batch](/quest/m0/ci/nightly-batch.md) - rolls out the validated warm hosted nightly pattern
