@@ -167,7 +167,7 @@ describe("the land gate's trust", () => {
 				statuses,
 				permissions,
 				diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff" },
-				git: (url) =>
+				git: async (url) =>
 					url.pathname === `/repos/example/project/git/commits/${B}`
 						? Response.json({ sha: B, tree: { sha: "1".repeat(40) }, parents: [{ sha: parent }] })
 						: undefined,

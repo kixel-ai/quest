@@ -18,6 +18,3 @@ Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690). Its
 
 - windows - reproduce and verify natively
 
-## Related
-
-- [Keep the review-record carry test under the wall timeout on Windows](/quest/m0/windows-status-review-carry-timeout.md) - one of the tests hitting the 300 s wall under full-suite spawn load
