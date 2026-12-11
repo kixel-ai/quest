@@ -87,6 +87,11 @@ export interface TestOptions {
 	os: Host[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
+	/**
+	 * On a `pr` or `gate` run, finish the `fast` phase's tests before starting any `main` task, and skip those after a
+	 * `fast` failure; false runs both phases at once, as other tiers always do.
+	 */
+	phases: boolean;
 	/** Print the picked tasks as JSON instead of running them. */
 	query: boolean;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
@@ -892,6 +897,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
 	}
 	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
+	// The fast phase: the fast tests and the setup steps they run after, which a pr or gate run finishes first. Only an
+	// ordering barrier: no digest names another phase's tasks, so a fast hit lets main start at once. Cumulative tiers
+	// run everything, so a format failure never costs a nightly or release its other signal.
+	const fast = new Set<string>();
+	if (options.phases && (options.tier === "pr" || options.tier === "gate"))
+		for (const task of [...tasks].reverse())
+			if (task.phase === "fast" || fast.has(task.name)) {
+				fast.add(task.name);
+				for (const name of task.after) fast.add(name);
+			}
+	// Fast units first, which keeps `after`'s order, since a fast test runs after no main one: a fast hit replays before
+	// the scan reaches the main units it releases.
+	const fastUnits = units.filter((unit) => fast.has(unit.task.name));
+	const scheduled = [...fastUnits, ...units.filter((unit) => !fast.has(unit.task.name))];
+	let phaseFailed = false;
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
 	// `after`, since what it writes under that digest must not vary either. Units come after those they run after.
 	const keyed = new Set<Unit>();
@@ -1049,9 +1069,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	try {
 		await new Promise<void>((done) => {
 			const schedule = () => {
-				for (const unit of units) {
+				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
 					const { task } = unit;
+					if (fastUnits.length > 0 && !fast.has(task.name)) {
+						if (fastUnits.some((each) => !outcomes.has(each))) continue;
+						if (fastUnits.some((each) => outcomes.get(each) !== "passed")) {
+							if (!phaseFailed) io.stderr("quest: the fast phase failed, so no main-phase task starts\n");
+							phaseFailed = true;
+							outcomes.set(unit, "skipped");
+							continue;
+						}
+					}
 					const before = units.filter((each) => task.after.includes(each.task.name));
 					const blocker = before.find((each) => {
 						const outcome = outcomes.get(each);
@@ -1076,7 +1105,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							if (hit === undefined) misses.push(each);
 							else replay(each, hit);
 						}
-						if (misses.length > 0) start(misses);
+						// A JS package's pass is its own run's exit, so a failing sibling costs it nothing. A task that
+						// declares a report runs one batch, since concurrent runs would write over its one file.
+						if (task.workspace === "js" && declared(task).length === 0)
+							for (const miss of misses) start([miss]);
+						else if (misses.length > 0) start(misses);
 					}
 				}
 				if (running.size === 0) done();

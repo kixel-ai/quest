@@ -175,6 +175,7 @@ async function runIn(
 			base: undefined,
 			os: [nativeOs()],
 			failFast: false,
+			phases: true,
 			query: false,
 			report: undefined,
 			// The cache's own tests turn it on, with a cache directory of their own.
@@ -249,6 +250,80 @@ test.if(posix)("fail-fast stops the running tasks and starts no more", async () 
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit SIGTERM\n");
 	expect(out.stderr).toContain("quest: 1 failed, 1 cancelled, 1 skipped\n");
+});
+
+/** A fast test running `format` after a setup step of its own, and a main one running after another. */
+const phased = (format: string, build: string, tier = "pr") =>
+	[
+		`[tests.format]\ntier = "${tier}"\nphase = "fast"\nrun = ${JSON.stringify(format)}\nnix = false\nafter = ["fmt-setup"]\n`,
+		`[tests.build]\ntier = "${tier}"\nrun = ${JSON.stringify(build)}\nnix = false\nafter = ["build-setup"]\n`,
+		'[setup.fmt-setup]\nrun = "echo fmt-setup"\nnix = false\n',
+		'[setup.build-setup]\nrun = "echo build-setup"\nnix = false\n',
+	].join("");
+
+for (const tier of ["pr", "gate"] as const)
+	test.if(posix)(`a ${tier} run's failing fast phase starts no main-phase task`, async () => {
+		const dir = repository({ "quest.toml": phased("exit 1", "echo never") });
+		const out = await runIn(dir, { tier, all: true });
+		expect(out.code).toBe(1);
+		expect(out.stdout).toBe("fmt-setup   | fmt-setup\n");
+		expect(out.stderr).toContain("quest: the fast phase failed, so no main-phase task starts\n");
+		expect(out.stderr).toContain("quest: 1 passed, 1 failed, 2 skipped\n");
+	});
+
+test.if(posix)("a passing fast phase finishes before any main-phase task starts", async () => {
+	// Without the barrier, build would start alongside format and find no mark.
+	const dir = repository({
+		".gitignore": "done\n",
+		"quest.toml": phased("sleep 0.2; touch done", "test -e done"),
+	});
+	const out = await runIn(dir, { tier: "gate", all: true });
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("quest: 4 passed\n");
+});
+
+for (const tier of ["nightly", "release-gate", "weekly"] as const)
+	test.if(posix)(`a ${tier} run starts its main-phase tasks whatever the fast phase does`, async () => {
+		const dir = repository({ "quest.toml": phased("exit 1", "echo built", tier === "weekly" ? "weekly" : "pr") });
+		const out = await runIn(dir, { tier, all: true });
+		expect(out.code).toBe(1);
+		expect(out.stdout).toContain("build       | built\n");
+		expect(out.stderr).not.toContain("fast phase");
+	});
+
+test.if(posix)("--no-phases starts both phases at once, and --fail-fast still stops the main one", async () => {
+	// format fails only once build has started, which waits for nothing; with phases, the run would never end.
+	const dir = repository({
+		".gitignore": "started\n",
+		"quest.toml": phased("while [ ! -e started ]; do sleep 0.01; done; exit 1", "touch started; exec sleep 300"),
+	});
+	const out = await runIn(dir, { tier: "gate", all: true, phases: false, failFast: true });
+	expect(out.code).toBe(1);
+	expect(out.stderr).toContain("quest: format failed");
+	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).not.toContain("fast phase");
+});
+
+test.if(posix)("a fast cache hit starts the main phase at once, and neither phase's digest reads the other's", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"fmt/a": "1",
+		"src/a": "1",
+		"quest.toml":
+			// Declared first, so the scan reaches build before format's hit replays.
+			'[tests.build]\ntier = "pr"\nrun = "echo built"\npaths = ["src/"]\n' +
+			'[tests.format]\ntier = "pr"\nphase = "fast"\nrun = "echo formatted"\npaths = ["fmt/"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { tier: "gate", all: true, cache: true }, env);
+	expect(ran(await go())).toEqual(["build  | built", "format | formatted"]);
+	expect(ran(await go())).toEqual([]);
+	write(dir, { "src/a": "2" });
+	const main = await go();
+	expect(main.code, main.stderr).toBe(0);
+	expect(ran(main)).toEqual(["build  | built"]);
+	write(dir, { "fmt/a": "2" });
+	expect(ran(await go())).toEqual(["format | formatted"]);
 });
 
 // Under an enclosing gate, whose group owner signals its whole process group, a task's own gate passes on no
@@ -2284,7 +2359,7 @@ const jsWorkspaceFiles = (padVersion = "1.0.0") =>
 	);
 
 test.if(posix)(
-	"a JS workspace task runs its missed packages at once, and reruns only the packages a change reaches",
+	"a JS workspace task runs each missed package at once in a run of its own, and reruns only the packages a change reaches",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -2302,15 +2377,16 @@ test.if(posix)(
 
 		const first = await go();
 		expect(first.code, first.stderr).toBe(0);
-		expect(ran(first)).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
-		expect(first.stderr).toContain("quest: test (@s/a, b, c) started\n");
+		const all = ["test | testing @s/a: --filter=@s/a", "test | testing b: --filter=b", "test | testing c: --filter=c"];
+		expect(ran(first)).toEqual(all);
+		for (const unit of ["@s/a", "b", "c"]) expect(first.stderr).toContain(`quest: test (${unit}) started\n`);
 		expect(ran(await go())).toEqual([]);
 
-		// An edit reruns its package and those depending on it, in one run.
+		// An edit reruns its package and those depending on it.
 		write(dir, { "packages/b/src/index.ts": "export const b = 1;\n" });
 		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
 		write(dir, { "packages/a/src/index.ts": "export const a = 2;\n" });
-		expect(ran(await go())).toEqual(["test | testing @s/a c: --filter=@s/a --filter=c"]);
+		expect(ran(await go())).toEqual(["test | testing @s/a: --filter=@s/a", "test | testing c: --filter=c"]);
 		// A cross-tree import, and what it imports in turn, reach the importing package alone.
 		write(dir, { "shared/deep.ts": "export const deep = 2;\n" });
 		expect(ran(await go())).toEqual(["test | testing c: --filter=c"]);
@@ -2327,7 +2403,7 @@ test.if(posix)(
 		write(dir, {
 			"package.json": readFileSync(join(dir, "package.json"), "utf8").replace('"root"', '"renamed"'),
 		});
-		expect(ran(await go())).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
+		expect(ran(await go())).toEqual(all);
 	},
 );
 
@@ -2344,7 +2420,7 @@ test.if(posix)(
 				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "js"\nexclude_units = ["b"]\n',
 		});
 		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
-		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a c"]);
+		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a", "test | c"]);
 		write(dir, { "packages/c/src/index.ts": "export {};\n" });
 		const leaf = await runIn(dir);
 		expect(leaf.stderr).toContain("quest: test selects 1 of 2 packages\n");
@@ -2359,7 +2435,7 @@ test.if(posix)(
 		// The lockfile takes every package, whose digests then tell which changed.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect(ran(await runIn(dir))).toEqual(["test | @s/a c"]);
+		expect(ran(await runIn(dir))).toEqual(["test | @s/a", "test | c"]);
 	},
 );
 
@@ -2446,9 +2522,9 @@ test.if(posix)("a package whose locked packages change while it runs records no 
 		"packages/a/src/index.ts": "",
 		"packages/b/src/index.ts": "",
 		"packages/c/src/index.ts": "",
-		// An install meanwhile, which bumps b's lock package without touching any manifest.
+		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run.
 		"quest.toml":
-			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak"\n',
+			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "[ \\"$QUEST_UNITS\\" != b ] || { sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak; }"\n',
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
 	const out = await runIn(dir, { all: true, cache: true }, env);
@@ -2460,6 +2536,55 @@ test.if(posix)("a package whose locked packages change while it runs records no 
 			.sort(),
 	).toEqual(["@s/a", "c"]);
 });
+
+test.if(posix)(
+	"a failing JS package costs its passing siblings nothing, and a cancelled one records no pass",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/src/index.ts": "",
+			"packages/b/src/index.ts": "",
+			"packages/c/src/index.ts": "",
+			// b fails while broken; under --fail-fast, @s/a is still running when it does.
+			"run.sh": [
+				'echo "testing $QUEST_UNITS"',
+				'if [ "$QUEST_UNITS" = b ] && [ -e broken ]; then touch b-failed; exit 3; fi',
+				'if [ "$QUEST_UNITS" = @s/a ] && [ -e hang ]; then while [ ! -e b-failed ]; do sleep 0.01; done; exec sleep 300; fi',
+				"",
+			].join("\n"),
+			".gitignore": "broken\nhang\nb-failed\n",
+			"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (options: Partial<TestOptions> = {}) => runIn(dir, { all: true, cache: true, ...options }, env);
+		const crates = () =>
+			cachedPasses(env)
+				.map((pass) => pass.crate)
+				.sort();
+
+		write(dir, { broken: "", hang: "" });
+		const stopped = await go({ failFast: true });
+		expect(stopped.code).toBe(1);
+		expect(stopped.stderr).toContain("quest: test:b failed in 0.0s: exit 3\n");
+		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit SIGTERM\n");
+		expect(crates()).not.toContain("@s/a");
+		expect(crates()).not.toContain("b");
+
+		rmSync(join(dir, "hang"));
+		rmSync(join(dir, "b-failed"));
+		const failed = await go();
+		expect(failed.code).toBe(1);
+		expect(crates()).toEqual(["@s/a", "c"]);
+
+		// Only the failed package runs again.
+		rmSync(join(dir, "broken"));
+		const fixed = await go();
+		expect(fixed.code, fixed.stderr).toBe(0);
+		expect(ran(fixed)).toEqual(["test | testing b"]);
+		expect(crates()).toEqual(["@s/a", "b", "c"]);
+	},
+);
 
 test.if(posix)("a nested package's testsuites never pass for the package holding it", async () => {
 	const dir = repository({
@@ -3018,6 +3143,7 @@ test.if(posix)(
 					base: undefined,
 					os: [nativeOs()],
 					failFast: false,
+					phases: true,
 					query: false,
 					report: undefined,
 					cache: true,

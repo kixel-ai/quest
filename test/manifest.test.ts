@@ -64,6 +64,7 @@ nix = false
 		name: "lint",
 		kind: "test",
 		tier: "pr",
+		phase: "main",
 		run: "just lint",
 		after: [],
 		paths: null,
@@ -793,4 +794,43 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	]);
 	expect(problems("[land]\nother = 1\n")).toEqual(["quest.toml: [land]: unknown key `other`"]);
 	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
+});
+
+test("a test's phase is main unless it sets fast, and a fast test runs after only fast tests and setup steps", () => {
+	const parsed = manifest(`
+[tests.format]
+tier = "pr"
+run = "x"
+phase = "fast"
+after = ["types"]
+
+[tests.lint]
+tier = "gate"
+run = "x"
+phase = "fast"
+after = ["format"]
+
+[tests.build]
+tier = "gate"
+run = "x"
+after = ["lint"]
+
+[setup.types]
+run = "x"
+`);
+	expect(parsed.tasks.map(({ name, phase }) => ({ name, phase }))).toEqual([
+		{ name: "format", phase: "fast" },
+		{ name: "lint", phase: "fast" },
+		{ name: "build", phase: "main" },
+		{ name: "types", phase: null },
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nphase = "slow"\n')).toEqual([
+		"quest.toml: [tests.a] phase: expected one of fast, main",
+	]);
+	expect(problems('[setup.a]\nrun = "x"\nphase = "fast"\n')).toEqual([
+		"quest.toml: [setup.a]: unknown key `phase`",
+	]);
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n'),
+	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
 });
