@@ -8,7 +8,7 @@ Completing a transcript line after token-max scans it leaves the stop eligible f
 
 [The incomplete-read fix](https://github.com/kixel-ai/quest/pull/1257) checks the file tail after token-max returns. A split-write reproduction reported 3 of 12 input tokens before the stop settled. Consume [token-max’s scan-time signal](https://github.com/kixel-ai/token-max/issues/378) for the session and its children. Keep the existing follow-up and same-session replacement. Remove the tail probe when every supported scanner exports the new signal. Test the split write and an unpriced, fully read control.
 
-Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the scanner consumer and park it until token-max exports its scan-time signal. The existing follow-up pass can then recover the reproduced split-write undercount. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the scanner consumer and wait until token-max exports its scan-time signal. The existing follow-up pass can then recover the reproduced split-write undercount. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846). Amended 2026-12-10 (maintainer, removing `## Parked` from Quest): ✅ convert `## Parked` to `## Waiting` and move to `m2`.
 
 ## Waiting
 

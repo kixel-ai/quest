@@ -12,13 +12,13 @@ Kept from 2026-11-08 (maintainer, in kixel-ai/quest's `/quest-plan`):
 
 - **A read-only token for dashboards.** ✅ A private deployment's VictoriaMetrics and Grafana sit on its monitor VM behind Cloudflare Access (rejected: SSH to the monitor; leaving dashboards for later).
 - **Configured in the repository.** ✅ The repository lists what to watch (rejected: host config only; `AGENTS.md` prose).
-- Before unparking, run `/quest-plan` to settle the exact `quest.toml` config format, query protocol (PromQL/VictoriaMetrics API), polling cadence, ClickHouse table schema, and target Grafana dashboard panels.
+- Before starting, settle the exact `quest.toml` config format, query protocol (PromQL/VictoriaMetrics API), polling cadence, ClickHouse table schema, and target Grafana dashboard panels.
 
 Tests: a seeded dashboard series is readable from the same metrics views as a CI series.
 
-## Parked
+## Waiting
 
-- until [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) lands and the `quest.toml` schema, query protocol, polling cadence, and ClickHouse/Grafana contract are settled via `/quest-plan` - parked 2026-12-10 when `m2/README.md` dropped its blanket `Required: m1` so this unscoped quest does not become prematurely ready
+- Maintainer: settle the `quest.toml` config format, query protocol (PromQL/VictoriaMetrics API), polling cadence, ClickHouse table schema, and target Grafana dashboard panels (or drop this quest until ready to design) before starting.
 
 ## Required
 

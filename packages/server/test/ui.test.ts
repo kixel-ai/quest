@@ -665,7 +665,6 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const tree = snapshot(repository, 1, now, [
 		{ path: "quest/m0/branch#1.md" },
 		{ path: "quest/m0/pr.md" },
-		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
 	]);
 	await insert(db, "quest_trees", [tree.tree]);

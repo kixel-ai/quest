@@ -48,15 +48,14 @@ export interface Query {
 export const queries = {
 	pulse: {
 		title: "Cross-repository pulse",
-		description:
-			"Activity in the selected window. Waiting items are the current entries on open PRs and unparked quests.",
+		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
 		sql: `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
 			prs_waiting + quests_waiting AS open_waiting_items
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${WINDOW} AND ${REPO}) AS m,
 				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${WINDOW} AND ${REPO}) AS b,
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
-				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE state != 'parked' AND ${REPO}) AS q`,
+				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE ${REPO}) AS q`,
 	},
 	milestones: {
 		title: "Milestone progress",

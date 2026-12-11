@@ -101,7 +101,7 @@ export {
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
-export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
+export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {

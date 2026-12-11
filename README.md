@@ -199,25 +199,6 @@ refuses it. On an epic or milestone README, the date holds back every quest
 under it. A past date no longer blocks. `quest check` rejects anything but one
 real `YYYY-MM-DD` date.
 
-## Park work
-
-Work set aside with nothing scheduled, its plans kept, says so in a `## Parked`
-section holding one item that says why and when to resume:
-
-```markdown
-## Parked
-
-- until the mesh ships - kept for the fleet demo
-```
-
-On a quest, epic, or milestone README, it blocks the document and every quest
-under it: `quest unblocked` leaves them out, `quest unblocked <path>` names the
-parking, `quest start` refuses them, and `quest waiting` lists none of their
-`## Waiting` items, though a draft PR handed back for one is still listed.
-Unlike a date, parking never clears on its own; delete the section to unpark.
-`quest check` rejects a second item, one opening with a link (a quest the work
-waits on goes under `## Required`), and parking the root README.
-
 ## Run recurring audits
 
 Quest ships a pack of audits every repository runs once per milestone:
@@ -304,10 +285,13 @@ needs:
   `Maintainer:` item without a choice list, is **prose**.
 
 `quest check` rejects an item that names nobody, a maintainer qualifier other
-than `(action)` or `(PC)`, and a malformed choice list: one outside a plain
+than `(action)` or `(PC)`, a malformed choice list (one outside a plain
 `Maintainer:` item, with fewer than two choices, without exactly one
 `(Recommended)` ending a label, with an empty or repeated label, or a second
-one in the same item. Only that marker makes a nested list a choice list, so
+one in the same item), and any `quest-plan` reference in `## Goal` or
+`## Waiting` (drop unready ideas and re-file an issue only once ready to
+design; historical provenance in `## Plan` and `quest-plan/<slug>` branch
+names stay allowed). Only that marker makes a nested list a choice list, so
 checklists and detail lists stay prose.
 
 ```markdown
