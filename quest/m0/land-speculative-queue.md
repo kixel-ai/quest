@@ -56,7 +56,7 @@ Implementation design:
 
 7. **Rollout (expand before contract):**
    - Contract step: upgrading a daemon to this CLI switches its base from per-PR branches and the merge API to the candidate and fast-forward at once, even at `--batch-size 1`. Before upgrading each own-queue daemon (configured on the maintainer's hosts, outside this repository), confirm its base's queue workflow triggers on `quest-queue/<base>/**` and takes its diff base from `merge-base` rather than `HEAD^2`, updating it first where it does not (that form works on both paths), and that the preflight passes: today's queue also lands through the merge API past classic protection it upholds and past pull-request rulesets without an App bypass, which the preflight refuses, so move such a base to rulesets the App bypasses first. Upgrade only with the queue idle (no `queue.json` or `fallback.json` in the state directory), since neither format carries over.
-   - Raise `--batch-size` per daemon (target `4` to `8`) only after the unified path runs clean at `1`. Rolling back is lowering the flag; downgrading the binary needs `queue.json` removed first (its format changes, with no migration).
+   - Once the unified path runs clean at `--batch-size 1`, flip `--batch-size`'s default on `--method squash` from `1` to `8` (decided 2026-12-10 in `/quest-import` of [#1786](https://github.com/kixel-ai/quest/issues/1786), replacing manual per-daemon tuning with stateless `min(readyCount, batchSize)` sizing by default on squash queues; keep `--method merge` at default `1`, still refusing explicit `--batch-size > 1` with `--method merge`). Rolling back is passing `--batch-size 1`; downgrading the binary needs `queue.json` removed first (its format changes, with no migration).
    - Keeping the batch size out of `quest.toml` avoids a mixed-version break: the manifest reader rejects unknown top-level keys (`packages/core/src/core/manifest.ts:274`), so a `[land]` table would fail every older pinned `quest` reading that repository's manifest.
 
 8. **Verification:**
@@ -67,3 +67,4 @@ Implementation design:
 ## Closes
 
 - [#1742](https://github.com/kixel-ai/quest/issues/1742)
+- [#1786](https://github.com/kixel-ai/quest/issues/1786)

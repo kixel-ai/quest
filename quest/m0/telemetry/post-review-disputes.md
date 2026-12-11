@@ -21,7 +21,7 @@ Tests: unit and round-trip tests in `test/review-record.test.ts` and `test/revie
 
 ## Waiting
 
-- Maintainer (action): deploy `packages/server` after [tiebreaker-escapes-closed-flag.md](/quest/m0/telemetry/tiebreaker-escapes-closed-flag.md) merges so live `/reviews` ingest accepts `PostedRuling.closed` before the CLI starts emitting disputes (verify by checking the deployed server's pinned quest revision or running `QUEST_BASE=<deployed-sha> bun run packages/server/scripts/check-skew.ts`).
+- Maintainer (action): deploy `packages/server` after [tiebreaker-escapes-closed-flag.md](/quest/m0/telemetry/tiebreaker-escapes-closed-flag.md) merges so live `/reviews` ingest accepts `PostedRuling.closed` before the CLI starts emitting disputes (verify the deployed server's pinned quest revision includes that schema change, or run `QUEST_BASE=<deployed-sha> bun run packages/server/scripts/check-skew.ts` from this sender branch after removing `"closed"` from `Unsent.reviews`).
 
 ## Required
 
