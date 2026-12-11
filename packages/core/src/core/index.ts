@@ -47,7 +47,6 @@ export {
 	size,
 	storedSize,
 } from "./doc";
-export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
@@ -167,7 +166,6 @@ export {
 	installedStubs,
 	lines,
 	newline,
-	planAudits,
 	planInit,
 } from "./init";
 export {
@@ -424,4 +422,5 @@ export {
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

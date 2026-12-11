@@ -15,7 +15,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./agent";
 
-/** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors, audits, and planning). */
+/** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */
 export const MODEL_ROLES = ["code", "review", "advice"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
@@ -150,7 +150,7 @@ const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astr
 const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
 
 /**
- * The advice ladder: the ranked models for `quest advise`, audits, and thinking/planning quests, so the first that
+ * The advice ladder: the ranked models for `quest advise` and thinking/planning quests, so the first that
  * can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host.
  * Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask for less
  * thought than M and up, which cost more to get wrong.
@@ -265,7 +265,7 @@ export function preStartAdvice(path: string, sized: Size, role: QuestRole): bool
 
 /**
  * The models that start quest `doc`, ranked, its model role, its writer A/B arm and cohort, and whether it draws
- * pre-start `quest advise --quest <path>`. An `advice` quest (explicit `## Role` naming `advice`, or any `## Audit`)
+ * pre-start `quest advise --quest <path>`. An `advice` quest (explicit `## Role` naming `advice`)
  * runs `ADVICE[size]` and stays out of any code writer or pre-start advice A/B. Otherwise a quest whose size runs a
  * writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */

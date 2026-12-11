@@ -25,13 +25,9 @@ The observable outcome and important boundaries.
 
 Current decisions or implementation guidance.
 
-## Audit
-
-- deps
-
 ## Role
 
-- advice - model role (code or advice; Audit quests default to advice)
+- advice - model role (code or advice)
 
 ## Hosts
 
@@ -65,8 +61,7 @@ Current decisions or implementation guidance.
 
 - `Goal` is required; all other sections are optional. Use these exact headings and run `quest check` after edits.
 - Size `[XS]`-`[XL]` by total agent effort including judgment (mechanical bulk edits stay small; high-judgment prose is larger). Epics carry no size until their last child is deleted.
-- `Audit` names a shipped audit (`quest audit` lists them; skip unwanted ones under `## Skipped audits` in `quest/README.md`).
-- `Role` picks the model list (`code` default, or `advice` for thinking/planning/audit work; `Audit` quests default to `advice`).
+- `Role` picks the model list (`code` default, or `advice` for thinking, planning, or audit work).
 - `Hosts` constrains OS (`quest unblocked --json` reads it); omit if OS-independent.
 - `Waiting` items start with `Maintainer:`, `Maintainer (action):`, `Maintainer (PC):` (needs one of the maintainer's computers), or `<outside-party>:`. Decision items use a nested bullet list (`label` or `label - description`) with exactly one `(Recommended)` (omit "Explain it first" and free-text options; clients add them). Make each item self-contained; delete it once cleared.
 - `Scheduled` blocks the quest or subtree until that local date and clears automatically.
@@ -81,7 +76,7 @@ End every quest skill with a sectioned plain-English summary so a returning user
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
 - When planning (`/quest-plan`, `/quest-import`), check the dependency upstreams and downstreams listed in the repository's `AGENTS.md` (plus other affected repos, checking their quest trees and usage where accessible) to avoid duplicates, decide whether the work belongs upstream, here, or downstream, and factor upstream constraints and downstream consumers (API/wire impact, pin bumps, rollout order, and cross-repo follow-ups) into the plan. Settle the design now: a quest is work to build, never a plan deferred for later (unranked options, "plan once X settles", or running `/quest-plan` later — drop unready ideas and open an issue only once ready to design; `quest check` rejects `quest-plan` in `## Goal` and `## Waiting`); ask open design choices, or leave each as a `Maintainer:` `## Waiting` decision with a recommendation. Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
 - Give each issue one `## Closes` owner. For split work, use the epic README or the final quest in the `Required` chain and use `## Related` on the others.
-- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) fixes what it finds in the PR and puts a blocking outside/human wait under the claimed quest's `## Waiting`. Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking (following `quest/README.md`'s convention when set, else the first for urgent breakage, flakes, or development-velocity improvements, else the active one), citing the finding PR rather than an issue this PR closes. A follow-up with an open consequential decision, or genuine doubt whether to do it (such as an unrequested feature or bold idea), carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR. Only when an urgent release blocker would be stuck in a stalled draft, add it instead in its own `quest-plan/<slug>` PR off the base naming its evidence (culprit PR or failing check), run `/quest-review`, and leave it for the maintainer's pick. File cross-repo work as GitHub issues. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links added quests, filed issues, and blocker PRs, for visibility only; it never gates a pick.
+- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`) fixes what it finds in the PR and puts a blocking outside/human wait under the claimed quest's `## Waiting`. Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking (following `quest/README.md`'s convention when set, else the first for urgent breakage, flakes, or development-velocity improvements, else the active one), citing the finding PR rather than an issue this PR closes. A follow-up with an open consequential decision, or genuine doubt whether to do it (such as an unrequested feature or bold idea), carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR. Only when an urgent release blocker would be stuck in a stalled draft, add it instead in its own `quest-plan/<slug>` PR off the base naming its evidence (culprit PR or failing check), run `/quest-review`, and leave it for the maintainer's pick. File cross-repo work as GitHub issues. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links added quests, filed issues, and blocker PRs, for visibility only; it never gates a pick.
 - A PR launching something user-facing (site, demo, feature) adds a quest whose `Maintainer (action):` wait asks the maintainer to try and promote it.
 
 ## Execution

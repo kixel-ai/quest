@@ -243,6 +243,8 @@ export interface SimpleCommand {
 	end: number;
 	/** Whether it runs inside a command substitution rather than at the script's top level. */
 	nested: boolean;
+	/** Its last stdin redirection: a file `<` names, or text a here-document or here-string gives; none when inherited. */
+	stdin?: { file: string } | "text";
 }
 
 /**
@@ -255,6 +257,7 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 	const commands: SimpleCommand[] = [];
 	let current: string[] = [];
 	let end = 0;
+	let stdin: SimpleCommand["stdin"];
 	let word: string | null = null;
 	const heredocs: Heredoc[] = [];
 	const endWord = () => {
@@ -266,8 +269,9 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length) commands.push({ argv: current, end, nested });
+		if (current.length) commands.push({ argv: current, end, nested, ...(stdin !== undefined && { stdin }) });
 		current = [];
+		stdin = undefined;
 	};
 	let i = 0;
 	const n = script.length;
@@ -355,15 +359,26 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 			i++;
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
-			if (word !== null && /^\d+$/.test(word)) word = null;
+			let fd = 0;
+			if (word !== null && /^\d+$/.test(word)) {
+				fd = Number(word);
+				word = null;
+			}
 			endWord();
 			let op = "";
 			while (i < n && /[<>&|-]/.test(script[i]!) && op.length < 3) op += script[i++];
-			if (op === "<<<") target();
-			else if (op.startsWith("<<")) heredocs.push({ tabs: op === "<<-", delimiter: target() });
-			else if (op.endsWith("&") && /\d|-/.test(script[i] ?? "")) {
+			if (op === "<<<") {
+				target();
+				if (fd === 0) stdin = "text";
+			} else if (op.startsWith("<<")) {
+				heredocs.push({ tabs: op === "<<-", delimiter: target() });
+				if (fd === 0) stdin = "text";
+			} else if (op.endsWith("&") && /\d|-/.test(script[i] ?? "")) {
 				while (/[\d-]/.test(script[i] ?? "")) i++;
-			} else target();
+			} else {
+				const file = target();
+				if (op === "<" && fd === 0) stdin = { file };
+			}
 		} else if (c === "$" && script.startsWith("((", i + 1)) {
 			// Arithmetic runs no program.
 			const close = script.indexOf("))", i + 3);
