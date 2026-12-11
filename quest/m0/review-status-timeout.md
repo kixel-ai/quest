@@ -37,4 +37,4 @@ Implementation design (`packages/cli/src/review.ts`, `test/review.test.ts`, `tes
 
 ## Related
 
-- [Confine read-only agy on macOS with a native Seatbelt profile](/quest/m1/agy-macos-seatbelt.md) - [kixel-ai/quest#1594](https://github.com/kixel-ai/quest/pull/1594) also updates `run()`'s signature and hit hung confined `agy models` probes
+- agy's macOS Seatbelt profile (`packages/cli/src/seatbelt.ts`) - [kixel-ai/quest#1594](https://github.com/kixel-ai/quest/pull/1594) also updates `run()`'s signature and hit hung confined `agy models` probes
