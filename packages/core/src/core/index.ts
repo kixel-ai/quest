@@ -89,6 +89,8 @@ export {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
+	type LandGenerated,
+	isGenerated,
 	type ManifestTask,
 	TASK_TIERS,
 	type TaskPick,

@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { implementer } from "../packages/cli/src/models-record";
+import { ranModel } from "../packages/cli/src/land-fix";
 import { fixes } from "../packages/cli/src/land-fixer";
 import type { Risk, Round, Tally } from "../packages/cli/src/review";
 import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
@@ -752,6 +753,10 @@ describe("PR records", () => {
 		expect(fixes("## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n")).toEqual([
 			"quest land watch",
 		]);
+		// Only a model's fixes count as land fixes: the watcher's base merge and a [land.generated] pass ran none.
+		const body =
+			"## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\nmechanical fix by quest land generate: `regenerated nix` (head y)\nmechanical fix by Claude: `add the file` (head z)\n";
+		expect(fixes(body).filter(ranModel)).toEqual(["Claude"]);
 	});
 
 	test("an Implementer line's own size follows its effort", () => {
