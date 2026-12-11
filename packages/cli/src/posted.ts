@@ -1,12 +1,11 @@
 // The `Agent:` entries a session introduced into PR bodies it posted itself, read from its own transcript alone. Every
 // tool call's input is text the session wrote, and every tool output or prompt is text it was given. A post is a
-// `gh pr` or `quest pr` create or edit, a `gh api` pulls write, or a forge tool's pull request create or update; it
-// carries the entries of its inline body, or of the calls that wrote its body file, that the session was not given
-// before writing them, nor rewords. So an entry a session carries from a body it read counts for whoever first posted
-// it, wherever that ran, with no body history or time window to read.
+// `gh pr` or `quest pr` create or edit, a `gh api` pulls write, or a forge tool's pull request create or update that
+// did not fail; it carries the entries of its inline body, or of the calls that wrote its body file and that no later
+// write removed, that the session was not given before writing them, nor rewords. So an entry a session carries from a
+// body it read counts for whoever first posted it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
-import { section } from "@kixel-ai/quest-core/core";
 import { eachLine, parseLine } from "./messages";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
@@ -18,12 +17,18 @@ export interface Posted {
 	entries: string[];
 }
 
-/** A tool call: the text it writes, and what its output returned, once read. */
+/** A tool call: the text it writes and removes, and what its output returned, once read. */
 interface Call {
 	id: string | null;
 	at: number;
 	name: string;
 	text: string[];
+	/** The files it writes by path, as an edit or patch names them; none for a command, which may write any it names. */
+	paths: string[];
+	/** The entries it removes from a file: an edit's replaced ones it does not keep, or a patch's `-` lines. */
+	dropped: string[];
+	/** The file it writes whole, and the entries it leaves there. */
+	whole: { path: string; entries: string[] } | null;
 	/** The shell command lines it runs, where it runs any. */
 	commands: string[];
 	/** A Codex `exec` script's source, which may call forge tools as functions. */
@@ -31,6 +36,8 @@ interface Call {
 	/** The `number` and `repository` arguments of a forge tool's call, as the tool takes them. */
 	forge: Forge | null;
 	output: string;
+	/** Whether it failed, as a command exiting nonzero does, so it posted nothing. */
+	failed: boolean;
 }
 
 interface Forge {
@@ -61,6 +68,8 @@ interface Post {
 	file: string | null;
 	number: number | null;
 	create: boolean;
+	/** Whether it posts to another repository, so its entries count for none of this one's PRs. */
+	elsewhere: boolean;
 }
 
 /**
@@ -71,10 +80,10 @@ function claim(steps: Step[], repository: string): Posted[] {
 	const known: Seen[] = [];
 	const wrote = new Map<string, Call>();
 	const claimed = new Set<string>();
-	const posts: { post: Post; entries: string[] }[] = [];
+	const posted: Posted[] = [];
 	for (const step of steps) {
 		if (step.kind === "given") {
-			for (const entry of agentItems(unescape(step.text))) known.push(seen(entry));
+			for (const entry of agentItems(unescape(step.text).replace(LINE_NUMBER, ""))) known.push(seen(entry));
 			continue;
 		}
 		const { call } = step;
@@ -84,32 +93,45 @@ function claim(steps: Step[], repository: string): Posted[] {
 			known.push(own);
 			if (!reworded) wrote.set(entry, call);
 		}
+		// A draft entry a later write removes before any post carries it was never posted.
+		for (const entry of call.dropped) if (wrote.get(entry) !== call) wrote.delete(entry);
+		if (call.whole !== null) {
+			const { path, entries } = call.whole;
+			for (const [entry, by] of wrote)
+				if (!entries.includes(entry) && !claimed.has(entry) && writes(by, basename(path))) wrote.delete(entry);
+		}
 		const post = postOf(call, repository);
-		if (post === null) continue;
+		if (post === null || call.failed) continue;
 		const file = post.file === null ? null : basename(post.file);
 		const entries = [...wrote]
-			.filter(([entry, by]) => !claimed.has(entry) && (by === call || (file !== null && mentions(by, file))))
+			.filter(([entry, by]) => !claimed.has(entry) && (by === call || (file !== null && writes(by, file))))
 			.map(([entry]) => entry);
 		for (const entry of entries) claimed.add(entry);
-		posts.push({ post, entries });
+		if (entries.length > 0 && !post.elsewhere && Number.isFinite(call.at))
+			posted.push({ at: call.at, number: post.number, entries });
 	}
-	return posts.flatMap(({ post, entries }) => {
-		if (entries.length === 0) return [];
-		// `gh pr create` prints the URL of the PR it opened.
-		const opened = post.create ? pullUrl(post.call.output, repository) : null;
-		if (opened === undefined) return [];
-		return [{ at: post.call.at, number: post.number ?? opened, entries }];
-	});
+	return posted;
 }
 
-/** Whether a call names `file`, as a write to it or a command reading or writing it does. */
-const mentions = (call: Call, file: string) => call.text.some((text) => text.includes(file));
+/** A Claude Code `Read` result's line-number gutter, which would hide the list items it shows. */
+const LINE_NUMBER = /^ *\d+(?:→|\t)/gm;
+
+/** Whether a call writes `file`: by its path where it names one, or by naming the file in a command it runs. */
+function writes(call: Call, file: string): boolean {
+	if (call.paths.some((path) => basename(path) === file)) return true;
+	if (call.commands.length === 0 && call.script === null) return false;
+	const named = new RegExp(`(?:^|[\\s'"\`=/<>(])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`);
+	return call.text.some((text) => named.test(text));
+}
 
 /** The share of two entries' distinct words they must share for one to reword the other rather than decide anew. */
-const REWORDED = 0.6;
+const REWORDED = 0.7;
 
 /** The leading words two entries share for one to reword the other, as one rewriting a later sentence does. */
 const LEADING = 8;
+
+/** The fewest words two entries' shared start must have to make one reword the other, as two short entries may share. */
+const PREFIX = 3;
 
 /** An entry the session saw, and its words in order. */
 interface Seen {
@@ -121,11 +143,12 @@ const seen = (entry: string): Seen => ({ entry, words: entry.toLowerCase().match
 
 /**
  * Whether entry `a` rewords `b`: they share {@link REWORDED} of their distinct words, by Jaccard index, or their first
- * {@link LEADING} words, or the shorter's words begin the longer's, as a script's search for the entry it replaces does.
+ * {@link LEADING} words, or the shorter's words, at least {@link PREFIX}, begin the longer's, as a script's search for the
+ * entry it replaces does.
  */
 function rewords(a: Seen, b: Seen): boolean {
 	const lead = Math.min(LEADING, a.words.length, b.words.length);
-	if (lead > 0 && a.words.slice(0, lead).every((word, i) => word === b.words[i])) return true;
+	if (lead >= PREFIX && a.words.slice(0, lead).every((word, i) => word === b.words[i])) return true;
 	const mine = new Set(a.words);
 	const theirs = new Set(b.words);
 	let shared = 0;
@@ -137,83 +160,140 @@ function rewords(a: Seen, b: Seen): boolean {
 const FORGE_POST = /(?:^|_)pull_request_(create|update)$/;
 
 /**
- * The post `call` makes in `repository`, or null for none: one naming another repository is none. A shell post is
- * read from its first `gh pr`, `quest pr`, or `gh api` pulls command.
+ * The post `call` makes, or null for none, read from a forge tool's arguments or a shell command's first `gh pr`,
+ * `quest pr`, or `gh api` pulls write. A PR its output prints, a URL as `gh` prints or a forge tool's answer, names
+ * the post's repository and number where its arguments name no number, or the same one.
  */
 function postOf(call: Call, repository: string): Post | null {
+	const post = postArguments(call);
+	if (post === null) return null;
+	const printed = target(call.output);
+	const named =
+		printed !== null && (post.number === null || printed.number === post.number)
+			? printed
+			: { repository: post.repository, number: post.number };
+	const elsewhere = named.repository !== null && named.repository.toLowerCase() !== repository;
+	return { call, file: post.file, number: named.number, create: post.create, elsewhere };
+}
+
+/** What a call's arguments say of its post: the body file it reads, and the PR and repository they name, if any. */
+interface Arguments {
+	file: string | null;
+	number: number | null;
+	repository: string | null;
+	create: boolean;
+}
+
+function postArguments(call: Call): Arguments | null {
 	const forge = FORGE_POST.exec(call.name);
-	if (forge && call.forge !== null) {
-		if (call.forge.repository !== null && call.forge.repository.toLowerCase() !== repository) return null;
-		return { call, file: null, number: call.forge.number, create: forge[1] === "create" };
-	}
+	if (forge && call.forge !== null) return { file: null, ...call.forge, create: forge[1] === "create" };
 	// A Codex `exec` script calls forge tools as functions, with an object of their arguments.
-	const scripted = call.script === null ? null : /pull_request_(create|update)\s*\(\s*\{(.*)/s.exec(call.script);
+	const scripted = call.script === null ? null : /pull_request_(create|update)\s*\(\s*\{([^}]*)/.exec(call.script);
 	if (scripted) {
 		const args = scripted[2]!;
-		const repo = /\brepository\s*:\s*["'`]([\w.-]+\/[\w.-]+)/.exec(args)?.[1];
-		if (repo !== undefined && repo.toLowerCase() !== repository) return null;
 		const number = /\bnumber\s*:\s*(\d+)/.exec(args)?.[1];
 		return {
-			call,
 			file: null,
 			number: number === undefined ? null : Number(number),
+			repository: /\brepository\s*:\s*["'`]([\w.-]+\/[\w.-]+)/.exec(args)?.[1] ?? null,
 			create: scripted[1] === "create",
 		};
 	}
-	for (const text of call.commands) {
+	for (const command of call.commands) {
+		// A backslash-newline continues a command on its next line.
+		const text = shellLines(command).replace(/\\\r?\n/g, " ");
 		const pr = new RegExp(
-			`${COMMAND}(?:gh|(?:bun run (?:--silent )?)?\\S*quest(?:\\s+--root\\s+\\S+)?)\\s+pr\\s+(create|edit)\\b(.*)`,
+			`${COMMAND}(?:gh|(?:bun run (?:--silent )?)?\\S*quest(?:\\s+--root\\s+\\S+)?)\\s+pr((?:\\s+(?:-R|--repo)[\\s=]\\S+)?)\\s+(create|edit)\\b(.*)`,
 		).exec(text);
 		if (pr) {
-			const args = pr[2]!;
-			const repo = /(?:^|\s)(?:-R|--repo)[\s=]['"]?([\w.-]+\/[\w.-]+)/.exec(args)?.[1];
-			if (repo !== undefined && repo.toLowerCase() !== repository) return null;
-			const named = pr[1] === "edit" ? editTarget(args, repository) : null;
-			if (named === undefined) return null;
-			const file = bodyFile(args, /(?:^|\s)(?:--body-file|-F)(?:=|\s*)(['"]?)([^\s'"]+)\1/);
-			if (file === undefined && !/(?:^|\s)(?:--body|-b)\b/.test(args)) return null;
-			return { call, file: file ?? null, number: named, create: pr[1] === "create" };
+			const args = `${pr[1]} ${pr[3]}`;
+			const file = bodyFile(pr[3]!, text.slice(0, pr.index + 1));
+			if (file === undefined) return null;
+			const edited = pr[2] === "edit" ? editTarget(pr[3]!) : null;
+			return {
+				file,
+				number: edited?.number ?? null,
+				repository:
+					edited?.repository ?? /(?:^|\s)(?:-R|--repo)[\s=]['"]?([\w.-]+\/[\w.-]+)/.exec(args)?.[1] ?? null,
+				create: pr[2] === "create",
+			};
 		}
 		const api = new RegExp(`${COMMAND}gh\\s+api\\b(.*)`).exec(text);
-		const path = api && /\brepos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?\b/.exec(api[1]!);
+		// The pull request itself, not its comments, reviews, or files.
+		const path = api && /\brepos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?(?![\w/])/.exec(api[1]!);
 		if (api && path && /\bbody=/.test(api[1]!)) {
-			if (path[1]!.toLowerCase() !== repository) return null;
-			const file = bodyFile(api[1]!, /\bbody=@(['"]?)([^\s'"]+)\1/);
-			return { call, file: file ?? null, number: path[2] ? Number(path[2]) : null, create: !path[2] };
+			const file = /\bbody=@(['"]?)([^\s'"]+)\1/.exec(api[1]!)?.[2];
+			return {
+				file: file === undefined || STDIN.includes(file) ? null : file,
+				number: path[2] ? Number(path[2]) : null,
+				repository: path[1]!,
+				create: !path[2],
+			};
 		}
 	}
 	return null;
 }
 
+/**
+ * A command's lines without its here-documents' bodies, which are a command's input, such as a script whose text names
+ * posts it never makes, rather than commands.
+ */
+function shellLines(command: string): string {
+	const lines: string[] = [];
+	const ends: string[] = [];
+	for (const line of command.split("\n")) {
+		if (ends.length > 0) {
+			if (line === ends[0]) ends.shift();
+			continue;
+		}
+		lines.push(line);
+		for (const match of line.matchAll(/(?<!<)<<(?![<-])\s*(['"]?)([\w.-]+)\1/g)) ends.push(match[2]!);
+	}
+	return lines.join("\n");
+}
+
 /** Where a command line starts a command: its start, after a separator or `$(`, then any variable assignments. */
 const COMMAND = String.raw`(?:^|[;&|(\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*`;
 
-/** The body file `args` names by `pattern`, or `undefined` for none; stdin reads the call's own text. */
-function bodyFile(args: string, pattern: RegExp): string | null | undefined {
-	const file = pattern.exec(args)?.[2];
-	if (file === undefined) return undefined;
-	return ["-", "/dev/stdin", "/dev/fd/0"].includes(file) ? null : file;
+const STDIN = ["-", "/dev/stdin", "/dev/fd/0"];
+
+/**
+ * The body file a `gh pr` post's `args` read, null for a body in the command's own text, or `undefined` for a post with
+ * no body. `--body "$(cat FILE)"`, stdin redirected from FILE, and stdin piped from `cat FILE` in `before`, the line up
+ * to the command and its separator, all read FILE.
+ */
+function bodyFile(args: string, before: string): string | null | undefined {
+	const read = /(?:^|\s)(?:--body-file|-F)(?:=|\s*)(['"]?)([^\s'"]+)\1/.exec(args)?.[2];
+	const inline = /(?:^|\s)(?:--body|-b)(?:=|\s+)(.*)/.exec(args)?.[1];
+	if (read === undefined) {
+		if (inline === undefined) return undefined;
+		return /^["']?\$\(\s*cat\s+(['"]?)([^\s'"()<][^\s'"()]*)\1\s*\)/.exec(inline)?.[2] ?? null;
+	}
+	if (!STDIN.includes(read)) return read;
+	return (
+		/(?:^|[^<])<(?![<(])\s*(['"]?)([^\s'"<>]+)\1/.exec(args)?.[2] ??
+		/\bcat\s+(['"]?)([^\s'"|]+)\1\s*\|$/.exec(before)?.[2] ??
+		null
+	);
 }
 
-/** The PR a `gh pr edit`'s arguments name, null for none, or `undefined` for one in another repository. */
-function editTarget(args: string, repository: string): number | null | undefined {
+/** The PR a `gh pr edit`'s arguments name by number or URL, or null for none, as a bare edit of the branch's PR. */
+function editTarget(args: string): { number: number; repository: string | null } | null {
 	const first = /^\s+(\S+)/.exec(args)?.[1];
 	if (first === undefined) return null;
-	if (/^\d+$/.test(first)) return Number(first);
-	return /\/pull\/\d+/.test(first) ? (pullUrl(first, repository) ?? undefined) : null;
+	if (/^\d+$/.test(first)) return { number: Number(first), repository: null };
+	const url = PULL_URL.exec(first);
+	return url ? { number: Number(url[2]), repository: url[1]! } : null;
 }
 
-/** The PR number of the first PR URL in `text`, null for none, or `undefined` where it is in another repository. */
-function pullUrl(text: string, repository: string): number | null | undefined {
-	const url = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(text);
-	if (!url) return null;
-	return url[1]!.toLowerCase() === repository ? Number(url[2]) : undefined;
-}
+const PULL_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 
-/** The `Agent:` entries a PR body lists under `## Decisions`, each with its whitespace collapsed. */
-export function agentEntries(body: string): string[] {
-	const bounds = section(body, "Decisions");
-	return bounds === null ? [] : agentItems(body.slice(bounds.start, bounds.end));
+/** The PR an output names: the first PR URL in it, as `gh` prints, or a forge tool's answer naming its repository and number. */
+function target(output: string): { repository: string; number: number } | null {
+	const url = PULL_URL.exec(output);
+	if (url) return { repository: url[1]!, number: Number(url[2]) };
+	const answer = /"repository"\s*:\s*"([\w.-]+\/[\w.-]+)"\s*,\s*"number"\s*:\s*(\d+)/.exec(unescape(output));
+	return answer ? { repository: answer[1]!, number: Number(answer[2]) } : null;
 }
 
 /** The `Agent:` list items in `text`, wherever they are, each with its continuation lines and whitespace collapsed. */
@@ -243,14 +323,21 @@ function quotedItems(text: string): string[] {
 
 /** The `Agent:` list items `text` writes, an `apply_patch` envelope's in its `+` lines, whose marks would hide them. */
 function writtenItems(text: string): string[] {
-	if (!text.includes("*** Begin Patch")) return agentItems(text);
-	return agentItems(
-		text
-			.split("\n")
-			.flatMap((l) => (l.startsWith("+") ? [l.slice(1)] : []))
-			.join("\n"),
-	);
+	return agentItems(text.includes(PATCH) ? patchLines(text, "+") : text);
 }
+
+const PATCH = "*** Begin Patch";
+
+/** The lines of an `apply_patch` envelope marked `mark`, without it. */
+const patchLines = (patch: string, mark: "+" | "-") =>
+	patch
+		.split("\n")
+		.flatMap((line) => (line.startsWith(mark) ? [line.slice(1)] : []))
+		.join("\n");
+
+/** The files an `apply_patch` envelope adds, updates, or moves to. */
+const patchPaths = (patch: string) =>
+	[...patch.matchAll(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm)].map((match) => match[1]!.trim());
 
 /** `text` with JSON and JavaScript string escapes decoded, as `gh --json` prints a body and a script quotes its strings. */
 function unescape(text: string): string {
@@ -304,12 +391,30 @@ function forgeOf(name: string, input: unknown): Forge | null {
 }
 
 /** Whether text may hold an entry or a post, which is all claiming reads of it. */
-const RELEVANT = /Agent:|\bpr\s+(?:create|edit)\b|\bgh\s+api\b|pull_request_|github\.com\//;
+const RELEVANT = /Agent:|\bpr\s+(?:(?:-R|--repo)[\s=]\S+\s+)?(?:create|edit)\b|\bgh\s+api\b|pull_request_/;
 
-/** `call`, with its text dropped unless it may add an entry or post one, as most calls do neither. */
-function kept(call: Call): Call {
-	if (FORGE_POST.test(call.name) || call.text.some((text) => RELEVANT.test(text))) return call;
-	return { ...call, text: [], commands: [], script: null };
+/** The fields of a call its harness reads from its input. */
+type Input = Pick<Call, "id" | "at" | "name" | "text" | "commands" | "script" | "forge"> &
+	Partial<Pick<Call, "paths" | "dropped" | "whole">>;
+
+/** A call from what its harness read of `input`, or null for one that can neither write an entry nor post one. */
+function call(input: Input): Call | null {
+	if (!FORGE_POST.test(input.name) && !input.text.some((text) => RELEVANT.test(text))) return null;
+	const patches = input.text.filter((text) => text.includes(PATCH));
+	return {
+		paths: patches.flatMap(patchPaths),
+		dropped: patches.flatMap((patch) => agentItems(patchLines(patch, "-"))),
+		whole: null,
+		...input,
+		output: "",
+		failed: false,
+	};
+}
+
+/** Record `output` for `made`, and whether it failed without printing the PR it posted, as a later command may. */
+function answer(made: Call, output: string, failed: boolean): void {
+	made.output += output;
+	made.failed = (made.failed || failed) && target(made.output) === null;
 }
 
 /** Add given `text` to `steps`, when it holds an entry an authored one could match. */
@@ -320,13 +425,30 @@ function given(steps: Step[], text: string): void {
 const timeOf = (record: Record<string, unknown>) =>
 	typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
 
+/**
+ * Visit each record of the transcript at `path` whose line `wanted` keeps, as most lines hold nothing claiming reads,
+ * skipping a line that is not JSON as the other transcript readers do.
+ */
+function eachRecord(path: string, wanted: (line: string) => boolean, visit: (record: Record<string, unknown>) => void) {
+	eachLine(path, (line, complete) => {
+		if (!wanted(line)) return;
+		const record = parseLine(path, line, complete, () => {});
+		if (record) visit(record);
+	});
+}
+
+/** Whether a line may hold an entry, a post, or the output of a call in `calls`, under `key`. */
+const wanted = (calls: Map<string, Call>, key: string) => (line: string) =>
+	line.includes("Agent:") ||
+	RELEVANT.test(line) ||
+	(calls.size > 0 &&
+		[...line.matchAll(new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, "g"))].some((match) => calls.has(match[1]!)));
+
 /** A Claude Code log's tool calls, outputs, and prompts, in order; a sub-agent's sidechain turns are its own. */
 function claudeSteps(path: string, id: string): Step[] {
 	const steps: Step[] = [];
 	const calls = new Map<string, Call>();
-	eachLine(path, (line, complete) => {
-		const record = parseLine(path, line, complete);
-		if (!record) return;
+	eachRecord(path, wanted(calls, "tool_use_id"), (record) => {
 		// A sub-agent's turns carry its parent's session ID beside its own agent ID.
 		const own = record.agentId === id || (record.isSidechain !== true && (record.sessionId ?? id) === id);
 		if (!own) return;
@@ -335,45 +457,62 @@ function claudeSteps(path: string, id: string): Step[] {
 			for (const block of content as Record<string, unknown>[]) {
 				if (block?.type !== "tool_use") continue;
 				const name = String(block.name);
-				const input = block.input as Record<string, unknown> | undefined;
-				const command = name === "Bash" && typeof input?.command === "string" ? [input.command] : [];
-				const call = kept({
+				const input = (block.input ?? {}) as Record<string, unknown>;
+				const file = typeof input.file_path === "string" ? input.file_path : null;
+				const made = call({
 					id: String(block.id),
 					at: timeOf(record),
 					name,
 					text: inputText(input),
-					commands: command,
+					commands: name === "Bash" && typeof input.command === "string" ? [input.command] : [],
 					script: null,
 					forge: forgeOf(name, input),
-					output: "",
+					paths: file === null ? [] : [file],
+					dropped: replaced(input),
+					whole:
+						name === "Write" && file !== null && typeof input.content === "string"
+							? { path: file, entries: agentItems(input.content) }
+							: null,
 				});
-				calls.set(call.id!, call);
-				steps.push({ kind: "call", call });
+				if (made === null) continue;
+				calls.set(made.id!, made);
+				steps.push({ kind: "call", call: made });
 			}
 		} else if (record.type === "user") {
-			for (const block of Array.isArray(content) ? (content as Record<string, unknown>[]) : [])
-				if (block?.type === "tool_result") {
-					const call = calls.get(String(block.tool_use_id));
-					if (call && call.text.length > 0) call.output += contentText(block.content);
-				}
+			for (const block of Array.isArray(content) ? (content as Record<string, unknown>[]) : []) {
+				const made = block?.type === "tool_result" ? calls.get(String(block.tool_use_id)) : undefined;
+				if (made) answer(made, contentText(block.content), block.is_error === true);
+			}
 			given(steps, contentText(content));
 		}
 	});
 	return steps;
 }
 
-/** The command line a Codex shell tool call runs: `exec_command`'s `cmd`, or `shell`'s argv, whose last word is a script. */
+/** The entries an `Edit` or `MultiEdit` replaces and does not write back. */
+function replaced(input: Record<string, unknown>): string[] {
+	const edits = (Array.isArray(input.edits) ? input.edits : [input]) as Record<string, unknown>[];
+	const items = (key: string) => edits.flatMap((edit) => agentItems(String(edit?.[key] ?? "")));
+	const kept = items("new_string");
+	return items("old_string").filter((entry) => !kept.includes(entry));
+}
+
+/** The command line a Codex shell tool call runs: `exec_command`'s `cmd`, or `shell`'s argv, a `sh -c` script's last word. */
 function codexCommand(name: string, input: unknown): string[] {
 	const args = input as Record<string, unknown> | null;
 	if (name === "exec_command" && typeof args?.cmd === "string") return [args.cmd];
-	if (name === "shell" && Array.isArray(args?.command)) return [args.command.map(String).join(" ")];
-	return [];
+	if (name !== "shell" || !Array.isArray(args?.command)) return [];
+	const argv = args.command.map(String);
+	return [argv.length >= 3 && /^-\w*c$/.test(argv.at(-2)!) ? argv.at(-1)! : argv.join(" ")];
 }
 
 /** The command lines a Codex `exec` script passes as `cmd` string literals, decoded. */
 function scriptCommands(script: string): string[] {
 	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map((match) => unescape(match[2]!));
 }
+
+/** A Codex tool output's nonzero exit code, as a command's answer or an `exec` script's result reports it. */
+const FAILED = /\\?"exit_code\\?"\s*:\s*[1-9]|\bProcess exited with code [1-9]/;
 
 /** How long after a fork's first instant Codex may still be stamping the history it copied from its parent. */
 export const FORK_COPY = 1_000;
@@ -386,50 +525,54 @@ function codexSteps(path: string): Step[] {
 	const steps: Step[] = [];
 	const calls = new Map<string, Call>();
 	let forked: number | null = null;
-	eachLine(path, (line, complete) => {
-		const record = parseLine(path, line, complete);
-		const item = record?.payload as Record<string, unknown> | undefined;
-		if (!record || !item) return;
-		if (record.type === "session_meta" && typeof item.forked_from_id === "string") forked = timeOf(record);
-		if (record.type !== "response_item") return;
-		const at = timeOf(record);
-		if (item.type === "function_call" || item.type === "custom_tool_call") {
-			let input: unknown = item.type === "function_call" ? item.arguments : item.input;
-			if (item.type === "function_call" && typeof input === "string") {
-				try {
-					input = JSON.parse(input);
-				} catch {
-					// Arguments that are not JSON are read as the text they are.
+	const relevant = wanted(calls, "call_id");
+	eachRecord(
+		path,
+		(line) => line.includes('"session_meta"') || relevant(line),
+		(record) => {
+			const item = record.payload as Record<string, unknown> | undefined;
+			if (!item) return;
+			if (record.type === "session_meta" && typeof item.forked_from_id === "string") forked = timeOf(record);
+			if (record.type !== "response_item") return;
+			const at = timeOf(record);
+			if (item.type === "function_call" || item.type === "custom_tool_call") {
+				let input: unknown = item.type === "function_call" ? item.arguments : item.input;
+				if (item.type === "function_call" && typeof input === "string") {
+					try {
+						input = JSON.parse(input);
+					} catch {
+						// Arguments that are not JSON are read as the text they are.
+					}
 				}
+				const text = inputText(input);
+				if (forked !== null && !(at >= forked + FORK_COPY)) {
+					given(steps, text.join("\n"));
+					return;
+				}
+				const name = String(item.name);
+				const script =
+					item.type === "custom_tool_call" && name === "exec" && typeof input === "string" ? input : null;
+				const made = call({
+					id: typeof item.call_id === "string" ? item.call_id : null,
+					at,
+					name,
+					text,
+					commands: script === null ? codexCommand(name, input) : scriptCommands(script),
+					script,
+					forge: forgeOf(name, input),
+				});
+				if (made === null) return;
+				if (made.id !== null) calls.set(made.id, made);
+				steps.push({ kind: "call", call: made });
+			} else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+				const text = contentText(item.output);
+				const made = calls.get(String(item.call_id));
+				if (made) answer(made, text, FAILED.test(text));
+				given(steps, text);
+			} else if (item.type === "message" && item.role !== "assistant") {
+				given(steps, contentText(item.content));
 			}
-			const text = inputText(input);
-			if (forked !== null && !(at >= forked + FORK_COPY)) {
-				given(steps, text.join("\n"));
-				return;
-			}
-			const name = String(item.name);
-			const script =
-				item.type === "custom_tool_call" && name === "exec" && typeof input === "string" ? input : null;
-			const call = kept({
-				id: typeof item.call_id === "string" ? item.call_id : null,
-				at,
-				name,
-				text,
-				commands: script === null ? codexCommand(name, input) : scriptCommands(script),
-				script,
-				forge: forgeOf(name, input),
-				output: "",
-			});
-			if (call.id !== null) calls.set(call.id, call);
-			steps.push({ kind: "call", call });
-		} else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
-			const text = contentText(item.output);
-			const call = calls.get(String(item.call_id));
-			if (call && call.text.length > 0) call.output += text;
-			given(steps, text);
-		} else if (item.type === "message" && item.role !== "assistant") {
-			given(steps, contentText(item.content));
-		}
-	});
+		},
+	);
 	return steps;
 }

@@ -41,16 +41,14 @@ import { keptSessions, savedAdvice, unlisted, untrackedSession } from "./advise"
 import { savedAgySessions } from "./agent";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
+	type Asked,
 	type BodyVersion,
 	type DecisionRow,
-	type SurfacingRow,
-	type Transcript,
+	sessionDecisions,
 	bodyHistory,
 	decisionRows,
 	firstSent,
-	sessionDecisions,
-	sessionTranscript,
-	surfacingRows,
+	sessionAnswers,
 } from "./decisions";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
@@ -336,10 +334,8 @@ export interface Usage {
 	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
 	unreadPaths: number[];
 	online: OnlineRow[];
-	/** The decisions this host's reported sessions made in the window, asked or unasked, and how they were answered. */
+	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
 	decisions: DecisionRow[];
-	/** The same decisions by seat across categories, with the share surfaced. */
-	surfacing: SurfacingRow[];
 	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
 	unreadDecisions: { harness: string; session: string | null; error: string }[];
 	/**
@@ -2132,13 +2128,13 @@ interface DecisionReport {
 }
 
 /**
- * The decisions this host's sessions of `records` made since the window opened, asked and unasked, each as the sender
- * first sent it where it has, else with its PR's body at the decision and an `unknown` rules version, since the quest
- * a past session ran is not known here.
+ * The decisions this host's sessions of `records` asked since the window opened, each as the sender first sent it
+ * where it has, else with its PR's body at the answer and an `unknown` rules version, since the quest a past session
+ * ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
 	const { client, repository, pulls, since, records, only, unread, started, known } = report;
-	const asked: ({ session: Session; record: SessionRecord } & Transcript)[] = [];
+	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
 		if (session.skippedLines > 0 && session.id !== null) {
@@ -2150,9 +2146,8 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 			continue;
 		}
 		try {
-			const transcript = sessionTranscript(session, key(repository));
-			if (transcript && transcript.answers.length + transcript.posts.length > 0)
-				asked.push({ session, record, ...transcript });
+			const answers = sessionAnswers(session, key(repository));
+			if (answers?.length) asked.push({ session, record, answers });
 		} catch (error) {
 			unread.push({
 				harness: session.harness,
@@ -2166,6 +2161,8 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 			sessionDecisions({
 				repository: key(repository),
 				...each,
+				// Unasked decisions reach only the store, whose views roll them up.
+				posts: [],
 				pulls,
 				history,
 				start: startOf(each.session, started),
@@ -2230,7 +2227,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let incomplete: Session[] = [];
 	let folded: Session[] = dropped;
 	let decisions: DecisionRow[] = [];
-	let surfacing: SurfacingRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
@@ -2307,21 +2303,20 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						started,
 						posted,
 					});
-		const made = await reportedDecisions({
-			client,
-			repository,
-			pulls: all,
-			since,
-			// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
-			// session on a PR, keeping only the decisions on the PRs it reports.
-			records: new Map([...records, ...unplaced]),
-			only,
-			unread: unreadDecisions,
-			started,
-			known,
-		});
 		decisions = decisionRows(
-			made,
+			await reportedDecisions({
+				client,
+				repository,
+				pulls: all,
+				since,
+				// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
+				// session on a PR, keeping only the decisions on the PRs it reports.
+				records: new Map([...records, ...unplaced]),
+				only,
+				unread: unreadDecisions,
+				started,
+				known,
+			}),
 			new Map(
 				all.flatMap((each) =>
 					each.state === "merged" && each.closed !== null
@@ -2330,7 +2325,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				),
 			),
 		);
-		surfacing = surfacingRows(made);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
 			for (const session of left) for (const spent of session.models) add(unattributed, spent);
@@ -2384,7 +2378,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		decisions,
-		surfacing,
 		unreadDecisions,
 		breakages,
 		unreadCauses: [...unreadCauses],
@@ -2644,7 +2637,7 @@ export function usageLines(report: Usage): string[] {
 		),
 	);
 	section(
-		"Decisions, by rules, category, and asker, asked or made unasked as an Agent: entry under ## Decisions; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they concern by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
+		"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
 		table(
 			report.decisions.map((d) => [
 				" ",
@@ -2655,7 +2648,7 @@ export function usageLines(report: Usage): string[] {
 				d.model,
 				d.effort,
 				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
-				`${d.asked} asked, ${d.unasked} unasked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
+				`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
 					d.agreement === null
 						? ""
 						: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
@@ -2664,21 +2657,6 @@ export function usageLines(report: Usage): string[] {
 				}; escaped ${d.escaped}/${d.judged}${
 					d.escape === null ? "" : ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
 				}`,
-			]),
-		),
-	);
-	section(
-		"Decisions surfaced, by rules and asker across categories; surfaced is the 95% Wilson interval of the share asked rather than made unasked:",
-		table(
-			report.surfacing.map((d) => [
-				" ",
-				d.rulesVersion,
-				d.role,
-				d.harness,
-				d.model,
-				d.effort,
-				d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
-				`surfaced ${d.asked}/${d.asked + d.unasked} (${Math.round(100 * d.surfaced.low)}-${Math.round(100 * d.surfaced.high)}%)`,
 			]),
 		),
 	);

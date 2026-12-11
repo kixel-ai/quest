@@ -7,9 +7,9 @@ import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } fr
 import {
 	decisionRows,
 	firstSent,
+	sessionAnswers,
 	sessionDecisions,
-	sessionTranscript,
-	surfacingRows,
+	sessionPosts,
 	wilson,
 } from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/usage";
@@ -146,14 +146,15 @@ function build(
 	{ rulesVersion, ...more }: Partial<Parameters<typeof sessionDecisions>[0]> & { rulesVersion?: string } = {},
 ): DecisionRecord[] {
 	const s = session(files, extra);
-	const transcript = sessionTranscript(s, "acme/proj");
-	return transcript === null
+	const answers = sessionAnswers(s, "acme/proj");
+	return answers === null
 		? []
 		: sessionDecisions({
 				repository: "acme/proj",
 				session: s,
 				record: record(role, [7], "A", rulesVersion),
-				...transcript,
+				answers,
+				posts: sessionPosts(s, "acme/proj")!,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
 				known: ["acme/proj"],
@@ -635,25 +636,16 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	// #7 escaped its first week, and counts once for its two decisions; #8 merged too recently to judge; #10's one
 	// decision was answered after it merged, so it judges nothing.
 	const merged = Date.parse("2026-11-07T00:00:00Z");
-	const made = [
-		decision(1, {}),
-		decision(2, { answer: "other-option", number: 8 }),
-		decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-		decision(4, { answer: "override", number: null }),
-		decision(5, { category: "merge-pick", number: 9 }),
-		decision(6, { rulesVersion: "v2" }),
-		decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
-		// Made unasked, so it counts toward its row's surfaced share and none of its answers.
-		decision(1, {
-			surfaced: false,
-			recommended: null,
-			picked: null,
-			answer: null,
-			load: { prompts: 0, waiting: 0, answerMs: null },
-		}),
-	];
 	const rows = decisionRows(
-		made,
+		[
+			decision(1, {}),
+			decision(2, { answer: "other-option", number: 8 }),
+			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
+			decision(4, { answer: "override", number: null }),
+			decision(5, { category: "merge-pick", number: 9 }),
+			decision(6, { rulesVersion: "v2" }),
+			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
+		],
 		new Map([
 			[7, { merged, escaped: true }],
 			[8, { merged, escaped: null }],
@@ -661,17 +653,11 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 			[10, { merged, escaped: true }],
 		]),
 	);
-	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.unasked, r.pulls, r.answered, r.agreed])).toEqual([
-		["v1", "merge-pick", 1, 0, 1, 1, 1],
-		["v1", "scope", 4, 1, 2, 3, 1],
-		["v2", "scope", 1, 0, 1, 1, 1],
-		["v3", "scope", 1, 0, 1, 1, 1],
-	]);
-	// Across categories, the v1 seat asked 5 of the 6 decisions it made.
-	expect(surfacingRows(made).map((r) => [r.rulesVersion, r.asked, r.unasked, r.surfaced])).toEqual([
-		["v1", 5, 1, wilson(5, 6)],
-		["v2", 1, 0, wilson(1, 1)],
-		["v3", 1, 0, wilson(1, 1)],
+	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
+		["v1", "merge-pick", 1, 1, 1, 1],
+		["v1", "scope", 4, 2, 3, 1],
+		["v2", "scope", 1, 1, 1, 1],
+		["v3", "scope", 1, 1, 1, 1],
 	]);
 	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));

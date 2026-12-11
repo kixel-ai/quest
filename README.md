@@ -3535,11 +3535,11 @@ it and reports the PRs' records alone. Each PR with sessions reports tokens,
 observed CPU, active turn time, timed waits, and the unknown remainder. It
 apportions each shared session across its PRs and flags sessions without
 turn or wait measurements. Wait totals by kind can overlap.
-A `Decisions` rollup reads the [decisions](#session-records) this host's reported sessions put to a
-person or made unasked as `Agent:` entries in the window, grouped by `rulesVersion`, category, role, harness, model,
-effort, and writer arm: how many were asked and made unasked and on how many PRs, how many of those answered against a recommendation agreed with it, with
+A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
+person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
+many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
 the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it concerns, so `--pr` and `--quest` keep the decisions made on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. A `Decisions surfaced` rollup totals each seat's decisions across categories with the 95% Wilson interval of the share asked, since unasked decisions are all `local-choice`, which no asked one is. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
+typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 token-max and reads the corresponding start records on that host. Those records
@@ -3857,12 +3857,13 @@ version of the `quest` that queued the session, `unknown` for a session queued b
 Each `Agent:` entry a session introduced into a PR body it posted itself is one unasked `local-choice` decision,
 numbered apart from the asked ones in the order it posted them, read from its own transcript as its answers are. A
 post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
-forge tool's pull request create or update, and it carries the entries of its inline body or of the tool calls that
-wrote its body file. An entry the session was given before it wrote it, in a tool's output or a prompt, is carried,
-not introduced, as is one rewording an entry it was given or wrote before (sharing 60% of its words or its first
-eight, or beginning it),
-so an entry counts once, for the session that first posted it, however many sessions rewrite the body, and one
-removed later still counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
+forge tool's pull request create or update, that did not fail; it carries the entries of its inline body or of the
+tool calls that wrote its body file and that no later write removed. Where its output names the PR, as `gh pr create`
+prints its URL, that PR and repository count over the command's. An entry the session was given before it wrote it,
+in a tool's output or a prompt, is carried, not introduced, as is one rewording an entry it was given or wrote before
+(sharing 70% of its words or its first eight, or beginning it with at least three), so an entry counts once, for
+the session that first posted it, however many sessions rewrite the body, and one removed after it was posted still
+counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
 names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the
 session had asked on the PR by then. A session with no transcript, as an Antigravity writer, has none.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, asked and unasked apart, so a resend

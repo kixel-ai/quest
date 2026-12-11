@@ -38,13 +38,14 @@ import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import { scrapeCacheMetrics } from "./cache-metrics";
 import {
+	type Asked,
 	type BodyVersion,
-	type Transcript,
 	bodyHistory,
 	firstSent,
 	pruneFirstSent,
+	sessionAnswers,
 	sessionDecisions,
-	sessionTranscript,
+	sessionPosts,
 	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
@@ -53,6 +54,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
+import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
@@ -1355,12 +1357,13 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: ({ session: Session; record: SessionRecord } & Transcript)[] = [];
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
 		try {
-			const transcript = sessionTranscript(session, name);
-			if (!transcript || transcript.answers.length + transcript.posts.length === 0) continue;
-			sessions.push({ session, record, ...transcript });
+			const answers = sessionAnswers(session, name) ?? [];
+			const posts = sessionPosts(session, name) ?? [];
+			if (answers.length + posts.length === 0) continue;
+			sessions.push({ session, record, answers, posts });
 		} catch (error) {
 			notes.push(
 				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,

@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { agentEntries, agentItems, postedEntries } from "../packages/cli/src/posted";
+import { agentItems, postedEntries } from "../packages/cli/src/posted";
 import { tempDir } from "./fixture";
 
-const file = (...records: object[]) => {
+/** A transcript of `records`, a string being a line as written, such as one a crash cut short. */
+const file = (...records: (object | string)[]) => {
 	const path = join(tempDir(), "t.jsonl");
-	writeFileSync(path, `${records.map((r) => JSON.stringify(r)).join("\n")}\n`);
+	writeFileSync(path, `${records.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n")}\n`);
 	return path;
 };
 
@@ -33,6 +34,16 @@ const result = (id: string, content: string, extra: object = {}) => ({
 	...extra,
 });
 
+/** A Claude Code tool result for call `id` that failed. */
+const failure = (id: string, content: string) => ({
+	type: "user",
+	timestamp: tick(),
+	message: {
+		role: "user",
+		content: [{ type: "tool_result", tool_use_id: id, content, is_error: true }],
+	},
+});
+
 const body = (...entries: string[]) =>
 	`Summary.\n\n## Decisions\n\n${entries.map((e) => `- Agent: ${e}`).join("\n")}\n`;
 
@@ -40,12 +51,10 @@ const claude = (...records: object[]) =>
 	postedEntries("claude", "s1", [file(...records)], "acme/proj").map(({ number, entries }) => [number, entries]);
 
 describe("agentItems", () => {
-	test("reads each Agent: entry under ## Decisions, joining wrapped lines, whatever the line endings", () => {
+	test("reads each Agent: entry once, joining wrapped lines, whatever the line endings", () => {
 		const text =
-			"## Decisions\r\n\r\n- Agent: kept the\r\n  old flag\r\n- Maintainer: x\r\n* Agent: two\r\n  - nested\r\n";
-		expect(agentEntries(text)).toEqual(["kept the old flag", "two"]);
-		expect(agentEntries("- Agent: outside\n")).toEqual([]);
-		expect(agentItems("- Agent: outside\n- Agent: outside\n")).toEqual(["outside"]);
+			"## Decisions\r\n\r\n- Agent: kept the\r\n  old flag\r\n- Maintainer: x\r\n* Agent: two\r\n  - nested\r\n- Agent: two\n";
+		expect(agentItems(text)).toEqual(["kept the old flag", "two"]);
 	});
 });
 
@@ -251,6 +260,142 @@ describe("postedEntries", () => {
 		);
 		expect(postedEntries("codex", "x1", [path], "acme/proj").map((p) => [p.number, p.entries])).toEqual([
 			[7, ["patched in"]],
+		]);
+	});
+
+	test("an entry a Read showed, behind its line numbers, is carried", () => {
+		const shown = body("kept the old flag")
+			.split("\n")
+			.map((line, i) => `${String(i + 1).padStart(6)}→${line}`)
+			.join("\n");
+		expect(
+			claude(
+				call("Read", { file_path: "/w/.tmp/pr.md" }, "r"),
+				result("r", shown),
+				call("Write", {
+					file_path: "/w/.tmp/pr.md",
+					content: body("kept the old flag", "named it plainly"),
+				}),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+			),
+		).toEqual([[7, ["named it plainly"]]]);
+	});
+
+	test("a short entry that only starts like one the session was given is new", () => {
+		expect(
+			claude(
+				call("Bash", { command: "gh pr view 7 --json body" }, "v"),
+				result("v", JSON.stringify({ body: body("kept tests") })),
+				call("Bash", {
+					command: `gh pr edit 7 --body "${body("kept tests", "kept tests green by pinning the store's clock")}"`,
+				}),
+			),
+		).toEqual([[7, ["kept tests green by pinning the store's clock"]]]);
+	});
+
+	test("a failed post posts nothing, leaving its entries to the next, unless it printed its PR", () => {
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("one") }),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }, "f"),
+				failure("f", "GraphQL: Could not resolve"),
+				call("Bash", { command: "gh pr edit 8 --body-file .tmp/pr.md" }),
+				// A later command failing leaves the post it printed.
+				call("Bash", { command: `gh pr edit 9 --body "${body("two")}" && false` }, "g"),
+				failure("g", "https://github.com/acme/proj/pull/9\n"),
+			),
+		).toEqual([
+			[8, ["one"]],
+			[9, ["two"]],
+		]);
+	});
+
+	test("a draft entry rewritten or removed before any post never counts", () => {
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("first draft", "kept") }),
+				call("Edit", { file_path: "/w/.tmp/pr.md", old_string: "- Agent: first draft\n", new_string: "" }),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+				call("Write", { file_path: "/w/.tmp/notes.md", content: body("a note") }),
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("kept", "second draft") }),
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("kept", "third draft") }),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+			),
+		).toEqual([
+			[7, ["kept"]],
+			[7, ["third draft"]],
+		]);
+	});
+
+	test("a body file counts only the calls that write it, not ones naming it in passing", () => {
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/notes.md", content: `Post .tmp/pr.md later.\n${body("a note")}` }),
+				call("Bash", { command: `printf '%s' "${body("a backup")}" > .tmp/pr.md.bak` }),
+				call("Bash", { command: `printf '%s' "${body("posted")}" > .tmp/pr.md` }),
+				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
+			),
+		).toEqual([[7, ["posted"]]]);
+	});
+
+	test("a here-document is a command's input, not commands, but may be a post's body", () => {
+		const script = ["python3 - <<'EOF'", 'cmd = "cat .tmp/pr.md | gh pr edit 7 -F -"', "EOF"].join("\n");
+		expect(
+			claude(
+				call("Write", { file_path: "/w/.tmp/pr.md", content: body("drafted") }),
+				call("Bash", { command: script }),
+				call("Bash", { command: `gh pr edit 8 -F - <<'EOF'\n${body("inline")}EOF\ngh pr view 8` }),
+			),
+		).toEqual([[8, ["inline"]]]);
+	});
+
+	test("reads a body from $(cat FILE), stdin redirected or piped from FILE, and a command continued across lines", () => {
+		const posts = (command: string) =>
+			claude(call("Write", { file_path: "/w/.tmp/pr.md", content: body("one") }), call("Bash", { command }));
+		expect(posts(`gh pr edit 7 --body "$(cat .tmp/pr.md)"`)).toEqual([[7, ["one"]]]);
+		expect(posts("gh pr edit 7 -F - < .tmp/pr.md")).toEqual([[7, ["one"]]]);
+		expect(posts("cat .tmp/pr.md | gh pr edit 7 -F -")).toEqual([[7, ["one"]]]);
+		expect(posts("gh pr -R acme/proj edit 7 \\\n  --body-file .tmp/pr.md")).toEqual([[7, ["one"]]]);
+		expect(posts("gh pr -R other/repo edit 7 --body-file .tmp/pr.md")).toEqual([]);
+		expect(posts("gh api repos/acme/proj/pulls/7/comments -f body=@.tmp/pr.md")).toEqual([]);
+	});
+
+	test("the PR a post's output prints names its repository, and a call with no time is no post", () => {
+		expect(
+			claude(
+				call("Bash", { command: `cd ../other && gh pr edit 3 --body "${body("elsewhere")}"` }, "o"),
+				result("o", "https://github.com/other/repo/pull/3\n"),
+				{ ...call("Bash", { command: `gh pr edit 7 --body "${body("untimed")}"` }), timestamp: undefined },
+				call("mcp__t3-code__pull_request_create", { title: "T", body: body("opened") }, "m"),
+				result("m", JSON.stringify({ repository: "acme/proj", number: 11 })),
+			),
+		).toEqual([[11, ["opened"]]]);
+	});
+
+	test("reads a Codex shell call's script and skips a command that exited nonzero", () => {
+		const item = (payload: object) => ({ timestamp: tick(), type: "response_item", payload });
+		const path = file(
+			item({
+				type: "function_call",
+				name: "shell",
+				call_id: "a",
+				arguments: JSON.stringify({ command: ["bash", "-lc", `gh pr edit 7 --body "${body("one")}"`] }),
+			}),
+			item({
+				type: "function_call",
+				name: "exec_command",
+				call_id: "b",
+				arguments: JSON.stringify({ cmd: `gh pr edit 8 --body "${body("two")}"` }),
+			}),
+			item({
+				type: "function_call_output",
+				call_id: "b",
+				output: JSON.stringify({ output: "no", metadata: { exit_code: 1 } }),
+			}),
+			'{"type":"response_item","payload":{"type":"message","content":"- Agent: cut short',
+		);
+		expect(postedEntries("codex", "x", [path], "acme/proj").map((p) => [p.number, p.entries])).toEqual([
+			[7, ["one"]],
 		]);
 	});
 

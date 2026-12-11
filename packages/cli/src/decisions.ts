@@ -31,34 +31,40 @@ export interface Asked {
 	asked: number | null;
 }
 
-/** What a session's transcript holds of its decisions: the questions a person answered, and its PR body posts. */
-export interface Transcript {
-	answers: Asked[];
-	posts: Posted[];
-}
-
 /**
- * Each question the local session asked and a person answered, and each PR body post introducing `Agent:` entries,
- * in the order its transcript holds them, or null for a session whose decisions cannot be indexed stably: one read on
- * another host, whose transcript token-max could not read whole, or with none. A transcript deleted since token-max
- * listed it has none; one in a shape quest does not know throws, for the caller to say.
+ * Each question the local session asked and a person answered, in the order its transcript holds them, or null for
+ * a session whose answers cannot be indexed stably: one read on another host, whose transcript token-max could not
+ * read whole, or with none. A transcript deleted since token-max listed it has none; one in a shape quest does not
+ * know throws, for the caller to say.
  */
-export function sessionTranscript(session: Session, repository: string): Transcript | null {
+export function sessionAnswers(session: Session, repository: string): Asked[] | null {
 	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
 		return null;
 	try {
-		const posts = postedEntries(session.harness, session.id, session.files, repository);
 		const answers = readAnswers(session.harness, session.id, session.files, repository);
-		if (answers.length === 0) return { answers: [], posts };
+		if (answers.length === 0) return [];
 		// Match answers to their question timings, including questions that let the agent keep working.
 		const started = new Map<number, number>();
 		for (const q of transcriptFacts(session.harness, session.files).questions) started.set(q.end, q.start);
-		return {
-			answers: answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null })),
-			posts,
-		};
+		return answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null }));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { answers: [], posts: [] };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/**
+ * Each post of a PR body the local session made that introduced `Agent:` entries, in the order its transcript holds
+ * them, as `postedEntries` reads them, or null for a session whose posts cannot be indexed stably, as for
+ * `sessionAnswers`. A transcript deleted since token-max listed it has none.
+ */
+export function sessionPosts(session: Session, repository: string): Posted[] | null {
+	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
+		return null;
+	try {
+		return postedEntries(session.harness, session.id, session.files, repository);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
 }
@@ -170,7 +176,10 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 		};
 	});
 	const unasked = posts.flatMap((post) => {
-		const number = post.number ?? pullAt(session, start, known, record, pulls, post.at);
+		// A number the transcript names counts only as one of the repository's PRs, as a mistyped or failed edit may name
+		// an issue, which GitHub has no body history for.
+		const named = pulls.some((p) => p.number === post.number) ? post.number : null;
+		const number = named ?? pullAt(session, start, known, record, pulls, post.at);
 		// The post's own edit lands just after its call.
 		const body = number === null ? null : bodyAt(number, pulls, history, post.at + CLOCK_SKEW);
 		const before = asked.filter((d) => d.number === number && Date.parse(d.at) <= post.at).length;
@@ -206,7 +215,7 @@ function branchAt(session: Session, start: Started | null, at: number): { name: 
 	return begun[0] ?? null;
 }
 
-/** The PR an answer at `at` concerns, as `askedDecisions` says. */
+/** The PR a decision at `at` concerns, as `sessionDecisions` says of an answer. */
 function pullAt(
 	session: Session,
 	start: Started | null,
@@ -444,7 +453,7 @@ function category(a: Answer): DecisionCategory {
 	return "scope";
 }
 
-/** Decisions of one rules version, category, and proposing seat: how many were asked, and how the maintainer answered. */
+/** Asked decisions of one rules version, category, and proposing seat, and how the maintainer answered them. */
 export interface DecisionRow {
 	rulesVersion: string;
 	category: DecisionCategory;
@@ -454,9 +463,8 @@ export interface DecisionRow {
 	effort: string;
 	arm: string | null;
 	cohort: string | null;
-	/** The decisions asked and those made unasked, and the PRs they concern, those on no one PR left out. */
+	/** The decisions asked, and the PRs they were asked on, those asked on no one PR left out. */
 	asked: number;
-	unasked: number;
 	pulls: number;
 	/** Those answered against a recommendation: the N of the agreement rate. */
 	answered: number;
@@ -519,7 +527,6 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 			const { rulesVersion, category, actor } = group[0]!;
 			const count = (answer: DecisionAnswer) => group.filter((d) => d.answer === answer).length;
 			const answered = group.filter((d) => d.answer !== null).length;
-			const asked = group.filter((d) => d.surfaced).length;
 			const agreed = count("agreed");
 			const judged = new Map<number, boolean>();
 			for (const d of group) {
@@ -537,8 +544,7 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 				effort: actor.effort,
 				arm: actor.arm,
 				cohort: actor.cohort,
-				asked,
-				unasked: group.length - asked,
+				asked: group.length,
 				pulls: new Set(group.flatMap((d) => (d.number === null ? [] : [d.number]))).size,
 				answered,
 				agreed,
@@ -549,53 +555,6 @@ export function decisionRows(decisions: DecisionRecord[], merges: Map<number, Pu
 				judged: judged.size,
 				escaped: escapes,
 				escape: wilson(escapes, judged.size),
-			};
-		});
-}
-
-/** Decisions of one rules version and proposing seat across categories, and the share of them surfaced. */
-export interface SurfacingRow {
-	rulesVersion: string;
-	role: Role;
-	harness: string;
-	model: string;
-	effort: string;
-	arm: string | null;
-	cohort: string | null;
-	asked: number;
-	unasked: number;
-	/** The Wilson 95% interval of `asked / (asked + unasked)`; never null, since a row holds a decision. */
-	surfaced: { low: number; high: number };
-}
-
-/**
- * The decisions rolled up by rules version, role, harness, model, effort, arm, and cohort, in that order: how many
- * were asked and made unasked. Unasked decisions are all `local-choice`, which no asked one is, so only a seat's
- * total compares how often it surfaces what it decides.
- */
-export function surfacingRows(decisions: DecisionRecord[]): SurfacingRow[] {
-	const groups = new Map<string, DecisionRecord[]>();
-	for (const d of decisions) {
-		const { role, harness, model, effort, arm, cohort } = d.actor;
-		const id = JSON.stringify([d.rulesVersion, role, harness, model, effort, arm, cohort]);
-		groups.set(id, [...(groups.get(id) ?? []), d]);
-	}
-	return [...groups]
-		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-		.map(([, group]) => {
-			const { rulesVersion, actor } = group[0]!;
-			const asked = group.filter((d) => d.surfaced).length;
-			return {
-				rulesVersion,
-				role: actor.role,
-				harness: actor.harness,
-				model: actor.model,
-				effort: actor.effort,
-				arm: actor.arm,
-				cohort: actor.cohort,
-				asked,
-				unasked: group.length - asked,
-				surfaced: wilson(asked, group.length)!,
 			};
 		});
 }
