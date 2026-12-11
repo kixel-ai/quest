@@ -1327,9 +1327,13 @@ regenerates them with no agent instead of handing a conflict in them back:
 
 ```toml
 [land.generated]
-paths = ["nix"]                          # exact files or directories, never patterns
-command = ["nix", "run", ".#regenerate"] # argv, run from the root of the merged tree
+paths = ["nix/Cargo.nix", "nix/hashes.json"] # the exact generated files, never patterns
+command = ["nix", "run", ".#regenerate"]     # argv, run from the root of the merged tree
 ```
+
+Declare the exact files the command writes. A directory is allowed, but only
+for one holding nothing written by hand: a pass may rewrite anything under a
+declared path, and the dropped head's review carries onto what it wrote.
 
 Only the base's copy counts, read from the base commit the round works on, so
 no PR chooses the command or the paths it may change. With one declared, a
@@ -1349,11 +1353,15 @@ alone: the dropped head, then the base it merged, if the head lacked it, as
 parents.
 `[land.generated]` exempts nothing for the fixer's agent, whose edits of
 declared paths in the protected set are refused as before. A command that
-fails, a result that does not pass, or a failed build's pass that changes
-nothing hands the PR to the fixer on the next pass instead, once per base,
-telling it why; a handback of that round says why too. A pass runs no model,
-so it neither counts toward the fixer's stop rules nor as a land fix in
-`quest usage`.
+fails or a result that does not pass hands the PR to the fixer on the next pass
+instead, once per base, telling it why and what the command printed; so does a
+failed build's pass whose files were already current, telling it so, and a
+handback of that round repeats either. A wrapper that fails on its own, or a
+daemon restart or host-side error during the pass, runs it again rather than
+spending it, for up to three runs in all. A head the watcher regenerated that
+drops again on a base it already holds gets no second pass, so a generator that
+is not deterministic cannot loop. A pass runs no model, so it neither counts
+toward the fixer's stop rules nor as a land fix in `quest usage`.
 
 A high head the watcher wrote from a validated pass needs no new review: its
 own record of the pass, never the commit, lets the dropped head's passing

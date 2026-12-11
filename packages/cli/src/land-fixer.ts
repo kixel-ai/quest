@@ -404,6 +404,12 @@ export async function launch(
 	child.unref();
 }
 
+/** Whether the daemon restarted since it launched `job`: a restart stops its whole unit, fixers included, unless the host keeps them running. */
+export function daemonRestarted(job: Process): boolean {
+	const daemon = identity(process.pid);
+	return Boolean(job.daemon && daemon && job.daemon !== daemon);
+}
+
 /** Whether the fixer process ended, recording its error or, on a clean exit, reading its result with `read`. */
 export function settle(
 	path: string,
@@ -412,9 +418,7 @@ export function settle(
 	timeout: number,
 	read: () => void,
 ): boolean {
-	// A restart stops the daemon's whole unit, fixers included, unless the host keeps them running.
-	const daemon = identity(process.pid);
-	const restarted = job.daemon && daemon && job.daemon !== daemon ? "; the daemon restarted while it ran" : "";
+	const restarted = daemonRestarted(job) ? "; the daemon restarted while it ran" : "";
 	if (existsSync(`${path}.exit`)) {
 		const code = readFileSync(`${path}.exit`, "utf8");
 		if (job.terminating === undefined && code === "0")

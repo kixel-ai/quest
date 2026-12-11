@@ -2265,7 +2265,7 @@ ${script}`;
 			fix.round(
 				5,
 				failing
-					? `[ ! -f .git/quest-land-generate.json ] || exit 1\n${fixScript("nix/hash")}`
+					? `[ ! -f .git/quest-land-generate.json ] || { echo 'generator: lock is unreadable'; exit 1; }\n${fixScript("nix/hash")}`
 					: generateScript(fixScript("nix/hash")),
 			);
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
@@ -2275,25 +2275,39 @@ ${script}`;
 			await exited(state);
 			github.now = Date.parse(at(10));
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["escalated 5", "fixing 5"]);
-			expect(readRemoval(state, 5)!.generated).toMatchObject({ base: built });
+			expect(readRemoval(state, 5)!.generated).toMatchObject({
+				base: built,
+				outcome: { kind: failing ? "failed" : "unchanged" },
+			});
 			await exited(state);
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain("off-limits fixer edit");
-			// The pass's failure reaches the fixer and the handback, not only the daemon's log.
-			const why = failing ? "fixer crashed (exit 1)" : "regenerating changed nothing";
-			expect(handback).toContain(`The base's [land.generated] pass failed first: `);
-			expect(handback).toContain(why);
-			expect(readFileSync(fix.calls()[1]!.split(" ")[1]!, "utf8")).toContain(why);
+			// How the pass ended reaches the fixer and the handback, not only the daemon's log: a failure with its
+			// command's output, and files already current as no failure at all.
+			const input = readFileSync(fix.calls()[1]!.split(" ")[1]!, "utf8");
+			for (const why of failing
+				? ["The base's [land.generated] pass failed", "fixer crashed (exit 1)", "generator: lock is unreadable"]
+				: ["The base's [land.generated] files were already current"]) {
+				expect(handback).toContain(why);
+				expect(input).toContain(why);
+			}
+			expect(handback.includes("failed first")).toBe(failing);
 			expect(fix.calls()).toHaveLength(2);
 		}
 	});
 
 	test("a failure a [land.generated] pass left recurring still gets the fixer's round", async () => {
 		const { repo, state, fix, context } = setup();
-		// Nothing is high here, so no review stands in the way of either head.
-		const built = repo.advance({ ...GENERATED, "RISK.md": "# Risk\n" });
+		// Nothing is high here, so no review stands in the way of either head. The generator is not deterministic, so
+		// regenerating the watcher's own regeneration would put back a new head that fails the same way, forever.
+		const built = repo.advance({
+			...GENERATED,
+			"RISK.md": "# Risk\n",
+			"quest.toml":
+				'[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash; date +%s%N > nix/stamp"]\n',
+		});
 		const head = repo.pull(5, { lock: "2\n" });
 		const pull: Pull = {
 			number: 5,
@@ -2317,8 +2331,8 @@ ${script}`;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${current()}`]);
 		const regenerated = current();
 
-		// The regenerated head fails the same way: its pass now changes nothing, so the fixer takes it, and its fix of
-		// that failure is no repeat of the pass, which ran no model.
+		// The regenerated head fails the same way on the same base: no second pass runs, so the fixer takes it, and its
+		// fix of that failure is no repeat of the pass, which ran no model.
 		pull.queued = undefined;
 		pull.removals.push({
 			id: "R2",
@@ -2331,10 +2345,8 @@ ${script}`;
 		github.now = Date.parse(at(21));
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 			"removed 5 failed_checks fix",
-			"generating 5",
+			"fixing 5",
 		]);
-		await exited(state);
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["escalated 5", "fixing 5"]);
 		await exited(state);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${current()}`]);
 		expect(git(repo.origin, "rev-parse", `${current()}^`)).toBe(regenerated);
@@ -2342,6 +2354,69 @@ ${script}`;
 			["generated", "Check / test: just test"],
 			["fixed", "Check / test: just test"],
 		]);
+	});
+
+	test("host trouble that interrupts a [land.generated] pass runs it again rather than spending it", async () => {
+		const { repo, state, fix, context } = setup();
+		const built = repo.advance({ ...GENERATED, "RISK.md": "# Risk\n" });
+		const head = repo.pull(5, { lock: "2\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+			],
+		};
+		const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
+		github.now = Date.parse(at(6));
+		// The wrapper fails on its own first, then a daemon restart stops the pass, then it runs. Telling a restart from a
+		// crash reads process identities from /proc, which only Linux has.
+		const linux = process.platform === "linux";
+		fix.round(
+			5,
+			`n=$(cat '${fix.tools}/count' 2>/dev/null || echo 0)
+echo $((n + 1)) > '${fix.tools}/count'
+[ "$n" != 0 ] || { echo 'container runtime: no space left on device' >&3; exit 1; }
+${linux ? '[ "$n" != 1 ] || exit 1\n' : ""}quest land fix "$1" "$2"
+`,
+		);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"removed 5 failed_checks fix",
+			"generating 5",
+		]);
+		await exited(state);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"interrupted 5",
+			"generating 5",
+		]);
+		expect(readRemoval(state, 5)!.generated).toMatchObject({
+			base: built,
+			outcome: { kind: "interrupted", times: 1 },
+		});
+		await exited(state);
+		if (linux) {
+			const job = join(
+				state,
+				readdirSync(state).find((name) => /^watch-job-.*\.json$/.test(name))!,
+			);
+			writeFileSync(job, JSON.stringify({ ...JSON.parse(readFileSync(job, "utf8")), daemon: "another-boot:1" }));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"interrupted 5",
+				"generating 5",
+			]);
+			expect(readRemoval(state, 5)!.generated).toMatchObject({ outcome: { kind: "interrupted", times: 2 } });
+			await exited(state);
+		}
+		github.now = Date.parse(at(10));
+		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		const lines = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const regenerated = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(regenerated).not.toBe(fixed);
+		expect(lines).toEqual([`requeued 5 ${regenerated}`]);
+		expect(git(repo.origin, "show", `${regenerated}:nix/hash`)).toBe("2");
+		// No agent round ran.
+		expect(fix.calls()).toHaveLength(linux ? 3 : 2);
 	});
 
 	test("a quest-file conflict is merged with the quest driver, and a code conflict goes to the fixer", async () => {

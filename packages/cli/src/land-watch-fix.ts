@@ -14,11 +14,19 @@ import {
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { contributorClearance, type Regeneration, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
-import { generatedBy, generatedHead, generation, type Generation } from "./land-generated";
+import {
+	type GenerateOutcome,
+	GenerateRefusal,
+	generatedBy,
+	generatedHead,
+	generation,
+	type Generation,
+} from "./land-generated";
 import { REGENERATIONS, regeneratedFrom } from "./land-regenerate";
 import { type Carried, describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
 	baseRemote,
+	contains,
 	enqueue,
 	type Entry,
 	isHeld,
@@ -45,6 +53,7 @@ import {
 	author,
 	COLLECTION_ATTEMPTS,
 	conflictFailure,
+	daemonRestarted,
 	FixerRefusal,
 	ReviewRefusal,
 	SignalRefusal,
@@ -158,8 +167,10 @@ interface WatchJob extends Process {
 	unreviewed?: boolean;
 	/** A `[land.generated]` pass with no agent, which the fixer takes over unless it settles the PR. */
 	generate?: Generation;
-	/** Why the `[land.generated]` pass this fixer round took over failed, which its handback repeats. */
-	generateFailure?: string;
+	/** The pass's own result, which the host checks before it becomes {@link WatchJob.result}. */
+	generateResult?: FixResult;
+	/** How the `[land.generated]` pass this fixer round took over ended, which its handback repeats. */
+	generated?: Settled;
 	/** The regeneration the watcher proved, whose regenerated commit's quest review covers the head it put back. */
 	regenerated?: Regeneration;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
@@ -194,6 +205,27 @@ const JUDGED: Record<Cause, string> = {
 	base: "found the failure on the base too",
 	environment: "traced the failure to the runner's environment",
 };
+
+/** How a `[land.generated]` pass that left its PR to the fixer ended, once no host trouble interrupted it. */
+type Settled = Exclude<GenerateOutcome, { kind: "interrupted" }>;
+
+/** What the fixer's input says of the pass `outcome` before it, as plain text. */
+function generateInput(outcome: Settled): string {
+	if (outcome.kind === "unchanged")
+		return "== The base's [land.generated] files were already current on this head, so stale ones did not cause this failure ==";
+	const output = outcome.output ? `\n\nIts output ended with:\n\n${outcome.output}` : "";
+	return `== The base's [land.generated] pass failed on this head first ==\n\n${outcome.failure}${output}`;
+}
+
+/** What a handback says of the pass `outcome` before its fixer round. */
+function generateNote(outcome: Settled): string {
+	if (outcome.kind === "unchanged")
+		return "\n\nThe base's [land.generated] files were already current, so stale ones did not cause this failure.";
+	const output = outcome.output
+		? `\n\nIts output ended with:\n\n<pre>${excerpt(redactTokens(outcome.output))}</pre>`
+		: "";
+	return `\n\nThe base's [land.generated] pass failed first: ${fixerText(outcome.failure)}${output}`;
+}
 
 /**
  * Refuse to run the fixer on a contributor's head unless a writer picked a takeover and a security pass clears the head
@@ -783,17 +815,34 @@ async function take(
 		mark(`fixer ${name}`);
 		return `refused ${number} contributor`;
 	}
+	// A base declaring `[land.generated]` first regenerates its files with no agent, once per base: on a conflict only
+	// in them, or on a failed build, which stale ones may explain. Whatever that pass leaves goes to the fixer, and
+	// host trouble that interrupted it runs it again.
+	const earlier = removal.generated?.base === base.sha ? removal.generated.outcome : undefined;
+	let pass: Generation | undefined;
+	// The watcher's own regeneration already holding the base would only regenerate the same files again, or, from a
+	// generator that is not deterministic, put back a new head that fails the same way, forever.
+	const regenerated = generatedBy(state, number, removal.head) && contains(context.root, base.sha, removal.head);
+	if ((earlier === undefined || earlier.kind === "interrupted") && !regenerated) {
+		try {
+			const found = generation(context.root, removal.head, base.sha);
+			if ("merge" in found) pass = found;
+		} catch (error) {
+			deps.warn(`quest land watch: no [land.generated] pass for ${number}: ${String(error)}`);
+		}
+	}
+	const settled = earlier?.kind === "interrupted" ? undefined : earlier;
+
 	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only.
 	const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
-	const generateFailure = removal.generated?.base === base.sha ? removal.generated.failure : undefined;
 	writeFileSync(
 		input,
-		`${readFileSync(log, "utf8").trimEnd()}\n\n${generateFailure ? `== The base's [land.generated] pass failed on this head first ==\n\n${generateFailure}\n\n` : ""}${await checksSection(github, repository, entry.id, removal.head)}`,
+		`${readFileSync(log, "utf8").trimEnd()}\n\n${settled ? `${generateInput(settled)}\n\n` : ""}${pass ? "" : await checksSection(github, repository, entry.id, removal.head)}`,
 		{ mode: 0o600 },
 	);
 	log = input;
 
-	const branches = await fixerBranches(context, repository, base.ref);
+	const branches = pass ? [] : await fixerBranches(context, repository, base.ref);
 	if (branches.length)
 		await context.read(context.root, [
 			"fetch",
@@ -802,18 +851,6 @@ async function take(
 			baseRemote({ repository }),
 			...branches.map((branch) => branch.sha),
 		]);
-
-	// A base declaring `[land.generated]` first regenerates its files with no agent, once per base: on a conflict only
-	// in them, or on a failed build, which stale ones may explain. Whatever that pass leaves goes to the fixer.
-	let pass: Generation | undefined;
-	if (removal.generated?.base !== base.sha) {
-		try {
-			const found = generation(context.root, removal.head, base.sha);
-			if ("merge" in found) pass = found;
-		} catch (error) {
-			deps.warn(`quest land watch: no [land.generated] pass for ${number}: ${String(error)}`);
-		}
-	}
 	const checkout = mkdtempSync(join(state, "fix-"));
 	try {
 		const packs = prepare(
@@ -856,7 +893,7 @@ async function take(
 					}),
 			...(dropSig ? { dropSignature: dropSig } : {}),
 			...(pass ? { generate: pass } : {}),
-			...(generateFailure ? { generateFailure } : {}),
+			...(settled ? { generated: settled } : {}),
 		};
 		const name = `job-${basename(checkout)}`;
 		await launch(
@@ -943,33 +980,64 @@ async function collect(
 		!job.handback &&
 		!settle(path, job, deps, context.timeout, () => {
 			const result = parseFixResult(readFixResult(job.checkout), [number], knownFlaky(job.checkout))[0]!;
-			job.result = job.generate
-				? generatedHead(
-						context.root,
-						state,
-						number,
-						job.generate,
-						job.checkout,
-						job.packs,
-						result,
-						job.reason === "merge_conflict",
-					)
-				: result;
+			if (job.generate) job.generateResult = result;
+			else job.result = result;
 		})
 	)
 		return [];
-	// A generate pass that failed, or changed nothing a failed build needs, hands its PR to the fixer, not back.
 	if (job.generate && !job.result) {
 		const removal = readRemoval(state, number);
-		if (removal?.at === job.dropped)
-			save(removalPath(state, number), {
-				...removal,
-				taken: undefined,
-				generated: { base: job.base.sha, failure: job.error ?? "the pass failed" },
-			} satisfies Removal);
-		deps.warn(`quest land watch: the [land.generated] pass on ${number} left it to the fixer: ${job.error}`);
-		finish(path, job);
-		return [`escalated ${number}`];
+		const earlier = removal?.generated?.base === job.base.sha ? removal.generated.outcome : undefined;
+		// Host trouble, such as a daemon restart, runs the pass again rather than spending it, a bounded number of times.
+		const interrupted = (failure: string): GenerateOutcome => {
+			const times = (earlier?.kind === "interrupted" ? earlier.times : 0) + 1;
+			return times < COLLECTION_ATTEMPTS ? { kind: "interrupted", failure, times } : { kind: "failed", failure };
+		};
+		let outcome: GenerateOutcome | undefined;
+		if (job.generateResult) {
+			try {
+				const checked = generatedHead(
+					context.root,
+					state,
+					number,
+					job.generate,
+					job.checkout,
+					job.packs,
+					job.generateResult,
+					job.reason === "merge_conflict",
+				);
+				if (checked.kind === "regenerated") job.result = checked.result;
+				else outcome = checked;
+			} catch (error) {
+				outcome =
+					error instanceof GenerateRefusal
+						? { kind: "failed", failure: error.message }
+						: interrupted(`the host failed to check the pass: ${String(error)}`);
+			}
+		} else if (job.wrapperError !== undefined || daemonRestarted(job))
+			outcome = interrupted(job.error ?? "the pass stopped");
+		else
+			outcome = {
+				kind: "failed",
+				failure: job.error ?? "the pass failed",
+				...(job.output ? { output: job.output } : {}),
+			};
+		// A pass that failed, or changed nothing a failed build needs, hands its PR to the fixer, not back.
+		if (outcome) {
+			if (removal?.at === job.dropped)
+				save(removalPath(state, number), {
+					...removal,
+					taken: undefined,
+					generated: { base: job.base.sha, outcome },
+				} satisfies Removal);
+			if (outcome.kind !== "unchanged")
+				deps.warn(
+					`quest land watch: the [land.generated] pass on ${number} ${outcome.kind === "interrupted" ? "runs again" : "left it to the fixer"}: ${outcome.failure}`,
+				);
+			finish(path, job);
+			return [`${outcome.kind === "interrupted" ? "interrupted" : "escalated"} ${number}`];
+		}
+		save(path, job);
 	}
 	const name = basename(path);
 	const result = job.result;
@@ -1289,7 +1357,7 @@ async function collect(
 		plan,
 		marked,
 		// A failed fixer's own output names its failure, so it comes before the queue's log, which gets the room left.
-		`${ranModel(attribution) ? `${attribution} land fixer` : attribution}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.generateFailure ? `\n\nThe base's [land.generated] pass failed first: ${fixerText(job.generateFailure)}` : ""}${job.output !== undefined ? outputSection(job.output) : ""}`,
+		`${ranModel(attribution) ? `${attribution} land fixer` : attribution}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.generated ? generateNote(job.generated) : ""}${job.output !== undefined ? outputSection(job.output) : ""}`,
 		`handback ${name}`,
 		attribution,
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,

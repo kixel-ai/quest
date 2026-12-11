@@ -15,7 +15,13 @@ import {
 	parseFixResult,
 } from "../packages/cli/src/land-fix";
 import { prepare } from "../packages/cli/src/land-fixer";
-import { generatedBy, generatedHead, generation, type Generation } from "../packages/cli/src/land-generated";
+import {
+	GenerateRefusal,
+	generatedBy,
+	generatedHead,
+	generation,
+	type Generation,
+} from "../packages/cli/src/land-generated";
 import { tempDir } from "./fixture";
 import { commit, git, repository } from "./git-history";
 import { questOnPath } from "./land-shared";
@@ -156,13 +162,17 @@ describe("a generate pass", () => {
 
 		const published = collect();
 		expect(published).toEqual({
-			number: 1,
-			action: "fixed",
-			head: expect.stringMatching(/^[0-9a-f]{40}$/),
-			reason: "regenerated nix with the base's [land.generated] command",
-			agent: GENERATOR,
+			kind: "regenerated",
+			result: {
+				number: 1,
+				action: "fixed",
+				head: expect.stringMatching(/^[0-9a-f]{40}$/),
+				reason: "regenerated nix with the base's [land.generated] command",
+				agent: GENERATOR,
+			},
 		});
-		const sha = published.action === "fixed" ? published.head : "";
+		const sha =
+			published.kind === "regenerated" && published.result.action === "fixed" ? published.result.head : "";
 		expect(git(root, "rev-parse", `${sha}^1`, `${sha}^2`).split("\n")).toEqual([head, base]);
 		expect(git(root, "show", `${sha}:nix/hash`)).toBe("2");
 		expect(git(root, "log", "-1", "--format=%an", sha)).toBe("moq-bot");
@@ -173,33 +183,46 @@ describe("a generate pass", () => {
 	test("rejects an agent's result, an undeclared edit, a gitlink, and a commit off the host's merge", async () => {
 		const { base, checkout, run, result, tampered, write, collect, generated, root, state, packs } = await pass();
 		await run();
-		expect(() => collect({ ...result(), agent: "claude" })).toThrow("an older quest land fix ran an agent");
-		expect(() => collect({ ...result(), model: "opus" })).toThrow("an older quest land fix ran an agent");
+		/** The host refuses `found` as the sandbox's fault, which spends the pass. */
+		const refused = (found: FixResult, why: string) => {
+			expect(() => collect(found)).toThrow(GenerateRefusal);
+			expect(() => collect(found)).toThrow(why);
+		};
+		refused({ ...result(), agent: "claude" }, "an older quest land fix ran an agent");
+		refused({ ...result(), model: "opus" }, "an older quest land fix ran an agent");
 		const undeclared = tampered(() => write("code.txt", "edited\n"));
-		expect(() => collect(undeclared)).toThrow(
-			"the generate pass changed code.txt, which [land.generated] does not declare",
-		);
+		refused(undeclared, "the generate pass changed code.txt, which [land.generated] does not declare");
 		const linked = tampered(() =>
 			git(checkout, "update-index", "--add", "--cacheinfo", `160000,${"c".repeat(40)},nix/sub`),
 		);
-		expect(() => collect(linked)).toThrow("the generate pass changed the gitlink nix/sub");
+		refused(linked, "the generate pass changed the gitlink nix/sub");
 		// Only the tree counts, so a commit off the merge fails as the files it changes from it.
 		const away = tampered(() => write("nix/hash", "away\n"), base);
-		expect(() => collect(away)).toThrow("the generate pass changed lock, which [land.generated] does not declare");
-		// A merge the host cannot read fails loud rather than reading as no change.
+		refused(away, "the generate pass changed lock, which [land.generated] does not declare");
+		// A merge the host cannot read fails loud rather than reading as no change, as the host's error, not the pass's.
 		const lost = { ...generated, merge: "f".repeat(40) };
 		const declared = tampered(() => write("nix/hash", "declared\n"));
-		expect(() => generatedHead(root, state, 1, lost, checkout, packs, declared, true)).toThrow("git diff-tree");
+		let error: unknown;
+		try {
+			generatedHead(root, state, 1, lost, checkout, packs, declared, true);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(String(error)).toContain("git diff-tree");
+		expect(error).not.toBeInstanceOf(GenerateRefusal);
 	});
 
-	test("a failed build's pass that changes nothing explains nothing, but a conflict's still settles it", async () => {
+	test("a failed build's pass that changes nothing is unchanged, but a conflict's still settles it", async () => {
 		const stale = await pass({ conflict: false });
 		const unchanged = stale.tampered(() => {});
-		expect(() => stale.collect(unchanged)).toThrow("regenerating changed nothing");
+		expect(stale.collect(unchanged)).toEqual({ kind: "unchanged" });
 		// The base's side of a conflict that the command reproduces is still the conflict's resolution.
 		const settled = await pass();
 		const same = settled.tampered(() => {});
-		expect(settled.collect(same)).toMatchObject({ action: "fixed", agent: GENERATOR });
+		expect(settled.collect(same)).toMatchObject({
+			kind: "regenerated",
+			result: { action: "fixed", agent: GENERATOR },
+		});
 	});
 
 	/** Run the pass with `command` in place of the base's. */

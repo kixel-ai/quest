@@ -71,11 +71,25 @@ export function generation(root: string, head: string, base: string): Generation
 	return { generated, merge: merged.head, parents: [head, base] };
 }
 
+/** A generate pass's result the host refuses, which spends the pass on its base. */
+export class GenerateRefusal extends Error {}
+
+/**
+ * How a `[land.generated]` pass on a base left its PR to the fixer: the declared files were already current, the pass
+ * failed (`output` is the tail of what its command printed, when it crashed), or host trouble interrupted it `times`
+ * times, so it runs again.
+ */
+export type GenerateOutcome =
+	| { kind: "unchanged" }
+	| { kind: "failed"; failure: string; output?: string }
+	| { kind: "interrupted"; failure: string; times: number };
+
 /**
  * Check a generate pass's commit `head`, imported from the fixer's `checkout`, and write the commit the watcher
  * publishes in its place from `head`'s tree alone, which may differ from the host's merge only in declared paths, no
- * gitlink among them. A failed build's pass that changed nothing explains nothing, so it throws too, as does any result an agent
- * wrote: the payload stamps its own identity on those, never {@link GENERATOR}.
+ * gitlink among them. A failed build's pass that changed nothing explains nothing, so it is `unchanged`. A result the
+ * checks reject throws {@link GenerateRefusal}, as does any an agent wrote: the payload stamps its own identity on
+ * those, never {@link GENERATOR}. Any other error is the host's own.
  */
 export function generatedHead(
 	root: string,
@@ -86,10 +100,17 @@ export function generatedHead(
 	packs: string[] | undefined,
 	result: FixResult,
 	conflict: boolean,
-): FixResult {
+): { kind: "regenerated"; result: FixResult } | { kind: "unchanged" } {
 	if (result.action !== "fixed" || result.agent !== GENERATOR || result.model !== undefined)
-		throw new Error(`the generate pass returned no ${GENERATOR} commit, so an older quest land fix ran an agent`);
-	importFixer(root, state, checkout, GENERATE_BRANCH, result.head, packs);
+		throw new GenerateRefusal(
+			`the generate pass returned no ${GENERATOR} commit, so an older quest land fix ran an agent`,
+		);
+	try {
+		importFixer(root, state, checkout, GENERATE_BRANCH, result.head, packs);
+	} catch (error) {
+		// It checks the repository the sandbox, running the PR's code, wrote.
+		throw new GenerateRefusal(`the generate pass's repository is invalid: ${String(error)}`);
+	}
 	const changed = git(root, [
 		"diff-tree",
 		"-r",
@@ -104,23 +125,26 @@ export function generatedHead(
 		const [from, to] = changed[at]!.slice(1).split(" ");
 		const path = changed[at + 1]!;
 		if (!isGenerated(pass.generated, path))
-			throw new Error(`the generate pass changed ${path}, which [land.generated] does not declare`);
-		if (from === "160000" || to === "160000") throw new Error(`the generate pass changed the gitlink ${path}`);
+			throw new GenerateRefusal(`the generate pass changed ${path}, which [land.generated] does not declare`);
+		if (from === "160000" || to === "160000")
+			throw new GenerateRefusal(`the generate pass changed the gitlink ${path}`);
 	}
 	const tree = git(root, ["rev-parse", `${result.head}^{tree}`]);
-	if (!conflict && tree === git(root, ["rev-parse", `${pass.merge}^{tree}`]))
-		throw new Error("regenerating changed nothing, so it does not explain the failure");
+	if (!conflict && tree === git(root, ["rev-parse", `${pass.merge}^{tree}`])) return { kind: "unchanged" };
 	const head = git(root, ["commit-tree", tree, ...pass.parents.flatMap((parent) => ["-p", parent])], {
 		input: `quest land: regenerate ${pass.generated.paths.join(", ")}\n\nRan the base's [land.generated] command with no agent.\n`,
 		env: BOT,
 	});
 	save(recordPath(state, number, head), pass.parents satisfies string[]);
 	return {
-		number,
-		action: "fixed",
-		head,
-		reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
-		agent: GENERATOR,
+		kind: "regenerated",
+		result: {
+			number,
+			action: "fixed",
+			head,
+			reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
+			agent: GENERATOR,
+		},
 	};
 }
 
