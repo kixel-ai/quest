@@ -103,7 +103,7 @@ const PROMPTING_FILES = new Set([
 	"SKILL.md",
 ]);
 const PROMPTING_DIR =
-	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
+	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context))\//;
 
 /** The context packs relevant to a file path being read, created, or edited. */
 function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: string, root?: string): void {

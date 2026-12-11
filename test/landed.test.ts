@@ -240,12 +240,11 @@ describe("quest merge's landing check", () => {
 			]);
 		});
 
-		test("allows completion alongside an unrelated quest and an audit stub", async () => {
+		test("allows completion alongside an unrelated quest", async () => {
 			const tree = tracked()
 				.remove(owner)
 				.write(sibling, TWO.replace(/\n## Required[^]*/, ""));
 			tree.write("quest/m0/epic/new.md", "# [S] New\n\n## Goal\n\nUnrelated work.\n");
-			tree.write("quest/m0/audit-fresh.md", "# [M] Fresh audit\n\n## Goal\n\nNew run.\n\n## Audit\n\n- fresh\n");
 			commit(tree, "finish the quest");
 			expect(await closing(tree)).toEqual([]);
 		});

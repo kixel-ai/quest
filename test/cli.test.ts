@@ -114,7 +114,7 @@ test("init and uninstall print each changed path and nothing else", () => {
 	expect(init.code).toBe(0);
 	expect(init.stdout).toMatch(/^(\S+\n)+$/);
 	expect(init.stdout).toContain(
-		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\nquest/m1/audit-brainstorm.md\n",
+		"quest/README.md\nAGENTS.md\n.gitattributes\n",
 	);
 	expect(run("--root", root, "init").stdout).toBe("");
 	expect(run("--root", root, "uninstall").stdout).toMatch(/^(\S+\n)+$/);
@@ -150,22 +150,6 @@ test("skill rejects an unknown name", () => {
 	const out = run("skill", "nope");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toMatch(/^quest: no skill named nope \(have: advice, afk, brainstorm, finish, import, /);
-});
-
-test("audit lists the pack, and prints a definition with how every run plans the next", () => {
-	expect(run("audit").stdout).toBe(
-		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\nbrainstorm - [L] Brainstorm simplifications and bold bets\n",
-	);
-	const out = run("audit", "deps");
-	expect(out.code).toBe(0);
-	expect(out.stdout).toMatch(/^# Dependency audit\n[\s\S]*\n# Running an audit\n[\s\S]*\n## Next run\n/);
-	expect(run("audit", "ci").stdout).toMatch(/^# CI audit\n[\s\S]*\n# Running an audit\n/);
-	expect(run("audit", "brainstorm").stdout).toMatch(/^# Brainstorm audit\n[\s\S]*\n# Running an audit\n/);
-	const missing = run("audit", "perf");
-	expect(missing.code).toBe(1);
-	expect(missing.stderr).toBe(
-		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants, brainstorm)\n",
-	);
 });
 
 test("usage errors exit 2", () => {
@@ -259,14 +243,10 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked routes shipped audits and ## Role: advice quests to ADVICE, and honors ## Role: code overrides", () => {
+test("unblocked routes ## Role: advice quests to ADVICE, and others to code", () => {
 	const tree = Tree.baseline()
-		.write("quest/m0/epic/audit.md", "# [M] Audit deps\n\n## Goal\n\nWork.\n\n## Audit\n\n- deps\n")
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
-		.write(
-			"quest/m0/epic/override.md",
-			"# [M] Audit override\n\n## Goal\n\nWork.\n\n## Audit\n\n- code\n\n## Role\n\n- code\n",
-		);
+		.write("quest/m0/epic/plain.md", "# [M] Plain\n\n## Goal\n\nWork.\n");
 	const byPath = new Map(
 		(
 			JSON.parse(tree.run("unblocked", "--json").stdout) as {
@@ -278,24 +258,18 @@ test("unblocked routes shipped audits and ## Role: advice quests to ADVICE, and 
 			}[]
 		).map((each) => [each.path, each]),
 	);
-	expect(byPath.get("quest/m0/epic/audit.md")).toMatchObject({
-		role: "advice",
-		arm: null,
-		cohort: null,
-		models: ADVICE.M.models,
-	});
 	expect(byPath.get("quest/m0/epic/think.md")).toMatchObject({
 		role: "advice",
 		arm: null,
 		cohort: null,
 		models: ADVICE.S.models,
 	});
-	// An explicit `## Role: code` overrides `## Audit`'s default `advice` role and enters the M writer A/B.
-	expect(byPath.get("quest/m0/epic/override.md")).toMatchObject({
+	// A quest without `## Role` runs the code ladder and enters the M writer A/B.
+	expect(byPath.get("quest/m0/epic/plain.md")).toMatchObject({
 		role: "code",
 		cohort: "m-writer-effort",
 	});
-	expect(byPath.get("quest/m0/epic/override.md")!.arm).toMatch(/^[AB]$/);
+	expect(byPath.get("quest/m0/epic/plain.md")!.arm).toMatch(/^[AB]$/);
 });
 
 test("models ranks each role's list, or the entry a PR's writer arm runs", () => {

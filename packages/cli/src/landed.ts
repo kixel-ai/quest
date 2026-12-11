@@ -369,8 +369,7 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
 		return { finding, key: `${MANIFEST_FILE}\0${message}\0` };
 	});
-	// As `--no-stubs` does: a head may ship an audit this binary does not, with its stub.
-	const quests = check(docs, exists, { auditNames: false }).map((finding) => {
+	const quests = check(docs, exists).map((finding) => {
 		const file = files.get(finding.path);
 		const line = finding.line;
 		if (line === null || file === undefined) return { finding, key: `${finding.path}\0${finding.message}\0` };
