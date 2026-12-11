@@ -25,13 +25,15 @@ export interface ContextPack {
 	readonly name: string;
 	readonly description: string;
 	readonly body: string;
+	/** For a primary language pack, the root manifests that mark a checkout as using it. */
+	readonly manifests?: readonly string[];
 }
 
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "ci", description: "GitHub Actions workflows, quest.toml, permissions, and pinning", body: ci },
 	{ name: "docs", description: "User-facing documentation style and scope", body: docs },
-	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
+	{ name: "nix", description: "Nix dev shells and installing tools", body: nix, manifests: ["flake.nix"] },
 	{ name: "perf", description: "Benchmark vetting, performance mantras, and hillclimb optimization", body: perf },
 	{
 		name: "pr",
@@ -43,11 +45,26 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 		description: "Writing and trimming agent instructions and skills",
 		body: guideSections(["Prompting"]),
 	},
-	{ name: "python", description: "Python uv workspaces, ruff, pyright, and pytest", body: python },
+	{
+		name: "python",
+		description: "Python uv workspaces, ruff, pyright, and pytest",
+		body: python,
+		manifests: ["pyproject.toml"],
+	},
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
-	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
+	{
+		name: "rust",
+		description: "Rust crate conventions, async polls, semver, and testing",
+		body: rust,
+		manifests: ["Cargo.toml"],
+	},
 	{ name: "shell", description: "Bash/POSIX shell scripting, shfmt, and shellcheck", body: shell },
-	{ name: "ts", description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification", body: ts },
+	{
+		name: "ts",
+		description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification",
+		body: ts,
+		manifests: ["package.json", "tsconfig.json"],
+	},
 	{ name: "uniffi", description: "UniFFI exports, cross-language wrappers, and Python bindings", body: uniffi },
 ];
 
@@ -68,17 +85,8 @@ export function contextPacks(names: readonly string[]): string {
 		.join("\n\n")}\n`;
 }
 
-/** The primary language packs, each with the root manifests that mark a checkout as using it. */
-export const LANGUAGE_PACKS: Readonly<Record<string, readonly string[]>> = {
-	nix: ["flake.nix"],
-	python: ["pyproject.toml"],
-	rust: ["Cargo.toml"],
-	ts: ["package.json", "tsconfig.json"],
-};
-
-/** The primary language packs whose manifests the checkout at `root` holds at its root, in canonical order. */
-export function languagePacks(root: string): string[] {
-	return CONTEXT_PACKS.filter((pack) =>
-		(LANGUAGE_PACKS[pack.name] ?? []).some((file) => existsSync(join(root, file))),
-	).map((pack) => pack.name);
+/** The primary language packs whose manifests the checkout at `root` holds at its root, joined, or "" for none. */
+export function languageContext(root: string): string {
+	const found = CONTEXT_PACKS.filter((pack) => pack.manifests?.some((file) => existsSync(join(root, file))));
+	return found.length === 0 ? "" : contextPacks(found.map((pack) => pack.name));
 }

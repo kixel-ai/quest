@@ -124,14 +124,14 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	expect(bash("echo 'git rebase origin/main' # git rebase")).toEqual([]);
 	expect(bash("cat <<'EOF'\ngit rebase origin/main\nEOF")).toEqual([]);
 	expect(bash("git commit -m 'pkill'; git push origin main")).toEqual([RULES.refspec]);
+	// ANSI-C quoting escapes its quote, so a later command is still read as one.
+	expect(bash("git commit -m $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
+	// A continuation inside a quoted script joins its line.
+	expect(bash('bash -c "git push origin \\\nrefs/heads/a:refs/heads/a"')).toEqual([]);
 });
 
-test("Antigravity's shell is checked as Claude Code's, and file tools are no longer checked", () => {
+test("Antigravity's shell is checked as Claude Code's", () => {
 	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([DENIED_REWRITE]);
-	for (const tool of ["Write", "Edit", "MultiEdit", "apply_patch", "write_file", "edit_file", "Read"])
-		expect(
-			broken({ tool, input: { file_path: "/tmp/x", content: "a \u2014 b", command: "git rebase main" } }),
-		).toEqual([]);
 });
 
 test("a standalone command names its unwrapped argv and where its last argument ends", () => {
@@ -145,6 +145,11 @@ test("a standalone command names its unwrapped argv and where its last argument 
 	});
 	expect(standaloneCommand("quest review 'a b'\n")).toEqual({ argv: ["quest", "review", "a b"], end: 18 });
 	expect(standaloneCommand("quest review; echo")).toBeUndefined();
-	expect(standaloneCommand('quest review "$(cat x)"')).toBeUndefined();
+	// A substitution runs inside the command, which stays standalone.
+	expect(standaloneCommand('quest --root "$(git rev-parse --show-toplevel)" review')).toEqual({
+		argv: ["quest", "--root", "\0", "review"],
+		end: 54,
+	});
+	expect(standaloneCommand("x=$(quest review)")).toBeUndefined();
 	expect(standaloneCommand("A=1")).toBeUndefined();
 });

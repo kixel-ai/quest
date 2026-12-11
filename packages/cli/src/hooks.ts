@@ -13,7 +13,7 @@ import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
-import { contextPacks, languagePacks } from "./context";
+import { languageContext } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
@@ -101,7 +101,6 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 		event: "PreToolUse",
 		matcher: "Bash|request_user_input|request_user_input_async",
 		command: CODEX_HOOK_COMMAND,
-		settings: { additionalContextLimit: CONTEXT_LIMIT },
 	},
 	{ event: "PostToolUse", matcher: "Bash", command: CODEX_HOOK_COMMAND },
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
@@ -426,12 +425,12 @@ export function hook(
 		case "SubagentStart": {
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			const packs = languagePacks(root);
-			const languages = packs.length > 0 ? contextPacks(packs) : "";
-			if (deps.packs)
+			if (deps.packs) {
+				const languages = languageContext(root);
 				return languages === ""
 					? ""
 					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: languages } });
+			}
 			// The rules load even when the stub comparison cannot read the tree, such as a quest removed mid-walk.
 			let note = "";
 			try {
@@ -442,7 +441,8 @@ export function hook(
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
-			const context = deps.codex && languages !== "" ? `${CONTEXT}${note}\n${languages}` : `${CONTEXT}${note}`;
+			const languages = deps.codex ? languageContext(root) : "";
+			const context = languages === "" ? `${CONTEXT}${note}` : `${CONTEXT}${note}\n${languages}`;
 			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
 			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
 			const id =

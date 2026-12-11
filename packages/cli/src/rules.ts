@@ -20,7 +20,7 @@ export const RULES = {
 	rewrite:
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
-	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
+	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
 } as const;
@@ -207,7 +207,8 @@ export function checkoutRoot(cwd: string): string {
 
 /** The unwrapped arguments and insertion point of a single command at the top level of `line`. */
 export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
-	const [simple, other] = simpleCommands(line);
+	// A command substitution's commands run inside the one command, so they leave it standalone.
+	const [simple, other] = simpleCommands(line).filter((command) => !command.nested);
 	if (simple === undefined || other) return undefined;
 	const { argv } = unwrap(simple.argv);
 	if (argv.length > 0) return { argv, end: simple.end };

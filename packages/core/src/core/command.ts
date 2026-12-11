@@ -228,6 +228,8 @@ function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
 export interface SimpleCommand {
 	argv: string[];
 	end: number;
+	/** Whether it runs inside a command substitution rather than at the script's top level. */
+	nested: boolean;
 }
 
 /**
@@ -236,7 +238,7 @@ export interface SimpleCommand {
  * a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
  * every shell grammar: what it misreads becomes a `?` or a word's own name.
  */
-export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
+export function simpleCommands(script: string, offset = 0, nested = false): SimpleCommand[] {
 	const commands: SimpleCommand[] = [];
 	let current: string[] = [];
 	let end = 0;
@@ -251,7 +253,7 @@ export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length) commands.push({ argv: current, end });
+		if (current.length) commands.push({ argv: current, end, nested });
 		current = [];
 	};
 	let i = 0;
@@ -262,7 +264,7 @@ export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
 	 */
 	const substitute = (from: number, close: number) => {
 		const stop = close === -1 ? n : close;
-		commands.push(...simpleCommands(script.slice(from, stop), offset + from));
+		commands.push(...simpleCommands(script.slice(from, stop), offset + from, true));
 		word = (word ?? "") + "\0";
 		i = stop + 1;
 	};
@@ -303,6 +305,16 @@ export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
 				word = (word ?? "") + (script[i + 1] ?? "");
 				i += 2;
 			}
+		} else if (c === "$" && script[i + 1] === "'") {
+			// ANSI-C quoting, where a backslash escapes the quote that would otherwise end it.
+			let end = i + 2;
+			while (end < n && script[end] !== "'") end += script[end] === "\\" ? 2 : 1;
+			word =
+				(word ?? "") +
+				script
+					.slice(i + 2, end)
+					.replace(/\\([\\'n])/g, (_, escaped: string) => (escaped === "n" ? "\n" : escaped));
+			i = end + 1;
 		} else if (c === "'") {
 			const close = script.indexOf("'", i + 1);
 			const end = close === -1 ? n : close;
@@ -316,6 +328,7 @@ export function simpleCommands(script: string, offset = 0): SimpleCommand[] {
 				if (script[i] === "$" && script[i + 1] === "(" && script[i + 2] !== "(")
 					substitute(i + 2, closing(script, i + 2));
 				else if (script[i] === "`") substitute(i + 1, backtick(script, i + 1));
+				else if (script[i] === "\\" && script[i + 1] === "\n") i += 2;
 				else {
 					if (script[i] === "\\" && i + 1 < n) i++;
 					word += script[i];

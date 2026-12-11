@@ -176,7 +176,7 @@ import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
 import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, LANGUAGE_PACKS, contextPacks } from "./context";
+import { CONTEXT_PACKS, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
@@ -3441,9 +3441,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"each shell call and question dialog, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
 				"The start hooks also add each primary language pack whose manifest the checkout's root holds (" +
-				Object.entries(LANGUAGE_PACKS)
-					.map(([pack, files]) => `${pack}: ${files.join(" or ")}`)
-					.join("; ") +
+				CONTEXT_PACKS.flatMap((pack) =>
+					pack.manifests ? [`${pack.name}: ${pack.manifests.join(" or ")}`] : [],
+				).join("; ") +
 				"); agents print the others when their work needs them.",
 		)
 		.argument("[name...]", "Topic packs to print, ignoring case")
@@ -3506,7 +3506,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const listed = (hooks: readonly HookEntry[]) =>
-		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
+		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")

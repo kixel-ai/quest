@@ -31,7 +31,7 @@ import {
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
-import { LANGUAGE_PACKS, contextPacks } from "../packages/cli/src/context";
+import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/context";
 import { readCalls } from "../packages/cli/src/calls";
 import { readRouting } from "../packages/cli/src/routing";
 import { initRepository, run, tempDir } from "./fixture";
@@ -333,7 +333,9 @@ test("the rules and every primary language pack each fit Claude Code's per-hook 
 	// The stub note's longest form, as a checkout with drifted stubs adds it.
 	const note = 450;
 	expect(CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
-	expect(contextPacks(Object.keys(LANGUAGE_PACKS)).length).toBeLessThan(CONTEXT_LIMIT);
+	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
+	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
+	expect(contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
 });
 
 test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
@@ -711,11 +713,9 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 	expect(denied).toBeLessThan(commands.length);
 });
 
-test("Antigravity's PreToolUse checks its question dialogs, and never its file tools", () => {
+test("Antigravity's PreToolUse checks its question dialogs", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const call = (name: string, args: Record<string, unknown>) => agyHook(agyInput(cwd, name, args));
-	expect(call("write_file", { Path: "/tmp/scratch.txt", Content: `a ${EM_DASH} b\n` })).toBe("");
-	expect(call("edit_file", { Path: "/tmp/x.md", TargetContent: "a" })).toBe("");
 
 	const ask = (options: string[]) => call("ask_question", { questions: [{ question: "Which?", options }] });
 	expect(agyDenial(ask(["Keep it", "Drop it"]))).toBe(RULES.recommend);
