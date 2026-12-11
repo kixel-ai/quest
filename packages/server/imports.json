@@ -1,0 +1,16 @@
+[
+	"packages/cache/src/shared/app-key.ts",
+	"packages/cache/src/shared/crypto.ts",
+	"packages/cli/src/gate-lifetime.ts",
+	"packages/cli/src/git.ts",
+	"packages/cli/src/interrupt.ts",
+	"packages/cli/src/job.ts",
+	"packages/cli/src/land-git.ts",
+	"packages/cli/src/land.ts",
+	"packages/cli/src/program.ts",
+	"packages/cli/src/resolve.ts",
+	"packages/cli/src/supervise.ts",
+	"packages/cli/src/tracked.ts",
+	"packages/cli/src/tree.ts",
+	"packages/cli/src/worktree.ts"
+]

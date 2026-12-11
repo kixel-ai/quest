@@ -1,6 +1,11 @@
-# bun.lock's npm packages for a Nix build: the tarball of each, and the shell that unpacks
-# the ones a set of workspaces reaches into node_modules, laid out as `bun install` would.
-{ lib, fetchurl }:
+# bun.lock's npm packages for a Nix build: the tarball of each, and the node_modules a set of workspaces reaches,
+# laid out as `bun install` would. flake.nix's overlay calls this once per nixpkgs, as `pkgs.questLock`, so the lock
+# is parsed once however many derivations read it.
+{
+  lib,
+  fetchurl,
+  runCommand,
+}:
 let
   # bun.lock is JSON with trailing commas.
   lock = builtins.fromJSON (
@@ -51,53 +56,80 @@ in
 {
   inherit tarball;
 
-  # Links each workspace into ./node_modules and unpacks every lock entry the workspaces
-  # reach through their npm dependencies, a dependency nested under a workspace into
-  # that workspace's own node_modules. The lockfile also covers the Worker and the test
-  # tooling, which no Nix build needs.
-  unpack =
+  # The shell that links each workspace into ./node_modules and links in every lock entry the workspaces reach
+  # through their npm dependencies, a dependency nested under a workspace into that workspace's own node_modules. The
+  # entries come unpacked from one derivation whose inputs are only their tarballs, so a source edit relinks them
+  # instead of unpacking them again. The lockfile also covers the Worker and the test tooling, which no Nix build needs.
+  link =
     workspaces:
     let
-      names = map (dir: (lib.importJSON (dir + "/package.json")).name) workspaces;
+      manifests = map (dir: {
+        inherit dir;
+        manifest = lib.importJSON (dir + "/package.json");
+      }) workspaces;
+      names = map ({ manifest, ... }: manifest.name) manifests;
+      # A workspace's directory relative to the root, by package name.
+      dirs = lib.listToAttrs (
+        map ({ dir, manifest }: lib.nameValuePair manifest.name (lib.path.removePrefix ../. dir)) manifests
+      );
       external =
-        dir:
+        { manifest, ... }: reach manifest.name (builtins.removeAttrs (manifest.dependencies or { }) names);
+      closure = map ({ key }: key) (
+        builtins.genericClosure {
+          startSet = map (key: { inherit key; }) (lib.concatMap external manifests);
+          operator =
+            { key }:
+            let
+              meta = lib.elemAt packages.${key} 2;
+            in
+            map (key: { inherit key; }) (
+              reach key (
+                meta.dependencies or { } // meta.optionalDependencies or { } // meta.peerDependencies or { }
+              )
+            );
+        }
+      );
+      # Where an entry sits from the root: under the workspace that nests it, or else the root's node_modules.
+      place =
+        key:
         let
-          manifest = lib.importJSON (dir + "/package.json");
+          chain = segments key;
+          nested = dirs ? ${lib.head chain} && lib.length chain > 1;
         in
-        reach manifest.name (builtins.removeAttrs (manifest.dependencies or { }) names);
-      closure = builtins.genericClosure {
-        startSet = map (key: { inherit key; }) (lib.concatMap external workspaces);
-        operator =
-          { key }:
-          let
-            meta = lib.elemAt packages.${key} 2;
-          in
-          map (key: { inherit key; }) (
-            reach key (
-              meta.dependencies or { } // meta.optionalDependencies or { } // meta.peerDependencies or { }
-            )
-          );
-      };
+        {
+          path =
+            lib.optionalString nested "${lib.removePrefix "./" dirs.${lib.head chain}}/"
+            + lib.concatMapStringsSep "/" (name: "node_modules/${name}") (
+              if nested then lib.tail chain else chain
+            );
+          # An entry whose parent is a workspace or the root, which the build links in; deeper ones come with it.
+          top = lib.length chain == (if nested then 2 else 1);
+        };
+      unpacked = runCommand "quest-node-modules" { } (
+        lib.concatMapStrings (key: ''
+          mkdir -p $out/${(place key).path}
+          tar -xzf ${tarball key} --strip-components=1 -C $out/${(place key).path}
+        '') closure
+      );
     in
     lib.concatMapStrings (
-      dir:
+      { dir, manifest }:
       let
-        name = (lib.importJSON (dir + "/package.json")).name;
-        up = lib.concatStrings (lib.replicate (lib.length (lib.splitString "/" name)) "../");
+        up = lib.concatStrings (lib.replicate (lib.length (lib.splitString "/" manifest.name)) "../");
       in
       ''
-        mkdir -p node_modules/${dirOf name}
-        ln -s ${up}${lib.removePrefix "./" (lib.path.removePrefix ../. dir)} node_modules/${name}
+        mkdir -p node_modules/${dirOf manifest.name}
+        ln -s ${up}${lib.removePrefix "./" dirs.${manifest.name}} node_modules/${manifest.name}
       ''
-    ) workspaces
+    ) manifests
     + lib.concatMapStrings (
-      { key }:
+      key:
       let
-        dir = lib.concatMapStringsSep "/" (name: "node_modules/${name}") (segments key);
+        inherit (place key) path top;
       in
-      ''
-        mkdir -p ${dir}
-        tar -xzf ${tarball key} --strip-components=1 -C ${dir}
+      lib.optionalString top ''
+        mkdir -p ${dirOf path}
+        ln -s ${unpacked}/${path} ${path}
       ''
     ) closure;
 }

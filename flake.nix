@@ -72,6 +72,8 @@
       inherit self nixpkgs;
       overlays = [
         (_: prev: { inherit (nixpkgs-bun.legacyPackages.${prev.stdenv.hostPlatform.system}) bun; })
+        # bun.lock's packages, parsed once for every derivation that reads them.
+        (final: _: { questLock = final.callPackage ./nix/lock.nix { }; })
       ];
       fmt =
         { pkgs, ... }:
@@ -79,9 +81,7 @@
           # The Prettier bun.lock pins, which `bun run check` runs from node_modules, so a fresh clone formats too.
           prettier = pkgs.runCommand "prettier" { } ''
             mkdir "$out"
-            tar -xzf ${
-              (pkgs.callPackage ./nix/package.nix { }).tarball "prettier"
-            } --strip-components=1 -C "$out"
+            tar -xzf ${pkgs.questLock.tarball "prettier"} --strip-components=1 -C "$out"
           '';
         in
         {
@@ -141,7 +141,11 @@
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
-            package = quest;
+            # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
+            package =
+              assert
+                (pkgs.callPackage ./nix/package.nix { rev = "other"; }).bundle.drvPath == quest.bundle.drvPath;
+              quest;
           }
           # Linux, where the server is deployed and the sandbox runs ClickHouse.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
