@@ -44,7 +44,7 @@ import {
 	type Asked,
 	type BodyVersion,
 	type DecisionRow,
-	askedDecisions,
+	sessionDecisions,
 	bodyHistory,
 	decisionRows,
 	firstSent,
@@ -2158,9 +2158,11 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
 		asked.map((each) =>
-			askedDecisions({
+			sessionDecisions({
 				repository: key(repository),
 				...each,
+				// Unasked decisions reach only the store, whose views roll them up.
+				posts: [],
 				pulls,
 				history,
 				start: startOf(each.session, started),

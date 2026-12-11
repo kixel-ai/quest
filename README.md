@@ -3802,12 +3802,24 @@ heading no PR yet or where the session's repositories are unknown), and that PR'
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
 and cohort from its routing, and the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
-These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
-rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
-the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
-decisions not yet kept, before the group's records are posted, so a failed read backs the group off as any failed
-GitHub read does, with nothing sent twice. A forked Codex session
-leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
+Each `Agent:` entry a session introduced into a PR body it posted itself is one unasked `local-choice` decision,
+numbered apart from the asked ones in the order it posted them, read from its own transcript as its answers are. A
+post is a `gh pr create` or `gh pr edit` (or `quest pr`) command with a body, a `gh api` pulls write with a body, or a
+forge tool's pull request create or update, that did not fail; it carries the entries of its inline body or of the
+tool calls that wrote its body file and that no later write removed. Where its output names the PR, as `gh pr create`
+prints its URL, that PR and repository count over the command's. An entry the session was given before it wrote it,
+in a tool's output or a prompt, is carried, not introduced, as is one rewording an entry it was given or wrote before
+(sharing 70% of its words or its first eight, or beginning it with at least three), so an entry counts once, for
+the session that first posted it, however many sessions rewrite the body, and one removed after it was posted still
+counts. Each has the same seat, arm, and rules as its session's asked decisions, the PR its post
+names (else the one its branch headed), that PR's `## Waiting` items as the post left them, and the prompts the
+session had asked on the PR by then. A session with no transcript, as an Antigravity writer, has none.
+These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, asked and unasked apart, so a resend
+after an upgrade rewrites none of them. No question's words, option labels, typed answer, or entry text leave the
+host: the title names only the category, and the recommended and picked labels are left empty. A pass reads GitHub's
+body history only for decisions not yet kept, before the group's records are posted, so a failed read backs the group
+off as any failed GitHub read does, with nothing sent twice. A forked Codex session
+leaves out the answers and posts it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
 as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
 transcript quest cannot read for decisions, drops them and is said once, without holding back the records or
 refusing the token. Kixel Quest keeps only the decisions of people who can push to their repository, and the next

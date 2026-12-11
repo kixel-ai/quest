@@ -692,7 +692,7 @@ function push(args: string[], asked: boolean, check: Check) {
  * The values `args` gives the options in `names`, as `--name value`,
  * `--name=value`, or, for the short options in `attached`, `-nvalue`.
  */
-function values(args: string[], names: string[], { attached = [] as string[] } = {}): string[] {
+export function values(args: string[], names: string[], { attached = [] as string[] } = {}): string[] {
 	const found: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
@@ -711,7 +711,7 @@ function values(args: string[], names: string[], { attached = [] as string[] } =
  * `gh`'s arguments with any `-R`/`--repo` before `gh pr`'s or `gh issue`'s subcommand moved after it, where the
  * checks look: the flag is persistent there, so `gh pr -R OWNER/REPO view 3` is `gh pr view -R OWNER/REPO 3`.
  */
-function ghCommand(args: string[]): string[] {
+export function ghCommand(args: string[]): string[] {
 	const [group, ...rest] = args;
 	if (group !== "pr" && group !== "issue") return args;
 	let i = 0;
