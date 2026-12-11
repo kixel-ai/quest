@@ -5,6 +5,7 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./risk";
+import { TASK_VISIBILITIES, type TaskVisibility } from "./task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -78,6 +79,11 @@ export interface ManifestRepo {
 	stable: string;
 	/** The flake outputs `quest cache push` publishes. */
 	cache: string[];
+	/**
+	 * Whether this repository opts into Kixel Quest's remote task cache, and which bucket (`public` or `private`)
+	 * holds its passes, or null to keep `quest test` on disk only.
+	 */
+	taskCache: TaskVisibility | null;
 	/**
 	 * Path patterns whose change selects every task and whose files every task's digest reads; a change to the
 	 * manifest itself always selects every task.
@@ -170,7 +176,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "stable", "cache", "invalidate_all", "shell", "shell_env_cache"];
+const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -331,6 +337,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		merge: "main",
 		stable: "stable",
 		cache: [],
+		taskCache: null,
 		invalidateAll: [],
 		shell: [],
 		shellEnvCache: true,
@@ -346,6 +353,11 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.merge !== undefined) repo.merge = read.string("[repo] merge", table.merge) ?? repo.merge;
 	if (table.stable !== undefined) repo.stable = read.string("[repo] stable", table.stable) ?? repo.stable;
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
+	if (table.task_cache !== undefined) {
+		const value = TASK_VISIBILITIES.find((each) => each === table.task_cache);
+		if (value !== undefined) repo.taskCache = value;
+		else read.problem("[repo] task_cache", 'expected "public" or "private"');
+	}
 	if (table.invalidate_all !== undefined)
 		repo.invalidateAll = read.patterns("[repo] invalidate_all", table.invalidate_all);
 	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);

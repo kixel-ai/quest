@@ -15,7 +15,3 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker trim):
 ## Required
 
 - [Spike coverage-indexed Test Impact Analysis on historical moq PRs](/quest/m1/tia/spike.md) - must confirm >80% test CPU savings, >99% point-estimate defect recall, and specify the concrete coverage-index storage and fallback rules here
-
-## Related
-
-- [Share task results across hosts through Kixel Quest](/quest/m0/ci/task-cache-remote.md) - shares the OIDC write / org-token read auth model in `packages/cache`

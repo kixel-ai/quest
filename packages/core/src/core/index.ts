@@ -287,6 +287,7 @@ export {
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,
 } from "./task-cache";

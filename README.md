@@ -1854,6 +1854,7 @@ the `justfile`.
 merge = "main"                    # the branch PRs merge into; main unless set
 stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
@@ -1904,6 +1905,8 @@ quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
 quest test --no-cache                      # run every test, taking no cached pass
+quest test --no-remote-cache               # use only this user's disk cache
+quest test --no-local-cache                # use only remote cache reads
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
@@ -2060,7 +2063,8 @@ secrets or session IDs), keyed by the derivation path, canonical repository
 root, and stable non-secret inputs, and merges live carried credentials and
 session variables from the caller's environment at runtime. A repository whose
 custom `shellHook` reads mutable untracked files outside the derivation opts out
-with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
+`--no-local-cache` neither reads nor writes it;
 those options capture fresh with the original carried inputs. Quest also captures
 fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
 shim changes. A capture that exports live-only variables, or receives an inline
@@ -2094,8 +2098,10 @@ a stale entered shell. A keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-Every other task keeps the caller's environment. `--no-cache` runs every task
-and records nothing.
+`QUEST_TASK_CACHE_TOKEN` and the Actions OIDC request variables
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
+`quest test` and never reach task subprocesses, cached or not. `--no-cache`
+runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
@@ -2225,10 +2231,30 @@ one relative literal.
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out; sanitized non-secret dev-shell
 environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. Both directories are trusted only as far as the user account that
-holds them, and `quest test` refuses a directory another user owns or can write.
-A host's merge queue keeps its passes under its runner's own user, and runs
-`--no-cache` when that user also runs code no one reviewed.
+most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+are trusted only as far as the user account that holds them, and `quest test`
+refuses a directory another user owns or can write. When `quest.toml` sets
+`[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
+digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
+replays its reports and warms the disk cache. `--no-local-cache` reads and
+writes neither disk directory and uses the remote cache for reads only. A
+Cargo task's selection hits remotely only when every crate in it does.
+Unconfigured repositories stay on disk. Public repositories allow anonymous
+reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
+read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
+when no token is configured locally.
+
+Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
+`stable` publish valid new passes for their checked-out commit when the
+repository opts in with `[repo] task_cache` and the caller grants
+`id-token: write`. An active remote request that fails stops the run, except
+that a public repository whose owner Kixel Quest does not serve (as on a fork)
+logs one skip line, misses remotely for the rest of the run, and uploads
+nothing. Use
+`--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
+both caches. A host's merge queue keeps its passes under its runner's own user,
+and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
+also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
@@ -2347,9 +2373,20 @@ a release tag's commit, never a branch:
   operating system then posts that job's result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
   unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
-  which only the `post` jobs hold, so no task can mint a token. A `post` job
-  never fails the run, and re-running one alone posts nothing, since its token
-  covers only its own attempt. Without `base` it runs every task (`--all`).
+  which only the `post` jobs hold by default, so no task can mint a token.
+  Setting `no-cache: false` opts macOS into Kixel Quest's remote task cache
+  (when `quest.toml` sets `[repo] task_cache`): protected `main`, `nightly`,
+  and `stable` pushes and schedules run macOS in a separate `macos-cache` job with
+  `id-token: write` (stripped from task subprocesses by `quest test`, though
+  same-user code on macOS can still read it from an ancestor process, so code
+  merged to those branches and its dependencies can mint a token there), while
+  Windows, `merge_group`, and uncached runs keep `contents: read` only, and
+  those other cache-enabled macOS runs record no passes on disk and read the
+  remote cache only in public repositories, since they hold neither an OIDC token
+  nor `QUEST_TASK_CACHE_TOKEN`. A
+  `post` job never fails the run, and re-running one alone posts nothing, since
+  its token covers only its own attempt. Without `base` it runs every task
+  (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -2364,6 +2401,7 @@ jobs:
       id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+      # no-cache: false # opt in on macOS when quest.toml sets [repo] task_cache
 ```
 
 ```yaml

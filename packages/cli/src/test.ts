@@ -25,6 +25,7 @@ import {
 	type ManifestTask,
 	type TaskResult,
 	type TaskTier,
+	type TaskUnit,
 	type UnitSaving,
 	matches,
 	parseQuestManifest,
@@ -32,6 +33,7 @@ import {
 	splitJunit,
 	reachedPaths,
 	shellPatterns,
+	taskNamesFit,
 	unitMatches,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
@@ -67,6 +69,7 @@ import {
 	unitSelected,
 } from "./task-cache";
 import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { type RemoteHit, remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
@@ -88,8 +91,12 @@ export interface TestOptions {
 	query: boolean;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
 	report: string | undefined;
-	/** Take and record passes in this user's task cache; false runs every task and records nothing. */
+	/** Take and record cached passes; false bypasses both local and remote caches. */
 	cache: boolean;
+	/** Take and record passes on disk unless false. */
+	localCache?: boolean;
+	/** Look up and, on protected CI, upload passes unless false. */
+	remoteCache?: boolean;
 }
 
 /** Where `quest test` writes, what it runs with, and its clock. */
@@ -100,6 +107,8 @@ export interface TestIO {
 	now(): number;
 	/** This invocation of Quest, when the CLI owns the task gate. */
 	entry?: string[];
+	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
+	fetch?: typeof globalThis.fetch;
 }
 
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -549,7 +558,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Every program is found before any task starts, so a missing one fails the run rather than one task.
 	const problem = flakeProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
-	const caching = options.cache && tasks.some((task) => task.cache);
+	const local = options.cache && options.localCache !== false;
+	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
+	const caching = (local || remote) && tasks.some((task) => task.cache);
+	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
+	const taskEnv = taskCacheEnvironment(io.env);
 	// The cache fingerprints the flake's dev shell with Nix even from inside a dev shell.
 	const fingerprint = caching && tasks.some((task) => task.nix);
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
@@ -567,15 +580,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		return [value, io.now() - begun];
 	};
 	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, io.env, nixStats ?? undefined));
+	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, taskEnv, nixStats ?? undefined));
 	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
 	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
 	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
 	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
 	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
-	// (and `--no-cache` bypasses the cache altogether).
-	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
-	const useShellEnvCache = manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
+	// (and `--no-cache` bypasses the cache altogether). A remote-only run (`--no-local-cache`) neither trusts nor leaves
+	// an entry, since another same-user job may have written it.
+	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
+	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
 		[captured, devShellCaptureMs] = await timedAsync(() =>
@@ -597,14 +611,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			? null
 			: {
 					...captured,
-					...Object.fromEntries(variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
+					...Object.fromEntries(variables(taskEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
 				};
 	const keyedEffective =
 		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	// This repository's dev shell, already entered with the toolchain its flake now evaluates to (checked against the
 	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
 	// in the captured environment, the shell its digest names.
-	const direct = tasks.some((task) => task.nix) && inDevShell(io.env, top, shell ?? undefined, nixStats ?? undefined);
+	const direct =
+		tasks.some((task) => task.nix) && inDevShell(taskEnv, top, shell ?? undefined, nixStats ?? undefined);
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;
@@ -636,15 +651,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		// settings apply once the shell is entered, as a task's do.
 		const passed = Object.fromEntries(
 			variables(
-				io.env,
+				taskEnv,
 				tasks.flatMap((task) => (task.workspace === "cargo" ? task.pass : [])),
 			),
 		);
 		const keyedMetadata = cargo.nix && keyedEnv !== null;
 		const shelled = cargo.nix && keyedEnv === null && !direct;
 		const env = shelled
-			? io.env
-			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : io.env), ...cargo.environment };
+			? taskEnv
+			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : taskEnv), ...cargo.environment };
 		const assigned = Object.entries(cargo.environment).map(([name, value]) => `${name}=${value}`);
 		const argv = shelled
 			? inShell([...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
@@ -735,8 +750,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				`crate ${unit.member!.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${(unit.member as CargoCrate).id}`,
 			);
 
-	const cache = caching ? taskCache(io.env) : null;
-	const hits = new Map<Unit, TaskResult>();
+	const cache = caching && local ? taskCache(io.env) : null;
+	const hits = new Map<Unit, { result: TaskResult; latencyMs: number | null }>();
+	// Cache groups the disk cache missed, with each unit's remote key.
+	const remoteMisses: { group: Unit[]; keys: TaskUnit[] }[] = [];
 	// Cargo unifies features across the selected crates. Its task must replay or execute that exact selection.
 	const cacheGroups = selections.flatMap((batch) =>
 		batch[0]!.task.workspace === "cargo" ? [batch] : batch.map((unit) => [unit]),
@@ -752,7 +769,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				prior: Map<Unit, string | null>,
 		  ) => { digest: string } | { uncached: string })
 		| null = null;
-	if (cache !== null) {
+	if (caching) {
 		const cargoFiles = workspace === null ? [] : ["Cargo.lock", ...workspace.manifests];
 		const cargoInputs = new WeakMap<TreeFile[], string>();
 		digestOf = (group, files, prior) => {
@@ -783,7 +800,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			// pass list's, then its environment table's.
 			const effective: NodeJS.ProcessEnv = {
 				...keyedEnv,
-				...Object.fromEntries(variables(io.env, task.pass)),
+				...Object.fromEntries(variables(taskEnv, task.pass)),
 				...task.environment,
 			};
 			const cargoConfig = cargoConfigs(top, effective);
@@ -834,17 +851,36 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				continue;
 			}
 			const found = new Map<Unit, TaskResult>();
-			for (const unit of group) {
-				const hit = await cache.get(cacheKey(unit));
-				if (hit === undefined) break;
-				const junit = hit.reports.find((each) => each.name === "junit.xml");
-				if (junit !== undefined) {
-					const checked = junitReport(Buffer.from(junit.base64, "base64"));
-					if (checked.problem !== null || checked.failedTests.length > 0) break;
+			if (cache !== null)
+				for (const unit of group) {
+					const hit = await cache.get(cacheKey(unit));
+					if (hit === undefined || !validLocalJunit(hit)) break;
+					found.set(unit, hit);
 				}
-				found.set(unit, hit);
+			if (found.size === group.length) {
+				for (const [unit, hit] of found) hits.set(unit, { result: hit, latencyMs: null });
+				continue;
 			}
-			if (found.size === group.length) for (const [unit, hit] of found) hits.set(unit, hit);
+			if (!remote) continue;
+			const keys = group.map((unit) => taskKey(unit, cacheKey(unit)));
+			const unfit = group.find((_, index) => !taskNamesFit(keys[index]!));
+			if (unfit === undefined) remoteMisses.push({ group, keys });
+			else
+				io.stderr(
+					`quest: ${unfit.name} is not cached remotely, since its task or crate name does not fit the remote key\n`,
+				);
+		}
+	}
+	const remoteCache =
+		remoteMisses.length === 0 ? null : await remoteTaskCache(top, manifest.repo.taskCache!, io, !local);
+	if (remoteCache !== null) {
+		const found: (RemoteHit | null)[] = await remoteCache.lookup(remoteMisses.flatMap(({ keys }) => keys));
+		let next = 0;
+		// Like the disk cache, a group replays only when every unit in it hits.
+		for (const { group } of remoteMisses) {
+			const results = group.map(() => found[next++] ?? null);
+			if (group.every((unit, index) => results[index] && validRemoteHit(unit.task, results[index].result)))
+				for (const [index, unit] of group.entries()) hits.set(unit, results[index]!);
 		}
 	}
 	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
@@ -885,7 +921,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
 	if (capture) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	const callers: NodeJS.ProcessEnv = { ...io.env };
+	const callers: NodeJS.ProcessEnv = { ...taskEnv };
 	delete callers.QUEST_BASE;
 	const nested = io.env.QUEST_GATE_ADMITTED === "1";
 	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
@@ -901,7 +937,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, task.pass)) } : callers),
+			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(taskEnv, task.pass)) } : callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
@@ -937,25 +973,41 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
-	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+	const publishPass = async (unit: Unit, key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+		const withResources: TaskResult = {
+			...pass,
+			resources: {
+				provenance: "local",
+				cpuMs: measured?.cpuMs ?? null,
+				peakMemBytes: measured?.peakMemBytes ?? null,
+				ioReadBytes: measured?.ioReadBytes ?? null,
+				ioWriteBytes: measured?.ioWriteBytes ?? null,
+			},
+		};
+		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry. Resources
+		// go only while the consent lock is held, so withdrawing consent mid-upload cannot send them.
+		const upload = remoteCache?.upload;
+		if (upload !== undefined) {
+			let uploading = false;
+			await consent?.(() => {
+				uploading = true;
+				return upload(taskKey(unit, key), withResources);
+			}).catch((error: unknown) => {
+				if (uploading) throw error;
+				warnHostMetrics(error);
+			});
+			if (!uploading) await upload(taskKey(unit, key), pass);
+		}
+		if (cache === null) return;
 		let publishing = false;
 		await consent?.(() => {
 			publishing = true;
-			return cache!.set(key, {
-				...pass,
-				resources: {
-					provenance: "local",
-					cpuMs: measured?.cpuMs ?? null,
-					peakMemBytes: measured?.peakMemBytes ?? null,
-					ioReadBytes: measured?.ioReadBytes ?? null,
-					ioWriteBytes: measured?.ioWriteBytes ?? null,
-				},
-			});
+			return cache.set(key, withResources);
 		}).catch((error: unknown) => {
 			if (publishing) throw error;
 			warnHostMetrics(error);
 		});
-		if (!publishing) await cache!.set(key, pass);
+		if (!publishing) await cache.set(key, pass);
 	};
 	let stopping = false;
 	// Where each unit's gate writes its measures for a consenting run, private to it; Windows gates measure none.
@@ -1059,30 +1111,41 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			 * Pass `unit` on a recorded pass of the same inputs, writing the reports it recorded under --report and,
 			 * for a task of one unit, where the task declares them, so no earlier run's report stands in for them.
 			 */
-			const replay = (unit: Unit, hit: TaskResult) => {
+			const replay = (unit: Unit, hit: { result: TaskResult; latencyMs: number | null }) => {
 				const destination = reportDir(report, unit);
 				try {
 					if (unit.task.workspace === null)
 						for (const { path, name } of declared(unit.task)) {
 							const file = join(top, path);
 							rmSync(file, { force: true });
-							const recorded = hit.reports.find((each) => each.name === name);
+							const recorded = hit.result.reports.find((each) => each.name === name);
 							if (recorded === undefined) continue;
 							mkdirSync(dirname(file), { recursive: true });
 							writeFileSync(file, Buffer.from(recorded.base64, "base64"));
 						}
 					if (destination !== null) {
 						mkdirSync(destination, { recursive: true });
-						for (const { name, base64 } of hit.reports)
+						for (const { name, base64 } of hit.result.reports)
 							writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
 					}
 				} catch (error) {
 					finish(unit, "failed", `: cannot copy its cached reports: ${(error as Error).message}`);
 					return;
 				}
+				const remoteHit = hit.latencyMs !== null;
+				if (remoteHit && cache !== null)
+					writes.push(
+						cache.set(cacheKey(unit), hit.result).catch((error: unknown) => {
+							writeFailure ??= error;
+						}),
+					);
 				outcomes.set(unit, "passed");
 				results.set(unit, "hit");
-				if (capture) savings.set(unit, hitSaving(savingName(unit), "hit-local", hit, null));
+				if (capture)
+					savings.set(
+						unit,
+						hitSaving(savingName(unit), remoteHit ? "hit-remote" : "hit-local", hit.result, hit.latencyMs),
+					);
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
 			/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
@@ -1241,7 +1304,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (status === null && problems.length === 0) {
 						// Record only passes with valid reports.
 						const record = (unit: Unit) =>
-							cache !== null && task.cache && unit.digest !== null && malformed.length === 0;
+							(cache !== null || remoteCache?.upload !== undefined) &&
+							task.cache &&
+							unit.digest !== null &&
+							malformed.length === 0;
 						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
 						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
 						// this handler would end the run while other tasks still run.
@@ -1271,6 +1337,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
 							writes.push(
 								publishPass(
+									unit,
 									cacheKey(unit),
 									{
 										task: task.name,
@@ -1353,6 +1420,36 @@ interface Unit {
 }
 
 const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.member?.name ?? null });
+const taskKey = (unit: Unit, digest: string): TaskUnit => ({
+	task: unit.task.name,
+	crate: unit.member?.name ?? null,
+	digest,
+});
+
+function validLocalJunit(hit: TaskResult): boolean {
+	const junit = hit.reports.find((each) => each.name === "junit.xml");
+	if (junit === undefined) return true;
+	const checked = junitReport(Buffer.from(junit.base64, "base64"));
+	return checked.problem === null && checked.failedTests.length === 0;
+}
+
+/** A remote pass must carry every valid report the task declares, with no failed testcases. */
+function validRemoteHit(task: ManifestTask, hit: TaskResult): boolean {
+	const outputs = declared(task);
+	return (
+		hit.reports.length === outputs.length &&
+		outputs.every(({ name }) => {
+			const report = hit.reports.find((each) => each.name === name);
+			if (report === undefined) return false;
+			const bytes = Buffer.from(report.base64, "base64");
+			if (name === "junit.xml") {
+				const checked = junitReport(bytes);
+				return checked.problem === null && checked.failedTests.length === 0;
+			}
+			return reportProblem(name, bytes) === null;
+		})
+	);
+}
 
 /** A whole workspace task is a baseline only when every expected member ran successfully. */
 function cargoBaselines(
