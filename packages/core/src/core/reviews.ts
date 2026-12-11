@@ -110,8 +110,8 @@ export interface PostedRisk {
 	 */
 	riskFile: string | null;
 	/**
-	 * The tier the reviews settled on before the maintainer's override set `tier`, null where none did; absent on a run
-	 * posted before senders said, which tells neither apart. One present is strict, `null` included.
+	 * The tier the reviews settled on before the maintainer's override set `tier`; `null` when no override applied, and
+	 * absent on a run from a sender that predates the field.
 	 */
 	overridden?: Tier | null;
 }
