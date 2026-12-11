@@ -1920,8 +1920,9 @@ When a change router already knows the crates or packages to test, repeat
 to every selected workspace task and pass its `exclude_units` filter.
 Duplicates count once. Use `--only` to target specific tasks if the tier
 also includes non-workspace tests. Prerequisites still run in full when needed,
-so don't also name them with `--only`. Pass `--units-empty` for an empty set
-to exit successfully with `no unit to run`, skipping prerequisites too.
+so don't also name them with `--only`. For an empty set, pass `--units-empty`
+with the same workspace targets. Quest validates the targets, then exits
+successfully with `no unit to run`, skipping prerequisites too.
 Neither form combines with `--all`, `--base` or `--query`.
 
 On a workspace task, `unit_inputs` maps exact member names to extra
@@ -1937,6 +1938,11 @@ from `bun.lock` in the docs package's digest.
 [tests.build.unit_inputs]
 "@site/docs" = ["packages/lib-*/src/"]
 ```
+
+Include every source tree the build reads, even a library's own workspace
+dependencies. If the tool also uses dev-dependencies whose versions affect
+the build, add `"bun.lock"` to this list. Any lockfile change will then
+invalidate the docs package and its dependents.
 
 A `nightly` test that sets `release_gate = false` gives signal only: a
 nightly run runs it, but a `release-gate` run skips it, so its failure never
