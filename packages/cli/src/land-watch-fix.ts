@@ -167,8 +167,6 @@ interface WatchJob extends Process {
 	unreviewed?: boolean;
 	/** A `[land.generated]` pass with no agent, which the fixer takes over unless it settles the PR. */
 	generate?: Generation;
-	/** The pass's own result, which the host checks before it becomes {@link WatchJob.result}. */
-	generateResult?: FixResult;
 	/** How the `[land.generated]` pass this fixer round took over ended, which its handback repeats. */
 	generated?: Settled;
 	/** The regeneration the watcher proved, whose regenerated commit's quest review covers the head it put back. */
@@ -833,14 +831,16 @@ async function take(
 	}
 	const settled = earlier?.kind === "interrupted" ? undefined : earlier;
 
-	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only.
-	const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
-	writeFileSync(
-		input,
-		`${readFileSync(log, "utf8").trimEnd()}\n\n${settled ? `${generateInput(settled)}\n\n` : ""}${pass ? "" : await checksSection(github, repository, entry.id, removal.head)}`,
-		{ mode: 0o600 },
-	);
-	log = input;
+	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only; a pass reads neither.
+	if (!pass) {
+		const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
+		writeFileSync(
+			input,
+			`${readFileSync(log, "utf8").trimEnd()}\n\n${settled ? `${generateInput(settled)}\n\n` : ""}${await checksSection(github, repository, entry.id, removal.head)}`,
+			{ mode: 0o600 },
+		);
+		log = input;
+	}
 
 	const branches = pass ? [] : await fixerBranches(context, repository, base.ref);
 	if (branches.length)
@@ -974,13 +974,16 @@ async function collect(
 ): Promise<string[]> {
 	const { entry } = job;
 	const number = entry.number;
+	// A pass's own result, which the host checks before it becomes `job.result`. Unsaved: the job's exit status stays
+	// until it ends, so a later collection reads the result again.
+	let passed: FixResult | undefined;
 	if (
 		!job.result &&
 		!job.error &&
 		!job.handback &&
 		!settle(path, job, deps, context.timeout, () => {
 			const result = parseFixResult(readFixResult(job.checkout), [number], knownFlaky(job.checkout))[0]!;
-			if (job.generate) job.generateResult = result;
+			if (job.generate) passed = result;
 			else job.result = result;
 		})
 	)
@@ -994,7 +997,7 @@ async function collect(
 			return times < COLLECTION_ATTEMPTS ? { kind: "interrupted", failure, times } : { kind: "failed", failure };
 		};
 		let outcome: GenerateOutcome | undefined;
-		if (job.generateResult) {
+		if (passed) {
 			try {
 				const checked = generatedHead(
 					context.root,
@@ -1003,7 +1006,7 @@ async function collect(
 					job.generate,
 					job.checkout,
 					job.packs,
-					job.generateResult,
+					passed,
 					job.reason === "merge_conflict",
 				);
 				if (checked.kind === "regenerated") job.result = checked.result;
