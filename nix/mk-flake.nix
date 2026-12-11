@@ -187,7 +187,7 @@ let
       ++ lib.optionals pythonRuff [ pkgs.ruff ]
       ++ lib.optionals pythonPyright [ pkgs.pyright ]
       ++ lib.optionals pythonPytest [ pythonEnv ]
-      # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
+      # The land daemon needs flock. Quest's tests also need script for their terminal.
       ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
 
       shell = own.shell or { };

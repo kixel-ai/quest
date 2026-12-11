@@ -3344,10 +3344,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
 				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
 				"back to git merge-file.\n\n" +
-				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
-				"quest/** line. Any other command registers the driver " +
-				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
-				"driver an older quest registered; a custom driver stays. Without quest on " +
+				"quest init registers it for quest/**/*.md as the merge.quest driver. Any other command registers the driver " +
+				"in the clone's config when .gitattributes names merge=quest and no config sets it; a driver already set stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
 				"that the file's link lists were not auto-resolved. GitHub's merges ignore merge drivers.",
 		)

@@ -503,8 +503,8 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
-older `quest/** merge=quest` line, and registers it in the clone's git config,
+routes `quest/**/*.md` through a merge driver in `.gitattributes` and
+registers it in the clone's git config,
 so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
@@ -536,8 +536,8 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-A driver an older `quest` registered is replaced with the current one by the
-next `quest` command; any other configured driver is preserved.
+The next `quest` command registers the driver when no config sets one; a driver
+already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
 finished, which `quest check` then flags. `quest check --fix` drops every
