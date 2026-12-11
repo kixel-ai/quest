@@ -92,7 +92,7 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
-import { SANDBOX_EXEC, agyProfile, agyToken, confined } from "./seatbelt";
+import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -1830,7 +1830,9 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
 
 /** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
 const agySandbox = (dir: string, env: NodeJS.ProcessEnv) =>
-	SEATBELT ? agyProfile({ program: installed("agy", env), turn: dir, home: agyHome(env) }) : undefined;
+	SEATBELT
+		? agyProfile({ programs: agyPrograms(installed("agy", env), env), turn: dir, home: agyHome(env) })
+		: undefined;
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
 const AGY_MIN = [1, 5, 18] as const;

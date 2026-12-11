@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { SANDBOX_EXEC, agyProfile, agyToken, confined } from "../packages/cli/src/seatbelt";
+import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "../packages/cli/src/seatbelt";
 import { tempDir } from "./fixture";
 
 /** The confined program in these tests: a shell whose builtins read, write, and connect without starting another. */
@@ -38,7 +38,7 @@ function shell(at: ReturnType<typeof layout>, script: string, args: string[], op
 	const argv = ["--noprofile", "--norc", "-c", script, "bash", ...args];
 	const command = open
 		? { file: BASH, args: argv }
-		: confined(agyProfile({ program: BASH, turn: at.turn, home: at.home }), BASH, argv);
+		: confined(agyProfile({ programs: [BASH], turn: at.turn, home: at.home }), BASH, argv);
 	const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
 	return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
 }
@@ -50,8 +50,8 @@ const swapped = (path: string) =>
 	[...path].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
 
 test("the profile quotes paths as SBPL strings and refuses a control character", () => {
-	const at = { program: '/opt/a"b\\c/agy', turn: "/t", home: "/h" };
-	expect(agyProfile(at)).toContain('(literal "/opt/a\\"b\\\\c/agy")');
+	const at = { programs: ['/opt/a"b\\c/agy'] as [string], turn: "/t", home: "/h" };
+	expect(agyProfile(at)).toContain('(subpath "/opt/a\\"b\\\\c/agy")');
 	expect(() => agyProfile({ ...at, turn: "/t\nx" })).toThrow("control character");
 	// The login file's denial follows the state directory's allowance, since Seatbelt's last matching rule wins.
 	const profile = agyProfile(at);
@@ -109,9 +109,60 @@ macos("Seatbelt lets agy write only its own state, start no other program, and c
 	const started = shell(at, "/bin/echo started", []);
 	expect(started.out).toBe("");
 	expect(started.err).toContain("Operation not permitted");
+	// The proxy settings agy reads through scutil before each request, which hangs it when refused.
+	expect(shell(at, "/usr/sbin/scutil --proxy", [])).toMatchObject({
+		code: 0,
+		out: expect.stringContaining("<dictionary>"),
+	});
 	// A connection outside HTTPS is refused before it leaves the host; one to agy's own local server is let through,
 	// so a closed local port refuses it.
 	const CONNECT = 'exec 3<>"/dev/tcp/$1/$2"';
 	expect(shell(at, CONNECT, ["192.0.2.1", "80"]).err).toContain("Operation not permitted");
 	expect(shell(at, CONNECT, ["127.0.0.1", "9"]).err).toContain("Connection refused");
+});
+
+macos(
+	"Seatbelt starts a wrapper's interpreter and the binary it starts from agy's install, and nothing outside it",
+	() => {
+		const at = layout();
+		// A Nix-style install: a wrapper script in one store path whose interpreter and target sit in others, here the
+		// system's own shells, since macOS kills a copy of one.
+		const wrapper = join(at.root, "store", "agy");
+		mkdirSync(join(wrapper, "bin"), { recursive: true });
+		const program = join(wrapper, "bin", "agy");
+		writeFileSync(program, `#!${BASH}\nexec /bin/zsh "$@"\n`);
+		chmodSync(program, 0o755);
+		const run = (programs: [string, ...string[]], script: string) => {
+			const command = confined(agyProfile({ programs, turn: at.turn, home: at.home }), program, ["-fc", script]);
+			const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
+			return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
+		};
+		const install: [string, ...string[]] = [wrapper, BASH, "/bin/zsh"];
+		expect(run(install, "printf started")).toMatchObject({ code: 0, out: "started" });
+		// The wrapper alone, as when only the program agy resolves to is allowed, cannot start its interpreter.
+		const alone = run([wrapper], "printf started");
+		expect(alone.out).toBe("");
+		expect(alone.err).toContain("Operation not permitted");
+		// A program outside the install stays refused.
+		const outside = run(install, "/bin/echo started");
+		expect(outside.out).toBe("");
+		expect(outside.err).toContain("operation not permitted: /bin/echo");
+	},
+);
+
+test("agy outside the Nix store runs from its resolved program alone", () => {
+	const at = layout();
+	const link = join(at.root, "agy");
+	symlinkSync(BASH, link);
+	expect(agyPrograms(link, process.env)).toEqual([BASH]);
+});
+
+const nix = test.if(Bun.which("nix-store") !== null && Bun.which("bash")?.startsWith("/nix/store/") === true);
+
+nix("agy in the Nix store runs from its store path's whole runtime closure", () => {
+	const bash = realpathSync(Bun.which("bash")!);
+	const programs = agyPrograms(bash, process.env);
+	const own = bash.split("/").slice(0, 4).join("/");
+	expect(programs).toContain(own);
+	expect(programs.every((path) => path.startsWith("/nix/store/"))).toBe(true);
 });
