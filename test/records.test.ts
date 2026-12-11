@@ -88,6 +88,24 @@ describe("parseRecord", () => {
 		expect(parseRecord(older).rulesVersion).toBe("unknown");
 	});
 
+	test("keeps a breaking session's outcome, and a record without the breaker fields as sent", () => {
+		expect(parseRecord(record())).not.toHaveProperty("breakerVerdict");
+		for (const outcome of [
+			{ breakerVerdict: "reproduced" },
+			{ breakerVerdict: "clean" },
+			{ breakerVerdict: "outage" },
+			{ breakerVerdict: null },
+			{},
+		] as const) {
+			const sent = record({ role: "breaking", ...outcome });
+			expect(parseRecord(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
+		}
+		expect(parseRecord(record({ breakerVerdict: null }))).toMatchObject({
+			role: "implementing",
+			breakerVerdict: null,
+		});
+	});
+
 	test.each([
 		["an unknown field", { ...record(), extra: 1 }, "unknown field extra"],
 		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rules version"],
@@ -160,6 +178,21 @@ describe("parseRecord", () => {
 			"program names alone",
 		],
 		["a quest that is not a path", record({ quest: "a.md" }), "quest path"],
+		[
+			"a breaker verdict on another role",
+			record({ breakerVerdict: "clean" }),
+			"breaker verdict on role implementing",
+		],
+		[
+			"an unknown breaker verdict",
+			record({ role: "breaking", breakerVerdict: "flaky" as never }),
+			"breaker verdict",
+		],
+		[
+			"a breaker summary, which records never carry",
+			{ ...record({ role: "breaking", breakerVerdict: "reproduced" }), breakerSummary: "x" },
+			"unknown field breakerSummary",
+		],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseRecord(value)).toThrow(message);
 	});
