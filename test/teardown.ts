@@ -10,11 +10,17 @@ import { makeTemp, remove } from "./temp";
 
 const dirs: string[] = [];
 const closers: (() => Promise<void>)[] = [];
+const processClosers: (() => Promise<void>)[] = [];
 const templates: string[] = [];
 
 /** Runs `close` when the test ends, before its stubs are restored and its temporary directories are removed. */
 export function onTestEnd(close: () => Promise<void>): void {
 	closers.push(close);
+}
+
+/** Runs `close` when the test process finishes its last file, before temporary templates are removed. */
+export function onProcessEnd(close: () => Promise<void>): void {
+	processClosers.push(close);
 }
 
 /** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
@@ -68,7 +74,20 @@ export async function endTest(): Promise<void> {
 	if (failed.length) throw new AggregateError(failed, "test teardown failed");
 }
 
-/** The process's teardown: removes every template, which a later test file in the process may still copy until then. */
-export function endProcess(): void {
-	remove(templates.splice(0));
+/** The process's teardown: stops process-wide fixtures and removes every template once the last test file ends. */
+export async function endProcess(): Promise<void> {
+	const failed: unknown[] = [];
+	for (const close of processClosers.splice(0))
+		try {
+			await close();
+		} catch (error) {
+			failed.push(error);
+		}
+	try {
+		remove(templates.splice(0));
+	} catch (error) {
+		failed.push(error);
+	}
+	if (failed.length === 1) throw failed[0];
+	if (failed.length) throw new AggregateError(failed, "process teardown failed");
 }

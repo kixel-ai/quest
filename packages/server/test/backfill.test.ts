@@ -1,6 +1,6 @@
 import { deflateRawSync } from "node:zlib";
 
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
 import {
@@ -18,8 +18,7 @@ import {
 	totals,
 } from "../src/backfill";
 import { type Connection, exec, rows } from "../src/shared/clickhouse";
-import { DATABASE, migrate } from "../src/migrate";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 
 const T0 = Date.parse("2026-11-20T00:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -27,16 +26,11 @@ const sha = (n: number) => String(n).padStart(40, "0");
 const QUEST = 1377544394;
 const RIND = 1436343601;
 
-let clickhouse: TestServer;
 let db: Connection;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
+	({ db } = await sharedClickHouse());
 });
-
-afterAll(() => clickhouse?.stop());
 
 /** A zip archive as `actions/upload-artifact` writes one: deflated files, sizes in the central directory. */
 function zip(files: Record<string, string>): Uint8Array {

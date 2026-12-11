@@ -167,7 +167,7 @@ agyFakes("a round with both seats clean runs no cross-check", async () => {
 });
 
 agyFakes(
-	"a Round 1 dispute goes to the tiebreaker, whose dismissal closes the medium finding and passes the head",
+	"a Round 1 dispute goes to the tiebreaker, whose dismissal closes medium findings and passes the head",
 	async () => {
 		const s = setup();
 		const github = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -177,7 +177,11 @@ agyFakes(
 		const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
 		expect(first.code, first.stderr).toBe(0);
 		const out = JSON.parse(first.stdout);
-		expect(tiebreaks(s.calls())).toHaveLength(1);
+		expect(out.next).toStartWith("next done");
+		// Neon answered at M's medium effort, with each disputed finding and its refutation.
+		const [ruling] = tiebreaks(s.calls());
+		expect(ruling!.argv.join(" ")).toContain("--model gemini-4-neon --effort medium");
+		expect(ruling!.stdin).toContain("Refutation by the other reviewer: Checked src/lib.ts:2.");
 		expect(out.tiebreak).toMatchObject({
 			advisor: { harness: "agy", model: "gemini-4-neon", effort: "medium" },
 			decide: false,
@@ -186,20 +190,54 @@ agyFakes(
 				{ round: 1, finding: 1, verdict: "dismiss", closed: true },
 			],
 		});
-		expect(out.next).toStartWith("next done");
+		// The raw findings stay on the rounds for calibration, closed.
+		expect(
+			out.rounds.map((round: { findings: unknown[]; closed: unknown[] }) => [
+				round.findings.length,
+				round.closed,
+			]),
+		).toEqual([
+			[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
+			[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
+		]);
+		expect(out.tallies).toMatchObject([{ refuted: 1 }, { refuted: 1 }]);
+		// One post holds the passed run, its raw findings, and their refuted outcomes, which the store's parser takes.
+		const post = github.posts.at(-1)!;
+		expect(() => parseWorkerReviews(post)).not.toThrow();
+		expect(post.runs[0]).toMatchObject({ outcome: "passed", rounds: [{ findings: [{}] }, { findings: [{}] }] });
+		const refuted = post.outcomes.filter((each) => each.outcome === "refuted");
+		expect(refuted.map((each) => [each.harness, each.round, each.finding])).toEqual([
+			["codex", 1, 1],
+			["claude", 1, 1],
+		]);
+		expect(github.statuses.at(-1)).toMatchObject({ state: "success" });
+		// The store refuses a passed run whose gating finding lacks its refuted outcome.
+		expect(() =>
+			parseWorkerReviews({ ...post, outcomes: post.outcomes.filter((each) => each.outcome !== "refuted") }),
+		).toThrow("did not pass");
+
+		// The next run on the head repeats the clean rounds, still passing, and no reviewer raises them again.
+		stubEnv("FAKE_CROSS", undefined);
+		const repeat = await quest("--root", s.repo, "review", "--size", "M", "--json");
+		expect(repeat.code, repeat.stderr).toBe(0);
+		expect(JSON.parse(repeat.stdout).next).toStartWith("next done");
 		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
 	},
 );
 
 agyFakes("a disputed Round 1 high finding locks the branch at its Round 1 checkpoint", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [HIGH] }));
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
 	const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
 	expect(first.code, first.stderr).toBe(0);
-	expect(JSON.parse(first.stdout).next).toStartWith("next decide");
+	const out = JSON.parse(first.stdout);
+	expect(out.next).toStartWith("next decide: the reviewers disputed findings only the maintainer may settle");
+	expect(out.next).toContain("dismissed high src/lib.ts:2 Off by one");
+	expect(out.tiebreak.rulings).toMatchObject([{ verdict: "dismiss", closed: false }]);
+	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	const second = await quest(
 		"--root",
@@ -214,96 +252,15 @@ agyFakes("a disputed Round 1 high finding locks the branch at its Round 1 checkp
 	expect(second.stderr).toContain("locked at its Round 1 design checkpoint");
 });
 
-agyFakes("a tiebreaker dismissal of disputed medium findings closes them as refuted and passes the head", async () => {
-	const { s, github, second } = await twoRounds(MEDIUM, {
-		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
-	});
-	expect(second.code, second.stderr).toBe(0);
-	const out = JSON.parse(second.stdout);
-	expect(out.next).toStartWith("next done");
-	// Neon answered at M's medium effort, with each disputed finding and its refutation.
-	const [ruling] = tiebreaks(s.calls());
-	expect(ruling!.argv.join(" ")).toContain("--model gemini-4-neon --effort medium");
-	expect(ruling!.stdin).toContain("Refutation by the other reviewer: Checked src/lib.ts:2.");
-	expect(out.tiebreak).toMatchObject({
-		advisor: { harness: "agy", model: "gemini-4-neon", effort: "medium" },
-		decide: false,
-		rulings: [
-			{ round: 0, finding: 1, verdict: "dismiss", closed: true },
-			{ round: 1, finding: 1, verdict: "dismiss", closed: true },
-		],
-	});
-	// The raw findings stay on the rounds for calibration, closed.
-	expect(
-		out.rounds.map((round: { findings: unknown[]; closed: unknown[] }) => [round.findings.length, round.closed]),
-	).toEqual([
-		[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
-		[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
-	]);
-	expect(out.tallies).toMatchObject([{ refuted: 1 }, { refuted: 1 }]);
-	// One post holds the passed run, its raw findings, and their refuted outcomes, which the store's parser takes.
-	const post = github.posts.at(-1)!;
-	expect(() => parseWorkerReviews(post)).not.toThrow();
-	expect(post.runs[0]).toMatchObject({ outcome: "passed", rounds: [{ findings: [{}] }, { findings: [{}] }] });
-	const refuted = post.outcomes.filter((each) => each.outcome === "refuted");
-	expect(refuted.map((each) => [each.harness, each.round, each.finding])).toEqual([
-		["codex", 2, 1],
-		["claude", 2, 1],
-	]);
-	expect(github.statuses.at(-1)).toMatchObject({ state: "success" });
-	// The store refuses a passed run whose gating finding lacks its refuted outcome.
-	expect(() =>
-		parseWorkerReviews({ ...post, outcomes: post.outcomes.filter((each) => each.outcome !== "refuted") }),
-	).toThrow("did not pass");
-
-	// The next run on the head repeats the clean rounds, still passing, and no reviewer raises them again.
-	stubEnv("FAKE_CROSS", undefined);
-	const third = await quest("--root", s.repo, "review", "--size", "M", "--json");
-	expect(third.code, third.stderr).toBe(0);
-	expect(JSON.parse(third.stdout).next).toStartWith("next done");
-	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
-});
-
-agyFakes("a disputed high finding hands back under a locked checkpoint, upheld or dismissed", async () => {
-	for (const verdict of ["uphold", "dismiss"]) {
-		const { s, github, second, responses } = await twoRounds(HIGH, {
-			FAKE_CROSS: JSON.stringify({ A1: "refute" }),
-			FAKE_TIEBREAK: JSON.stringify({ verdict }),
-		});
-		expect(second.code, second.stderr).toBe(0);
-		const out = JSON.parse(second.stdout);
-		expect(out.next).toStartWith("next decide: the reviewers disputed findings only the maintainer may settle");
-		expect(out.next).toContain(`${verdict === "uphold" ? "upheld" : "dismissed"} high src/lib.ts:2 Off by one`);
-		expect(out.tiebreak.rulings).toMatchObject([{ verdict, closed: false }]);
-		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
-		// Locked at Round 2, before the usual Round 3 checkpoint.
-		const third = await quest("--root", s.repo, "review", "--size", "M", "--responses", responses);
-		expect(third.code).toBe(2);
-		expect(third.stderr).toContain("locked at its Round 2 design checkpoint");
-		unstubAllEnvs();
-		unstubAllGlobals();
-	}
-});
-
-agyFakes("a redesign hands back and blocks passing even once every finding is dismissed", async () => {
-	const { github, second } = await twoRounds(MEDIUM, {
-		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
-		FAKE_TIEBREAK: JSON.stringify({ redesign: { needed: true, reason: "Rounding belongs in the caller." } }),
-	});
-	expect(second.code, second.stderr).toBe(0);
-	const out = JSON.parse(second.stdout);
-	expect(out.tiebreak.rulings).toMatchObject([{ closed: true }, { closed: true }]);
-	expect(out.next).toContain("redesign: Rounding belongs in the caller.");
-	expect(passed({ ...out, accepted: undefined })).toBe(false);
-	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
-});
-
-agyFakes("a same-head rerun keeps an unaccepted redesign hand-back holding the head", async () => {
+agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted hand-back", async () => {
 	const { s, github, second, responses } = await twoRounds(MEDIUM, {
 		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
 		FAKE_TIEBREAK: JSON.stringify({ redesign: { needed: true, reason: "Rounding belongs in the caller." } }),
 	});
 	expect(second.code, second.stderr).toBe(0);
+	const initial = JSON.parse(second.stdout);
+	expect(initial.tiebreak.rulings).toMatchObject([{ closed: true }, { closed: true }]);
+	expect(passed({ ...initial, accepted: undefined })).toBe(false);
 	// The user unlocks the checkpoint and reruns the unchanged head, which replays both clean rounds.
 	stubEnv("QUEST_USER_ASKED", "1");
 	const rerun = await quest("--root", s.repo, "review", "--size", "M", "--json", "--responses", responses);

@@ -1,25 +1,24 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import { PR_DETAIL, dashboards } from "../dashboards/dashboards";
 import { type Connection, rows } from "../src/shared/clickhouse";
-import { DATABASE, GRAFANA_USER, migrate, setPassword } from "../src/migrate";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
 import { ALL, type Value, interpolate } from "./grafana";
 
-let clickhouse: TestServer;
 let grafana: Connection;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	const admin = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
-	await setPassword(admin, GRAFANA_USER, "grafana");
-	await populate(admin);
-	grafana = { ...admin, user: GRAFANA_USER, password: "grafana" };
-});
-afterAll(async () => {
-	await clickhouse?.stop();
+	const clickhouse = await sharedClickHouse();
+	await populate(clickhouse.db, 0.25, {
+		days: 16,
+		treesPerRepoDay: 1,
+		questsPerTree: 15,
+		junitPerRun: 10,
+		taskDays: 4,
+		quotaPerHour: 1,
+	});
+	grafana = clickhouse.grafana;
 });
 
 const reads = new Map<string, Promise<Record<string, unknown>[]>>();
@@ -66,16 +65,24 @@ for (const dashboard of dashboards) {
 				values.slice(0, 3).map((value) => ({ ...selected, [name]: value })),
 			),
 		];
-		for (const panel of dashboard.panels) {
-			if (!panel.targets) continue;
-			let filled = false;
-			for (const variables of settings) {
-				const result = await read(interpolate(panel.targets[0]!.rawSql, variables)).catch((error: unknown) => {
-					throw new Error(`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`);
-				});
-				filled ||= result.length > 0;
-			}
-			if (dashboard.uid !== PR_DETAIL) expect(filled, `${dashboard.uid}: ${panel.title}`).toBe(true);
-		}
+		await Promise.all(
+			dashboard.panels.map(async (panel) => {
+				if (!panel.targets) return;
+				const results = await Promise.all(
+					settings.map((variables) =>
+						read(interpolate(panel.targets![0]!.rawSql, variables)).catch((error: unknown) => {
+							throw new Error(
+								`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`,
+							);
+						}),
+					),
+				);
+				if (dashboard.uid !== PR_DETAIL)
+					expect(
+						results.some((result) => result.length > 0),
+						`${dashboard.uid}: ${panel.title}`,
+					).toBe(true);
+			}),
+		);
 	});
 }

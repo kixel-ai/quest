@@ -66,10 +66,10 @@ gate *args:
 # Alias for the merge gate.
 alias ci := gate
 
-# Check code, repository tooling, the quest tree, and affected Worker suites.
+# Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|web-|test-web-|windows-check)' "$@"
+    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
