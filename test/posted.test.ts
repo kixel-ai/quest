@@ -2,11 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-	agentEntries,
-	agentItems,
-	postedEntries,
-} from "../packages/cli/src/posted";
+import { agentEntries, agentItems, postedEntries } from "../packages/cli/src/posted";
 import { tempDir } from "./fixture";
 
 const file = (...records: object[]) => {
@@ -19,12 +15,7 @@ let clock = Date.parse("2026-11-06T10:00:00Z");
 const tick = () => new Date((clock += 60_000)).toISOString();
 
 /** A Claude Code tool call. */
-const call = (
-	name: string,
-	input: object,
-	id = `c${clock}`,
-	extra: object = {},
-) => ({
+const call = (name: string, input: object, id = `c${clock}`, extra: object = {}) => ({
 	type: "assistant",
 	timestamp: tick(),
 	message: { content: [{ type: "tool_use", id, name, input }] },
@@ -46,9 +37,7 @@ const body = (...entries: string[]) =>
 	`Summary.\n\n## Decisions\n\n${entries.map((e) => `- Agent: ${e}`).join("\n")}\n`;
 
 const claude = (...records: object[]) =>
-	postedEntries("claude", "s1", [file(...records)], "acme/proj").map(
-		({ number, entries }) => [number, entries],
-	);
+	postedEntries("claude", "s1", [file(...records)], "acme/proj").map(({ number, entries }) => [number, entries]);
 
 describe("agentItems", () => {
 	test("reads each Agent: entry under ## Decisions, joining wrapped lines, whatever the line endings", () => {
@@ -56,9 +45,7 @@ describe("agentItems", () => {
 			"## Decisions\r\n\r\n- Agent: kept the\r\n  old flag\r\n- Maintainer: x\r\n* Agent: two\r\n  - nested\r\n";
 		expect(agentEntries(text)).toEqual(["kept the old flag", "two"]);
 		expect(agentEntries("- Agent: outside\n")).toEqual([]);
-		expect(agentItems("- Agent: outside\n- Agent: outside\n")).toEqual([
-			"outside",
-		]);
+		expect(agentItems("- Agent: outside\n- Agent: outside\n")).toEqual(["outside"]);
 	});
 });
 
@@ -106,8 +93,7 @@ describe("postedEntries", () => {
 				call("Edit", {
 					file_path: "/w/.tmp/pr.md",
 					old_string: "- Agent: kept the old flag for one release",
-					new_string:
-						"- Agent: kept the old flag for one more release\n- Agent: renamed the test",
+					new_string: "- Agent: kept the old flag for one more release\n- Agent: renamed the test",
 				}),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
@@ -129,10 +115,7 @@ describe("postedEntries", () => {
 		expect(
 			claude(
 				call("Bash", { command: "cat .tmp/pr.md" }, "r"),
-				result(
-					"r",
-					body("tests live in `ingest.test.ts`, sharing its database"),
-				),
+				result("r", body("tests live in `ingest.test.ts`, sharing its database")),
 				call("Bash", { command: script }),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
@@ -209,20 +192,13 @@ describe("postedEntries", () => {
 				agentId: "a1",
 			}),
 		);
-		const read = (id: string) =>
-			postedEntries("claude", id, [path], "acme/proj").map((p) => [
-				p.number,
-				p.entries,
-			]);
+		const read = (id: string) => postedEntries("claude", id, [path], "acme/proj").map((p) => [p.number, p.entries]);
 		expect(read("s1")).toEqual([[null, ["parent"]]]);
 		expect(read("a1")).toEqual([[null, ["child"]]]);
 	});
 
 	test("reads a Codex exec script's patch and post, leaving a fork's copied history to its parent", () => {
-		const at = (seconds: number) =>
-			new Date(
-				Date.parse("2026-11-06T10:00:00Z") + seconds * 1_000,
-			).toISOString();
+		const at = (seconds: number) => new Date(Date.parse("2026-11-06T10:00:00Z") + seconds * 1_000).toISOString();
 		const item = (seconds: number, payload: object) => ({
 			timestamp: at(seconds),
 			type: "response_item",
@@ -265,12 +241,9 @@ describe("postedEntries", () => {
 				output: [{ type: "input_text", text: "ok" }],
 			}),
 		);
-		expect(
-			postedEntries("codex", "x1", [path], "acme/proj").map((p) => [
-				p.number,
-				p.entries,
-			]),
-		).toEqual([[7, ["patched in"]]]);
+		expect(postedEntries("codex", "x1", [path], "acme/proj").map((p) => [p.number, p.entries])).toEqual([
+			[7, ["patched in"]],
+		]);
 	});
 
 	test("a harness without transcripts has no posts", () => {

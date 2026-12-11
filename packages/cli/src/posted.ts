@@ -44,12 +44,7 @@ type Step = { kind: "call"; call: Call } | { kind: "given"; text: string };
  * The posts in `files`, the transcript of session `id` of `harness` (`claude` or `codex`; any other has none), each
  * with the entries it introduced in `repository`, lowercase `owner/repo`. A post naming another repository is left out.
  */
-export function postedEntries(
-	harness: string,
-	id: string,
-	files: string[],
-	repository: string,
-): Posted[] {
+export function postedEntries(harness: string, id: string, files: string[], repository: string): Posted[] {
 	const steps =
 		harness === "claude"
 			? files.flatMap((path) => claudeSteps(path, id))
@@ -79,14 +74,11 @@ function claim(steps: Step[], repository: string): Posted[] {
 	const posts: { post: Post; entries: string[] }[] = [];
 	for (const step of steps) {
 		if (step.kind === "given") {
-			for (const entry of agentItems(unescape(step.text)))
-				seen.push({ entry, words: words(entry) });
+			for (const entry of agentItems(unescape(step.text))) seen.push({ entry, words: words(entry) });
 			continue;
 		}
 		const { call } = step;
-		for (const entry of new Set(
-			call.text.flatMap((text) => [...agentItems(text), ...quotedItems(text)]),
-		)) {
+		for (const entry of new Set(call.text.flatMap((text) => [...agentItems(text), ...quotedItems(text)]))) {
 			const own = { entry, words: words(entry) };
 			if (seen.some((other) => rewords(own, other))) continue;
 			wrote.set(entry, call);
@@ -96,11 +88,7 @@ function claim(steps: Step[], repository: string): Posted[] {
 		if (post === null) continue;
 		const file = post.file === null ? null : basename(post.file);
 		const entries = [...wrote]
-			.filter(
-				([entry, by]) =>
-					!claimed.has(entry) &&
-					(by === call || (file !== null && mentions(by, file))),
-			)
+			.filter(([entry, by]) => !claimed.has(entry) && (by === call || (file !== null && mentions(by, file))))
 			.map(([entry]) => entry);
 		for (const entry of entries) claimed.add(entry);
 		posts.push({ post, entries });
@@ -115,14 +103,12 @@ function claim(steps: Step[], repository: string): Posted[] {
 }
 
 /** Whether a call names `file`, as a write to it or a command reading or writing it does. */
-const mentions = (call: Call, file: string) =>
-	call.text.some((text) => text.includes(file));
+const mentions = (call: Call, file: string) => call.text.some((text) => text.includes(file));
 
 /** The share of two entries' distinct words they must share for one to reword the other rather than decide anew. */
 const REWORDED = 0.6;
 
-const words = (entry: string) =>
-	new Set(entry.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
+const words = (entry: string) => new Set(entry.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
 
 /** An entry the session saw, and its words. */
 interface Seen {
@@ -151,23 +137,11 @@ const FORGE_POST = /(?:^|_)pull_request_(create|update)$/;
 function postOf(call: Call, repository: string): Post | null {
 	const forge = FORGE_POST.exec(call.name);
 	if (forge && call.forge !== null) {
-		if (
-			call.forge.repository !== null &&
-			call.forge.repository.toLowerCase() !== repository
-		)
-			return null;
-		return {
-			call,
-			file: null,
-			number: call.forge.number,
-			create: forge[1] === "create",
-		};
+		if (call.forge.repository !== null && call.forge.repository.toLowerCase() !== repository) return null;
+		return { call, file: null, number: call.forge.number, create: forge[1] === "create" };
 	}
 	// A Codex `exec` script calls forge tools as functions, with an object of their arguments.
-	const scripted =
-		call.script === null
-			? null
-			: /\bpull_request_(create|update)\s*\(\s*\{(.*)/s.exec(call.script);
+	const scripted = call.script === null ? null : /\bpull_request_(create|update)\s*\(\s*\{(.*)/s.exec(call.script);
 	if (scripted) {
 		const args = scripted[2]!;
 		const repo = /\brepository\s*:\s*["'`]([\w.-]+\/[\w.-]+)/.exec(args)?.[1];
@@ -186,37 +160,20 @@ function postOf(call: Call, repository: string): Post | null {
 		).exec(text);
 		if (pr) {
 			const args = pr[2]!;
-			const repo = /(?:^|\s)(?:-R|--repo)[\s=]['"]?([\w.-]+\/[\w.-]+)/.exec(
-				args,
-			)?.[1];
+			const repo = /(?:^|\s)(?:-R|--repo)[\s=]['"]?([\w.-]+\/[\w.-]+)/.exec(args)?.[1];
 			if (repo !== undefined && repo.toLowerCase() !== repository) return null;
 			const named = pr[1] === "edit" ? editTarget(args, repository) : null;
 			if (named === undefined) return null;
-			const file = bodyFile(
-				args,
-				/(?:^|\s)(?:--body-file|-F)(?:=|\s*)(['"]?)([^\s'"]+)\1/,
-			);
-			if (file === undefined && !/(?:^|\s)(?:--body|-b)\b/.test(args))
-				return null;
-			return {
-				call,
-				file: file ?? null,
-				number: named,
-				create: pr[1] === "create",
-			};
+			const file = bodyFile(args, /(?:^|\s)(?:--body-file|-F)(?:=|\s*)(['"]?)([^\s'"]+)\1/);
+			if (file === undefined && !/(?:^|\s)(?:--body|-b)\b/.test(args)) return null;
+			return { call, file: file ?? null, number: named, create: pr[1] === "create" };
 		}
 		const api = new RegExp(`${COMMAND}gh\\s+api\\b(.*)`).exec(text);
-		const path =
-			api && /\brepos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?\b/.exec(api[1]!);
+		const path = api && /\brepos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?\b/.exec(api[1]!);
 		if (api && path && /\bbody=/.test(api[1]!)) {
 			if (path[1]!.toLowerCase() !== repository) return null;
 			const file = bodyFile(api[1]!, /\bbody=@(['"]?)([^\s'"]+)\1/);
-			return {
-				call,
-				file: file ?? null,
-				number: path[2] ? Number(path[2]) : null,
-				create: !path[2],
-			};
+			return { call, file: file ?? null, number: path[2] ? Number(path[2]) : null, create: !path[2] };
 		}
 	}
 	return null;
@@ -233,16 +190,11 @@ function bodyFile(args: string, pattern: RegExp): string | null | undefined {
 }
 
 /** The PR a `gh pr edit`'s arguments name, null for none, or `undefined` for one in another repository. */
-function editTarget(
-	args: string,
-	repository: string,
-): number | null | undefined {
+function editTarget(args: string, repository: string): number | null | undefined {
 	const first = /^\s+(\S+)/.exec(args)?.[1];
 	if (first === undefined) return null;
 	if (/^\d+$/.test(first)) return Number(first);
-	return /\/pull\/\d+/.test(first)
-		? (pullUrl(first, repository) ?? undefined)
-		: null;
+	return /\/pull\/\d+/.test(first) ? (pullUrl(first, repository) ?? undefined) : null;
 }
 
 /** The PR number of the first PR URL in `text`, null for none, or `undefined` where it is in another repository. */
@@ -255,9 +207,7 @@ function pullUrl(text: string, repository: string): number | null | undefined {
 /** The `Agent:` entries a PR body lists under `## Decisions`, each with its whitespace collapsed. */
 export function agentEntries(body: string): string[] {
 	const bounds = section(body, "Decisions");
-	return bounds === null
-		? []
-		: agentItems(body.slice(bounds.start, bounds.end));
+	return bounds === null ? [] : agentItems(body.slice(bounds.start, bounds.end));
 }
 
 /** The `Agent:` list items in `text`, wherever they are, each with its continuation lines and whitespace collapsed. */
@@ -267,19 +217,11 @@ export function agentItems(text: string): string[] {
 	for (const line of text.split(/\r?\n/)) {
 		const item = /^[-*+][ \t]+(.*)$/.exec(line);
 		if (item) {
-			open = /^Agent:/.test(item[1]!)
-				? [item[1]!.replace(/^Agent:/, "")]
-				: null;
+			open = /^Agent:/.test(item[1]!) ? [item[1]!.replace(/^Agent:/, "")] : null;
 			if (open) items.push("");
-		} else if (
-			open &&
-			/^[ \t]+\S/.test(line) &&
-			!/^[ \t]+[-*+][ \t]/.test(line)
-		)
-			open.push(line);
+		} else if (open && /^[ \t]+\S/.test(line) && !/^[ \t]+[-*+][ \t]/.test(line)) open.push(line);
 		else open = null;
-		if (open)
-			items[items.length - 1] = open.join(" ").replace(/\s+/g, " ").trim();
+		if (open) items[items.length - 1] = open.join(" ").replace(/\s+/g, " ").trim();
 	}
 	return [...new Set(items.filter((entry) => entry !== ""))];
 }
@@ -289,16 +231,8 @@ export function agentItems(text: string): string[] {
  * them, such as `s.replace(old, "- Agent: new\\n- Agent: next")`.
  */
 export function quotedItems(text: string): string[] {
-	const literals = text.matchAll(
-		/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g,
-	);
-	return [
-		...new Set(
-			[...literals].flatMap((match) =>
-				agentItems(unescape(match[1] ?? match[2]!)),
-			),
-		),
-	];
+	const literals = text.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g);
+	return [...new Set([...literals].flatMap((match) => agentItems(unescape(match[1] ?? match[2]!))))];
 }
 
 /** `text` with JSON and JavaScript string escapes decoded, as `gh --json` prints a body and a Codex `exec` script quotes its commands. */
@@ -325,15 +259,11 @@ function inputText(input: unknown, script = false): string[] {
 	if (typeof input === "string") {
 		const text = script ? unescape(input) : input;
 		if (!text.includes("*** Begin Patch")) return [text];
-		const added = text
-			.split("\n")
-			.flatMap((l) => (l.startsWith("+") ? [l.slice(1)] : []));
+		const added = text.split("\n").flatMap((l) => (l.startsWith("+") ? [l.slice(1)] : []));
 		return [text, added.join("\n")];
 	}
 	if (Array.isArray(input)) return input.flatMap((each) => inputText(each));
-	return typeof input === "object" && input !== null
-		? Object.values(input).flatMap((each) => inputText(each))
-		: [];
+	return typeof input === "object" && input !== null ? Object.values(input).flatMap((each) => inputText(each)) : [];
 }
 
 /** The text of a tool output or message content: a string, or the text of its parts. */
@@ -351,8 +281,7 @@ function contentText(content: unknown): string {
 
 /** A forge tool call's target, from its raw input, or null for a call of any other tool. */
 function forgeOf(name: string, input: unknown): Forge | null {
-	if (!FORGE_POST.test(name) || typeof input !== "object" || input === null)
-		return null;
+	if (!FORGE_POST.test(name) || typeof input !== "object" || input === null) return null;
 	const { number, repository } = input as Record<string, unknown>;
 	return {
 		number:
@@ -366,16 +295,11 @@ function forgeOf(name: string, input: unknown): Forge | null {
 }
 
 /** Whether text may hold an entry or a post, which is all claiming reads of it. */
-const RELEVANT =
-	/Agent:|\bpr\s+(?:create|edit)\b|\bgh\s+api\b|pull_request_|github\.com\//;
+const RELEVANT = /Agent:|\bpr\s+(?:create|edit)\b|\bgh\s+api\b|pull_request_|github\.com\//;
 
 /** `call`, with its text dropped unless it may add an entry or post one, as most calls do neither. */
 function kept(call: Call): Call {
-	if (
-		FORGE_POST.test(call.name) ||
-		call.text.some((text) => RELEVANT.test(text))
-	)
-		return call;
+	if (FORGE_POST.test(call.name) || call.text.some((text) => RELEVANT.test(text))) return call;
 	return { ...call, text: [], commands: [], script: null };
 }
 
@@ -385,9 +309,7 @@ function given(steps: Step[], text: string): void {
 }
 
 const timeOf = (record: Record<string, unknown>) =>
-	typeof record.timestamp === "string"
-		? Date.parse(record.timestamp)
-		: Number.NaN;
+	typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
 
 /** A Claude Code log's tool calls, outputs, and prompts, in order; a sub-agent's sidechain turns are its own. */
 function claudeSteps(path: string, id: string): Step[] {
@@ -397,21 +319,15 @@ function claudeSteps(path: string, id: string): Step[] {
 		const record = parseLine(path, line, complete);
 		if (!record) return;
 		// A sub-agent's turns carry its parent's session ID beside its own agent ID.
-		const own =
-			record.agentId === id ||
-			(record.isSidechain !== true && (record.sessionId ?? id) === id);
+		const own = record.agentId === id || (record.isSidechain !== true && (record.sessionId ?? id) === id);
 		if (!own) return;
-		const content = (record.message as { content?: unknown } | undefined)
-			?.content;
+		const content = (record.message as { content?: unknown } | undefined)?.content;
 		if (record.type === "assistant" && Array.isArray(content)) {
 			for (const block of content as Record<string, unknown>[]) {
 				if (block?.type !== "tool_use") continue;
 				const name = String(block.name);
 				const input = block.input as Record<string, unknown> | undefined;
-				const command =
-					name === "Bash" && typeof input?.command === "string"
-						? [input.command]
-						: [];
+				const command = name === "Bash" && typeof input?.command === "string" ? [input.command] : [];
 				const call = kept({
 					id: String(block.id),
 					at: timeOf(record),
@@ -426,13 +342,10 @@ function claudeSteps(path: string, id: string): Step[] {
 				steps.push({ kind: "call", call });
 			}
 		} else if (record.type === "user") {
-			for (const block of Array.isArray(content)
-				? (content as Record<string, unknown>[])
-				: [])
+			for (const block of Array.isArray(content) ? (content as Record<string, unknown>[]) : [])
 				if (block?.type === "tool_result") {
 					const call = calls.get(String(block.tool_use_id));
-					if (call && call.text.length > 0)
-						call.output += contentText(block.content);
+					if (call && call.text.length > 0) call.output += contentText(block.content);
 				}
 			given(steps, contentText(content));
 		}
@@ -443,18 +356,14 @@ function claudeSteps(path: string, id: string): Step[] {
 /** The command line a Codex shell tool call runs: `exec_command`'s `cmd`, or `shell`'s argv, whose last word is a script. */
 function codexCommand(name: string, input: unknown): string[] {
 	const args = input as Record<string, unknown> | null;
-	if (name === "exec_command" && typeof args?.cmd === "string")
-		return [args.cmd];
-	if (name === "shell" && Array.isArray(args?.command))
-		return [args.command.map(String).join(" ")];
+	if (name === "exec_command" && typeof args?.cmd === "string") return [args.cmd];
+	if (name === "shell" && Array.isArray(args?.command)) return [args.command.map(String).join(" ")];
 	return [];
 }
 
 /** The command lines a Codex `exec` script passes as `cmd` string literals, decoded. */
 function scriptCommands(script: string): string[] {
-	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map(
-		(match) => unescape(match[2]!),
-	);
+	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map((match) => unescape(match[2]!));
 }
 
 /** How long after a fork's first instant Codex may still be stamping the history it copied from its parent. */
@@ -472,16 +381,11 @@ function codexSteps(path: string): Step[] {
 		const record = parseLine(path, line, complete);
 		const item = record?.payload as Record<string, unknown> | undefined;
 		if (!record || !item) return;
-		if (
-			record.type === "session_meta" &&
-			typeof item.forked_from_id === "string"
-		)
-			forked = timeOf(record);
+		if (record.type === "session_meta" && typeof item.forked_from_id === "string") forked = timeOf(record);
 		if (record.type !== "response_item") return;
 		const at = timeOf(record);
 		if (item.type === "function_call" || item.type === "custom_tool_call") {
-			let input: unknown =
-				item.type === "function_call" ? item.arguments : item.input;
+			let input: unknown = item.type === "function_call" ? item.arguments : item.input;
 			if (item.type === "function_call" && typeof input === "string") {
 				try {
 					input = JSON.parse(input);
@@ -496,28 +400,20 @@ function codexSteps(path: string): Step[] {
 			}
 			const name = String(item.name);
 			const script =
-				item.type === "custom_tool_call" &&
-				name === "exec" &&
-				typeof input === "string"
-					? input
-					: null;
+				item.type === "custom_tool_call" && name === "exec" && typeof input === "string" ? input : null;
 			const call = kept({
 				id: typeof item.call_id === "string" ? item.call_id : null,
 				at,
 				name,
 				text,
-				commands:
-					script === null ? codexCommand(name, input) : scriptCommands(script),
+				commands: script === null ? codexCommand(name, input) : scriptCommands(script),
 				script,
 				forge: forgeOf(name, input),
 				output: "",
 			});
 			if (call.id !== null) calls.set(call.id, call);
 			steps.push({ kind: "call", call });
-		} else if (
-			item.type === "function_call_output" ||
-			item.type === "custom_tool_call_output"
-		) {
+		} else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
 			const text = contentText(item.output);
 			const call = calls.get(String(item.call_id));
 			if (call && call.text.length > 0) call.output += text;

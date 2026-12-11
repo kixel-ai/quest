@@ -10,31 +10,20 @@ import {
 	type DecisionAnswer,
 	type DecisionCategory,
 	type DecisionRecord,
-	handBackWaits,
 	type Repository,
 	type Role,
 	type SessionRecord,
+	handBackWaits,
 } from "@kixel-ai/quest-core/core";
-import {
-	CLOCK_SKEW,
-	type GitHubReader,
-	type ObjectValue,
-	object,
-} from "@kixel-ai/quest-core/github/client";
-import {
-	type Answer,
-	eachLine,
-	parseLine,
-	readClaudeMessages,
-	readCodexMessages,
-} from "./messages";
+import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
 import { FORK_COPY, type Posted, postedEntries } from "./posted";
+import { RECOMMENDED } from "./rules";
+import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
+import { transcriptFacts } from "./transcript";
+import { digest, readObject, writeObject } from "./user-config";
+import { type Pull, type Session, headedAt } from "./usage";
 import { reachedBranches } from "./records";
 import type { Started } from "./routing";
-import { RECOMMENDED } from "./rules";
-import { transcriptFacts } from "./transcript";
-import { headedAt, type Pull, type Session } from "./usage";
-import { digest, readObject, writeObject } from "./user-config";
 
 /** One answer a session's transcript holds, and when its question was asked, epoch ms, where the transcript says. */
 export interface Asked {
@@ -54,45 +43,22 @@ export interface Transcript {
  * another host, whose transcript token-max could not read whole, or with none. A transcript deleted since token-max
  * listed it has none; one in a shape quest does not know throws, for the caller to say.
  */
-export function sessionTranscript(
-	session: Session,
-	repository: string,
-): Transcript | null {
-	if (
-		session.host !== null ||
-		session.id === null ||
-		session.skippedLines > 0 ||
-		session.files.length === 0
-	)
+export function sessionTranscript(session: Session, repository: string): Transcript | null {
+	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
 		return null;
 	try {
-		const posts = postedEntries(
-			session.harness,
-			session.id,
-			session.files,
-			repository,
-		);
-		const answers = readAnswers(
-			session.harness,
-			session.id,
-			session.files,
-			repository,
-		);
+		const posts = postedEntries(session.harness, session.id, session.files, repository);
+		const answers = readAnswers(session.harness, session.id, session.files, repository);
 		if (answers.length === 0) return { answers: [], posts };
 		// Match answers to their question timings, including questions that let the agent keep working.
 		const started = new Map<number, number>();
-		for (const q of transcriptFacts(session.harness, session.files).questions)
-			started.set(q.end, q.start);
+		for (const q of transcriptFacts(session.harness, session.files).questions) started.set(q.end, q.start);
 		return {
-			answers: answers.map((answer) => ({
-				answer,
-				asked: started.get(Date.parse(answer.time)) ?? null,
-			})),
+			answers: answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null })),
 			posts,
 		};
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
-			return { answers: [], posts: [] };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { answers: [], posts: [] };
 		throw error;
 	}
 }
@@ -162,23 +128,10 @@ const defers = (text: string) =>
  * writer's arm from its routing, and its prompts count the session's answers on that PR up to it.
  */
 export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
-	const {
-		repository,
-		session,
-		record,
-		answers,
-		posts,
-		pulls,
-		history,
-		start = null,
-		known,
-	} = sources;
+	const { repository, session, record, answers, posts, pulls, history, start = null, known } = sources;
 	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
-	const writer =
-		WRITING.includes(record.role) && record.routing?.arm
-			? record.routing
-			: null;
+	const writer = WRITING.includes(record.role) && record.routing?.arm ? record.routing : null;
 	const actor = {
 		role: record.role,
 		harness: session.harness,
@@ -217,57 +170,36 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 		};
 	});
 	const unasked = posts.flatMap((post) => {
-		const number =
-			post.number ?? pullAt(session, start, known, record, pulls, post.at);
+		const number = post.number ?? pullAt(session, start, known, record, pulls, post.at);
 		// The post's own edit lands just after its call.
-		const body =
-			number === null
-				? null
-				: bodyAt(number, pulls, history, post.at + CLOCK_SKEW);
-		const before = asked.filter(
-			(d) => d.number === number && Date.parse(d.at) <= post.at,
-		).length;
-		return post.entries.map(() => ({
-			number,
-			at: new Date(post.at).toISOString(),
-			before,
-			body,
-		}));
+		const body = number === null ? null : bodyAt(number, pulls, history, post.at + CLOCK_SKEW);
+		const before = asked.filter((d) => d.number === number && Date.parse(d.at) <= post.at).length;
+		return post.entries.map(() => ({ number, at: new Date(post.at).toISOString(), before, body }));
 	});
 	return [
 		...asked,
-		...unasked.map(
-			({ number, at, before, body }, i): DecisionRecord => ({
-				repository,
-				number,
-				session: session.id!,
-				index: i + 1,
-				at,
-				// Only that an entry was made leaves the host, never its words.
-				title: "local-choice entry",
-				actor,
-				category: "local-choice",
-				surfaced: false,
-				recommended: null,
-				picked: null,
-				answer: null,
-				load: {
-					prompts: before,
-					waiting: body === null ? 0 : handBackWaits(body).length,
-					answerMs: null,
-				},
-				rulesVersion: record.rulesVersion,
-			}),
-		),
+		...unasked.map(({ number, at, before, body }, i): DecisionRecord => ({
+			repository,
+			number,
+			session: session.id!,
+			index: i + 1,
+			at,
+			// Only that an entry was made leaves the host, never its words.
+			title: "local-choice entry",
+			actor,
+			category: "local-choice",
+			surfaced: false,
+			recommended: null,
+			picked: null,
+			answer: null,
+			load: { prompts: before, waiting: body === null ? 0 : handBackWaits(body).length, answerMs: null },
+			rulesVersion: record.rulesVersion,
+		})),
 	];
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */
-function branchAt(
-	session: Session,
-	start: Started | null,
-	at: number,
-): { name: string; first: number } | null {
+function branchAt(session: Session, start: Started | null, at: number): { name: string; first: number } | null {
 	const begun = reachedBranches(session, start)
 		.filter((b) => b.first <= at)
 		.sort((x, y) => y.first - x.first);
@@ -285,27 +217,15 @@ function pullAt(
 ): number | null {
 	const branch = branchAt(session, start, at);
 	if (branch !== null && branch.name !== "HEAD")
-		return (
-			headedAt(pulls, session, known, start, branch.name, branch.first, at)
-				?.number ?? null
-		);
-	const only =
-		record.pulls.length === 1
-			? pulls.find((p) => p.number === record.pulls[0])
-			: undefined;
+		return headedAt(pulls, session, known, start, branch.name, branch.first, at)?.number ?? null;
+	const only = record.pulls.length === 1 ? pulls.find((p) => p.number === record.pulls[0]) : undefined;
 	return only && only.created <= at ? only.number : null;
 }
 
 /** PR `number`'s body as it stood at `at`, from its edits where read, else as it stands now. */
-function bodyAt(
-	number: number,
-	pulls: Pull[],
-	history: Map<number, BodyVersion[]>,
-	at: number,
-): string | null {
+function bodyAt(number: number, pulls: Pull[], history: Map<number, BodyVersion[]>, at: number): string | null {
 	const versions = history.get(number) ?? [];
-	if (versions.length > 0)
-		return (versions.filter((v) => v.at <= at).at(-1) ?? versions[0]!).body;
+	if (versions.length > 0) return (versions.filter((v) => v.at <= at).at(-1) ?? versions[0]!).body;
 	return pulls.find((p) => p.number === number)?.body ?? null;
 }
 
@@ -339,17 +259,14 @@ export async function bodyHistory(
 		for (const n of batch) {
 			const pull = pulls[`p${n}`];
 			if (pull === null || pull === undefined) continue;
-			const nodes = (object(object(pull).userContentEdits).nodes ??
-				[]) as ObjectValue[];
+			const nodes = (object(object(pull).userContentEdits).nodes ?? []) as ObjectValue[];
 			found.set(
 				n,
 				nodes
 					.flatMap((edit) => {
 						const at = Date.parse(String(edit.editedAt));
 						// An edit whose text GitHub no longer keeps, as after its author deleted it, says nothing.
-						return typeof edit.diff === "string" && !Number.isNaN(at)
-							? [{ at, body: edit.diff }]
-							: [];
+						return typeof edit.diff === "string" && !Number.isNaN(at) ? [{ at, body: edit.diff }] : [];
 					})
 					.sort((x, y) => x.at - y.at),
 			);
@@ -359,32 +276,16 @@ export async function bodyHistory(
 }
 
 /** A session's answers, every one its transcript holds, whatever window the caller reports. */
-function readAnswers(
-	harness: string,
-	id: string,
-	files: string[],
-	repository: string,
-): Answer[] {
+function readAnswers(harness: string, id: string, files: string[], repository: string): Answer[] {
 	// Only answers are kept, so the repository each turn names is the caller's.
-	const repositories = {
-		name: () => repository,
-		origin: () => null,
-		names: () => true,
-		fetches: () => true,
-	};
+	const repositories = { name: () => repository, origin: () => null, names: () => true, fetches: () => true };
 	return files.flatMap((path) => {
 		if (harness === "claude")
-			return readClaudeMessages(path, id, 0, repositories).filter(
-				(e): e is Answer => e.kind === "answer",
-			);
+			return readClaudeMessages(path, id, 0, repositories).filter((e): e is Answer => e.kind === "answer");
 		if (harness !== "codex") return [];
-		const answers = readCodexMessages(path, 0, repositories).filter(
-			(e): e is Answer => e.kind === "answer",
-		);
+		const answers = readCodexMessages(path, 0, repositories).filter((e): e is Answer => e.kind === "answer");
 		const forked = forkInstant(path);
-		return forked === null
-			? answers
-			: answers.filter((a) => Date.parse(a.time) >= forked + FORK_COPY);
+		return forked === null ? answers : answers.filter((a) => Date.parse(a.time) >= forked + FORK_COPY);
 	});
 }
 
@@ -397,10 +298,7 @@ function forkInstant(path: string): number | null {
 	eachLine(path, (line, complete) => {
 		const meta = parseLine(path, line, complete);
 		const payload = meta?.payload as Record<string, unknown> | undefined;
-		if (
-			meta?.type === "session_meta" &&
-			typeof payload?.forked_from_id === "string"
-		)
+		if (meta?.type === "session_meta" && typeof payload?.forked_from_id === "string")
 			found = Date.parse(String(meta.timestamp));
 		return false;
 	});
@@ -425,14 +323,10 @@ interface FirstSent {
 
 /** Where the first-sent context of `decision`'s session is kept. */
 const firstSentPath = (dir: string, decision: DecisionRecord) =>
-	join(
-		dir,
-		`${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`,
-	);
+	join(dir, `${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`);
 
 /** Where `firstSent` keeps a decision: an asked one by its index, an unasked one apart, so neither reads as the other. */
-const slot = (d: DecisionRecord) =>
-	d.surfaced ? String(d.index) : `u${d.index}`;
+const slot = (d: DecisionRecord) => (d.surfaced ? String(d.index) : `u${d.index}`);
 
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
@@ -442,11 +336,7 @@ const KEEP_DAYS = 90;
  * an upgrade, or once the PR's newest edits no longer reach back to the answer, rewrites none of them. With `keep`,
  * those not yet kept are kept as they stand now.
  */
-export function firstSent(
-	decisions: DecisionRecord[],
-	dir: string,
-	keep: boolean,
-): DecisionRecord[] {
+export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolean): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return decisions;
 	const path = firstSentPath(dir, first);
@@ -494,10 +384,7 @@ export function pruneFirstSent(dir: string, now: number): void {
 }
 
 /** Those of `decisions`, one session's, that `firstSent` keeps nothing for in `dir` yet. */
-export function unsent(
-	decisions: DecisionRecord[],
-	dir: string,
-): DecisionRecord[] {
+export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return [];
 	const kept = readObject(firstSentPath(dir, first));
@@ -508,8 +395,7 @@ export function unsent(
 const label = (option: string) => option.replace(RECOMMENDED, "").trim();
 
 /** Whether `pick` is one of the question's options, with or without its `(Recommended)` mark. */
-const isOption = (a: Answer, pick: string) =>
-	a.options.some((option) => label(option) === label(pick));
+const isOption = (a: Answer, pick: string) => a.options.some((option) => label(option) === label(pick));
 
 /**
  * What the person picked, as option labels where they picked options. A harness that joins a multi-select's picks
@@ -518,9 +404,7 @@ const isOption = (a: Answer, pick: string) =>
 function pickedOptions(a: Answer): string[] {
 	if (a.picked.length !== 1 || isOption(a, a.picked[0]!)) return a.picked;
 	const parts = a.picked[0]!.split(/,\s*/);
-	return parts.length > 1 && parts.every((part) => isOption(a, part))
-		? parts
-		: a.picked;
+	return parts.length > 1 && parts.every((part) => isOption(a, part)) ? parts : a.picked;
 }
 
 /**
@@ -530,17 +414,12 @@ function pickedOptions(a: Answer): string[] {
  * and an override when the person typed their own.
  */
 function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
-	if (a.recommended.length === 0 || picked.some((p) => EXPLAIN.test(p)))
-		return null;
-	if (picked.length === 1 && !isOption(a, picked[0]!) && defers(picked[0]!))
-		return "agreed";
+	if (a.recommended.length === 0 || picked.some((p) => EXPLAIN.test(p))) return null;
+	if (picked.length === 1 && !isOption(a, picked[0]!) && defers(picked[0]!)) return "agreed";
 	if (!picked.every((p) => isOption(a, p))) return "override";
 	const chosen = new Set(picked.map(label));
 	const recommended = new Set(a.recommended.map(label));
-	return chosen.size === recommended.size &&
-		[...chosen].every((p) => recommended.has(p))
-		? "agreed"
-		: "other-option";
+	return chosen.size === recommended.size && [...chosen].every((p) => recommended.has(p)) ? "agreed" : "other-option";
 }
 
 /** The skills whose dialogs offer to accept a review's open findings, as the review checkpoint does. */
@@ -556,10 +435,7 @@ function category(a: Answer): DecisionCategory {
 	if (/\/quest-merge\b/.test(words)) return "merge-pick";
 	if (a.skill === "quest-plan" || a.skill === "quest-import") return "plan";
 	const reviewing = a.skill !== null && REVIEWING.includes(a.skill);
-	if (
-		/--accept\b/.test(words) ||
-		(reviewing && a.options.some((option) => /^accept\b/i.test(label(option))))
-	)
+	if (/--accept\b/.test(words) || (reviewing && a.options.some((option) => /^accept\b/i.test(label(option)))))
 		return "review-accept";
 	if (/\bfollow-?ups?\b/i.test(words)) return "follow-up";
 	const header = a.header ?? "";
@@ -603,17 +479,12 @@ export interface DecisionRow {
 }
 
 /** The Wilson score interval of `k` successes in `n` trials at 95% confidence, or null for none. */
-export function wilson(
-	k: number,
-	n: number,
-): { low: number; high: number } | null {
+export function wilson(k: number, n: number): { low: number; high: number } | null {
 	if (n === 0) return null;
 	const z = 1.959964;
 	const p = k / n;
 	const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n);
-	const half =
-		(z / (1 + (z * z) / n)) *
-		Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+	const half = (z / (1 + (z * z) / n)) * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
 	return { low: Math.max(0, center - half), high: Math.min(1, center + half) };
 }
 
@@ -621,9 +492,7 @@ function median(values: number[]): number | null {
 	if (values.length === 0) return null;
 	const sorted = [...values].sort((a, b) => a - b);
 	const mid = sorted.length >> 1;
-	return sorted.length % 2
-		? sorted[mid]!
-		: (sorted[mid - 1]! + sorted[mid]!) / 2;
+	return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 /** A PR's merge, epoch ms, and its 7-day escape as `quest usage` judges it, null while unjudged. */
@@ -637,31 +506,18 @@ export interface PullEscape {
  * `merges` gives each merged PR's escape, so a decision's later revert is read from the fixes naming its PR rather
  * than sent with it; a decision answered after its PR merged, as on a branch kept after the merge, judges nothing.
  */
-export function decisionRows(
-	decisions: DecisionRecord[],
-	merges: Map<number, PullEscape>,
-): DecisionRow[] {
+export function decisionRows(decisions: DecisionRecord[], merges: Map<number, PullEscape>): DecisionRow[] {
 	const groups = new Map<string, DecisionRecord[]>();
 	for (const d of decisions) {
 		const { role, harness, model, effort, arm, cohort } = d.actor;
-		const id = JSON.stringify([
-			d.rulesVersion,
-			d.category,
-			role,
-			harness,
-			model,
-			effort,
-			arm,
-			cohort,
-		]);
+		const id = JSON.stringify([d.rulesVersion, d.category, role, harness, model, effort, arm, cohort]);
 		groups.set(id, [...(groups.get(id) ?? []), d]);
 	}
 	return [...groups]
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 		.map(([, group]) => {
 			const { rulesVersion, category, actor } = group[0]!;
-			const count = (answer: DecisionAnswer) =>
-				group.filter((d) => d.answer === answer).length;
+			const count = (answer: DecisionAnswer) => group.filter((d) => d.answer === answer).length;
 			const answered = group.filter((d) => d.answer !== null).length;
 			const asked = group.filter((d) => d.surfaced).length;
 			const agreed = count("agreed");
@@ -683,19 +539,13 @@ export function decisionRows(
 				cohort: actor.cohort,
 				asked,
 				unasked: group.length - asked,
-				pulls: new Set(
-					group.flatMap((d) => (d.number === null ? [] : [d.number])),
-				).size,
+				pulls: new Set(group.flatMap((d) => (d.number === null ? [] : [d.number]))).size,
 				answered,
 				agreed,
 				otherOption: count("other-option"),
 				override: count("override"),
 				agreement: wilson(agreed, answered),
-				medianAnswerMs: median(
-					group.flatMap((d) =>
-						d.load.answerMs === null ? [] : [d.load.answerMs],
-					),
-				),
+				medianAnswerMs: median(group.flatMap((d) => (d.load.answerMs === null ? [] : [d.load.answerMs]))),
 				judged: judged.size,
 				escaped: escapes,
 				escape: wilson(escapes, judged.size),
@@ -727,15 +577,7 @@ export function surfacingRows(decisions: DecisionRecord[]): SurfacingRow[] {
 	const groups = new Map<string, DecisionRecord[]>();
 	for (const d of decisions) {
 		const { role, harness, model, effort, arm, cohort } = d.actor;
-		const id = JSON.stringify([
-			d.rulesVersion,
-			role,
-			harness,
-			model,
-			effort,
-			arm,
-			cohort,
-		]);
+		const id = JSON.stringify([d.rulesVersion, role, harness, model, effort, arm, cohort]);
 		groups.set(id, [...(groups.get(id) ?? []), d]);
 	}
 	return [...groups]

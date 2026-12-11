@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { describe, expect, test } from "bun:test";
+
+import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
 import {
 	decisionRows,
 	firstSent,
@@ -10,16 +13,9 @@ import {
 	wilson,
 } from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/usage";
-import {
-	type DecisionRecord,
-	parseDecisions,
-	type Role,
-	type SessionRecord,
-} from "../packages/core/src/core";
 import { tempDir } from "./fixture";
 
-const lines = (...records: object[]) =>
-	`${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
+const lines = (...records: object[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
 
 const skillTurn = (timestamp: string, skill: string) => ({
 	type: "user",
@@ -28,60 +24,30 @@ const skillTurn = (timestamp: string, skill: string) => ({
 	cwd: "/w",
 	message: {
 		role: "user",
-		content: [
-			{
-				type: "text",
-				text: `Base directory for this skill: /s/${skill}\n\n# Body`,
-			},
-		],
+		content: [{ type: "text", text: `Base directory for this skill: /s/${skill}\n\n# Body` }],
 	},
 });
 
 /** Claude Code's `AskUserQuestion` call and, `waited` ms later, its answer to each question. */
-function asked(
-	id: string,
-	at: string,
-	waited: number,
-	questions: object[],
-	answers: Record<string, string>,
-) {
+function asked(id: string, at: string, waited: number, questions: object[], answers: Record<string, string>) {
 	const answeredAt = new Date(Date.parse(at) + waited).toISOString();
 	return [
 		{
 			type: "assistant",
 			timestamp: at,
-			message: {
-				content: [
-					{
-						type: "tool_use",
-						id,
-						name: "AskUserQuestion",
-						input: { questions },
-					},
-				],
-			},
+			message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions } }] },
 		},
 		{
 			type: "user",
 			timestamp: answeredAt,
 			cwd: "/w",
-			message: {
-				role: "user",
-				content: [
-					{ type: "tool_result", tool_use_id: id, content: "answered" },
-				],
-			},
+			message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "answered" }] },
 			toolUseResult: { questions, answers },
 		},
 	];
 }
 
-const question = (
-	text: string,
-	header: string,
-	labels: string[],
-	multiSelect = false,
-) => ({
+const question = (text: string, header: string, labels: string[], multiSelect = false) => ({
 	question: text,
 	header,
 	multiSelect,
@@ -132,12 +98,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 
 // Only the fields `sessionDecisions` reads.
 /** A session's record, routed in writer A/B `arm` when it names one. */
-const record = (
-	role: Role,
-	pulls: number[],
-	arm: "A" | "B" | null = null,
-	rulesVersion = "v1",
-) =>
+const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rulesVersion = "v1") =>
 	({
 		role,
 		pulls,
@@ -182,12 +143,7 @@ function build(
 	files: string[],
 	role: Role = "implementing",
 	extra: Partial<Session> = {},
-	{
-		rulesVersion,
-		...more
-	}: Partial<Parameters<typeof sessionDecisions>[0]> & {
-		rulesVersion?: string;
-	} = {},
+	{ rulesVersion, ...more }: Partial<Parameters<typeof sessionDecisions>[0]> & { rulesVersion?: string } = {},
 ): DecisionRecord[] {
 	const s = session(files, extra);
 	const transcript = sessionTranscript(s, "acme/proj");
@@ -205,11 +161,7 @@ function build(
 			});
 }
 
-const read = (
-	files: string[],
-	role: Role = "implementing",
-	extra: Partial<Session> = {},
-) => build(files, role, extra);
+const read = (files: string[], role: Role = "implementing", extra: Partial<Session> = {}) => build(files, role, extra);
 
 describe("sessionDecisions", () => {
 	test("records each answer with its recommendation, pick, wait, load, and the writer's arm", () => {
@@ -220,29 +172,17 @@ describe("sessionDecisions", () => {
 				"2026-11-06T09:01:00Z",
 				90_000,
 				[
-					question("Which store keeps the log?\nMore context.", "Store", [
-						"R2 (Recommended)",
-						"D1",
-					]),
+					question("Which store keeps the log?\nMore context.", "Store", ["R2 (Recommended)", "D1"]),
 					question("Which wire shape?", "Wire", ["JSON (Recommended)", "CBOR"]),
 				],
-				{
-					"Which store keeps the log?\nMore context.": "R2 (Recommended)",
-					"Which wire shape?": "protobuf",
-				},
+				{ "Which store keeps the log?\nMore context.": "R2 (Recommended)", "Which wire shape?": "protobuf" },
 			),
 			skillTurn("2026-11-06T09:05:00Z", "quest-merge"),
 			...asked(
 				"q2",
 				"2026-11-06T09:06:00Z",
 				5_000,
-				[
-					question("Pick #7?", "Pick", [
-						"/quest-merge (Recommended)",
-						"/quest-advice",
-						"Skip",
-					]),
-				],
+				[question("Pick #7?", "Pick", ["/quest-merge (Recommended)", "/quest-advice", "Skip"])],
 				{ "Pick #7?": "/quest-advice" },
 			),
 		);
@@ -256,12 +196,7 @@ describe("sessionDecisions", () => {
 			arm: "A",
 			cohort: "advisor-2026-11",
 		};
-		const base = {
-			repository: "acme/proj",
-			number: 7,
-			session: "s1",
-			surfaced: true,
-		};
+		const base = { repository: "acme/proj", number: 7, session: "s1", surfaced: true };
 		expect(found).toEqual([
 			{
 				...base,
@@ -306,16 +241,8 @@ describe("sessionDecisions", () => {
 	});
 
 	test("a reviewer on the same PR and model takes no writer arm", () => {
-		const path = transcript(
-			...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], {
-				"Q?": "A",
-			}),
-		);
-		expect(read([path], "reviewing")[0]!.actor).toMatchObject({
-			role: "reviewing",
-			arm: null,
-			cohort: null,
-		});
+		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
+		expect(read([path], "reviewing")[0]!.actor).toMatchObject({ role: "reviewing", arm: null, cohort: null });
 	});
 
 	test("splits a multi-select's joined picks, and leaves no answer without a recommendation or for an explanation", () => {
@@ -326,24 +253,11 @@ describe("sessionDecisions", () => {
 				"2026-11-06T09:01:00Z",
 				1_000,
 				[
-					question(
-						"Which hosts?",
-						"Hosts",
-						["linux (Recommended)", "macos (Recommended)", "windows"],
-						true,
-					),
-					question("Keep the follow-up?", "Keep", [
-						"Keep (Recommended)",
-						"Drop",
-						"Explain it first",
-					]),
+					question("Which hosts?", "Hosts", ["linux (Recommended)", "macos (Recommended)", "windows"], true),
+					question("Keep the follow-up?", "Keep", ["Keep (Recommended)", "Drop", "Explain it first"]),
 					question("Which name?", "Name", ["a", "b"]),
 				],
-				{
-					"Which hosts?": "linux, macos",
-					"Keep the follow-up?": "Explain it first",
-					"Which name?": "b",
-				},
+				{ "Which hosts?": "linux, macos", "Keep the follow-up?": "Explain it first", "Which name?": "b" },
 			),
 		);
 		expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
@@ -354,82 +268,30 @@ describe("sessionDecisions", () => {
 	});
 
 	test("reads nothing from a session on another host, a partly unreadable one, or a deleted transcript", () => {
-		const path = transcript(
-			...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], {
-				"Q?": "A",
-			}),
-		);
+		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
 		expect(read([path], "implementing", { host: "mini" })).toEqual([]);
 		expect(read([path], "implementing", { skippedLines: 1 })).toEqual([]);
 		expect(read([join(tempDir(), "gone.jsonl")])).toEqual([]);
 	});
 
 	test("a session on several PRs names none, and counts no PR's waiting items", () => {
-		const path = transcript(
-			...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], {
-				"Q?": "A",
-			}),
-		);
-		const [found] = build(
-			[path],
-			"coordinating",
-			{},
-			{ record: record("coordinating", [7, 8]) },
-		);
-		expect(found).toMatchObject({
-			number: null,
-			load: { prompts: 1, waiting: 0, answerMs: 1 },
-		});
+		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
+		const [found] = build([path], "coordinating", {}, { record: record("coordinating", [7, 8]) });
+		expect(found).toMatchObject({ number: null, load: { prompts: 1, waiting: 0, answerMs: 1 } });
 	});
 
 	test("names the PR its branch headed at the answer, with that PR's body as it stood then", () => {
 		const at = (time: string) => Date.parse(time);
 		const path = transcript(
-			...asked(
-				"q1",
-				"2026-11-06T09:01:00Z",
-				1_000,
-				[question("A?", "A", ["x (Recommended)"])],
-				{ "A?": "x" },
-			),
-			...asked(
-				"q2",
-				"2026-11-06T10:01:00Z",
-				1_000,
-				[question("B?", "B", ["y (Recommended)"])],
-				{ "B?": "y" },
-			),
-			...asked(
-				"q3",
-				"2026-11-06T10:05:00Z",
-				1_000,
-				[question("C?", "C", ["z (Recommended)"])],
-				{ "C?": "z" },
-			),
-			...asked(
-				"q4",
-				"2026-11-06T11:05:00Z",
-				1_000,
-				[question("D?", "D", ["w (Recommended)"])],
-				{ "D?": "w" },
-			),
+			...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+			...asked("q2", "2026-11-06T10:01:00Z", 1_000, [question("B?", "B", ["y (Recommended)"])], { "B?": "y" }),
+			...asked("q3", "2026-11-06T10:05:00Z", 1_000, [question("C?", "C", ["z (Recommended)"])], { "C?": "z" }),
+			...asked("q4", "2026-11-06T11:05:00Z", 1_000, [question("D?", "D", ["w (Recommended)"])], { "D?": "w" }),
 		);
 		const branches = [
-			{
-				name: "quest/m0/a",
-				first: at("2026-11-06T09:00:00Z"),
-				last: at("2026-11-06T09:30:00Z"),
-			},
-			{
-				name: "quest/m0/b",
-				first: at("2026-11-06T10:00:00Z"),
-				last: at("2026-11-06T10:30:00Z"),
-			},
-			{
-				name: "scratch",
-				first: at("2026-11-06T11:00:00Z"),
-				last: at("2026-11-06T11:30:00Z"),
-			},
+			{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:30:00Z") },
+			{ name: "quest/m0/b", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") },
+			{ name: "scratch", first: at("2026-11-06T11:00:00Z"), last: at("2026-11-06T11:30:00Z") },
 		];
 		// #7's queue was handed back after the answer and cleared since; #8's body was never edited.
 		const history = new Map([
@@ -456,9 +318,7 @@ describe("sessionDecisions", () => {
 			},
 		);
 		// The writer's arm is its routing's, on every PR it answered on.
-		expect(
-			found.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm]),
-		).toEqual([
+		expect(found.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm])).toEqual([
 			[7, 1, 0, "B"],
 			[8, 1, 2, "B"],
 			[8, 2, 2, "B"],
@@ -470,70 +330,27 @@ describe("sessionDecisions", () => {
 	test("names the PR of a branch its kept start noted, as a Codex rollout records only its first", () => {
 		const at = (time: string) => Date.parse(time);
 		const path = transcript(
-			...asked(
-				"q1",
-				"2026-11-06T10:05:00Z",
-				1_000,
-				[question("A?", "A", ["x (Recommended)"])],
-				{ "A?": "x" },
-			),
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		);
-		const branches = [
-			{
-				name: "scratch",
-				first: at("2026-11-06T09:00:00Z"),
-				last: at("2026-11-06T09:00:00Z"),
-			},
-		];
-		const claimed = {
-			name: "quest/m0/a",
-			first: at("2026-11-06T10:00:00Z"),
-			last: at("2026-11-06T10:30:00Z"),
-		};
-		const start = {
-			origin: "acme/proj",
-			repositories: ["acme/proj"],
-			branch: "scratch",
-			branches: [claimed],
-		};
+		const branches = [{ name: "scratch", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:00:00Z") }];
+		const claimed = { name: "quest/m0/a", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") };
+		const start = { origin: "acme/proj", repositories: ["acme/proj"], branch: "scratch", branches: [claimed] };
 		const on = (more: Partial<Parameters<typeof sessionDecisions>[0]>) =>
-			build(
-				[path],
-				"implementing",
-				{ branches },
-				{ pulls: [pull(7, BODY)], ...more },
-			).map((d) => d.number);
+			build([path], "implementing", { branches }, { pulls: [pull(7, BODY)], ...more }).map((d) => d.number);
 		expect(on({ start })).toEqual([7]);
 		expect(on({})).toEqual([null]);
 		// A branch noted only after the answer names none.
-		expect(
-			on({
-				start: {
-					...start,
-					branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }],
-				},
-			}),
-		).toEqual([null]);
+		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
+			null,
+		]);
 	});
 
 	test("names only a PR headed from the session's own repositories, as session attribution does", () => {
 		const at = (time: string) => Date.parse(time);
 		const path = transcript(
-			...asked(
-				"q1",
-				"2026-11-06T10:05:00Z",
-				1_000,
-				[question("A?", "A", ["x (Recommended)"])],
-				{ "A?": "x" },
-			),
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		);
-		const branches = [
-			{
-				name: "main",
-				first: at("2026-11-06T09:00:00Z"),
-				last: at("2026-11-06T10:30:00Z"),
-			},
-		];
+		const branches = [{ name: "main", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
 		const own = { ...pull(7, BODY), branch: "main" };
 		// Another fork's newer PR from a branch of the same name, opened before the answer.
 		const stranger = {
@@ -543,13 +360,8 @@ describe("sessionDecisions", () => {
 			repository: "stranger/proj",
 			created: at("2026-11-06T10:00:00Z"),
 		};
-		const on = (
-			pulls: Pull[],
-			more: Partial<Parameters<typeof sessionDecisions>[0]> = {},
-		) =>
-			build([path], "implementing", { branches }, { pulls, ...more }).map(
-				(d) => d.number,
-			);
+		const on = (pulls: Pull[], more: Partial<Parameters<typeof sessionDecisions>[0]> = {}) =>
+			build([path], "implementing", { branches }, { pulls, ...more }).map((d) => d.number);
 		expect(on([own, stranger])).toEqual([7]);
 		expect(on([stranger])).toEqual([null]);
 		// Without the session's repositories, a branch name alone names none.
@@ -559,30 +371,11 @@ describe("sessionDecisions", () => {
 	test("names a PR that merged before the answer if it was open when the session reached its branch", () => {
 		const at = (time: string) => Date.parse(time);
 		const path = transcript(
-			...asked(
-				"q1",
-				"2026-11-06T10:05:00Z",
-				1_000,
-				[question("A?", "A", ["x (Recommended)"])],
-				{ "A?": "x" },
-			),
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		);
-		const branches = [
-			{
-				name: "quest/m0/a",
-				first: at("2026-11-06T09:00:00Z"),
-				last: at("2026-11-06T10:30:00Z"),
-			},
-		];
-		const merged = (closed: string): Pull => ({
-			...pull(7, BODY),
-			state: "merged",
-			closed: at(closed),
-		});
-		const on = (pulls: Pull[]) =>
-			build([path], "implementing", { branches }, { pulls }).map(
-				(d) => d.number,
-			);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged = (closed: string): Pull => ({ ...pull(7, BODY), state: "merged", closed: at(closed) });
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
 		expect(on([merged("2026-11-06T09:30:00Z")])).toEqual([7]);
 		// One already closed when the session reached the branch names none.
 		expect(on([merged("2026-11-06T08:30:00Z")])).toEqual([null]);
@@ -591,36 +384,17 @@ describe("sessionDecisions", () => {
 	test("names the replacement once the session reuses a merged PR's branch for a new one", () => {
 		const at = (time: string) => Date.parse(time);
 		const path = transcript(
-			...asked(
-				"q1",
-				"2026-11-06T10:05:00Z",
-				1_000,
-				[question("A?", "A", ["x (Recommended)"])],
-				{ "A?": "x" },
-			),
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		);
-		const branches = [
-			{
-				name: "quest/m0/a",
-				first: at("2026-11-06T09:00:00Z"),
-				last: at("2026-11-06T10:30:00Z"),
-			},
-		];
-		const merged: Pull = {
-			...pull(7, BODY),
-			state: "merged",
-			closed: at("2026-11-06T09:30:00Z"),
-		};
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged: Pull = { ...pull(7, BODY), state: "merged", closed: at("2026-11-06T09:30:00Z") };
 		const replacement = (created: string, repository = "acme/proj"): Pull => ({
 			...pull(8, BODY),
 			url: "https://github.com/acme/proj/pull/8",
 			repository,
 			created: at(created),
 		});
-		const on = (pulls: Pull[]) =>
-			build([path], "implementing", { branches }, { pulls }).map(
-				(d) => d.number,
-			);
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
 		// The post-merge follow-up: no replacement yet, so the merged PR keeps the answer.
 		expect(on([merged])).toEqual([7]);
 		// The reused branch: a replacement opened after the merge and by the answer takes it.
@@ -628,36 +402,22 @@ describe("sessionDecisions", () => {
 		// One opened only after the answer leaves it on the merged PR.
 		expect(on([merged, replacement("2026-11-06T10:10:00Z")])).toEqual([7]);
 		// Another fork's PR from a branch of the same name replaces nothing.
-		expect(
-			on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")]),
-		).toEqual([7]);
+		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
 	});
 });
 
 test("each entry a post introduced is one unasked decision, indexed apart, on the PR its post or branch names", () => {
 	const at = (time: string) => Date.parse(time);
-	const call = (
-		id: string,
-		timestamp: string,
-		name: string,
-		input: object,
-	) => ({
+	const call = (id: string, timestamp: string, name: string, input: object) => ({
 		type: "assistant",
 		timestamp,
 		message: { content: [{ type: "tool_use", id, name, input }] },
 	});
 	const path = transcript(
-		...asked(
-			"q1",
-			"2026-11-06T10:01:00Z",
-			1_000,
-			[question("A?", "A", ["x (Recommended)"])],
-			{ "A?": "x" },
-		),
+		...asked("q1", "2026-11-06T10:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 		// A bare edit posts to the PR its branch heads.
 		call("p1", "2026-11-06T10:05:00Z", "Bash", {
-			command:
-				"gh pr edit --body-file - <<'EOF'\n## Decisions\n\n- Agent: one\n- Agent: two\nEOF",
+			command: "gh pr edit --body-file - <<'EOF'\n## Decisions\n\n- Agent: one\n- Agent: two\nEOF",
 		}),
 		call("p2", "2026-11-06T10:20:00Z", "mcp__t3-code__pull_request_update", {
 			repository: "acme/proj",
@@ -688,37 +448,19 @@ test("each entry a post introduced is one unasked decision, indexed apart, on th
 		{ branches },
 		{ pulls: [pull(7, ""), { ...pull(8, ""), branch: "quest/m0/b" }], history },
 	);
-	expect(
-		found.map((d) => [
-			d.surfaced,
-			d.index,
-			d.number,
-			d.at,
-			d.load.prompts,
-			d.load.waiting,
-		]),
-	).toEqual([
+	expect(found.map((d) => [d.surfaced, d.index, d.number, d.at, d.load.prompts, d.load.waiting])).toEqual([
 		[true, 1, 7, "2026-11-06T10:01:01.000Z", 1, 0],
 		[false, 1, 7, "2026-11-06T10:05:00.000Z", 1, 2],
 		[false, 2, 7, "2026-11-06T10:05:00.000Z", 1, 2],
 		[false, 3, 8, "2026-11-06T10:20:00.000Z", 0, 0],
 	]);
-	expect(
-		found
-			.slice(1)
-			.every(
-				(d) =>
-					d.category === "local-choice" && d.title === "local-choice entry",
-			),
-	).toBe(true);
+	expect(found.slice(1).every((d) => d.category === "local-choice" && d.title === "local-choice entry")).toBe(true);
 	expect(JSON.stringify(found)).not.toContain("Agent");
 	// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one at index 1 to keep.
 	const dir = tempDir();
 	firstSent([found[0]!], dir, true);
 	const later = found.map((d) => ({ ...d, load: { ...d.load, waiting: 5 } }));
-	expect(firstSent(later, dir, true).map((d) => d.load.waiting)).toEqual([
-		0, 5, 5, 5,
-	]);
+	expect(firstSent(later, dir, true).map((d) => d.load.waiting)).toEqual([0, 5, 5, 5]);
 });
 
 test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {
@@ -730,15 +472,9 @@ test("a typed acceptance of the recommendation agrees, and an Accept option is a
 			1_000,
 			[
 				question("Which store?", "Store", ["R2 (Recommended)", "D1"]),
-				question("What now with the open findings?", "Findings", [
-					"Accept (Recommended)",
-					"Fix them",
-				]),
+				question("What now with the open findings?", "Findings", ["Accept (Recommended)", "Fix them"]),
 			],
-			{
-				"Which store?": "whatever you recommend",
-				"What now with the open findings?": "Fix them",
-			},
+			{ "Which store?": "whatever you recommend", "What now with the open findings?": "Fix them" },
 		),
 	);
 	expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
@@ -756,14 +492,10 @@ test("an answer that only opens like an acceptance overrides, and a plan's Accep
 			1_000,
 			[
 				question("Which store?", "Store", ["R2 (Recommended)", "D1"]),
-				question("Keep this boundary?", "Boundary", [
-					"Accept this boundary (Recommended)",
-					"Widen it",
-				]),
+				question("Keep this boundary?", "Boundary", ["Accept this boundary (Recommended)", "Widen it"]),
 			],
 			{
-				"Which store?":
-					"Your recommendation misses the retention requirement. Use D1.",
+				"Which store?": "Your recommendation misses the retention requirement. Use D1.",
 				"Keep this boundary?": "Go with your recommendation!",
 			},
 		),
@@ -827,63 +559,23 @@ function codexRollout(at: string, forked: boolean): string {
 
 test("a forked Codex rollout leaves out the answers it copied from its parent", () => {
 	const codex = { harness: "codex" } as const;
-	expect(
-		read(
-			[codexRollout("2026-11-06T10:05:00.000Z", false)],
-			"implementing",
-			codex,
-		),
-	).toHaveLength(1);
+	expect(read([codexRollout("2026-11-06T10:05:00.000Z", false)], "implementing", codex)).toHaveLength(1);
 	// The fork copies its parent's history stamped with its own first instant.
-	expect(
-		read(
-			[codexRollout("2026-11-06T10:00:00.000Z", true)],
-			"implementing",
-			codex,
-		),
-	).toEqual([]);
-	expect(
-		read(
-			[codexRollout("2026-11-06T10:05:00.000Z", true)],
-			"implementing",
-			codex,
-		),
-	).toHaveLength(1);
+	expect(read([codexRollout("2026-11-06T10:00:00.000Z", true)], "implementing", codex)).toEqual([]);
+	expect(read([codexRollout("2026-11-06T10:05:00.000Z", true)], "implementing", codex)).toHaveLength(1);
 });
 
 test("firstSent keeps each decision's PR, load, arm, and rules as first sent", () => {
 	const dir = tempDir();
 	const path = transcript(
-		...asked(
-			"q1",
-			"2026-11-06T09:01:00Z",
-			1_000,
-			[question("A?", "A", ["x (Recommended)"])],
-			{ "A?": "x" },
-		),
+		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
 	);
 	const first = firstSent(read([path]), dir, true);
-	expect(first[0]).toMatchObject({
-		number: 7,
-		load: { prompts: 1, waiting: 2 },
-		rulesVersion: "v1",
-	});
+	expect(first[0]).toMatchObject({ number: 7, load: { prompts: 1, waiting: 2 }, rulesVersion: "v1" });
 	// Resent by a newer quest once the PR's queue cleared and its edits no longer reach back, with a new question.
 	const later = transcript(
-		...asked(
-			"q1",
-			"2026-11-06T09:01:00Z",
-			1_000,
-			[question("A?", "A", ["x (Recommended)"])],
-			{ "A?": "x" },
-		),
-		...asked(
-			"q2",
-			"2026-11-06T10:01:00Z",
-			1_000,
-			[question("B?", "B", ["y (Recommended)"])],
-			{ "B?": "y" },
-		),
+		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		...asked("q2", "2026-11-06T10:01:00Z", 1_000, [question("B?", "B", ["y (Recommended)"])], { "B?": "y" }),
 	);
 	const resend = build(
 		[later],
@@ -892,20 +584,9 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 		{ record: record("implementing", [7], null, "v2"), pulls: [pull(7, "")] },
 	);
 	// Read without keeping changes nothing on disk.
-	expect(firstSent(resend, dir, false)[1]).toMatchObject({
-		load: { waiting: 0 },
-		rulesVersion: "v2",
-	});
+	expect(firstSent(resend, dir, false)[1]).toMatchObject({ load: { waiting: 0 }, rulesVersion: "v2" });
 	const resent = firstSent(resend, dir, true);
-	expect(
-		resent.map((d) => [
-			d.number,
-			d.load.prompts,
-			d.load.waiting,
-			d.actor.arm,
-			d.rulesVersion,
-		]),
-	).toEqual([
+	expect(resent.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm, d.rulesVersion])).toEqual([
 		[7, 1, 2, "A", "v1"],
 		[7, 2, 0, null, "v2"],
 	]);
@@ -914,23 +595,12 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 
 test("no question words or option labels leave the host, only the category and how the answer compared", () => {
 	const path = transcript(
-		...asked(
-			"q",
-			"2026-11-06T09:01:00Z",
-			1_000,
-			[question("Rotate key sk-1?", "Key", ["Yes (Recommended)"])],
-			{
-				"Rotate key sk-1?": "Yes",
-			},
-		),
+		...asked("q", "2026-11-06T09:01:00Z", 1_000, [question("Rotate key sk-1?", "Key", ["Yes (Recommended)"])], {
+			"Rotate key sk-1?": "Yes",
+		}),
 	);
 	const [plain] = read([path]);
-	expect(plain).toMatchObject({
-		title: "scope question",
-		recommended: null,
-		picked: null,
-		answer: "agreed",
-	});
+	expect(plain).toMatchObject({ title: "scope question", recommended: null, picked: null, answer: "agreed" });
 	expect(JSON.stringify(plain)).not.toContain("sk-1");
 	expect(parseDecisions({ decisions: [plain!] }).decisions).toHaveLength(1);
 });
@@ -945,24 +615,14 @@ test("wilson gives the 95% score interval, none without trials", () => {
 });
 
 test("decisionRows groups by rules, category, and asker, counting answers, PRs, escapes, and the median wait", () => {
-	const decision = (
-		index: number,
-		extra: Partial<DecisionRecord>,
-	): DecisionRecord => ({
+	const decision = (index: number, extra: Partial<DecisionRecord>): DecisionRecord => ({
 		repository: "acme/proj",
 		number: 7,
 		session: "s1",
 		index,
 		at: "2026-11-06T09:00:00.000Z",
 		title: "Q",
-		actor: {
-			role: "implementing",
-			harness: "claude",
-			model: "m",
-			effort: "high",
-			arm: null,
-			cohort: null,
-		},
+		actor: { role: "implementing", harness: "claude", model: "m", effort: "high", arm: null, cohort: null },
 		category: "scope",
 		surfaced: true,
 		recommended: "a",
@@ -978,19 +638,11 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	const made = [
 		decision(1, {}),
 		decision(2, { answer: "other-option", number: 8 }),
-		decision(3, {
-			answer: null,
-			recommended: null,
-			load: { prompts: 3, waiting: 0, answerMs: null },
-		}),
+		decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
 		decision(4, { answer: "override", number: null }),
 		decision(5, { category: "merge-pick", number: 9 }),
 		decision(6, { rulesVersion: "v2" }),
-		decision(7, {
-			rulesVersion: "v3",
-			number: 10,
-			at: "2026-11-08T00:00:00.000Z",
-		}),
+		decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
 		// Made unasked, so it counts toward its row's surfaced share and none of its answers.
 		decision(1, {
 			surfaced: false,
@@ -1009,40 +661,19 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 			[10, { merged, escaped: true }],
 		]),
 	);
-	expect(
-		rows.map((r) => [
-			r.rulesVersion,
-			r.category,
-			r.asked,
-			r.unasked,
-			r.pulls,
-			r.answered,
-			r.agreed,
-		]),
-	).toEqual([
+	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.unasked, r.pulls, r.answered, r.agreed])).toEqual([
 		["v1", "merge-pick", 1, 0, 1, 1, 1],
 		["v1", "scope", 4, 1, 2, 3, 1],
 		["v2", "scope", 1, 0, 1, 1, 1],
 		["v3", "scope", 1, 0, 1, 1, 1],
 	]);
 	// Across categories, the v1 seat asked 5 of the 6 decisions it made.
-	expect(
-		surfacingRows(made).map((r) => [
-			r.rulesVersion,
-			r.asked,
-			r.unasked,
-			r.surfaced,
-		]),
-	).toEqual([
+	expect(surfacingRows(made).map((r) => [r.rulesVersion, r.asked, r.unasked, r.surfaced])).toEqual([
 		["v1", 5, 1, wilson(5, 6)],
 		["v2", 1, 0, wilson(1, 1)],
 		["v3", 1, 0, wilson(1, 1)],
 	]);
-	expect(rows[1]).toMatchObject({
-		otherOption: 1,
-		override: 1,
-		medianAnswerMs: 2_000,
-	});
+	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
 	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
 		[1, 0],
