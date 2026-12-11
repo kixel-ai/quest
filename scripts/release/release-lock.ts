@@ -1,5 +1,6 @@
 // Compare the installed CLI and build-tool resolutions without installing the
 // workspace. Lock keys use Bun's nested package names, as nix/lock.nix does.
+// release-plan.ts asks it when a range changes only bun.lock.
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 
@@ -29,12 +30,16 @@ function resolve(packages: Lock["packages"], scope: string, name: string): strin
 	}
 }
 
-function snapshot(rev: string): Map<string, Lock["packages"][string]> | null {
-	const shown = spawnSync("git", ["show", `${rev}:bun.lock`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+function snapshot(rev: string, cwd: string): Map<string, Lock["packages"][string]> | null {
+	const shown = spawnSync("git", ["show", `${rev}:bun.lock`], {
+		cwd,
+		encoding: "utf8",
+		maxBuffer: 16 * 1024 * 1024,
+	});
 	if (shown.error) throw shown.error;
 	if (shown.status !== 0) {
 		// A revision may predate the text lockfile or remove it altogether.
-		const listed = spawnSync("git", ["ls-tree", rev, "--", "bun.lock"], { encoding: "utf8" });
+		const listed = spawnSync("git", ["ls-tree", rev, "--", "bun.lock"], { cwd, encoding: "utf8" });
 		if (listed.status === 0 && listed.stdout === "") return null;
 		throw new Error(`cannot read bun.lock at ${rev}: ${shown.stderr}`);
 	}
@@ -68,8 +73,7 @@ function snapshot(rev: string): Map<string, Lock["packages"][string]> | null {
 	return selected;
 }
 
-const [released, head] = process.argv.slice(2);
-if (!released || !head) throw new Error("usage: release-lock.ts <released> <head>");
-const before = snapshot(released);
-const after = snapshot(head);
-console.log(!isDeepStrictEqual(before, after));
+/** Whether bun.lock resolves the CLI's or its build's packages differently at `head` than at `released`. */
+export function lockChanged(released: string, head: string, cwd = process.cwd()): boolean {
+	return !isDeepStrictEqual(snapshot(released, cwd), snapshot(head, cwd));
+}

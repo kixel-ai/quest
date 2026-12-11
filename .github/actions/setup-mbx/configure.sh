@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # setup-mbx's configuration step: checks the inputs, resolves the cache's credentials by AUTH, and exports mbx's
 # environment to GITHUB_ENV and the remote to GITHUB_OUTPUT. A run file, not inline YAML, so
-# scripts/setup-mbx.test.sh can exercise both modes offline.
+# scripts/setup-mbx.test.ts can exercise both modes offline.
 set -euo pipefail
 
 # packages/cache/src/index.ts mints a key scoped to the shared public bucket for a job its OIDC token names.

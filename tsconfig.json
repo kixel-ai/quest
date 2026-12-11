@@ -17,8 +17,7 @@
 		"packages/cli/src",
 		"packages/core/src",
 		"test",
-		"scripts/test.ts",
-		"scripts/release-lock.ts",
+		"scripts",
 		"node_modules/bun-types/test.d.ts",
 		"node_modules/bun-types/sqlite.d.ts"
 	]

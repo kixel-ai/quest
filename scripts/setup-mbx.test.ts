@@ -1,0 +1,187 @@
+// Offline regressions for .github/actions/setup-mbx/configure.sh in both auth modes, run by a real bash with curl
+// mocked.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { makeTemp } from "../test/temp";
+import { mock, run } from "./shell";
+
+const CONFIGURE = fileURLToPath(new URL("../.github/actions/setup-mbx/configure.sh", import.meta.url));
+
+// Answers GitHub's token endpoint and kixel.quest's credentials endpoint from SETUP_MBX_TEST_CREDS.
+const CURL = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$SETUP_MBX_TEST_LOG"
+for arg in "$@"; do
+  case "$arg" in
+    https://token.example/*audience=kixel.quest) echo '{"value":"a.b.c"}'; exit 0 ;;
+    https://kixel.quest/mbx/credentials)
+      [[ " $* " == *" Authorization: Bearer a.b.c "* ]] || exit 22
+      printf '%s\\n' "$SETUP_MBX_TEST_CREDS"
+      [[ -z \${SETUP_MBX_TEST_STATUS:-} ]] || exit 22
+      exit 0 ;;
+  esac
+done
+exit 7
+`;
+
+const STATIC = {
+	AUTH: "static",
+	REMOTE: "s3://mbx-moq-dev",
+	ENDPOINT: "https://s3.us-east-005.backblazeb2.com",
+	REGION: "us-east-005",
+	KEY_ID: "id",
+	SECRET: "secret",
+};
+
+const OIDC = {
+	AUTH: "oidc",
+	ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/?x=1",
+	ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+};
+
+const creds = (mode: string) =>
+	JSON.stringify({
+		bucket: "mbx-public",
+		endpoint: "https://s3.us-west-004.backblazeb2.com",
+		region: "us-west-004",
+		mode,
+		accessKeyId: "minted-id",
+		secretAccessKey: "minted-secret",
+		expires: "2026-12-07T06:00:00Z",
+	});
+
+describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
+	let work = "";
+	let path = "";
+	const log = () => join(work, "curl.log");
+	const lines = (name: string) => readFileSync(join(work, name), "utf8").split("\n").filter(Boolean);
+
+	/** Run configure.sh in a clean environment of defaults that `overrides` replace, leaving its files in `work`. */
+	const configure = (overrides: Record<string, string>) => {
+		writeFileSync(join(work, "env"), "");
+		writeFileSync(join(work, "output"), "");
+		return run("bash", [CONFIGURE], {
+			PATH: path,
+			SETUP_MBX_TEST_LOG: log(),
+			GITHUB_ENV: join(work, "env"),
+			GITHUB_OUTPUT: join(work, "output"),
+			AUTH: "",
+			REMOTE: "",
+			ENDPOINT: "",
+			REGION: "",
+			KEY_ID: "",
+			SECRET: "",
+			WRITE: "false",
+			RUNNER_ENVIRONMENT: "github-hosted",
+			...overrides,
+		});
+	};
+	const passes = (overrides: Record<string, string>) => {
+		const ran = configure(overrides);
+		expect(ran.stderr).toBe("");
+		expect(ran.status).toBe(0);
+		return { env: lines("env"), output: lines("output"), stdout: ran.stdout.split("\n") };
+	};
+	const fails = (want: string, overrides: Record<string, string>) => {
+		const ran = configure(overrides);
+		expect(ran.status).not.toBe(0);
+		expect(ran.stderr).toContain(want);
+		// A refused job writes nothing for later steps.
+		expect(readFileSync(join(work, "env"), "utf8")).toBe("");
+	};
+
+	beforeEach(() => {
+		work = makeTemp("setup-mbx-");
+		mkdirSync(join(work, "bin"));
+		mock(join(work, "bin"), "curl", CURL);
+		path = `${join(work, "bin")}:${process.env.PATH}`;
+	});
+
+	test("static keys read by default", () => {
+		const { env, output } = passes(STATIC);
+		expect(env).toEqual([
+			"AWS_ACCESS_KEY_ID=id",
+			"AWS_SECRET_ACCESS_KEY=secret",
+			"MBX_REMOTE_S3_ENDPOINT=https://s3.us-east-005.backblazeb2.com",
+			"MBX_REMOTE_S3_REGION=us-east-005",
+			"MBX_REMOTE_S3_CONDITIONAL_WRITES=off",
+			"MBX_GC_MAX_SIZE=20GiB",
+			"MBX_SHARED_INCREMENTAL=false",
+			"MBX_REMOTE_MODE=read-only",
+		]);
+		expect(output).toEqual(["remote=s3://mbx-moq-dev"]);
+		expect(existsSync(log())).toBe(false);
+	});
+
+	test("a static writer trusts its own writes, and a non-B2 endpoint keeps conditional writes", () => {
+		const { env } = passes({ ...STATIC, WRITE: "true", ENDPOINT: "https://s3.example.com" });
+		expect(env).toContain("MBX_REMOTE_MODE=read-write");
+		expect(env).toContain("MBX_REMOTE_TRUST_WRITES=true");
+		expect(env.filter((line) => line.includes("CONDITIONAL_WRITES"))).toEqual([]);
+	});
+
+	test("refuses incomplete static inputs and self-hosted runners", () => {
+		fails("needs mbx-remote", { ...STATIC, REMOTE: "" });
+		fails("needs both mbx-access-key-id and mbx-secret-access-key", { ...STATIC, SECRET: "" });
+		fails("mbx-write must be true or false", { ...STATIC, WRITE: "yes" });
+		fails("for GitHub-hosted runners", { ...STATIC, RUNNER_ENVIRONMENT: "self-hosted" });
+		fails("auth must be oidc or static", { ...STATIC, AUTH: "" });
+	});
+
+	test("OIDC trades the job's token for a minted key, masking both before writing anything", () => {
+		const { env, output, stdout } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-only") });
+		expect(stdout).toContain("::add-mask::a.b.c");
+		expect(stdout).toContain("::add-mask::minted-secret");
+		expect(env).toEqual([
+			"AWS_ACCESS_KEY_ID=minted-id",
+			"AWS_SECRET_ACCESS_KEY=minted-secret",
+			"MBX_REMOTE_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com",
+			"MBX_REMOTE_S3_REGION=us-west-004",
+			"MBX_REMOTE_S3_CONDITIONAL_WRITES=off",
+			"MBX_GC_MAX_SIZE=20GiB",
+			"MBX_SHARED_INCREMENTAL=false",
+			"MBX_REMOTE_MODE=read-only",
+		]);
+		expect(output).toEqual(["remote=s3://mbx-public"]);
+		expect(readFileSync(log(), "utf8")).toContain("-X POST");
+	});
+
+	// Kixel Quest, not the job, decides it writes.
+	test("OIDC writes where Kixel Quest's credentials say so", () => {
+		const { env } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-write") });
+		expect(env).toContain("MBX_REMOTE_MODE=read-write");
+		expect(env).toContain("MBX_REMOTE_TRUST_WRITES=true");
+	});
+
+	// Windows' jq.exe ends each line in CRLF, which must not reach the token, the mode, or GITHUB_ENV.
+	test("strips a CRLF jq's carriage returns", () => {
+		const jq = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
+		mkdirSync(join(work, "crlf"));
+		mock(join(work, "crlf"), "jq", `#!/usr/bin/env bash\nset -o pipefail\n"${jq}" "$@" | sed "s/\\$/\\r/"\n`);
+		path = `${join(work, "crlf")}:${path}`;
+		const { env } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-write") });
+		expect(env).toContain("AWS_SECRET_ACCESS_KEY=minted-secret");
+		expect(env).toContain("MBX_REMOTE_MODE=read-write");
+		expect(readFileSync(join(work, "env"), "utf8") + readFileSync(join(work, "output"), "utf8")).not.toContain(
+			"\r",
+		);
+	});
+
+	test("refuses OIDC inputs it picks itself, and answers it cannot use", () => {
+		fails("needs the job to grant id-token: write", { AUTH: "oidc" });
+		fails("takes no mbx-remote", { ...OIDC, REMOTE: "s3://mbx-moq-dev" });
+		fails("takes no mbx-remote", { ...OIDC, WRITE: "true" });
+		fails('refused the job: {"error":"Only public', {
+			...OIDC,
+			SETUP_MBX_TEST_STATUS: "403",
+			SETUP_MBX_TEST_CREDS: '{"error":"Only public repositories read the shared mbx cache."}',
+		});
+		fails("unknown mode 'admin'", { ...OIDC, SETUP_MBX_TEST_CREDS: creds("admin") });
+		fails("answered no secretAccessKey", { ...OIDC, SETUP_MBX_TEST_CREDS: "{}" });
+		fails("GitHub minted no OIDC token", { ...OIDC, ACTIONS_ID_TOKEN_REQUEST_URL: "https://other.example/" });
+	});
+});
