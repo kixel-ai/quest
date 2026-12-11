@@ -1192,7 +1192,11 @@ framework's own form, naming that follow-up quest. The watcher validates that
 commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
 the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
 in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
-epic's README when the base has none. With no milestone, the test is recorded but never disabled. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
+epic's README when the base has none. With no milestone, the test is recorded but never disabled. Only a queue
+on the merge branch, `[repo] merge` in the base's `quest.toml` (`main` unless set), records flaky verdicts
+and disables a test: on any other, such as `stable`, a skip would land a change `main` never had, so its rounds
+are told of no known flaky test and record none, and the requeue limit hands a PR back with advice to repair the
+test or revert its cause on the merge branch, then port it. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
 request with its Review recorded, and enqueues it like any other, with no
 maintainer's pick. A refused disable waits for the test's next flake, and a
 pull request GitHub refuses to enqueue says so and waits for a maintainer. Once
@@ -1288,7 +1292,7 @@ rename split, and keeps that set as a plain merge of the base leaves it. It cove
 the watcher puts it back in the queue only when a `quest review` status covers
 the new head's diff, as `quest merge --land` requires, or when the fix commit is
 `quest check --fix` replayed byte for byte on its only parent, whose review then
-covers it; no other status, such as one an App set, stands in for a review.
+covers it, or a [regeneration](#regenerated-files) the watcher wrote itself; no other status, such as one an App set, stands in for a review.
 Otherwise it hands the PR back
 for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
 no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
@@ -1314,6 +1318,62 @@ base moved is a rename, not a deletion. A build GitHub's queue failed with
 `link does not resolve` in its log gets the same merge of the base it was built
 on before any fixer: when that merge edits a link and leaves none dangling, the
 merged head goes back to the queue with no fixer round.
+
+### Regenerated files
+
+A repository whose files a command derives from the rest of its tree, such as
+Nix hashes from lockfiles, declares them in `quest.toml`, and the watcher
+regenerates them with no agent instead of handing a conflict in them back:
+
+```toml
+[land.generated]
+paths = ["nix/Cargo.nix", "nix/hashes.json"] # the exact generated files, never patterns
+command = ["nix", "run", ".#regenerate"]     # argv, run from the root of the merged tree
+```
+
+Declare the exact files the command writes. A directory is allowed, but only
+for one holding nothing written by hand: a pass may rewrite anything under a
+declared path, and the dropped head's review carries onto what it wrote.
+
+Only the base's copy counts, read from the base commit the round works on, so
+no PR chooses the command or the paths it may change. With one declared, a
+conflict confined to its paths, or a failed build, first gets a generate
+pass: the watcher merges the base into the dropped head itself with the quest
+merge driver, taking the base's side of each declared conflict, and the
+wrapper runs that merge as a fixer round, whose `quest land fix` finds
+`.git/quest-land-generate.json`, checks out the `generate` branch, runs the
+command with no agent, and commits only the declared paths there. The command
+runs the merged tree's code as any fixer round does: its own environment leaves
+out the model key, but the sandbox still holds it. No conflict elsewhere, in a
+gitlink, or one Git names no file for gets a pass. The watcher then requires
+the result to carry the `quest land generate` identity, which a payload never
+stamps on an agent's, and to differ from its merge only in declared paths with
+no gitlink among them, and writes the commit it pushes itself from that tree
+alone: the dropped head, then the base it merged, if the head lacked it, as
+parents.
+`[land.generated]` exempts nothing for the fixer's agent, whose edits of
+declared paths in the protected set are refused as before. A command that
+fails or a result that does not pass hands the PR to the fixer on the next pass
+instead, once per base, telling it why and what the command printed; so does a
+failed build's pass whose files were already current, telling it so, and a
+handback of that round repeats either. A wrapper that fails on its own, or a
+daemon restart or host-side error during the pass, runs it again rather than
+spending it, for up to three runs in all. A head the watcher regenerated that
+drops again on a base it already holds gets no second pass, so a generator that
+is not deterministic cannot loop. A pass runs no model, so it neither counts
+toward the fixer's stop rules nor as a land fix in `quest usage`.
+
+A high head the watcher wrote from a validated pass needs no new review: its
+own record of the pass, never the commit, lets the dropped head's passing
+`quest review` cover it, at any tier, even where the regenerated files are
+high paths, since only the base's command derived them from the reviewed tree
+and the merged base; the queue's build still checks them. That holds through
+a chain of passes, as when the base moves again and the watcher regenerates its
+own regeneration. A PR can still change what the command reads, so hold the
+generator's sources, such as its script and the inputs it evaluates, high in
+[`RISK.md`](#risk-tiers), so such a change gets a high review before it lands.
+A contributor's head still goes back for a security pass, as any head the
+watcher moves does.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation
@@ -1650,16 +1710,20 @@ otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
-while the host's CPU load exceeds its CPU count, or while available memory is
-below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
-on smaller hosts, where RAM is capped by any container memory limit, or less
-once the command's recent runs measured their peak (see below).
+while the host's CPU load exceeds twice its CPU count, or while available memory is
+below the command's reservation: one command's budget, 2 GiB or a quarter of RAM
+on smaller hosts, where RAM is capped by any container memory limit, or, once
+the command's recent runs measured their peak, that peak plus a quarter, from
+256 MiB up to 4 GiB or a quarter of RAM, which can exceed the budget (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
 wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so a host with less than one CPU idle counts as over its limit.
+waits for them, so the load adds the runnable tasks beyond the CPU count,
+`/proc/stat`'s `procs_running` at that reading: a saturated host with a run
+queue longer than its CPUs exceeds the limit of twice the CPUs and holds the
+next command back.
 Gates share their samples beside the admissions ledger, and each running gate
 that a systemd scope owns samples every 5 seconds, so a command arriving while
 one runs measures at once;
@@ -1676,9 +1740,12 @@ bounded too, and fails on an answer it cannot read. Load and memory count
 work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
-Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and, while it runs, takes its reservation from
-available memory: one budget, or less for a command with recorded peaks (see
+Both measures lag new work, so each command admitted recently counts
+as one more unit of load: in the last 15 seconds on Linux, whose busy CPUs show
+a new command within a sample, and in the last minute elsewhere, as the 1-minute
+load average lags that long (on Windows, with no load average, admissions alone
+measure the load). While it runs, each one also takes its reservation from
+available memory for a minute, as a build's setup can outlast that window: one budget, or what its recorded peaks call for (see
 below). A command that ended takes nothing, since available memory already
 shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
@@ -1696,7 +1763,7 @@ its gate is cancelled, or its gate process exits.
 The load limit applies only while a gated command is still running. Otherwise
 the load comes from work the gate cannot wait out, so commands start one at a
 time as if the raw load had room. A freshly booted hosted macOS runner is one
-such host: work outside the job holds its load above its CPU count for the
+such host: work outside the job can hold its load above its limit for the
 whole job. Available memory is still required.
 
 A running command's load can lull, as between a build's phases, though it will
@@ -1706,7 +1773,8 @@ command kept busy over one sample in the last minute. While gated commands run,
 the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Nothing starts while they kept every CPU busy. Its
+ended counts for nothing. That counts as load like any other: commands start at
+once only while it, plus recent and queued admissions, stays under the limit. Its
 memory can lull the same way, so on Linux with cgroup v2 memory accounting the
 gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
@@ -1728,11 +1796,11 @@ memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
 builders, which the gate's CPU count misses too. A cache that cannot be read or
 written only warns, and the command reserves a whole budget.
 A later run reserves the most of its last 8 recorded peaks from the last 7
-days, plus a quarter, at least 256 MiB and at most one budget. A command with
+days, plus a quarter, at least 256 MiB and at most 4 GiB or a quarter of RAM. A command with
 none, such as a first run, one that never succeeded uncut, or one on a host
 with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command still running decides there, with the
+available memory less one budget per command admitted in the last minute and still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
@@ -1867,14 +1935,15 @@ the `justfile`.
 ```toml
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
-release = "release"               # the branch release PRs merge into, if any
+stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
-tier = "pr"                       # pr, gate, nightly, or release-gate
+tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1890,7 +1959,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
-workspace = "cargo"               # cache per crate, running the missed ones at once; or "js"
+workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -1900,6 +1969,11 @@ tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
 nix = false                       # runs on the host's own tools
 os = ["windows"]
+
+[tests.soak]
+tier = "nightly"
+run = "just soak"
+release_gate = false              # signal only: runs nightly, never holds a release
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
@@ -1914,6 +1988,8 @@ quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
 quest test --no-cache                      # run every test, taking no cached pass
+quest test --no-remote-cache               # use only this user's disk cache
+quest test --no-local-cache                # use only remote cache reads
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
@@ -1936,7 +2012,15 @@ flake evaluates, whose effect reaches the derivation; a file the shell's hook
 reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
-there.
+there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
+other tier's run includes them, so a weekly suite never holds a release. A
+weekly test runs `after` only other weekly tests and setup steps.
+
+A `nightly` test that sets `release_gate = false` gives signal only: a
+nightly run runs it, but a `release-gate` run skips it, so its failure never
+holds a release. Only a nightly test takes the key, and no test that gates a
+release may run `after` such a test, directly or through others, since a
+release-gate run would pull it back in.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
 prerequisite rather than a verification: it takes no `tier`, `paths`, or
@@ -2002,8 +2086,10 @@ null for a setup step), under
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
-value, that each `after` names a test of the same or an earlier tier or a
-setup step that runs on every OS the task does, without a cycle, and the root `flake.nix` below.
+value, that each `after` names a test a run of the task's tier includes (the
+same or an earlier tier, or for a weekly test another weekly one) or a setup
+step that runs on every OS the task does, without a cycle, that no
+release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
@@ -2037,8 +2123,10 @@ terminal JUnit failure or error is a cache miss.
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
-- a `nightly` test, such as a benchmark or live interop suite, which must
-  run again on the same code
+- a `nightly` or `weekly` test, such as a benchmark or live interop suite,
+  which must run again on the same code; a deterministic nightly test may set
+  `cache = true` so a `main` nightly's passes serve the release gate, but a
+  weekly test cannot
 - a test declaring `metrics`, which describe the run that wrote them
 
 A setup step is never cached.
@@ -2058,7 +2146,8 @@ secrets or session IDs), keyed by the derivation path, canonical repository
 root, and stable non-secret inputs, and merges live carried credentials and
 session variables from the caller's environment at runtime. A repository whose
 custom `shellHook` reads mutable untracked files outside the derivation opts out
-with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
+`--no-local-cache` neither reads nor writes it;
 those options capture fresh with the original carried inputs. Quest also captures
 fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
 shim changes. A capture that exports live-only variables, or receives an inline
@@ -2073,7 +2162,7 @@ a stale entered shell. A keyed task gets:
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
-  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_RESOLVER_*`, and `NEXTEST_*` variables, over the
   dev shell's; the digest records each of these variables the task ends up
   with by value, whether the shell or the caller set it (when a hook reads
   flags from an untracked file, set `shell_env_cache = false` so each run
@@ -2092,8 +2181,10 @@ a stale entered shell. A keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-Every other task keeps the caller's environment. `--no-cache` runs every task
-and records nothing.
+`QUEST_TASK_CACHE_TOKEN` and the Actions OIDC request variables
+(`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
+`quest test` and never reach task subprocesses, cached or not. `--no-cache`
+runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
@@ -2105,6 +2196,7 @@ The digest a pass is recorded under covers:
   home. Relative paths and opaque compiler flags can tie the key to the
   checkout and config directory.
   Unreadable configs and configs that include other files leave the task uncached.
+  A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -2135,13 +2227,14 @@ binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
 `flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
-`Cargo.lock` take every crate, whose digests then tell which ones changed. So
+`Cargo.lock` take every crate. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
 files hold.
 
-Each selected crate takes its own cached pass. The crates that miss run at
-once, in one run of the task, so one Cargo builds them in parallel, with
+The cache reuses passes only for the same complete selection and build inputs.
+Cargo unifies dependency features across the crates it builds together, so a
+miss for any selected crate runs the entire selection in one invocation, with
 `QUEST_UNITS` naming them, space-separated, and `QUEST_CARGO_PACKAGES` holding
 a `-p <package ID>` for each, such as `cargo nextest run
 $QUEST_CARGO_PACKAGES`. A package ID names a workspace crate even where a
@@ -2157,28 +2250,25 @@ report. The task's declared report holds the last run's whole
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 
-Each crate's digest reads:
+The batch digest reads:
 
-- its own directory, and those of the path crates it depends on, without
-  their dev-dependencies or their `benches/`, plus the directories of targets
-  they build that lie outside them
-- the registry and git packages they resolve to, with their features
-- the root `Cargo.toml`, with only the `[workspace.dependencies]` entries its closure uses
+- each selected crate's directory and those of its path dependencies, without
+  those dependencies' dev-dependencies or `benches/`, plus the directories of
+  targets they build outside them
+- the registry and Git packages the selected crates resolve to, with their features
+- the full `Cargo.lock`, the root `Cargo.toml`, and every local package manifest
+  discovered by Cargo
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
 - the task's `inputs`
 - the digests of the tasks it runs `after`
 
-A crate whose closure declares a path crate that `cargo metadata` lists
-nowhere, such as an optional one only a task's `--features` enables on a
-crate outside the workspace, runs uncached.
+A batch runs uncached if any selected crate's closure declares a path crate
+that `cargo metadata` lists nowhere, such as an optional one enabled only by
+a task's `--features` on a crate outside the workspace.
 
-Editing crate B or bumping its dependency leaves crate A's pass in place
-unless A depends on B, or the task runs `after` one whose inputs B is among,
-such as a workspace-wide build.
-
-A task with `workspace = "js"` works the same way over the packages the root
+A task with `workspace = "js"` selects and caches individual packages the root
 `package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,
 less those its `exclude_units` patterns match. Each package's name must be a
 valid lowercase npm name, and `bun.lock` must hold every package's
@@ -2224,10 +2314,30 @@ one relative literal.
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out; sanitized non-secret dev-shell
 environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. Both directories are trusted only as far as the user account that
-holds them, and `quest test` refuses a directory another user owns or can write.
-A host's merge queue keeps its passes under its runner's own user, and runs
-`--no-cache` when that user also runs code no one reviewed.
+most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+are trusted only as far as the user account that holds them, and `quest test`
+refuses a directory another user owns or can write. When `quest.toml` sets
+`[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
+digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
+replays its reports and warms the disk cache. `--no-local-cache` reads and
+writes neither disk directory and uses the remote cache for reads only. A
+Cargo task's selection hits remotely only when every crate in it does.
+Unconfigured repositories stay on disk. Public repositories allow anonymous
+reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
+read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
+when no token is configured locally.
+
+Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
+`stable` publish valid new passes for their checked-out commit when the
+repository opts in with `[repo] task_cache` and the caller grants
+`id-token: write`. An active remote request that fails stops the run, except
+that a public repository whose owner Kixel Quest does not serve (as on a fork)
+logs one skip line, misses remotely for the rest of the run, and uploads
+nothing. Use
+`--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
+both caches. A host's merge queue keeps its passes under its runner's own user,
+and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
+also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
@@ -2346,9 +2456,20 @@ a release tag's commit, never a branch:
   operating system then posts that job's result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
   unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
-  which only the `post` jobs hold, so no task can mint a token. A `post` job
-  never fails the run, and re-running one alone posts nothing, since its token
-  covers only its own attempt. Without `base` it runs every task (`--all`).
+  which only the `post` jobs hold by default, so no task can mint a token.
+  Setting `no-cache: false` opts macOS into Kixel Quest's remote task cache
+  (when `quest.toml` sets `[repo] task_cache`): protected `main`, `nightly`,
+  and `stable` pushes and schedules run macOS in a separate `macos-cache` job with
+  `id-token: write` (stripped from task subprocesses by `quest test`, though
+  same-user code on macOS can still read it from an ancestor process, so code
+  merged to those branches and its dependencies can mint a token there), while
+  Windows, `merge_group`, and uncached runs keep `contents: read` only, and
+  those other cache-enabled macOS runs record no passes on disk and read the
+  remote cache only in public repositories, since they hold neither an OIDC token
+  nor `QUEST_TASK_CACHE_TOKEN`. A
+  `post` job never fails the run, and re-running one alone posts nothing, since
+  its token covers only its own attempt. Without `base` it runs every task
+  (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -2363,6 +2484,7 @@ jobs:
       id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+      # no-cache: false # opt in on macOS when quest.toml sets [repo] task_cache
 ```
 
 ```yaml

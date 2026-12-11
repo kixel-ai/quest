@@ -1,32 +1,24 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { tokenDigests } from "../src/auth";
 import { type Health, type HealthConfig, MIN_LOOKUPS } from "../src/health";
 import { routes } from "../src/main";
-import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
 import { recovery } from "../src/redelivery";
 import { type Connection, exec, insert } from "../src/shared/clickhouse";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 
 const TOKEN = "query-token";
 const tokens = tokenDigests(createHash("sha256").update(TOKEN).digest("hex"));
 const HOUR = 3_600_000;
 
-let clickhouse: TestServer;
 let db: Connection;
 let readonly: Connection;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
-	readonly = {
-		url: clickhouse.admin.url,
-		user: READONLY_USER,
-		password: "reader-secret",
-		database: DATABASE,
-	};
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
+	readonly = clickhouse.reader;
 	const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 	await insert(db, "heartbeats", [
 		{ host: "always", at: ago(10 * 60_000), ended: [] },
@@ -36,8 +28,6 @@ beforeAll(async () => {
 		{ host: "gone", at: ago(10 * 24 * HOUR), ended: [] },
 	]);
 });
-
-afterAll(() => clickhouse?.stop());
 
 const unconfigured = () => ({ status: "unconfigured" }) as const;
 

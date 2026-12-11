@@ -25,6 +25,7 @@ function host(load = false) {
 	const notices: string[] = [];
 	const ledger = (directory: string): Host => ({
 		...fileHost(directory, () => state.now),
+		recent: RECENT_MS,
 		load: () => state.load,
 		memory: () => state.memory,
 		running: (admission) => admission.pid !== undefined && !state.dead.has(admission.pid),
@@ -98,7 +99,7 @@ test("agents start whatever the load and the gate's queue, while memory has room
 test("on macOS, agents fill the load's headroom as the gate's callers would", async () => {
 	const { state, notices, atOnce } = host(true);
 	state.load = 5;
-	// Load 5 plus 0, 1, and 2 agents not yet building stays under 8 CPUs; a fourth would not.
+	// Load 5 plus 0, 1, and 2 agents not yet building stays under the load limit of 8; a fourth would not.
 	expect([await atOnce(), await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, true, false]);
 	expect(notices).toEqual(["waiting for CPU load to fall before starting an agent"]);
 });

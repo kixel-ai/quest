@@ -1,25 +1,17 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import { PR_DETAIL, dashboards } from "../dashboards/dashboards";
 import { type Connection, rows } from "../src/shared/clickhouse";
-import { DATABASE, GRAFANA_USER, migrate, setPassword } from "../src/migrate";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
 import { ALL, type Value, interpolate } from "./grafana";
 
-let clickhouse: TestServer;
 let grafana: Connection;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	const admin = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
-	await setPassword(admin, GRAFANA_USER, "grafana");
-	await populate(admin);
-	grafana = { ...admin, user: GRAFANA_USER, password: "grafana" };
-});
-afterAll(async () => {
-	await clickhouse?.stop();
+	const clickhouse = await sharedClickHouse();
+	await populate(clickhouse.db, 0.25, 16);
+	grafana = clickhouse.grafana;
 });
 
 const reads = new Map<string, Promise<Record<string, unknown>[]>>();
@@ -66,16 +58,20 @@ for (const dashboard of dashboards) {
 				values.slice(0, 3).map((value) => ({ ...selected, [name]: value })),
 			),
 		];
-		for (const panel of dashboard.panels) {
-			if (!panel.targets) continue;
-			let filled = false;
-			for (const variables of settings) {
-				const result = await read(interpolate(panel.targets[0]!.rawSql, variables)).catch((error: unknown) => {
-					throw new Error(`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`);
-				});
-				filled ||= result.length > 0;
+		const tasks = dashboard.panels.flatMap((panel) =>
+			panel.targets ? settings.map((variables) => ({ panel, variables })) : [],
+		);
+		const filled = new Set<string>();
+		await concurrent(tasks, 4, async ({ panel, variables }) => {
+			const result = await read(interpolate(panel.targets![0]!.rawSql, variables)).catch((error: unknown) => {
+				throw new Error(`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`);
+			});
+			if (result.length > 0) filled.add(panel.title);
+		});
+		if (dashboard.uid !== PR_DETAIL) {
+			for (const panel of dashboard.panels) {
+				if (panel.targets) expect(filled.has(panel.title), `${dashboard.uid}: ${panel.title}`).toBe(true);
 			}
-			if (dashboard.uid !== PR_DETAIL) expect(filled, `${dashboard.uid}: ${panel.title}`).toBe(true);
 		}
 	});
 }

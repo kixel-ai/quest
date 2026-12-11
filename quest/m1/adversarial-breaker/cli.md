@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access High-risk `M`–`XL` PRs (taken-over contributor PRs stay excluded until kernel confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)). `quest break` runs `gpt-6.2-sol` in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
+Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access `L`-`XL` PRs (taken-over contributor PRs stay excluded until kernel confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)). `quest break` runs `gpt-6.2-sol` in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
 
 Non-goals: modifying `quest review`'s zero-execution sandbox; running contributor PRs before kernel OS confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md); replacing Seat 2 (Opus).
 
@@ -11,9 +11,9 @@ Non-goals: modifying `quest review`'s zero-execution sandbox; running contributo
 The settled decisions and shared design are in the [epic README](/quest/m1/adversarial-breaker/README.md).
 
 - **Deterministic draw & effort (`packages/cli/src/models.ts`):**
-  - Add `breakerPilot(key, size, tier)` using `sha256("breaker:<owner/repo#number>")[0] < 64` (25%) for `tier === "high"` and `size` in `["M", "L", "XL"]`.
-  - Select `sol(effort)` using the nominal `REVIEWS[reviewLevel(size, tier)]` Codex effort (unaffected by `reviewShift`, so breaker cost and catch rate stay independent of rung exploration).
-  - Support manual `quest break <pr>` (`--force` to bypass the 25% draw and cache) alongside `--auto` (used by `/quest-review`), where `--auto` exits cleanly as `skipped` when the PR is outside the 25% arm, below High risk or `M`, or already has a cached `clean` result for the current head SHA.
+  - Add `breakerPilot(key, size)` using `sha256("breaker:<owner/repo#number>")[0] < 64` (25%) for `size` in `["L", "XL"]` (independent of deleted risk tiers in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md)).
+  - Select `sol(effort)` using the nominal `REVIEWS[size]` Codex effort (`sol("xhigh")` across `L`/`XL`, unaffected by `reviewShift`, so breaker cost and catch rate stay independent of rung exploration).
+  - Support manual `quest break <pr>` (`--force` to bypass the 25% draw and cache) alongside `--auto` (used by `/quest-review`), where `--auto` exits cleanly as `skipped` when the PR is outside the 25% arm, below `L`, or already has a cached `clean` result for the current head SHA.
 - **Trust gate (`packages/cli/src/break.ts`):**
   - Read live PR author permissions, takeover state, and `security-pass` from GitHub (`QUEST_FORGE=github` semantics, matching `quest merge --land`).
   - For write-access authors, proceed directly. Until OS confinement ships in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md), refuse all non-write-access contributor PRs cleanly (`skipped` under `--auto`, explicit non-zero refusal on manual `quest break <pr>`). Once `sandbox.md` lands, contributor PRs require **both** a live writer takeover (`Maintainer decision: takeover`, per `assets/AGENTS.md` Contributors) **and** live `security-pass clear` for the exact head SHA and PR body in **both** `--auto` and manual runs.

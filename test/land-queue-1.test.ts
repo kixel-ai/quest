@@ -197,6 +197,13 @@ describe("land fixer stop rules", () => {
 		);
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
 	});
+	test("exempts [land.generated] rounds, which ran no model, so the fixer still gets its round", () => {
+		expect(stopRule([round("generated")], round("fixed"))).toBeUndefined();
+		expect(stopRule([round("generated")], round("unchanged"))).toBe("unchanged");
+		expect(stopRule([round("fixed")], round("generated"))).toBeUndefined();
+		expect(stopRule([round("fixed"), round("generated")], round("fixed"))).toBe("repeated");
+		expect(stopRule([round("flaky"), round("generated"), round("flaky")], round("flaky"))).toBe("requeued");
+	});
 	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
 		expect(stopRule([], round("environment"))).toBeUndefined();
 		expect(stopRule([round("flaky")], round("environment"))).toBeUndefined();

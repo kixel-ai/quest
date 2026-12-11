@@ -272,11 +272,11 @@ jobs:
           cd release
           notes=(--generate-notes)
           if [[ -n $RELEASED ]]; then notes+=(--notes-start-tag "$RELEASED"); fi
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}" \
+          # With assets, create stages a draft, uploads each with retries, and publishes by the
+          # URL the create returned, so no list lookup can miss the draft and the tag appears only
+          # on publish, with every asset attached. A failed upload or publish deletes the draft.
+          gh release create "$TAG" --latest --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}" \
             quest-*.tar.gz quest-*.zip quest-installer.sh SHA256SUMS
-          # Publishing the draft creates its tag at this run's commit, with every asset already attached.
-          id=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")
-          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest=true --jq .html_url
 
   # Mise and the installer need the published release, so they check it last and
   # fail loudly; their fix ships as the next release.

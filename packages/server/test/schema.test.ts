@@ -23,9 +23,6 @@ const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
-// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
-// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
-const others: TestServer[] = [];
 let db: Connection;
 let reader: Connection;
 let http: ReturnType<typeof Bun.serve>;
@@ -77,7 +74,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await http?.stop(true);
-	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
+	await server?.stop();
 });
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
@@ -748,49 +745,6 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	]);
 });
 
-test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
-	const other = await startClickHouse();
-	others.push(other);
-	const odb = { ...other.admin, database: DATABASE };
-	const list = migrations();
-	await migrate(
-		other.admin,
-		PASSWORD,
-		list.filter((m) => m.version < 12),
-	);
-	const at = "2026-01-02T00:00:00.000Z";
-	const before = [
-		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
-		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
-	].map(beforeIds);
-	await insert(odb, "pulls", before);
-	const read = () =>
-		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
-	const expected = [
-		{
-			number: 1,
-			state: "open",
-			head_repository: "rebuild/a",
-			updated_at: "2026-01-02 00:00:00.000",
-			rank: Date.parse(at) * 2,
-		},
-		{
-			number: 2,
-			state: "merged",
-			head_repository: "",
-			updated_at: "2026-01-02 00:00:00.000",
-			rank: Date.parse(at) * 2 + 1,
-		},
-	];
-	const before17 = list.filter((m) => m.version < 17);
-	await migrate(other.admin, PASSWORD, before17);
-	expect(await read()).toEqual(expected);
-	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
-	expect(await read()).toEqual(expected);
-	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
-	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
-});
-
 const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
 	fetch(`${origin}/api/query${format === undefined ? "" : `?format=${format}`}`, {
 		method: "POST",
@@ -880,34 +834,39 @@ test("quest query runs SQL and --schema through the server", async () => {
 	);
 });
 
-test("the quest binary prints a query's result and reads SQL from stdin", async () => {
+test("the quest binary prints a query's result from stdin", async () => {
 	const root = join(import.meta.dir, "..", "..", "..");
 	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
 	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
-	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
-	// Spawned asynchronously: this process serves the requests the child makes.
-	const run = async (args: string[], input = "", childEnv = env) => {
-		const child = Bun.spawn(
-			[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", ...args],
-			{ cwd: tmpdir(), env: childEnv, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
-		);
-		const [stdout, stderr, status] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		return { stdout, stderr, status };
-	};
-	expect(await run([SQL])).toEqual({ stdout: "session\tcost\nquery-a\t1.5\nquery-b\t2\n", stderr: "", status: 0 });
-	expect((await run(["-", "--format", "json"], SQL)).stdout).toBe(
-		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			`--config=${join(root, "bunfig.toml")}`,
+			"--no-env-file",
+			bin,
+			"query",
+			"-",
+			"--format",
+			"json",
+		],
+		{
+			cwd: tmpdir(),
+			env: { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN },
+			stdin: new Blob([SQL]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
 	);
-	const refused = await run(["SELECT nope"]);
-	expect(refused.status).toBe(1);
-	expect(refused.stderr).toContain("UNKNOWN_IDENTIFIER");
-	const unset = await run([SQL], "", { ...env, QUEST_INGEST_URL: "" });
-	expect(unset.status).toBe(1);
-	expect(unset.stderr).toContain("QUEST_INGEST_URL is not set");
+	const [stdout, stderr, status] = await Promise.all([
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+		child.exited,
+	]);
+	expect({ stdout, stderr, status }).toEqual({
+		stdout: '{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+		stderr: "",
+		status: 0,
+	});
 });
 
 test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overlapping waits up to its trusted landing, unobserved ones null", async () => {

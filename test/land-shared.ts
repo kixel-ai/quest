@@ -1,6 +1,6 @@
 // The fake GitHub and local git repositories the `quest land` test files share, standing in for github.com,
 // with real squash and merge commits behind the fake merge API. test/land.test.ts, land-fixer, and land-queue-*
-// are one suite split so `bun test --parallel` runs it on every core.
+// are one suite split so `bun test --parallel` runs its files in separate workers.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

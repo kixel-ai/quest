@@ -297,16 +297,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
-				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
+			"Wait while the host's CPU load exceeds twice its CPU count or available memory is below the command's " +
+				"reservation: min(2 GiB, RAM/4), or on Linux, once the same command's recent runs measured their peak, " +
+				"that peak plus a quarter, up to min(4 GiB, RAM/4). " +
 				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
-				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
-				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
+				"wait, plus the runnable tasks beyond the CPU count waiting for one (procs_running); elsewhere it is the 1-minute load " +
+				"average, which Windows reports as 0. Each admission in the last 15 seconds on Linux, or the last minute elsewhere, " +
+				"as the load average lags, counts as one more unit of load and, while it runs, " +
+				"for a minute its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
-				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
+				"use in the last minute, capped on Linux at the host's own peak then, so a lull between a command's " +
+				"phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
 				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
@@ -363,7 +365,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
-				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
+				"run runs only weekly tests, which run after only weekly tests and setup steps, and no other run " +
+				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
+				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
 				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
@@ -394,14 +399,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
 				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
-				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
+				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
+				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
-				'A task with workspace = "js" works the same way over the packages the root package.json\'s workspaces ' +
+				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
@@ -410,9 +416,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
 				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
 				"testsuites whose file lies in its directory.\n\n" +
-				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
-				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
-				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
+				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
+				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
+				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
+				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
 				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
@@ -421,16 +428,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
-				"uncached. A Cargo crate reads its own directory and those of the path crates it depends on, the " +
-				"registry and git packages it resolves to with their features, the root Cargo.toml with only the " +
-				"[workspace.dependencies] entries it uses, .cargo/config.toml, rust-toolchain.toml, " +
-				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
+				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
+				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
+				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
+				".config/nextest.toml, files outside the member crates its paths select, and inputs. A Cargo lockfile " +
+				"override leaves a keyed task uncached. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
-				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
+				'--report. Repositories that set [repo] task_cache = "public" or "private" in quest.toml check Kixel Quest ' +
+				"after a disk miss. Protected GitHub Actions pushes and schedules on main, nightly, and stable publish " +
+				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
+				"lookups; public lookups also work anonymously). --no-cache bypasses both caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
+				"environments) and uses the remote cache for reads only. " +
+				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
@@ -460,6 +474,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--query", "Print the picked tasks as JSON instead of running them")
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
+		.option("--no-remote-cache", "Use only this user's disk cache")
+		.option("--no-local-cache", "Use only remote cache reads")
 		.action(
 			(options: {
 				tier: TaskTier;
@@ -471,6 +487,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				query?: boolean;
 				report?: string;
 				cache: boolean;
+				localCache: boolean;
+				remoteCache: boolean;
 			}) => {
 				pending = runTests(
 					{
@@ -484,6 +502,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						query: options.query ?? false,
 						report: options.report,
 						cache: options.cache,
+						localCache: options.localCache,
+						remoteCache: options.remoteCache,
 					},
 					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
 				).catch((error: unknown) => {
@@ -1335,7 +1355,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	landCommand
 		.command("fix")
 		.description(
-			"Run a mechanical agent fix inside the credential-free fixer container; write quest-land-result.json, whose optional comments the daemon posts. Runs Claude Code with no user or project configuration; model endpoint and client key: ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY.",
+			"Run a mechanical agent fix inside the credential-free fixer container; write quest-land-result.json, whose optional comments the daemon posts. Runs Claude Code with no user or project configuration; model endpoint and client key: ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. When the daemon left .git/quest-land-generate.json, runs no agent: it runs the base's [land.generated] command on the generate branch and commits the declared paths there.",
 		)
 		.argument("<log>", "Full failure log exposed by the wrapper")
 		.argument("<prs...>", "PR numbers with pr-<n> branches")

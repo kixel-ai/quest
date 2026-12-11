@@ -57,7 +57,7 @@ import { repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { git } from "./git";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
-import { MERGER } from "./land-watch-fix";
+import { ranModel } from "./land-fix";
 import { githubRepository, requireRemote } from "./github";
 import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "@kixel-ai/quest-core/github/client";
 import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/github/online-review";
@@ -1616,7 +1616,7 @@ function outcome(row: ReturnType<typeof noOutcomes>, each: PullRow, latest: Set<
 	if (each.state === "merged") row.merged++;
 	if (each.handedBack) row.handedBack++;
 	row.fixes += each.fixedBy.length;
-	row.landFixes += each.landFixes.filter((by) => by !== MERGER).length;
+	row.landFixes += each.landFixes.filter(ranModel).length;
 	// The shadow's findings measure an effort step, not the writer, so they stay out of the writer's row.
 	const counted = latest.has(each)
 		? each.review.filter((review) => review.tally !== null && review.seat !== "shadow")
