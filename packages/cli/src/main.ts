@@ -1069,8 +1069,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while that tip is still an empty commit.\n\n" +
 				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
 				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
-				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though its transcript names only " +
-				"the branch it started in.\n\n" +
+				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
+				"the branch it started in and token-max names none for an Antigravity conversation.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +

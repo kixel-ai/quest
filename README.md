@@ -4464,9 +4464,10 @@ says when. A new session's `SessionStart` (startup or clear) and a Claude Code
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
 [record](#session-records) still names its repository and PR once the checkout
-is deleted. Codex and Antigravity transcripts name only the branch a session
-started on, so Codex's `Stop` and `SubagentStop` hooks and Antigravity's `Stop`
-hook also note there each branch a turn ends on in the hook's checkout, and
+is deleted. Codex transcripts name only the branch a session started on, and
+token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
+`SubagentStop` hooks and Antigravity's `Stop` hook also note there each branch a
+turn ends on in the hook's checkout, and
 `quest start` notes the branch it claims for a lone Codex or Antigravity session
 (only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
 `CLAUDE_CODE_SESSION_ID`); `quest usage` and its records match those branches to

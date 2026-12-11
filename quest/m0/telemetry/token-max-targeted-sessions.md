@@ -12,7 +12,7 @@ Verified in `packages/cli/src/implementer.ts:81-84`, `packages/cli/src/send.ts:8
 
 Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) lands and Quest updates its `flake.lock` `token-max` pin:
 
-1. **Shared consumed-harnesses list (`packages/cli/src/usage.ts`):** derive `runTokenMax()`'s repeatable `--harness` flags from the same canonical harness list that `parseSessions()` accepts, so when [Capture token spend from delegated and native Antigravity (agy) writer sessions](/quest/m1/agy-delegated-spend.md) adds `agy`, `--harness` stays in sync automatically and never drops `agy` sessions.
+1. **Shared consumed-harnesses list (`packages/cli/src/usage.ts`):** derive `runTokenMax()`'s repeatable `--harness` flags from the same canonical harness list that `parseSessions()` accepts, namely `TOKEN_MAX_HARNESSES`, which already maps token-max's `antigravity` to `agy`, so `--harness` stays in sync and never drops `agy` sessions.
 2. **`quest implementer` (`packages/cli/src/implementer.ts`):** pass `--harness <named.harness> --session <named.session>` instead of scanning all sessions since `firstTime`.
 3. **`quest records sender` (`packages/cli/src/send.ts`):** pass repeatable `--harness` and `--session <id>` for the queued stops in the pass (relying on `token-max`'s transitive join-graph closure for subagents, parents, and forks). Verify the `owners(exported, started)` fallback at `packages/cli/src/send.ts:886` for a deleted-checkout subagent whose own transcript and `started` record name no repository: confirm with synthetic tests whether the emitted session trees already supply its repository, and if any deleted-checkout case relies on an unrelated session sharing `cwd`, keep a narrow compatibility fallback rather than silently dropping or reassigning records.
 4. **Version/flag gating:** fail loudly and clearly if an older `token-max` binary on `PATH` rejects `--session` or repeatable `--harness`, without conflating an unsupported flag with a missing or unindexed session.
@@ -29,4 +29,4 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 ## Related
 
 - [Deduplicate token-max runs across mixed URL buckets in quest records sender](/quest/m0/telemetry/sender-dedup-token-max.md) - independent sender-pass optimization
-- [Capture token spend from delegated and native Antigravity (agy) writer sessions](/quest/m1/agy-delegated-spend.md) - shares the consumed-harnesses list passed to `--harness`
+- [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - touches the same token-max harness list
