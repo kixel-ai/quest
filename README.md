@@ -2063,7 +2063,8 @@ secrets or session IDs), keyed by the derivation path, canonical repository
 root, and stable non-secret inputs, and merges live carried credentials and
 session variables from the caller's environment at runtime. A repository whose
 custom `shellHook` reads mutable untracked files outside the derivation opts out
-with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
+`--no-local-cache` neither reads nor writes it;
 those options capture fresh with the original carried inputs. Quest also captures
 fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
 shim changes. A capture that exports live-only variables, or receives an inline
@@ -2235,7 +2236,8 @@ are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
 digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
-replays its reports and warms the disk cache (unless `--no-local-cache`). A
+replays its reports and warms the disk cache. `--no-local-cache` reads and
+writes neither disk directory and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a

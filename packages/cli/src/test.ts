@@ -586,9 +586,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
 	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
 	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
-	// (and `--no-cache` bypasses the cache altogether).
+	// (and `--no-cache` bypasses the cache altogether). A remote-only run (`--no-local-cache`) neither trusts nor leaves
+	// an entry, since another same-user job may have written it.
 	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
-	const useShellEnvCache = manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
+	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
 		[captured, devShellCaptureMs] = await timedAsync(() =>

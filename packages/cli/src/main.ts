@@ -439,7 +439,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after a disk miss. Protected GitHub Actions pushes and schedules on main, nightly, and stable publish " +
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
 				"lookups; public lookups also work anonymously). --no-cache bypasses both caches. " +
-				"--no-remote-cache keeps disk caching. --no-local-cache uses the remote cache for reads only. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
+				"environments) and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +

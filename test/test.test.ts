@@ -2797,15 +2797,32 @@ test.if(posix)(
 
 test.if(posix)("--no-local-cache ignores pre-populated local disk entries and stays read-only", async () => {
 	const { dir, producer, reader, calls, fetch } = remoteFixture("private");
-	const sharedDisk = { XDG_CACHE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() };
-	// Populate the same-user disk cache locally without touching the remote cache.
+	// One stub PATH across runs, since the dev shell's environment entry is keyed by it.
+	const { bin, log } = stubs();
+	const sharedDisk = {
+		PATH: `${bin}:${process.env.PATH}`,
+		XDG_CACHE_HOME: tempDir(),
+		XDG_CONFIG_HOME: tempDir(),
+	};
+	const captures = () => {
+		const count = readFileSync(log, "utf8")
+			.split("\n")
+			.filter((line) => line.startsWith("nix develop ")).length;
+		writeFileSync(log, "");
+		return count;
+	};
+	// Populate the same-user disk caches, task passes and the dev shell's environment, without the remote cache.
 	expect(
 		(await runIn(dir, { all: true, cache: true, remoteCache: false }, sharedDisk, undefined, undefined, fetch))
 			.code,
 	).toBe(0);
 	expect(cachedPasses(sharedDisk)).toHaveLength(1);
+	const envCache = join(sharedDisk.XDG_CACHE_HOME, "quest", "dev-shell-env");
+	const planted = readdirSync(envCache);
+	expect(planted).toHaveLength(1);
+	expect(captures()).toBe(1);
 
-	// Remote-only mode ignores that local disk entry and does not upload even with protected OIDC.
+	// Remote-only mode ignores those local disk entries and does not upload even with protected OIDC.
 	const out = await runIn(
 		dir,
 		{ all: true, cache: true, localCache: false },
@@ -2817,6 +2834,23 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stdout).toContain("ran");
 	expect(calls.map((c) => c.op)).toEqual(["lookup"]);
+	// The dev shell is captured afresh rather than read from the planted environment entry, which stays as it was.
+	expect(captures()).toBe(1);
+	expect(readdirSync(envCache)).toEqual(planted);
+
+	// Nor does a remote-only run leave an environment entry behind for a later run to trust.
+	const freshDisk = { ...sharedDisk, XDG_CACHE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() };
+	const fresh = await runIn(
+		dir,
+		{ all: true, cache: true, localCache: false },
+		{ ...freshDisk, ...reader },
+		undefined,
+		undefined,
+		fetch,
+	);
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(captures()).toBe(1);
+	expect(existsSync(join(freshDisk.XDG_CACHE_HOME, "quest", "dev-shell-env"))).toBe(false);
 });
 
 test.if(posix)(
