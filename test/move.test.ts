@@ -109,11 +109,6 @@ describe("remove", () => {
 		expect(remove([{ path: "quest/a.md", text: last }], gone).get("quest/a.md")).toBe("# [S] A\n\n## Goal\n\nG.\n");
 	});
 
-	test("keeps a Parked item that opens with a link, so a removal never unparks work", () => {
-		const text = "# M1\n\n## Goal\n\nG.\n\n## Parked\n\n- [B](/quest/b.md) - resume once it lands\n";
-		expect(remove([{ path: "quest/m1/README.md", text }], gone).has("quest/m1/README.md")).toBe(false);
-	});
-
 	test("unlinks prose and other sections' entries, keeping sections with other content", () => {
 		const text =
 			"# [S] A\n\n## Goal\n\nAfter [B](/quest/b.md).\n\n- [B](/quest/b.md) in a goal list\n\n" +
@@ -126,11 +121,10 @@ describe("remove", () => {
 	test("unlinks a deleted quest's prose links as written, and leaves other links for the check", () => {
 		const text =
 			"# [S] A\n\n## Goal\n\nSee [**the** `b` quest](/quest/b.md#plan), [b][ref], [](/quest/b.md), " +
-			"[typo](/quest/typo.md), and [C](/quest/c.md).\n\n[ref]: /quest/b.md\n\n" +
-			"## Parked\n\n- [B](/quest/b.md) - resume once [B](/quest/b.md) lands\n";
+			"[typo](/quest/typo.md), and [C](/quest/c.md).\n\n[ref]: /quest/b.md\n";
 		expect(remove([{ path: "quest/a.md", text }], gone).get("quest/a.md")).toBe(
 			"# [S] A\n\n## Goal\n\nSee **the** `b` quest, b, , [typo](/quest/typo.md), and [C](/quest/c.md).\n\n" +
-				"[ref]: /quest/b.md\n\n## Parked\n\n- [B](/quest/b.md) - resume once B lands\n",
+				"[ref]: /quest/b.md\n",
 		);
 		expect(
 			remove([{ path: "quest/a.md", text: "# [S] A\n\n## Goal\n\n[Typo](/quest/typo.md).\n" }], gone).size,

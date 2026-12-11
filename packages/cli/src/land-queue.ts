@@ -34,7 +34,7 @@ import {
 	unclearedPick,
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { post } from "./land-fixer";
+import { fixerText, post } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
 import {
 	finishFallback,
@@ -68,10 +68,12 @@ import {
 	advanceFixes,
 	endPick,
 	type FixContext,
+	parkedPicks,
 	readRemoval,
 	requeuedHeads,
 	runnerFailure,
 } from "./land-watch-fix";
+import { noteGreenBase } from "./land-watch-base";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -519,12 +521,15 @@ class Queue {
 	 * the PR, merge it with GitHub's merge API pinned to that head, and verify the landed tree is the tested
 	 * one, or fast-forward the base to the tested commit when the PR's branch refuses the push.
 	 */
-	async land(build: Build, plan: Plan, entry: Entry): Promise<void> {
+	async land(build: Build, plan: Plan, entry: Entry, runs: ObjectValue[]): Promise<void> {
 		const { root, state, method, token, read } = this.queue;
 		const number = entry.number;
 		this.ended.add(number);
 		this.landing = true;
 		const test = build.test!;
+		const workflows = runs.flatMap((run) =>
+			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
+		);
 		// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
 		const uncleared = await this.uncleared(entry);
 		if (uncleared !== null) return this.refused(build, plan, entry, "security_pass", uncleared);
@@ -536,6 +541,7 @@ class Queue {
 				input: `${entry.title} (#${number})`,
 			});
 			const done = await landFallback(root, state, plan, entry, commit, build.base, this.deps, token, read);
+			if (done?.startsWith("landed ")) noteGreenBase(state, commit, workflows);
 			return this.fallen(build, done);
 		}
 		if ("reason" in prepared) return this.refused(build, plan, entry, prepared.reason, prepared.detail);
@@ -572,6 +578,7 @@ class Queue {
 			this.deps.warn(
 				`CRITICAL: GitHub ${method} #${number} at ${result.sha} ${landed.faults.join(", and ")}. It stays merged`,
 			);
+		if (landed.parent === build.base && landed.faults.length === 0) noteGreenBase(state, result.sha, workflows);
 		this.lines.push(`landed ${number} ${result.sha}`);
 		await this.end(build, landedView(result.sha), prepared.head);
 	}
@@ -824,7 +831,7 @@ export async function ownPass(
 						...(url ? { url } : {}),
 					});
 			} else {
-				await own.land(build, plan, entry);
+				await own.land(build, plan, entry, status.runs);
 				build = undefined;
 				again = true;
 			}
@@ -885,12 +892,25 @@ export async function ownPass(
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
 		});
 	}
-	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
 	let fixedLines: string[] = [];
 	if (fix) {
 		fixedLines = await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method });
 		own.lines.push(...fixedLines);
+		for (const line of fixedLines) if (line.startsWith("requeued ")) open.add(Number(line.split(" ")[1]));
+		for (const { entry, base: broken, failure, culprit } of parkedPicks(state, base)) {
+			if (open.has(entry.number)) continue;
+			const sha = broken.slice(0, 12);
+			const range = culprit ? ` Likely culprit commits: ${culprit.from.slice(0, 12)}..${sha}.` : "";
+			const moved = plan.base.sha !== broken;
+			open.add(entry.number);
+			await own.show(entry.number, entry.head, {
+				status: "queued",
+				title: moved ? "Re-enqueue pending" : `Waiting for ${base} to move`,
+				summary: `Parked because ${fixerText(failure)} fails on ${fixerText(base)} at ${sha}.${range} ${moved ? `${base} has advanced and the watcher will re-enqueue this pull request.` : `Waiting for ${base} to advance past ${sha} before re-enqueuing.`}`,
+			});
+		}
 	}
+	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
 	if (
 		!build &&
 		!own.landing &&

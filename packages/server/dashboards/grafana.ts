@@ -18,7 +18,6 @@ export const STATE_COLORS = {
 	claimed: "blue",
 	waiting: "orange",
 	blocked: "red",
-	parked: "text",
 	scheduled: "purple",
 	low: "green",
 	medium: "orange",

@@ -199,25 +199,6 @@ refuses it. On an epic or milestone README, the date holds back every quest
 under it. A past date no longer blocks. `quest check` rejects anything but one
 real `YYYY-MM-DD` date.
 
-## Park work
-
-Work set aside with nothing scheduled, its plans kept, says so in a `## Parked`
-section holding one item that says why and when to resume:
-
-```markdown
-## Parked
-
-- until the mesh ships - kept for the fleet demo
-```
-
-On a quest, epic, or milestone README, it blocks the document and every quest
-under it: `quest unblocked` leaves them out, `quest unblocked <path>` names the
-parking, `quest start` refuses them, and `quest waiting` lists none of their
-`## Waiting` items, though a draft PR handed back for one is still listed.
-Unlike a date, parking never clears on its own; delete the section to unpark.
-`quest check` rejects a second item, one opening with a link (a quest the work
-waits on goes under `## Required`), and parking the root README.
-
 ## Run recurring audits
 
 Quest ships a pack of audits every repository runs once per milestone:
@@ -304,10 +285,13 @@ needs:
   `Maintainer:` item without a choice list, is **prose**.
 
 `quest check` rejects an item that names nobody, a maintainer qualifier other
-than `(action)` or `(PC)`, and a malformed choice list: one outside a plain
+than `(action)` or `(PC)`, a malformed choice list (one outside a plain
 `Maintainer:` item, with fewer than two choices, without exactly one
 `(Recommended)` ending a label, with an empty or repeated label, or a second
-one in the same item. Only that marker makes a nested list a choice list, so
+one in the same item), and any `quest-plan` reference in `## Goal` or
+`## Waiting` (drop unready ideas and re-file an issue only once ready to
+design; historical provenance in `## Plan` and `quest-plan/<slug>` branch
+names stay allowed). Only that marker makes a nested list a choice list, so
 checklists and detail lists stay prose.
 
 ```markdown
@@ -1149,11 +1133,20 @@ the cause the fixer named for a failed build it requeued unchanged (`flaky`,
 cause. Its failure signature is the test or step the fixer names, compared
 without quoting or repeated whitespace, falling back to the failing job and
 step, or, for a conflict, the base it conflicted with. The pick keeps going
-while each round makes progress: an `unchanged` round, the failure a fix
-addressed recurring right after it, three `flaky` or `base` re-enqueues in a
-row, or a second `environment` round in the pick hand it back. An
-`environment` round spends none of the flaky budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`. A crashed
+while each round makes progress. An `unchanged` round, the failure a fix
+addressed recurring right after it, three unchanged re-enqueues in a row
+judged `flaky` or `base`, or a second `environment` round hands it back.
+`environment` spends none of the requeue budget, and its handback asks for
+the runner's health to be checked rather than for `/quest-iterate`.
+
+If the fixer finds the failure on the base and the base still points to that
+commit, the watcher parks the PR's round, frees the fixer slot, and posts one
+comment with the last known green commit range for the failing workflow when
+available. Further queue drops with the same comparable failure on that base
+park without spawning a fixer. Non-matching PRs can still build and land.
+Once the base advances, the watcher re-enqueues parked PRs whose picks still
+stand without spending their requeue budget. If the base moved while the
+fixer was still running, the watcher applies the usual requeue rules. A crashed
 fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as
@@ -1421,7 +1414,8 @@ the pick rather than dropping it to the land fixer; a run that starts later gets
 a full `--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
-context: its position, the build in progress with a link to its run, and the
+context: its position, the build in progress with a link to its run, a parked
+wait when waiting for the base to move past a broken commit, and the
 outcome. A queue branch goes, with its unfinished runs cancelled, once its pick
 lands or leaves the queue, and the first pass deletes the queue branches an
 earlier process left behind. Once the base has GitHub's merge queue, the next
@@ -1850,6 +1844,7 @@ release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, or release-gate
@@ -1879,7 +1874,7 @@ run = "cargo build --target x86_64-pc-windows-msvc"
 nix = false                       # runs on the host's own tools
 os = ["windows"]
 
-# Uncached; runs only when a picked test runs after it, or --only names it.
+# Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
@@ -1897,7 +1892,7 @@ quest test --tier gate --query --os linux --os macos   # a runner's matrix
 
 `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
-`origin/` and `[repo] merge`. A test runs when a changed path matches one of
+`origin/` and `[repo] merge`. A changed path selects a test when it matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
 and none of its `exclude` patterns. A changed path can also select tests that
 depend on an affected test or setup step through `after`, as long as it
@@ -1905,10 +1900,10 @@ survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
 prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
-matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
-a path `[repo] shell` matches runs every Nix test and setup step, and what runs
-after them, though only those whose own `paths` or `inputs` match it read its
-bytes: the rest name the dev shell by its derivation, so a change that leaves
+matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
+a path `[repo] shell` matches selects every Nix test and tests that depend
+on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
+bytes. The rest name the dev shell by its derivation, so a change that leaves
 the shell alone takes their cached passes. So `[repo] shell` suits files the
 flake evaluates, whose effect reaches the derivation; a file the shell's hook
 reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
@@ -1918,12 +1913,12 @@ there.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
 prerequisite rather than a verification: it takes no `tier`, `paths`, or
-`cache`, runs only when a selected test runs `after` it (or `--only` names
-it), and runs uncached every time, since a reused pass would restore none of
-the files it writes. Its `inputs`, less its `exclude` patterns, select and key
-only the tests after it. A setup step runs after only other setup steps, and
-tests and setup steps share one name space, so each `after` entry names one.
-In this section, a task is either.
+`cache`. It runs when a selected test that depends on it needs to execute,
+or when `--only` requests it or a setup step that depends on it. These
+dependencies can be direct or through other tasks. Its `inputs`, less its
+`exclude` patterns, select and key only the tests after it. A setup step runs
+after only other setup steps. Tests and setup steps share one name space, so
+each `after` entry names one. In this section, a task is either.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
@@ -2027,13 +2022,24 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-Once per run, `quest test` captures the dev shell's environment with `nix
-develop --command env -0`, after the shell's hook runs, starting from only the
-carried variables below, less the temporary directories `nix develop` removes
-when it exits. Each keyed task, and `cargo metadata` while the run uses the
-cache, runs directly in that environment, without entering the shell again, so
-it gets the toolchain its digest names even inside a stale entered shell. A
-keyed task gets:
+When the cache has no entry for the dev shell's derivation, `quest test`
+captures its environment with `nix develop --command env -0`, after the shell's
+hook runs, starting from only the stable non-secret inputs below, less the
+temporary directories `nix develop` removes when it exits. It persists only the
+non-secret environment delta under `$XDG_CACHE_HOME/quest/dev-shell-env` (never
+secrets or session IDs), keyed by the derivation path, canonical repository
+root, and stable non-secret inputs, and merges live carried credentials and
+session variables from the caller's environment at runtime. A repository whose
+custom `shellHook` reads mutable untracked files outside the derivation opts out
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`;
+those options capture fresh with the original carried inputs. Quest also captures
+fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
+shim changes. A capture that exports live-only variables, or receives an inline
+`NIX_CONFIG`, uses the original carried inputs and stays in memory.
+`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+the run uses the cache, runs directly in that merged environment, without
+entering the shell again, so it gets the toolchain its digest names even inside
+a stale entered shell. A keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
@@ -2042,8 +2048,9 @@ keyed task gets:
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
   `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
   dev shell's; the digest records each of these variables the task ends up
-  with by value, whether the shell or the caller set it, so a flag a shell
-  hook reads from an untracked file still misses
+  with by value, whether the shell or the caller set it (when a hook reads
+  flags from an untracked file, set `shell_env_cache = false` so each run
+  re-captures them)
 - the rest of the captured dev shell's environment, such as its `PATH` and
   whatever its hook exports
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
@@ -2188,9 +2195,10 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out. A cached pass is trusted as if
-the task ran, so the cache is trusted only as far as the user account that
-holds it, and `quest test` refuses a directory another user owns or can write.
+most 256 MiB, least recently used first out; sanitized non-secret dev-shell
+environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
+most 16 MiB. Both directories are trusted only as far as the user account that
+holds them, and `quest test` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
 

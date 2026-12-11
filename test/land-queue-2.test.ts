@@ -111,6 +111,76 @@ describe("the watcher's own queue", () => {
 		expect(one.comments?.at(-1)?.body).toContain("<!-- quest land: unanswered_signal -->");
 	});
 
+	posix(
+		"parks a cause: base PR out of own-queue selection, lets a base-fix PR land, and auto-requeues on advance",
+		async () => {
+			const { forge, queue, pass } = setup();
+			// Land an initial PR so the own queue records a last green base commit for the culprit range.
+			const initial = forge.pull("Initial", { "init.txt": "ok\n" });
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, 1, "SUCCESS");
+			expect(await pass()).toEqual(["landed 1"]);
+			const greenBase = forge.main();
+			expect(initial.merged).toBe(true);
+
+			// Advance main to a broken commit, then queue an unrelated PR.
+			forge.advance({ "broken.txt": "bad\n" });
+			const brokenBase = forge.main();
+			const one = forge.pull("Feature", { "feature.txt": "1\n" });
+			const tools = tempDir();
+			const wrapper = join(tools, "wrapper");
+			writeFileSync(
+				wrapper,
+				`#!/bin/sh\nset -eu\nprintf '[{"number":%s,"action":"requeue","reason":"reproduces on base","failure":"[tests.tsc]","cause":"base"}]' "$2" > quest-land-result.json\n`,
+				{ mode: 0o755 },
+			);
+			const fix: FixContext = {
+				root: queue.root,
+				fixer: track(wrapper),
+				jobs: 1,
+				effort: "medium",
+				tags: [],
+				branches: [],
+				timeout: 60,
+				token: queue.token,
+				read: readRemote,
+			};
+			expect(await pass(0, fix)).toEqual(["building 2"]);
+			report(forge, 2, "FAILURE", "quest: tsc failed in 1.2s: exit 1\n");
+			const finished = eventFile(queue.state, (name) => name.endsWith(".exit"));
+			expect(await pass(0, fix)).toEqual(["removed 2", "fixing 2"]);
+			await finished;
+			expect(await pass(0, fix)).toEqual(["parked 2"]);
+			expect(one.landing).toBeFalsy();
+			expect(shown(forge)[2]).toBe("queued Waiting for main to move");
+			const queueCheck = forge.repo
+				.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === one.head)
+				.at(-1)!;
+			expect(String(queueCheck.output.summary)).toContain(brokenBase.slice(0, 12));
+			expect(String(queueCheck.output.summary)).toContain(
+				`${greenBase.slice(0, 12)}..${brokenBase.slice(0, 12)}`,
+			);
+			expect(forge.comment(2)).toContain(`${greenBase.slice(0, 12)}..${brokenBase.slice(0, 12)}`);
+
+			// A base-fix PR enters the queue, builds ahead of the parked PR, and lands to heal main.
+			const baseFix = forge.pull("Fix base", { "broken.txt": "fixed\n" });
+			expect(await pass(0, fix)).toEqual(["building 3"]);
+			expect(shown(forge)[2]).toBe("queued Waiting for main to move");
+			report(forge, 3, "SUCCESS");
+			expect(await pass(0, fix)).toEqual(["landed 3"]);
+			expect(baseFix.merged).toBe(true);
+
+			// Once main advanced, the parked PR auto-requeues and then builds and lands on the healed base.
+			expect(await pass(0, fix)).toEqual(["requeued 2"]);
+			expect(one.landing).toBe(true);
+			expect(one.autoMerge!.commitBody).toBe(pin(one.head!));
+			expect(await pass(0, fix)).toEqual(["building 2"]);
+			report(forge, 2, "SUCCESS");
+			expect(await pass(0, fix)).toEqual(["landed 2"]);
+			expect(one.merged).toBe(true);
+		},
+	);
+
 	/** A pre-receive hook on `repository` that runs `refuse` for a push to `ref` only, so queue branches still push. */
 	function refuseRef(repository: string, ref: string, refuse: string): string {
 		const hook = join(repository, "hooks/pre-receive");

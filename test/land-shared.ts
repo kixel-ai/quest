@@ -561,6 +561,7 @@ export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FA
 	const id = (forge.repo.actionRuns ?? []).length + 1;
 	(forge.repo.actionRuns ??= []).push({
 		id,
+		workflow_id: 1,
 		name: "Queue",
 		head_branch: queueBranch("main", number),
 		head_sha: sha,

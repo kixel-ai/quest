@@ -27,7 +27,7 @@ Implementation design:
      1. `finish` (existing open PR work: `quest-iterate`, `quest-review`, `quest-merge`, propagated via `QUEST_GATE_STAGE=finish`)
      2. `start` / default (new quest starts and ad-hoc checks)
 3. **Linux `AllowedCPUs` (`cpuset`) partitioning for non-`mbx` workloads (`packages/cli/src/supervise.ts`, `gate.ts`):**
-   - Do **not** apply parent `AllowedCPUs` partitioning to `mbx`-managed Rust builds: `mbx` already coordinates machine-wide compilation across checkouts and [mbx-scheduler](/quest/m1/mbx-scheduler.md) records stalls when parent `cpuset`s constrain its worker pool.
+   - Do **not** apply parent `AllowedCPUs` partitioning to `mbx`-managed Rust builds: `mbx` already coordinates machine-wide compilation across checkouts and mbx-scheduler records stalls when parent `cpuset`s constrain its worker pool.
    - For non-`mbx` heavy scopes on Linux when `cgroup.controllers` delegates `cpuset` to `user@.service`, give a lone running slot all host CPUs and split into disjoint `AllowedCPUs` slices when multiple non-`mbx` heavy slots run concurrently (rebalancing on exit). When `cpuset` is not delegated (stock systemd hosts), fall back cleanly to the slot pool without claiming `cpuset` isolation (note the host-configuration dependency for enabling `cpuset` delegation on Linux workstations).
 4. **Lightweight commands & decoupled agent admission (`admission.ts`, `gate.ts`, `assets/CONTEXT.md`):**
    - Keep lightweight/short commands (e.g., `quest check`, `bun check`, single-file unit tests, `uv run`) out of the heavy slot queue while retaining process-tree supervision and deadlines.
@@ -35,7 +35,3 @@ Implementation design:
 5. **Verification:**
    - Update `test/gate.test.ts` and `test/admission.test.ts` to cover slot handoff latency, `QUEST_GATE_PRIORITY=1` slot bypass, finish-first priority ordering with anti-starvation, cgroup-aware memory floor gating, `cpuset` assignment/fallback (and exemption for `mbx` scopes), and decoupled agent admission.
    - Measure before/after wait-to-run ratio on a multi-agent workstation burst and record the numbers in PR `## Validation`.
-
-## Related
-
-- [mbx-scheduler](/quest/m1/mbx-scheduler.md) - documents why parent `cpuset` constraints stall `mbx`'s machine-wide worker pool

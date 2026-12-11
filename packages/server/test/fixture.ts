@@ -44,8 +44,8 @@ export async function populate(db: Connection, scale = 1, options: FixtureOption
 		SELECT ${pick(repos, "t")}, ${pick(ids, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${Math.floor(day / treesPerRepoDay)} + 1000`)},
 			concat('quest/m', toString(q % 3), '/q', toString(q), '.md'), concat('m', toString(q % 3)), concat('Quest ', toString(q)),
 			${pick("['XS', 'S', 'M', 'L', 'XL']", "q")}, if(q % 10 = 0, 'epic', 'quest'),
-			${pick("['ready', 'ready', 'waiting', 'blocked', 'parked', 'ready']", "q + t")}, if((q + t) % 6 = 5, today() + 1, NULL),
-			if((q + t) % 6 = 2, ['decide'], [])
+			${pick("['ready', 'ready', 'waiting', 'blocked', 'ready']", "q + t")}, if((q + t) % 5 = 4, today() + 1, NULL),
+			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, ${questsPerTree}) AS t, number % ${questsPerTree} AS q FROM numbers(${4 * treesPerRepoDay * days * questsPerTree}))
 		WHERE q < ${questsPerTree} - intDiv(t, 16)`,
 		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
