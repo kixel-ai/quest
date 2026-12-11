@@ -326,7 +326,7 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 		value = await live(forge, call, request, deadline);
 		if (call === "status") {
 			const { pull } = request as ForgeCalls["status"]["request"];
-			value = { ...value, value: await rounds.storedStatus(db, target.id, pull.number, value.value as Status) };
+			value = { ...value, value: served(await rounds.storedStatus(db, target.id, pull.number, value.value as Status)) };
 		}
 		// A read that went on past a refusal it tolerated, as a 404 it allows, may be wrong, so the whole is refused. What it
 		// reached before stands, as decided when it was reached.
@@ -541,8 +541,11 @@ async function fromIndex(env: Env, repo: Indexed, pull: PullRequest, now: number
 	if (status.checks.pending.some((check) => check.result === "expected" && foreign(check.name))) return null;
 	for (const hold of status.holds) hold.age = hold.takenAt === null ? null : ago(now, Date.parse(hold.takenAt));
 	if (status.starterHold) status.starterHold.age = ago(now, Date.parse(status.starterHold.lastActive));
-	return { value: status, asOf: new Date(row.status_at).toISOString() };
+	return { value: served(status), asOf: new Date(row.status_at).toISOString() };
 }
+
+/** `status` as every `quest` decodes it: an older one requires the risk tier no status names now, so it gets none. */
+const served = (status: Status) => ({ ...status, risk: null });
 
 /**
  * How long the index answers a watch or a claim read from webhooks alone before reading GitHub again: GitHub does not

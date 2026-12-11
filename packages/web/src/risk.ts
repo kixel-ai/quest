@@ -1,3 +1,7 @@
+import { fromBase64 } from "./crypto";
+import type { Api } from "./github";
+import { GATE } from "./queue";
+import { markdown } from "./review";
 import {
 	type HighPath,
 	heldHigh,
@@ -6,11 +10,7 @@ import {
 	lowPaths,
 	parseRiskFile,
 	RISK_FILE,
-} from "@kixel-ai/quest-core/core";
-import { fromBase64 } from "./crypto";
-import type { Api } from "./github";
-import { GATE } from "./queue";
-import { markdown } from "./review";
+} from "./risk-file";
 import type { HeadReview } from "./rounds";
 
 // The paths a low change may touch and still land on its own: the risk file's `## Low` list and the built-in low paths,
@@ -121,8 +121,7 @@ export function unmergeable(review: HeadReview): string | null {
 	const state = status.reviewRecord?.state;
 	if (state !== "current" && state !== "diff-identical") return "its review record does not stand for its head";
 	if (!status.reviewRecord?.localReview) return "no local reviewer passed its head";
-	if (status.risk === null || !("tier" in status.risk) || status.risk.tier !== "low")
-		return "its review record does not record it low";
+	if (review.risk?.tier !== "low") return "its review record does not record it low";
 	if (status.autoMerge !== null) return "a person picked it";
 	if (status.signals.length > 0 || status.holds.length > 0) return "a signal or a hold holds it";
 	// A low change lands on its own only through a gated queue, which runs the required checks on the candidate, so a required one its head

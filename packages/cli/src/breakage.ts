@@ -4,7 +4,6 @@ import {
 	causedBy,
 	type Culprit,
 	type Finder,
-	recordedRisk,
 	type Repository,
 	type Seat,
 	type Severity,
@@ -25,7 +24,7 @@ export interface Cause {
 	found: Finder | null;
 	/** The reviewer a `reviewer` finder names, or null. */
 	reviewer: string | null;
-	/** How far the regression reached, by `RISK.md`'s blast-radius tiers, or null when the line does not say. */
+	/** How far the regression reached, or null when the line does not say. */
 	severity: Severity | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;
@@ -72,13 +71,11 @@ export function culprits(body: string, repository: Repository): Cause[] {
 }
 
 /**
- * `pull` as a culprit, its tier and reviewers from its `posted` reviews where it has any. Its body is its author's
+ * `pull` as a culprit, its reviewers from its `posted` reviews where it has any. Its body is its author's
  * text, so a record this version cannot read leaves the field empty rather than stopping the records of every other PR.
  */
 export function culpritOf(pull: Pull, posted?: PostedReview): Culprit {
 	const own = recorded(pull.body);
-	const risk = posted?.risk ?? recordedRisk(pull.body);
-	const tier = risk === null || "malformed" in risk ? null : risk.tier;
 	let reviewers: Seat[] = posted?.review ?? [];
 	if (posted === undefined)
 		try {
@@ -89,7 +86,8 @@ export function culpritOf(pull: Pull, posted?: PostedReview): Culprit {
 	return {
 		number: pull.number,
 		merged: pull.state === "merged" && pull.closed !== null ? new Date(pull.closed).toISOString() : null,
-		tier,
+		// The field carries older senders' tiers; quest sets none.
+		tier: null,
 		size: (own.sizes.find((s) => (SIZES as readonly string[]).includes(s)) as Size | undefined) ?? null,
 		writers: distinct(own.implementers.flatMap(({ fields }) => (fields ? [fields] : []))),
 		reviewers: distinct(reviewers),

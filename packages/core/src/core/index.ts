@@ -20,7 +20,6 @@ export {
 	children,
 	entries,
 	has,
-	codeSpan,
 	holds,
 	HOST,
 	type Host,
@@ -50,35 +49,7 @@ export {
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
-export {
-	ALWAYS_HIGH,
-	addsPlans,
-	type ChangedFile,
-	changedPaths,
-	BUILT_IN_LOW,
-	type HighPath,
-	type LowPath,
-	lowCovering,
-	lowPaths,
-	PATHS,
-	RISK_FILE,
-	type RecordedRisk,
-	type RiskFile,
-	TIERS,
-	type Tier,
-	heldHigh,
-	highHits,
-	highReason,
-	INSTRUCTIONS,
-	instructionPaths,
-	matches,
-	PLANS,
-	parseRiskFile,
-	patternError,
-	recordedRisk,
-	riskier,
-	riskFileId,
-} from "./risk";
+export { PROTECTED, type ProtectedPath, matches, names, patternError, protectedHits, protectedReason } from "./paths";
 export {
 	CARGO_SHARED,
 	JS_SHARED,

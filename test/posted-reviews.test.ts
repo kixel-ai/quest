@@ -8,12 +8,6 @@ const run = (run: string, fields: object = {}) => ({
 	run,
 	head: "a".repeat(40),
 	level: "M",
-	tier: "medium",
-	classified: "low",
-	reason: "r",
-	riskFile: null,
-	classifier: null,
-	classifierHarness: null,
 	carried: 0,
 	...fields,
 });
@@ -43,13 +37,7 @@ const finding = (session: string, round: number, fields: object = {}) => ({
 
 test("a seat's round and score are null once the latest reviewed run leaves it out, a carried run aside", () => {
 	const posted = postedReviews(
-		parseRuns(
-			lines(
-				run("r1"),
-				run("r2", { classifier: "k2", classifierHarness: "claude" }),
-				run("r3", { carried: 1, classifier: "k3", classifierHarness: "claude" }),
-			),
-		),
+		parseRuns(lines(run("r1"), run("r2"), run("r3", { carried: 1 }))),
 		parseRounds(
 			lines(
 				round("r1", "s1", 1),
@@ -75,9 +63,6 @@ test("a seat's round and score are null once the latest reviewed run leaves it o
 		settled: 0,
 		open: 0,
 	});
-	// The latest run, carried or not, sets the risk; every run's classifier counts.
-	expect(posted.risk).toMatchObject({ tier: "medium", classified: "low", session: "k3", riskFile: "none" });
-	expect(posted.classifiers.map((each) => each.session)).toEqual(["k2", "k3"]);
 	expect(posted.reviewers).toEqual([
 		{ harness: "codex", session: "s1" },
 		{ harness: "claude", session: "c1" },
@@ -92,7 +77,6 @@ test("the posted review query names only well-formed PRs, and its rows parse str
 	expect(() => postedSql({ owner: "a'b", repo: "c", id: 9 }, [1])).toThrow("is not a repository name");
 	expect(() => postedSql({ owner: "a", repo: "c", id: 0 }, [1])).toThrow("0 is not a repository ID");
 	expect(() => postedSql({ owner: "a", repo: "c", id: 9 }, [0])).toThrow("0 is not a PR number");
-	expect(() => parseRuns(lines(run("r1", { tier: "dire" })))).toThrow('tier is "dire"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { seat: "fourth" })))).toThrow('seat is "fourth"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { score: "8" })))).toThrow("score is not a count");
 	const open = finding("s", 1, { outcome: "", line: null });
@@ -106,7 +90,6 @@ test("the posted review query names only well-formed PRs, and its rows parse str
 		null,
 	]);
 	expect(() => parseRuns(lines(run("r1", { level: "XXXL" })))).toThrow('level is "XXXL"');
-	expect(() => parseRuns(lines(run("r1", { classifier: "k" })))).toThrow("without its harness");
 });
 
 test("cells split a seat by level, model, and effort, and count its fixed findings no other seat raised", () => {

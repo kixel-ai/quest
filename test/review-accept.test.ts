@@ -393,7 +393,7 @@ fakes("a new size pick settles the open findings of the reviewer it replaces", a
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["codex", "high", 1, [1]],
+		["codex", "xhigh", 1, [1]],
 		["claude", "medium", 2, [2]],
 	]);
 	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;

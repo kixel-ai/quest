@@ -11,7 +11,6 @@ import {
 	type SeatRole,
 	parseReviews,
 	reviewSection,
-	riskFileId,
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
@@ -121,17 +120,6 @@ export function reviewSessions(body: string): string[] {
 	const at = all.indexOf(REVIEW_MARK);
 	if (at < 0) return [];
 	return [...all.slice(at).matchAll(/^- Session: (`+) ?(.*?) ?\1(?:, round \d+)?\r?$/gm)].map((found) => found[2]!);
-}
-
-/**
- * The risk classifier session `body`'s `## Review` record names, read from its `Classified:` line alone, as
- * `reviewSessions` reads reviewers.
- */
-export function classifierSessions(body: string): string[] {
-	const section = reviewSection(body);
-	if (!section) return [];
-	const found = /^- Classified: \S+ by .*, session (`+) ?(.*?) ?\1\r?$/m.exec(body.slice(section.start, section.end));
-	return found ? [found[2]!] : [];
 }
 
 /**
@@ -586,7 +574,7 @@ export async function requirePosting(
 	const token = !pull.fork ? requireToken(url, deps.env) : null;
 	if (token === null) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
-		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
+		// the fork, so the base this checkout reviewed against could be one the fork's land gate no longer reads.
 		const tip = await pull.baseTip();
 		if (tip !== null && tip !== baseSha)
 			throw new Error(
@@ -653,14 +641,13 @@ export async function recordRounds(
 	}
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
-	const risk = { tier: reviewed.risk.tier, riskFile: riskFileId(reviewed.risk.classified.riskFile) };
 	const security = await securityOf(reviewed);
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
 			from: mergeBase,
 			state,
-			description: attestation(risk, outcome, unrecorded, security),
+			description: attestation(outcome, unrecorded, security),
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
@@ -756,7 +743,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(risk, outcome, false, security),
+			description: attestation(outcome, false, security),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -780,7 +767,7 @@ export interface Carry {
 export type CarryRecord = { url: string; attested: Attested; status?: Unattested | Superseded };
 
 /**
- * Carry the passing high review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a
+ * Carry the passing review of `carry.from` to `carry.head` on the branch's open PR, running no reviewer: only a
  * writer, on the PR of an author who can push, from a pass the land gate itself counts. Sets the `quest review` status
  * on the head naming the carried commit, failing and unrecorded until the carry's run is stored on Kixel Quest, then
  * success, as {@link recordRounds} does. Any refusal throws.
@@ -822,18 +809,12 @@ export async function recordCarry(
 	);
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
-	// Only a high head is held at landing, so a high pass is the only one worth carrying, and no edit can raise its tier.
-	if (attested.tier !== "high")
-		throw new Error(
-			`${carry.from}'s reviewed tier is ${attested.tier}, not high, and only high heads are held at landing; skip the round for trivial edits per /quest-review step 3, or run a normal round`,
-		);
 	const outcome = attested.outcome;
-	const risk = { tier: attested.tier, riskFile: attested.riskFile };
 	const failed = await pull.attest({
 		head: carry.head,
 		from: carry.mergeBase,
 		state: "failure",
-		description: attestation(risk, outcome, true, { carried: carry.from }),
+		description: attestation(outcome, true, { carried: carry.from }),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
 	const run: CarriedRun = {
@@ -841,13 +822,6 @@ export async function recordCarry(
 		number: pull.number,
 		head: carry.head,
 		base: { ref: pull.base, sha: carry.mergeBase },
-		risk: {
-			tier: attested.tier,
-			reason: `carried from ${carry.from}`,
-			classified: attested.tier,
-			classifier: null,
-			riskFile: attested.riskFile,
-		},
 		outcome,
 		rounds: [],
 		rulesVersion: version,
@@ -868,7 +842,7 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		failure: failed.id,
-		description: attestation(risk, outcome, false, { carried: carry.from }),
+		description: attestation(outcome, false, { carried: carry.from }),
 	});
 	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
 }
@@ -984,23 +958,11 @@ export function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewedRun {
-	const { risk } = reviewed;
-	const by = risk.classified.by;
 	return {
 		repository: pull.repository,
 		number: pull.number,
 		head: reviewed.head,
 		base: { ref: pull.base, sha: pull.mergeBase },
-		risk: {
-			tier: risk.tier,
-			reason: risk.reason,
-			classified: risk.classified.tier,
-			classifier:
-				by.kind === "model"
-					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }
-					: null,
-			riskFile: riskFileId(risk.classified.riskFile),
-		},
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
 		level: reviewed.level,

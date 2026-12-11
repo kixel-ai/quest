@@ -16,7 +16,6 @@ import { delimiter, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
-import { sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
@@ -71,10 +70,6 @@ try {
 } catch {}
 `;
 
-/**
- * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
- * advisor's, else the classifier's, FAKE_RISK, or low.
- */
 /** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
 const IDS = (tag: string) =>
 	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
@@ -90,7 +85,11 @@ const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) 
  */
 const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
 
-const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
+/**
+ * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
+ * advisor's.
+ */
+const ASK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -119,9 +118,7 @@ const logged = (call) => {
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
  * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
- * connections, failing the turn once its retries are bounded. FAKE_CLASSIFY fails
- * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
- * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
+ * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
@@ -195,18 +192,8 @@ if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
-const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
 if (argv.includes("--session-id") && argv.includes("--json-schema") && !findingsTurn) {
-	if (failing.includes("claude-rejected")) {
-		result({ session_id: at("--session-id"), is_error: true, api_error_status: 401, result: "Failed to authenticate. API Error: 401 Invalid bearer token" });
-		process.exit(1);
-	}
-	if (failing.includes("claude-limited")) {
-		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
-		result({ session_id: at("--session-id"), is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
-		process.exit(1);
-	}
-	const reply = failing.includes("claude-unusable") ? JSON.stringify({ tier: "huge", reason: "x" }) : ${RISK_REPLY};
+	const reply = ${ASK_REPLY};
 	result({
 		session_id: at("--session-id"),
 		result: reply,
@@ -338,18 +325,8 @@ if (argv[1] === "review") {
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	event({ type: "thread.started", thread_id: "thread-classify" });
-	const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
-	if (failing.includes("codex-rejected")) {
-		event({ type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header" } });
-		process.exit(1);
-	}
-	if (failing.includes("codex-limited")) {
-		const message = "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
-		event({ type: "turn.failed", error: { message } });
-		process.exit(1);
-	}
-	message(failing.includes("codex-unusable") ? "not JSON" : ${RISK_REPLY});
+	event({ type: "thread.started", thread_id: "thread-ask" });
+	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
 	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
@@ -413,7 +390,7 @@ if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-const reply = ${RISK_REPLY};
+const reply = ${ASK_REPLY};
 result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 `,
 };
@@ -537,8 +514,6 @@ export function setup(
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",
 		"FAKE_DISPOSITION",
-		"FAKE_RISK",
-		"FAKE_CLASSIFY",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
@@ -578,20 +553,6 @@ export function only(s: Setup, ...names: string[]): void {
 export function without(s: Setup, name: string): void {
 	rmSync(join(s.bin, name));
 	only(s, ...readdirSync(s.bin));
-}
-
-/**
- * Classify `s`'s head with the fakes as they stand and keep only that classification, which a later round on the same
- * head reuses, so a test of how the reviewers' CLIs run sees no classifier turn and no earlier round.
- */
-export async function classified(s: Setup): Promise<void> {
-	const first = await quest("--root", s.repo, "review");
-	if (first.code !== 0) throw new Error(first.stderr);
-	const path = sessionFile(join(s.repo, ".git"), "feature");
-	const { branch, classified, floor } = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(path, JSON.stringify({ branch, sessions: [], tallies: [], classified, floor }));
-	const log = join(s.bin, "..", "calls");
-	for (const name of readdirSync(log)) rmSync(join(log, name));
 }
 
 /** The effort a Codex or Claude Code turn runs at, or null for a status check. */

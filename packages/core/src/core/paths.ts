@@ -1,0 +1,86 @@
+// Repository path patterns, and the paths every repository protects: a head changing one lands only once a `quest review`
+// of its own diff passes, which the land gate, the land fixer, and `quest review --carry` all hold to.
+
+/** A path pattern whose change a head never lands without a review of its own, and why. */
+export interface ProtectedPath {
+	pattern: string;
+	reason: string;
+}
+
+/**
+ * The workflows and actions that run on a PR's own branch with the repository's secrets, which a mistake can leak before
+ * any check catches it.
+ */
+export const PROTECTED: readonly ProtectedPath[] = [
+	{ pattern: ".github/workflows/", reason: "workflows run with the repository's secrets" },
+	{ pattern: ".github/actions/", reason: "actions run in workflows with the repository's secrets" },
+];
+
+/** Each of `paths` a {@link PROTECTED} pattern matches, with that pattern, in `paths`' order. */
+export function protectedHits(paths: readonly string[]): { path: string; rule: ProtectedPath }[] {
+	return paths.flatMap((path) => {
+		const rule = PROTECTED.find((each) => matches(each.pattern, path));
+		return rule === undefined ? [] : [{ path, rule }];
+	});
+}
+
+/** Why changing `paths`, which must list both sides of a rename, needs a review of its own, or null. */
+export function protectedReason(paths: readonly string[]): string | null {
+	const hit = protectedHits(paths)[0];
+	return hit === undefined ? null : `it changes ${hit.path}, which is protected: ${hit.rule.reason}`;
+}
+
+/**
+ * Why `pattern` is not a path pattern, or null when it is one: a path from the repository root, `/`-separated,
+ * where `*` matches within one segment, `?` one character of it, and a whole `**` segment any number of segments.
+ */
+export function patternError(pattern: string): string | null {
+	if (pattern.trim() === "") return "it is empty";
+	if (pattern.startsWith("/")) return "it starts with /, but a pattern is a path from the repository root";
+	if (/[[\]{}\\!\s]/.test(pattern))
+		return "it holds whitespace or one of [ ] { } \\ !, which patterns do not support";
+	const segments = (pattern.endsWith("/") ? pattern.slice(0, -1) : pattern).split("/");
+	if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
+		return "it has an empty, `.`, or `..` segment";
+	if (segments.some((segment) => segment !== "**" && segment.includes("**"))) return "`**` must be a whole segment";
+	return null;
+}
+
+const escape = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+const segmentSource = (segment: string) => escape(segment).replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
+
+/** Whether `path` matches `pattern`, as {@link patternError} defines one, or lies under a directory it matches. */
+export function matches(pattern: string, path: string): boolean {
+	// `s`, so a path holding a line break matches like any other.
+	return new RegExp(`^${patternSource(pattern)}(?:/.*)?$`, "s").test(path);
+}
+
+/**
+ * Whether `pattern` names `path` itself, or, when it ends in `/` or `/**`, a directory strictly holding it: unlike
+ * {@link matches}, a file pattern such as `*.md` never covers a directory whose name fits it, and a directory pattern
+ * such as `*` + `/**` never a file whose name does.
+ */
+export function names(pattern: string, path: string): boolean {
+	const directory = pattern.endsWith("/**")
+		? pattern.slice(0, -3)
+		: pattern.endsWith("/")
+			? pattern.slice(0, -1)
+			: null;
+	const source = directory === null ? patternSource(pattern) : `${patternSource(directory)}/.+`;
+	return new RegExp(`^${source}$`, "s").test(path);
+}
+
+/** A regular expression's source for the paths `pattern` matches, not counting what lies under them. */
+function patternSource(pattern: string): string {
+	// Adjacent `**` segments match what one does.
+	const segments = (pattern.endsWith("/") ? pattern.slice(0, -1) : pattern)
+		.split("/")
+		.filter((segment, index, all) => segment !== "**" || all[index - 1] !== "**");
+	let source = "";
+	segments.forEach((segment, index) => {
+		const last = index === segments.length - 1;
+		if (segment === "**") source += index === 0 ? (last ? ".*" : "(?:[^/]+/)*") : last ? "(?:/.*)?" : "(?:/[^/]+)*";
+		else source += (index === 0 || (index === 1 && segments[0] === "**") ? "" : "/") + segmentSource(segment);
+	});
+	return source;
+}

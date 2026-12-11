@@ -723,22 +723,14 @@ describe("wire", () => {
 		// Clients rejected this on 2026-11-25, as it has no `localReview`.
 		const older = statusBefore868();
 		const { value } = parseForgeAnswer("status", older);
-		// That server counted records no maintainer attests, so neither the record nor its risk counts.
+		// That server counted records no maintainer attests, so the record counts for none.
 		expect(value.reviewRecord).toBeNull();
-		expect(value.risk).toBeNull();
 		expect(value.checks).toEqual(older.value.checks);
-		// A malformed risk stays, as `quest merge` refuses it.
-		const malformed = { state: "malformed", error: "no tier" };
-		expect(parseForgeAnswer("status", { ...older, value: { ...older.value, risk: malformed } }).value.risk).toEqual(
-			malformed,
-		);
-		// An attested record reads as sent, but for the class a server before the `## Low` list sent, which counts for
-		// nothing.
+		// An attested record reads as sent, the risk tier that server also sent dropped.
 		const attested = { ...older.value, reviewRecord: { ...older.value.reviewRecord, localReview: true } };
-		const { class: _, ...unclassed } = older.value.risk;
 		const read = parseForgeAnswer("status", { ...older, value: attested }).value;
-		expect(read).toMatchObject({ reviewRecord: attested.reviewRecord, risk: unclassed });
-		expect(read.risk).not.toHaveProperty("class");
+		expect(read).toMatchObject({ reviewRecord: attested.reviewRecord });
+		expect(read).not.toHaveProperty("risk");
 		// A server before the unrecorded status sends none; one that does keeps whether its post is stored.
 		expect(read.unrecorded).toBeNull();
 		const waiting = { oid: "a".repeat(40), outcome: "passed", status: "SC_one", stored: false };

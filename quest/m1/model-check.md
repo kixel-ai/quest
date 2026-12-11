@@ -12,7 +12,7 @@ Current ladders in `packages/cli/src/models.ts` (as of 2026-12-10):
 
 - **`WRITERS`:** `XS`: Sonnet 5.5 high → Sol xhigh; `S`: Opus 5.5 medium → Sol high; `M`: Opus 5.5 high → Sol xhigh (50/50 `m-writer-effort` A/B with arm B Opus medium); `L`: Opus 5.5 high → Neon high → Sol xhigh (75/25 `l-neon-writer` A/B: arm A Opus high first, arm B Neon high first); `XL`: Opus 5.5 xhigh → Neon high → Sol xhigh (75/25 `xl-neon-writer` A/B: arm A Opus xhigh first, arm B Neon high first).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Sol med + Opus med; `S`: Sol high + Opus med; `M`: Sol xhigh + Opus med; `L`: Sol xhigh + Opus high; `XL`: Sol xhigh + Opus xhigh.
-- **`ADVICE`:** Neon → Fable 5.2 → Astra (`XS`/`S` med, `M`-`XL` high). **`TIEBREAKER`:** Neon → Fable 5.2 (`XS`-`M` med, `L`-`XL` high). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
+- **`ADVICE`:** Neon → Fable 5.2 → Astra (`XS`/`S` med, `M`-`XL` high). **`TIEBREAKER`:** Neon → Fable 5.2 (`XS`-`M` med, `L`-`XL` high). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%.
 
 What to check each milestone:
 

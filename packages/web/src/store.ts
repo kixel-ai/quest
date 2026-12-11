@@ -1,4 +1,4 @@
-import { PLANS } from "@kixel-ai/quest-core/core";
+import { PLANS } from "./risk-file";
 import * as coverage from "./coverage";
 
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so

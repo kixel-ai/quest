@@ -50,9 +50,8 @@ export interface RecordInput {
 	known?: (session: Session) => string[] | null;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
 	pins?: Pins;
-	/** Session IDs a PR's review record names as reviewers, and as its risk classifier. */
+	/** Session IDs a PR's review record names as reviewers. */
 	reviewers: Set<string>;
-	classifiers: Set<string>;
 	/** The waits and gate runs logged on this host, which only its own sessions (host null) are given. */
 	waits: LoggedWait[];
 	/** The shell calls sampled on this host, likewise. */
@@ -74,8 +73,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
  * A record for each session that `emit` names, or that worked on a PR. A session's PRs are its own, else its parent's, else, for one that spawned
- * sub-agents, every PR they worked on. Its role is classifying when  a PR's review record names it as the risk
- * classifier, reviewing when Codex marks it a review or a PR's review record
+ * sub-agents, every PR they worked on. Its role is reviewing when Codex marks it a review or a PR's review record
  * names it, else the one its first quest skill gives, else its parent's unless that is coordinating, else coordinating for a
  * session whose PRs are only its sub-agents', planning on a planning skill's branch, and implementing or iterating
  * by whether it started before its PR opened. Transcripts and waits are read only for this host's sessions.
@@ -146,7 +144,6 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const roleOf = (s: Session, depth = 0): Role => {
 		const pinned = pinOf(s)?.role;
 		if (pinned) return pinned;
-		if (s.id !== null && input.classifiers.has(s.id)) return "classifying";
 		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
 		const skills = factsOf(s)?.skills ?? [];
 		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);

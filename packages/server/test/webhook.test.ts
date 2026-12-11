@@ -321,7 +321,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 			{ param_repository: repository },
 		);
 	const expected = [
-		{ culprit: 61, merged: "2026-04-04 00:00:00.000", tier: "high", size: "L", days_to_find: 6 },
+		{ culprit: 61, merged: "2026-04-04 00:00:00.000", tier: null, size: "L", days_to_find: 6 },
 		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
 	];
 	expect(await bugs()).toEqual(expected);

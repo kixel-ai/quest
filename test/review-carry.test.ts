@@ -7,12 +7,12 @@ import {
 	carriedReview,
 	reviewTarget,
 	unrecordedOutcome,
-	unreviewedHigh,
+	unreviewedProtected,
 } from "../packages/core/src/github/review-trust";
 import { commit, gitRoutes, repository } from "./git-history";
 import { git, quest, setup, write } from "./review-fakes";
 import { OVERRIDDEN, onGitHub } from "./review-shared";
-import { A, B, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
+import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
@@ -21,16 +21,18 @@ afterEach(() => {
 });
 
 describe("quest review --carry", () => {
-	/** A PR whose head passed review, then gained `edit` as a later commit; returns both heads and GitHub's writes. */
-	function passed(
-		edit: (repo: string) => void,
-		description = "Risk high, risk file none: passed",
-		state = "success",
-	) {
+	/**
+	 * A PR whose head, changing a workflow, passed review, then gained `edit` as a later commit; returns both heads and
+	 * GitHub's writes.
+	 */
+	function passed(edit: (repo: string) => void, description = "Review: passed", state = "success") {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: S\n" }]);
 		writes.pushAccess = { "acme/widget": true };
 		writes.permissions = { acme: "admin" };
+		write(s.repo, WORKFLOW, "on: push\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "a workflow");
 		const reviewed = git(s.repo, "rev-parse", "HEAD");
 		const from = git(s.repo, "merge-base", "origin/main", reviewed);
 		writes.statuses.push({
@@ -46,6 +48,7 @@ describe("quest review --carry", () => {
 		return { s, writes, reviewed, head: git(s.repo, "rev-parse", "HEAD"), mergeBase: from };
 	}
 	const typo = (repo: string) => write(repo, "src/lib.ts", "export const x = 2; // the value\n");
+	const WORKFLOW = ".github/workflows/ci.yml";
 
 	test("sets the head's status naming the carried commit and posts a run with no rounds", async () => {
 		const { s, writes, reviewed, head, mergeBase } = passed(typo);
@@ -54,15 +57,15 @@ describe("quest review --carry", () => {
 		expect(run.code).toBe(0);
 		expect(run.stdout.split("\n")).toEqual([
 			`carried ${reviewed} to ${head}: comment only`,
-			"risk high, passed",
+			"outcome passed",
 			"record https://github.com/acme/widget/pull/7",
 			`next done: ${head} carries the passed review of ${reviewed}`,
 			"",
 		]);
 		const carried = `carried from ${reviewed.slice(0, 12)}`;
 		expect(writes.statuses.slice(1).map(({ sha, state, description }) => [sha, state, description])).toEqual([
-			[head, "failure", `Risk high, risk file none: passed, ${carried}, unrecorded`],
-			[head, "success", `Risk high, risk file none: passed, ${carried}`],
+			[head, "failure", `Review: passed, ${carried}, unrecorded`],
+			[head, "success", `Review: passed, ${carried}`],
 		]);
 		expect(writes.statuses[2]!.target_url).toBe(reviewTarget({ owner: "acme", repo: "widget" }, mergeBase, head));
 		expect(writes.posts).toHaveLength(1);
@@ -72,14 +75,14 @@ describe("quest review --carry", () => {
 			head,
 			outcome: "passed",
 			rounds: [],
-			risk: { tier: "high", riskFile: "none", classifier: null },
 			carried: { from: reviewed, reason: "comment only" },
 			status: "SC_2",
 		});
+		expect(posted).not.toHaveProperty("risk");
 	});
 
 	test("refuses a reviewed head no writer's passing status covers", async () => {
-		const failing = passed(typo, "Risk high, risk file none: findings open", "failure");
+		const failing = passed(typo, "Review: findings open", "failure");
 		let run = await quest("--root", failing.s.repo, "review", "--carry", failing.reviewed, "--reason", "typo");
 		expect(run.code).toBe(1);
 		expect(run.stderr).toContain(`no passing review of ${failing.reviewed} carries`);
@@ -98,17 +101,28 @@ describe("quest review --carry", () => {
 		expect(stranger.writes.statuses).toHaveLength(1);
 	});
 
-	test("refuses a low or medium pass, which the land gate does not hold", async () => {
-		for (const tier of ["low", "medium"]) {
-			const { s, writes, reviewed } = passed(typo, `Risk ${tier}, risk file none: passed`);
-			const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
-			expect(run.code).toBe(1);
-			expect(run.stderr).toContain(`${reviewed}'s reviewed tier is ${tier}, not high`);
-			expect(writes.statuses).toHaveLength(1);
-			expect(writes.posts).toEqual([]);
-			unstubAllEnvs();
-			unstubAllGlobals();
-		}
+	test("refuses a head the land gate does not hold, and an edit to a protected path since the review", async () => {
+		const unguarded = setup();
+		const writes = onGitHub(unguarded.repo, [{ number: 7, body: "" }]);
+		writes.pushAccess = { "acme/widget": true };
+		const reviewed = git(unguarded.repo, "rev-parse", "HEAD");
+		typo(unguarded.repo);
+		git(unguarded.repo, "commit", "-qam", "trivial");
+		let run = await quest("--root", unguarded.repo, "review", "--carry", reviewed, "--reason", "typo");
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain("HEAD changes no protected path, so the land gate holds none of its heads");
+		expect(writes.statuses).toEqual([]);
+		unstubAllEnvs();
+		unstubAllGlobals();
+
+		const edited = passed((repo) => write(repo, WORKFLOW, "on: pull_request\n"));
+		run = await quest("--root", edited.s.repo, "review", "--carry", edited.reviewed, "--reason", "typo");
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain(
+			`${WORKFLOW} changed since ${edited.reviewed}, and workflows run with the repository's secrets, so HEAD needs a review round of its own`,
+		);
+		expect(edited.writes.statuses).toHaveLength(1);
+		expect(edited.writes.posts).toEqual([]);
 	});
 
 	test("refuses a contributor's PR, which needs a security pass on every head", async () => {
@@ -118,6 +132,9 @@ describe("quest review --carry", () => {
 		]);
 		writes.pushAccess = { "acme/widget": true };
 		writes.permissions = { stranger: "read" };
+		write(s.repo, WORKFLOW, "on: push\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "a workflow");
 		const reviewed = git(s.repo, "rev-parse", "HEAD");
 		typo(s.repo);
 		git(s.repo, "commit", "-qam", "trivial");
@@ -152,8 +169,8 @@ describe("quest review --carry", () => {
 });
 
 describe("the land gate's trust", () => {
-	const passing = "Risk high, risk file none: passed";
-	const open = "Risk high, risk file none: findings open";
+	const passing = "Review: passed";
+	const open = "Review: findings open";
 	const C = "c".repeat(40);
 	const REGENERATED = "9".repeat(40);
 	/** The PR's statuses as GitHub reads them, with `B` an ordinary commit whose parent is `parent`. */
@@ -167,6 +184,7 @@ describe("the land gate's trust", () => {
 			{
 				statuses,
 				permissions,
+				files: [CI],
 				diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff" },
 				git: async (url) =>
 					url.pathname === `/repos/example/project/git/commits/${B}`
@@ -180,42 +198,38 @@ describe("the land gate's trust", () => {
 	const fix = (parent: string) => ({ kind: "check-fix" as const, parent });
 
 	test("names the carried commit in the status, as the gate reads it back", () => {
-		const risk = { tier: "medium" as const, riskFile: "none" };
-		const described = attestation(risk, "passed", true, { carried: A });
-		expect(described).toBe(`Risk medium, risk file none: passed, carried from ${A.slice(0, 12)}, unrecorded`);
+		const described = attestation("passed", true, { carried: A });
+		expect(described).toBe(`Review: passed, carried from ${A.slice(0, 12)}, unrecorded`);
 		expect(unrecordedOutcome(described)).toBe("passed");
-		expect(unrecordedOutcome(attestation(risk, "passed", false, { carried: A }))).toBeNull();
+		expect(unrecordedOutcome(attestation("passed", false, { carried: A }))).toBeNull();
 		// Open findings carry nothing, so the description never names a carry for them.
-		expect(attestation(risk, "findings open", true, { carried: A })).toBe(
-			"Risk medium, risk file none: findings open",
-		);
+		expect(attestation("findings open", true, { carried: A })).toBe("Review: findings open");
 	});
 
 	test("carries only a writer's pass", async () => {
 		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, [B])).toEqual({
-			attested: { tier: "high", riskFile: "none", outcome: "passed", unrecorded: false },
+			attested: { outcome: "passed", unrecorded: false },
 		});
 		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, [
 			B,
 		]);
 		expect(app).toEqual({ refused: expect.stringContaining("is a Bot, not a user") });
-		const failed = await carriedReview(
-			gate({ [A]: reviewStatus("FAILURE", "Risk high, risk file none: findings open", A) }),
-			base,
-			A,
-			[B],
-		);
+		const failed = await carriedReview(gate({ [A]: reviewStatus("FAILURE", open, A) }), base, A, [B]);
 		expect(failed).toEqual({ refused: expect.stringContaining("findings open") });
 	});
 
 	test("covers a regenerated head with its parent's review, and nothing else does", async () => {
 		const statuses = { [A]: reviewStatus("SUCCESS", passing, A) };
-		expect(await unreviewedHigh(gate(statuses), base, B)).toContain(`${B} is high`);
-		expect(await unreviewedHigh(gate(statuses), base, B, fix(A))).toBeNull();
+		expect(await unreviewedProtected(gate(statuses), base, B)).toContain(`${B} needs a review of its own`);
+		expect(await unreviewedProtected(gate(statuses), base, B, fix(A))).toBeNull();
 		// Another parent than the one replayed, or a parent no writer passed, leaves the head uncovered.
-		expect(await unreviewedHigh(gate(statuses, MERGE_BASE), base, B, fix(A))).toContain("is not its only parent");
+		expect(await unreviewedProtected(gate(statuses, MERGE_BASE), base, B, fix(A))).toContain(
+			"is not its only parent",
+		);
 		const app = { [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") };
-		expect(await unreviewedHigh(gate(app), base, B, fix(A))).toContain(`it regenerates ${A}, but for that commit`);
+		expect(await unreviewedProtected(gate(app), base, B, fix(A))).toContain(
+			`it regenerates ${A}, but for that commit`,
+		);
 	});
 
 	test("refuses a pass a later round did not keep, but not one awaiting its post", async () => {
@@ -235,16 +249,16 @@ describe("the land gate's trust", () => {
 		});
 		const posting = {
 			[A]: reviewStatus("SUCCESS", passing, A),
-			[B]: reviewStatus("FAILURE", "Risk high, risk file none: passed, carried from aaaaaaaaaaaa, unrecorded", B),
+			[B]: reviewStatus("FAILURE", "Review: passed, carried from aaaaaaaaaaaa, unrecorded", B),
 		};
-		expect(await carriedReview(gate(posting), base, A, [B])).toMatchObject({ attested: { tier: "high" } });
+		expect(await carriedReview(gate(posting), base, A, [B])).toMatchObject({ attested: { outcome: "passed" } });
 	});
 
 	test("refuses a carry to a clean merge of the base into a commit whose round failed before the pass", async () => {
 		const dir = repository();
 		commit(dir, { "a.txt": "base\n" });
 		git(dir, "switch", "-q", "-c", "pr");
-		const a = commit(dir, { "b.txt": "ours\n" });
+		const a = commit(dir, { "b.txt": "ours\n", [CI]: "on: push\n" });
 		const b = commit(dir, { "b.txt": "ours, again\n" });
 		const from = git(dir, "merge-base", "main", b);
 		git(dir, "switch", "-q", "main");
@@ -260,14 +274,18 @@ describe("the land gate's trust", () => {
 		const statuses = { [b]: status("FAILURE", open, b), [a]: status("SUCCESS", passing, a) };
 		const reader = () =>
 			new GitHubReader(
-				statusSetup([{ data: { repository: { object: null } } }], { statuses, git: gitRoutes(dir) }).deps,
+				statusSetup([{ data: { repository: { object: null } } }], {
+					statuses,
+					files: [CI],
+					git: gitRoutes(dir),
+				}).deps,
 			);
 		const commits = git(dir, "rev-list", `${a}..${merged}`).split("\n");
 		expect(await carriedReview(reader(), base, a, commits)).toEqual({
 			refused: `the quest review status on ${b}, after ${a}, is failure: ${open}`,
 		});
 		// The gate counts the same failure for the merge, which the pass of A does not outweigh.
-		expect(await unreviewedHigh(reader(), base, merged)).toContain(`the quest review status on ${b}`);
+		expect(await unreviewedProtected(reader(), base, merged)).toContain(`the quest review status on ${b}`);
 	});
 
 	/** A `[land.generated]` regeneration on `parents`, whose first parent regenerated each of `earlier` in turn. */
@@ -277,6 +295,7 @@ describe("the land gate's trust", () => {
 		new GitHubReader(
 			statusSetup([{ data: { repository: { object: null } } }, { data: { repository: { object: null } } }], {
 				statuses,
+				files: [CI],
 				diffs: { [A]: "a diff", [B]: "another diff", [C]: "a third diff", [REGENERATED]: "a fourth diff" },
 				git: async (url) =>
 					url.pathname === `/repos/example/project/git/commits/${B}`
@@ -290,63 +309,65 @@ describe("the land gate's trust", () => {
 		);
 
 	test("carries the reviewed head's pass across a chain of [land.generated] regenerations", async () => {
-		// A passed at medium; the watcher regenerated it as REGENERATED, then regenerated that as B on a newer base.
-		const medium = {
-			[C]: reviewStatus("FAILURE", open, C),
-			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
-		};
+		// A passed; the watcher regenerated it as REGENERATED, then regenerated that as B on a newer base.
+		const medium = { [C]: reviewStatus("FAILURE", open, C), [A]: reviewStatus("SUCCESS", passing, A) };
 		const chain = generated([REGENERATED, MERGE_BASE], [A]);
-		expect(await unreviewedHigh(merged(medium, [REGENERATED, MERGE_BASE]), base, B, chain)).toBeNull();
+		expect(await unreviewedProtected(merged(medium, [REGENERATED, MERGE_BASE]), base, B, chain)).toBeNull();
 		expect(
-			await unreviewedHigh(merged(medium, [REGENERATED, MERGE_BASE]), base, B, generated(chain.parents)),
+			await unreviewedProtected(merged(medium, [REGENERATED, MERGE_BASE]), base, B, generated(chain.parents)),
 		).toContain(`it regenerates ${REGENERATED}, but for that commit`);
 		// The nearest reviewed link decides: a failed review of the regeneration between outranks the older pass.
 		const failed = { ...medium, [REGENERATED]: reviewStatus("FAILURE", open, REGENERATED) };
-		expect(await unreviewedHigh(merged(failed, [REGENERATED, MERGE_BASE]), base, B, chain)).toContain(
+		expect(await unreviewedProtected(merged(failed, [REGENERATED, MERGE_BASE]), base, B, chain)).toContain(
 			`it regenerates ${REGENERATED}, but`,
 		);
 	});
 
-	test("carries any passing tier across a [land.generated] commit on exactly its parents, and nothing else does", async () => {
-		// C's failed round rates the PR high; the reviewed head A passed at medium. The regenerated files may be high
-		// paths, yet only the base's command made them, so A's medium pass carries.
-		const medium = {
-			[C]: reviewStatus("FAILURE", open, C),
-			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
-		};
-		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B)).toContain(`${B} is high`);
-		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B, generated([A, MERGE_BASE]))).toBeNull();
-		expect(await unreviewedHigh(merged(medium, [A]), base, B, generated([A]))).toBeNull();
-		// The same commit as a quest check --fix replay needs a high parent, and its two parents are not one.
-		expect(await unreviewedHigh(merged(medium, [A, MERGE_BASE]), base, B, fix(A))).toContain(
+	test("carries a pass across a [land.generated] commit on exactly its parents, and nothing else does", async () => {
+		// C's round failed; the reviewed head A passed. The regenerated files may be protected, yet only the base's
+		// command made them, so A's pass carries.
+		const medium = { [C]: reviewStatus("FAILURE", open, C), [A]: reviewStatus("SUCCESS", passing, A) };
+		expect(await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B)).toContain(
+			`${B} needs a review of its own`,
+		);
+		expect(
+			await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B, generated([A, MERGE_BASE])),
+		).toBeNull();
+		expect(await unreviewedProtected(merged(medium, [A]), base, B, generated([A]))).toBeNull();
+		// The same commit as a quest check --fix replay needs one parent, and it has two.
+		expect(await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B, fix(A))).toContain(
 			"is not its only parent",
 		);
 		// GitHub's parents must be exactly the pass's, in order.
-		expect(await unreviewedHigh(merged(medium, [MERGE_BASE, A]), base, B, generated([A, MERGE_BASE]))).toContain(
+		expect(
+			await unreviewedProtected(merged(medium, [MERGE_BASE, A]), base, B, generated([A, MERGE_BASE])),
+		).toContain(
 			`its parents are not ${A} then ${MERGE_BASE}, so its [land.generated] regeneration carries nothing`,
 		);
-		expect(await unreviewedHigh(merged(medium, [A]), base, B, generated([A, MERGE_BASE]))).toContain(
+		expect(await unreviewedProtected(merged(medium, [A]), base, B, generated([A, MERGE_BASE]))).toContain(
 			"regeneration carries nothing",
 		);
 		// A reviewed head no writer passed carries nothing, and a review of the head's own diff outranks the pass.
 		const app = { [C]: reviewStatus("FAILURE", open, C), [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") };
-		expect(await unreviewedHigh(merged(app, [A]), base, B, generated([A]))).toContain(
+		expect(await unreviewedProtected(merged(app, [A]), base, B, generated([A]))).toContain(
 			`it regenerates ${A}, but for that commit`,
 		);
 		const own = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
-		expect(await unreviewedHigh(merged(own, [A]), base, B, generated([A]))).toContain(
+		expect(await unreviewedProtected(merged(own, [A]), base, B, generated([A]))).toContain(
 			"a review of its own diff outranks",
 		);
 	});
 
-	test("never lets a regeneration outrank the head's own review or a lower-tier parent's", async () => {
+	test("never lets a regeneration outrank the head's own review", async () => {
 		const own = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
-		expect(await unreviewedHigh(gate(own), base, B, fix(A))).toContain("a review of its own diff outranks");
-		// C's failed round rates the PR high, while the parent passed at medium.
-		const medium = {
-			[C]: reviewStatus("FAILURE", open, C),
-			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
-		};
-		expect(await unreviewedHigh(gate(medium), base, B, fix(A))).toContain(`${A}'s review is medium, not high`);
+		expect(await unreviewedProtected(gate(own), base, B, fix(A))).toContain("a review of its own diff outranks");
+	});
+
+	test("holds no head that changes no protected path, reviewed or not", async () => {
+		const { deps } = statusSetup([{ data: { repository: { object: null } } }], {
+			statuses: {},
+			files: ["src/a.ts", "RISK.md"],
+		});
+		expect(await unreviewedProtected(new GitHubReader(deps), base, B)).toBeNull();
 	});
 });

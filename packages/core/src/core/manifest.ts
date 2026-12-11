@@ -4,7 +4,7 @@
 import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
-import { matches, patternError } from "./risk";
+import { matches, patternError } from "./paths";
 import { TASK_VISIBILITIES, type TaskVisibility } from "./task-cache";
 
 /** The manifest's path from the repository root. */

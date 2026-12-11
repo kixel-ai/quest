@@ -20,6 +20,5 @@ Implementation notes:
 
 ## Required
 
-- [Delete RISK.md and LLM risk classification](/quest/m1/delete-risk-classification.md) - simplifies commit-status attestation format first
 - [Retire legacy Cloudflare Worker monolith](/quest/m0/visibility/retire-cf-worker.md) - removes `/forge` proxy and legacy Worker review-post path
 - [Delete CLI host/cache metrics and replace sender daemon with one-shot quest records flush](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - ships `quest records flush` to drain queued review uploads during Kixel Quest outages

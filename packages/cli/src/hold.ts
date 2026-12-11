@@ -6,7 +6,7 @@ import {
 	REVIEW_CONTEXT,
 	contributorClearance,
 	unrecordedOutcome,
-	unreviewedHigh,
+	unreviewedProtected,
 } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
@@ -215,7 +215,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
 	await unsignaled(labels.github, pr, snapshot.url, sha);
-	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
+	const unreviewed = await unreviewedProtected(labels.github, { ...pr, base: snapshot.base }, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.

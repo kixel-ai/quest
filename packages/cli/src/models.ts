@@ -3,16 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import {
-	type Doc,
-	SIZES,
-	type Size,
-	type QuestRole,
-	TIERS,
-	type Tier,
-	questRole,
-	size,
-} from "@kixel-ai/quest-core/core";
+import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./agent";
 
 /** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors, audits, and planning). */
@@ -26,7 +17,7 @@ export interface Model {
 	effort: string;
 }
 
-/** One reviewing or classifying CLI running one model at one effort. */
+/** One reviewing CLI running one model at one effort. */
 export interface ReviewModel extends Model {
 	harness: ReviewHarness;
 }
@@ -72,10 +63,6 @@ export const unfit =
 	(model: string) =>
 	(entry: Model): boolean =>
 		entry.model === model || weaker(entry.model, model);
-
-/** The level a PR of `(size, tier)` reviews at: its size, one down for low risk and one up for high, within XS..XL. */
-export const reviewLevel = (size: Size, tier: Tier): Size =>
-	shifted(size, (TIERS.indexOf(tier) - TIERS.indexOf("medium")) as Shift);
 
 /** The higher of two levels, since a PR's level never lowers. */
 export const higher = (a: Size, b: Size): Size => (SIZES.indexOf(a) >= SIZES.indexOf(b) ? a : b);
@@ -133,18 +120,6 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
-
-/**
- * The models that set a PR's risk tier from its diff, ranked: the first that
- * can run classifies, past any logged out or at its usage limit. The tier never depends on who wrote the change,
- * so the list is the same for every PR, unlike the reviewers'. Haiku is the
- * cheapest, and the classifier's prompt stays below the 100k input tokens past
- * which it costs five times as much.
- */
-export const CLASSIFIERS: readonly ReviewModel[] = [
-	{ harness: "claude", model: "claude-haiku-5-5", effort: "low" },
-	sol("low"),
-];
 
 const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
 const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };

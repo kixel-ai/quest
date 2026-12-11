@@ -1,7 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
 import { SIZES } from "@kixel-ai/quest-core/core";
-import { ADVICE, ARM_NAMES, type Arm, CLASSIFIERS, COHORTS, REVIEWS, WRITERS } from "./models";
+import { ADVICE, ARM_NAMES, type Arm, COHORTS, REVIEWS, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;
 
@@ -61,7 +61,7 @@ const key = (name: string) =>
 		.replace(/[\s.]+/g, "-")
 		.replace(/^claude-/, "");
 // Models the tables no longer list, which older records still name.
-const RETIRED = ["gpt-6.1-sol"];
+const RETIRED = ["gpt-6.1-sol", "claude-haiku-5-5"];
 const KNOWN = new Map(
 	[
 		...[
@@ -69,7 +69,6 @@ const KNOWN = new Map(
 			...Object.values(REVIEWS).map((level) => level.models),
 			...Object.values(ADVICE).map((level) => level.models),
 			...COHORTS.flatMap((cohort) => Object.values(cohort.arms)),
-			CLASSIFIERS,
 		]
 			.flat()
 			.map(({ model }) => model),

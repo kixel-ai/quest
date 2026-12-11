@@ -308,7 +308,6 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	expect(await effort("no record")).toBe("high");
 	// A PR with a review holds the level it reached, whatever its size says; a later PR from the branch starts over.
 	stubEnv("FAKE_ASK", undefined);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the library." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	await review(
 		{ root: s.repo, size: "L", fresh: true },
@@ -318,7 +317,6 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 			identify: async () => ({ repository: "acme/proj", repositoryId: 1, number: 7 }),
 		},
 	);
-	stubEnv("FAKE_RISK", undefined);
 	stubEnv("FAKE_REPLY", undefined);
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	expect(await effort("## Models\n\n- Size: S\n")).toBe("high");

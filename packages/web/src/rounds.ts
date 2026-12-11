@@ -5,17 +5,15 @@ import {
 	parseWorkerReviews,
 	type ReviewRun,
 	type ReviewsPage,
-	RISK_FILE,
-	riskFileId,
 	SETTLED,
 	type SeatRole,
 	type Status,
-	type Tier,
 } from "@kixel-ai/quest-core/core";
 import { countedReview, GitHubDeadline, type GitHubReader, history, reviewStatuses } from "@kixel-ai/quest-core/github";
 import { chunks } from "./chunks";
 import type * as raw from "./raw";
 import type { LocalReview } from "./review";
+import { RISK_FILE, riskFileId, type Tier } from "./risk-file";
 import type { Db } from "./store";
 
 // Local review rounds as `quest review` posts them: each run's classification of a PR's head and each seat's round on
@@ -453,12 +451,22 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 }
 
 /** What the review lookup reads and rewrites of Quest's status. */
-export type Reviewed = Pick<Status, "state" | "head" | "reviewRecord" | "risk">;
+export type Reviewed = Pick<Status, "state" | "head" | "reviewRecord">;
+
+/** The risk tier an older quest's posted run attested for the head; `state` is its review record's. */
+export interface Risk {
+	tier: Tier;
+	reason: string | null;
+	classified: Tier | null;
+	state: NonNullable<Status["reviewRecord"]>["state"];
+}
 
 /** A head's review as every reader counts it. */
 export interface HeadReview<S extends Reviewed = Status> {
-	/** Quest's status, with the review record and risk of the posted run that counts, none without one. */
+	/** Quest's status, with the review record of the posted run that counts, none without one. */
 	status: S;
+	/** The risk tier of the posted run that counts, null without one or for a run that set none. */
+	risk: Risk | null;
 	/** Where they came from: a writer's posted run, or none. */
 	source: "post" | null;
 	/** When the review that counts was posted; else null. */
@@ -509,7 +517,8 @@ export async function counted<S extends Reviewed>(
 ): Promise<HeadReview<S>> {
 	let unread: Unread | null = null;
 	const none = (): HeadReview<S> => ({
-		status: { ...status, reviewRecord: null, risk: null },
+		status: { ...status, reviewRecord: null },
+		risk: null,
 		source: null,
 		at: null,
 		reviewed: null,
@@ -546,19 +555,19 @@ export async function counted<S extends Reviewed>(
 	const review = ({ posted, state, carried = false }: Weighed): HeadReview<S> => ({
 		status:
 			posted.outcome === "findings open"
-				? { ...status, reviewRecord: null, risk: null }
+				? { ...status, reviewRecord: null }
 				: {
 						...status,
 						reviewRecord: { state, head: posted.head, localReview: posted.outcome !== "passed with no local reviewer" },
-						risk:
-							posted.tier === ""
-								? null
-								: {
-										tier: posted.tier,
-										reason: posted.reason,
-										classified: posted.classified === "" ? null : posted.classified,
-										state,
-									},
+					},
+		risk:
+			posted.outcome === "findings open" || posted.tier === ""
+				? null
+				: {
+						tier: posted.tier,
+						reason: posted.reason,
+						classified: posted.classified === "" ? null : posted.classified,
+						state,
 					},
 		source: "post",
 		at: posted.at,
@@ -571,9 +580,8 @@ export async function counted<S extends Reviewed>(
 	});
 	// A carried pass answers to the `quest review` status the forge's land gate counts for the head: one that failed
 	// withdraws it, as a posted run with findings open would, since the gate refuses the head whenever the post came,
-	// and a newer pass dates it, so a card hidden by a drop for that failure comes back, unless it was classified against
-	// a risk file an open PR's base no longer has, as `standing` refuses a run. A status read that fails leaves the run
-	// counting only as its diff says, `alone`.
+	// and a newer pass dates it, so a card hidden by a drop for that failure comes back. A status read that fails leaves
+	// the run counting only as its diff says, `alone`.
 	const gated = async (posted: Posted, alone: Weighed): Promise<HeadReview<S>> => {
 		const found = review({ posted, state: "diff-identical", carried: true });
 		if (found.status.reviewRecord === null || reads.reviewStatus === undefined) return found;
@@ -588,12 +596,12 @@ export async function counted<S extends Reviewed>(
 		if (!gate.passed)
 			return {
 				...found,
-				status: { ...status, reviewRecord: null, risk: null },
+				status: { ...status, reviewRecord: null },
+				risk: null,
 				at: Math.max(posted.at, gate.at),
 				withdrawn: true,
 			};
 		if (gate.at <= posted.at) return found;
-		if (status.state === "open" && gate.riskFile !== (await reads.riskFile())) return found;
 		return { ...found, at: gate.at };
 	};
 	// Newest first, the later of one post's runs first, so the first that applies is the verdict; those that do not keep
@@ -651,14 +659,9 @@ export interface Reads {
 	history: History;
 	/**
 	 * The `quest review` status the forge's land gate counts for pull `number` at `head`, on it or on a commit whose diff
-	 * it keeps: whether it passed, when it was set, and the risk file it names, or null for none. Absent on a forge that
-	 * sets no such statuses.
+	 * it keeps: whether it passed and when it was set, or null for none. Absent on a forge that sets no such statuses.
 	 */
-	reviewStatus?(
-		number: number,
-		head: string,
-		merged: boolean,
-	): Promise<{ passed: boolean; at: number; riskFile: string } | null>;
+	reviewStatus?(number: number, head: string, merged: boolean): Promise<{ passed: boolean; at: number } | null>;
 }
 
 /** What the review lookup reads of a repository's forge. */
@@ -703,7 +706,7 @@ function comparisons(github: GitHubReader, repo: { owner: string; name: string }
 			if (counted === null || (counted.state !== "current" && counted.state !== "diff-identical")) return null;
 			const set = statuses.find((each) => each.oid === counted.oid)?.status.createdAt;
 			if (typeof set !== "string") throw new Error(`the quest review status on ${counted.oid} names no time`);
-			return { passed: counted.passed, at: Date.parse(set), riskFile: counted.attested.riskFile };
+			return { passed: counted.passed, at: Date.parse(set) };
 		},
 		mergeBase: once(async (sha) => {
 			const compared = answered(await github.request(`${path}...${sha}?per_page=1`, { allow }));

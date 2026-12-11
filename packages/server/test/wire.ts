@@ -15,8 +15,10 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+// quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "breakerVerdict";
+	reviews: "risk";
 	decisions: "outcome" | "disputes";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
 };
@@ -30,9 +32,14 @@ type Unsent = {
  */
 type Unemitted = {
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
-	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
-	// The parser refuses a note above low severity.
-	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
+	// quest reads no culprit's tier.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
+	// The parser refuses a note above low severity. quest classifies no risk tier.
+	reviews:
+		| "runs.rounds.notes.severity=medium"
+		| "runs.rounds.notes.severity=high"
+		| `runs.risk.tier=${string}`
+		| `runs.risk.classified=${string}`;
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
 	decisions:
 		| `decisions.outcome=${string}`
@@ -279,13 +286,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: "touches the wire",
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [
 						{
@@ -336,6 +336,7 @@ export const CANONICAL = {
 				},
 			],
 		},
+		// An older quest's low run: only a run its tier marks low passes with no local reviewer.
 		{
 			repositoryId: REPOSITORY_ID,
 			runs: [
@@ -370,13 +371,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(4),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: `carried from ${sha(1)}`,
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [],
 					carried: { from: sha(1), reason: "a typo" },
@@ -727,7 +721,6 @@ const ENUMS = {
 			pull: null,
 		},
 		"breakages.culprit.size": SIZES,
-		"breakages.culprit.tier": TIERS,
 		// Only a reviewer finder names its reviewer, as the first does.
 		"breakages.found": {
 			canary: unfound,
@@ -741,15 +734,13 @@ const ENUMS = {
 	},
 	reviews: {
 		"runs.level": SIZES,
-		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at low risk.
+		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
 			"findings open": null,
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
-		"runs.risk.classified": TIERS,
-		"runs.risk.tier": TIERS,
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },

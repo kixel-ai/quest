@@ -34,7 +34,7 @@ if (process.env.QUEST_LIVE !== "1")
 
 import { type ReviewHarness, strippedEnvironment } from "../../packages/cli/src/agent";
 import { advise } from "../../packages/cli/src/advise";
-import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../packages/cli/src/models";
+import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
 	ReviewerUnavailableError,
 	agyTurn,
@@ -46,7 +46,7 @@ import {
 
 /** The model a sizeless review runs on `harness`. */
 const modelOf = (harness: ReviewHarness) =>
-	REVIEWS[reviewLevel(DEFAULT_SIZE, "medium")].models.find((entry) => entry.harness === harness)!.model;
+	REVIEWS[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
 const EFFORT = "low";

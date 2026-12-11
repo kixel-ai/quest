@@ -1,8 +1,8 @@
 // A merged fix's `## Caused by` names its culprit by number only. A culprit merged before ClickHouse saw its repository
-// has no pulls row, so its breakage would lack the merge time, tier and size the host's sender once read from GitHub.
+// has no pulls row, so its breakage would lack the merge time and size the host's sender once read from GitHub.
 // After a delivery or seed that may admit such a reference, the server reads each missing culprit from GitHub once.
 
-import { recordedRisk, recordedSize } from "@kixel-ai/quest-core/core";
+import { recordedSize } from "@kixel-ai/quest-core/core";
 import { type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
@@ -14,14 +14,13 @@ export function culpritRow(repository: number, number: number, pull: ObjectValue
 	if (pull === null)
 		return { repository_id: repository, number, missing: true, merged_at: null, tier: null, size: null };
 	const body = typeof pull.body === "string" ? pull.body : "";
-	// The body is its author's text, so a record this version cannot read leaves the field empty.
-	const risk = recordedRisk(body);
 	return {
 		repository_id: repository,
 		number,
 		missing: false,
 		merged_at: typeof pull.merged_at === "string" ? pull.merged_at : null,
-		tier: risk === null || "malformed" in risk ? null : risk.tier,
+		// The column holds the tiers older lookups read from bodies; quest reads none now.
+		tier: null,
 		size: recordedSize(body),
 	};
 }

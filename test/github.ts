@@ -313,7 +313,7 @@ function contextPage(repo: Repo, pull: Pick<Pull, "runs">, after: unknown) {
 
 function graphql(repo: Repo, query: string, variables: Record<string, unknown>) {
 	// Only a head whose pull names a security pass carries a `quest review` status: a maintainer's, as `quest review` sets it.
-	if (query.includes("query ReviewTiers")) {
+	if (query.includes("query ReviewStatuses")) {
 		const pull = repo.pulls.find((p) => p.number === variables.number);
 		const head = pull && headOf(repo, pull);
 		const base = pull?.base ?? defaultOf(repo);

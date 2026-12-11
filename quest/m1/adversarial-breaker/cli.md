@@ -11,7 +11,7 @@ Non-goals: modifying `quest review`'s zero-execution sandbox; running contributo
 The settled decisions and shared design are in the [epic README](/quest/m1/adversarial-breaker/README.md).
 
 - **Deterministic draw & effort (`packages/cli/src/models.ts`):**
-  - Add `breakerPilot(key, size)` using `sha256("breaker:<owner/repo#number>")[0] < 64` (25%) for `size` in `["L", "XL"]` (independent of deleted risk tiers in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md)).
+  - Add `breakerPilot(key, size)` using `sha256("breaker:<owner/repo#number>")[0] < 64` (25%) for `size` in `["L", "XL"]`.
   - Select `sol(effort)` using the nominal `REVIEWS[size]` Codex effort (`sol("xhigh")` across `L`/`XL`, unaffected by `reviewShift`, so breaker cost and catch rate stay independent of rung exploration).
   - Support manual `quest break <pr>` (`--force` to bypass the 25% draw and cache) alongside `--auto` (used by `/quest-review`), where `--auto` exits cleanly as `skipped` when the PR is outside the 25% arm, below `L`, or already has a cached `clean` result for the current head SHA.
 - **Trust gate (`packages/cli/src/break.ts`):**

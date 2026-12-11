@@ -375,26 +375,6 @@ Use conventional commit subjects and run \`/quest-review\` before marking a PR r
 `;
 }
 
-function riskMd(name: string): string {
-	return `# Risk
-
-\`quest review\` reads this file from the base branch to classify each PR as low, medium, or high risk.
-
-## Tiers
-
-High is any breaking public API or wire change, security boundary change, release/publish workflow edit, or agent-policy edit.
-
-Medium is a backwards-compatible behavior change, bug fix, or additive feature.
-
-Low is tests, docs, benchmarks, or quest plans with no shipped behavior impact.
-
-## High
-
-- \`flake.nix\` - defines the pinned toolchain and dev shell for ${name}
-- \`quest.toml\` - defines the merge gate checks
-`;
-}
-
 function cargoToml(name: string, description: string): string {
 	return `[package]
 name = ${JSON.stringify(name)}
@@ -647,7 +627,6 @@ function scaffold(
 		["justfile", justfile()],
 		["AGENTS.md", agentsMd(name, description)],
 		["CONTRIBUTING.md", contributingMd()],
-		["RISK.md", riskMd(name)],
 		[".gitignore", gitignore({ rust, ts, python })],
 		[".github/actionlint.yaml", actionlintYaml()],
 		[".github/zizmor.yml", zizmorYml()],
