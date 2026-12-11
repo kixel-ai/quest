@@ -854,13 +854,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			hits.set(unit, hit);
 		}
 	}
-	// A cache hit needs only its reports restored. Work backward from misses and explicit requests so setup
-	// chains run only when they have work to prepare.
-	const needed = new Set(options.only ?? []);
-	for (const unit of [...units].reverse()) {
-		const { task } = unit;
-		if (task.kind === "setup" ? needed.has(task.name) : !hits.has(unit))
-			for (const name of task.after) needed.add(name);
+	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
+	// writes, even when the test in between replays a cached pass.
+	const needed = new Set<string>();
+	for (const unit of units) if (unit.task.kind === "test" && !hits.has(unit)) needed.add(unit.task.name);
+	for (const task of [...tasks].reverse()) {
+		if (task.kind === "setup" && options.only?.includes(task.name)) needed.add(task.name);
+		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
 	}
 	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through

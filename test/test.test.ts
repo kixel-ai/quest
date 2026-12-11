@@ -1315,6 +1315,29 @@ test.if(posix)("setup runs only for cache misses and explicit requests", async (
 	expect(changed.stderr).toContain("quest: cached (hit) alone\n");
 });
 
+test.if(posix)("a cache miss keeps setup behind a cached prerequisite test", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			'[tests.check]\ntier = "pr"\nrun = "cat out/generated"\nafter = ["gen"]\ncache = true\npaths = []\n',
+			'[tests.integration]\ntier = "pr"\nrun = "cat out/generated input"\nafter = ["check"]\npaths = ["input"]\n',
+			'[setup.gen]\nrun = "mkdir -p out; echo generated > out/generated"\n',
+		].join(""),
+		input: "first\n",
+		".gitignore": "out/\n",
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	expect((await go()).code).toBe(0);
+	rmSync(join(dir, "out"), { recursive: true });
+
+	write(dir, { input: "second\n" });
+	const miss = await go();
+	expect(miss.code).toBe(0);
+	expect(ran(miss)).toEqual(["integration | generated", "integration | second"]);
+	expect(miss.stderr).toContain("quest: cached (hit) check\n");
+});
+
 test.if(posix)(
 	"a cached task and what it runs after see only the variables their digests key, and others keep the caller's",
 	async () => {
