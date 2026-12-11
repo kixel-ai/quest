@@ -112,11 +112,14 @@ export function filePeaks(directory = peaksDirectory(), now = Date.now): Peaks {
 	};
 }
 
+/** The most a command with recorded peaks reserves, short of a quarter of a small host's usable memory. */
+export const PEAK_CAP = 4 * 2 ** 30;
+
 /**
- * The memory a command reserves while it starts: its recent peak with PEAK_HEADROOM, at least PEAK_FLOOR, and never
- * more than one build's memory, `budget`, which a command with no recorded peak reserves whole.
+ * The memory a command reserves while it starts: `cold`, the gate's budget, without a recorded peak, else its recent
+ * peak with PEAK_HEADROOM, at least PEAK_FLOOR, and at most PEAK_CAP or a quarter of the host's `usable` memory.
  */
-export function reservation(budget: number, peak: number | undefined): number {
-	if (peak === undefined) return budget;
-	return Math.min(budget, Math.max(PEAK_FLOOR, Math.ceil(peak * PEAK_HEADROOM)));
+export function reservation(cold: number, usable: number, peak: number | undefined): number {
+	if (peak === undefined) return cold;
+	return Math.min(PEAK_CAP, usable / 4, Math.max(PEAK_FLOOR, Math.ceil(peak * PEAK_HEADROOM)));
 }

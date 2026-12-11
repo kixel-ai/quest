@@ -17,9 +17,8 @@ import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { type Endpoint, PATHS } from "../src/wire";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
@@ -27,15 +26,13 @@ const QUERY_SECRET = "query-token";
 const CACHE_SECRET = "cache-token";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-let clickhouse: TestServer;
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let origin: string;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	// The payloads' repository, admitted under the ID they carry, as the App's seed records one.
 	const at = "2000-01-01T00:00:00Z";
 	await insert(db, "repository_names", [
@@ -47,12 +44,7 @@ beforeAll(async () => {
 		port: 0,
 		...routes({
 			query: {
-				readonly: {
-					url: clickhouse.admin.url,
-					user: READONLY_USER,
-					password: "reader-secret",
-					database: DATABASE,
-				},
+				readonly: clickhouse.reader,
 				tokens: tokenDigests(digest(QUERY_SECRET)),
 			},
 			ingest: {
@@ -69,7 +61,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 const post = (endpoint: Endpoint, body: unknown, token: string) =>
@@ -208,7 +199,7 @@ test("every curated view runs as the read-only user over the landed rows", async
 	);
 	expect(views.length).toBeGreaterThan(50);
 	const failures: string[] = [];
-	for (const { name, query } of views) {
+	await concurrent(views, 4, async ({ name, query }) => {
 		// A parameterized view takes each of its parameters; every one the schema has is a Bool.
 		const params = [
 			...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`)),
@@ -222,7 +213,7 @@ test("every curated view runs as the read-only user over the landed rows", async
 		} catch (error) {
 			failures.push(`${name}: ${(error as Error).message.split("\n")[0]}`);
 		}
-	}
+	});
 	expect(failures).toEqual([]);
 });
 

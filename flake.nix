@@ -72,6 +72,10 @@
       inherit self nixpkgs;
       overlays = [
         (_: prev: { inherit (nixpkgs-bun.legacyPackages.${prev.stdenv.hostPlatform.system}) bun; })
+        # bun.lock's packages, parsed once for every derivation that reads them. Named apart from the packages'
+        # `questLock` argument, which the flake passes explicitly, so `callPackage` never hands it to the pinned quest,
+        # whose own source tree it does not describe.
+        (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
       ];
       fmt =
         { pkgs, ... }:
@@ -79,9 +83,7 @@
           # The Prettier bun.lock pins, which `bun run check` runs from node_modules, so a fresh clone formats too.
           prettier = pkgs.runCommand "prettier" { } ''
             mkdir "$out"
-            tar -xzf ${
-              (pkgs.callPackage ./nix/package.nix { }).tarball "prettier"
-            } --strip-components=1 -C "$out"
+            tar -xzf ${pkgs.questBunLock.tarball "prettier"} --strip-components=1 -C "$out"
           '';
         in
         {
@@ -104,9 +106,12 @@
         let
           # A flake build cannot see tags, so it reports its commit.
           rev = self.shortRev or self.dirtyShortRev or null;
-          quest = pkgs.callPackage ./nix/package.nix { inherit rev; };
+          quest = pkgs.callPackage ./nix/package.nix {
+            inherit rev;
+            questLock = pkgs.questBunLock;
+          };
           # The kixel.quest visibility server, which the host configuration runs.
-          server = pkgs.callPackage ./nix/server.nix { };
+          server = pkgs.callPackage ./nix/server.nix { questLock = pkgs.questBunLock; };
           # A pin from before builds took `rev` reads its version from package.json instead.
           pinnedPackage = "${quest-pinned}/nix/package.nix";
           questPinned = pkgs.callPackage pinnedPackage (
@@ -141,7 +146,14 @@
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
-            package = quest;
+            # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
+            package =
+              assert
+                (pkgs.callPackage ./nix/package.nix {
+                  rev = "other";
+                  questLock = pkgs.questBunLock;
+                }).bundle.drvPath == quest.bundle.drvPath;
+              quest;
           }
           # Linux, where the server is deployed and the sandbox runs ClickHouse.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { implementer } from "../packages/cli/src/models-record";
+import { ranModel } from "../packages/cli/src/land-fix";
 import { fixes } from "../packages/cli/src/land-fixer";
 import type { Risk, Round, Tally } from "../packages/cli/src/review";
 import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
@@ -212,11 +213,18 @@ describe("causes", () => {
 					repo: "Moq",
 				}),
 			).toEqual([
-				{ number: 1, found: "reviewer", reviewer: "Pullfrog", incident: "deploy 42", replaces: null },
-				{ number: 2, found: null, reviewer: null, incident: null, replaces: null },
-				{ number: 3, found: null, reviewer: null, incident: null, replaces: null },
-				{ number: 4, found: null, reviewer: null, incident: null, replaces: null },
-				{ number: 5, found: "canary", reviewer: null, incident: null, replaces: null },
+				{
+					number: 1,
+					found: "reviewer",
+					reviewer: "Pullfrog",
+					severity: null,
+					incident: "deploy 42",
+					replaces: null,
+				},
+				{ number: 2, found: null, reviewer: null, severity: null, incident: null, replaces: null },
+				{ number: 3, found: null, reviewer: null, severity: null, incident: null, replaces: null },
+				{ number: 4, found: null, reviewer: null, severity: null, incident: null, replaces: null },
+				{ number: 5, found: "canary", reviewer: null, severity: null, incident: null, replaces: null },
 			]);
 		},
 	);
@@ -227,6 +235,7 @@ describe("causes", () => {
 			number: 7,
 			found: "canary",
 			reviewer: null,
+			severity: null,
 			incident: "https://alerts.example/1",
 			replaces: null,
 		});
@@ -236,6 +245,7 @@ describe("causes", () => {
 			number: 7,
 			found: "person",
 			reviewer: null,
+			severity: null,
 			incident: "x",
 			replaces: 9,
 		});
@@ -248,6 +258,7 @@ describe("causes", () => {
 			number: 7,
 			found: "queue",
 			reviewer: null,
+			severity: null,
 			incident: "x",
 			replaces: null,
 		});
@@ -256,7 +267,9 @@ describe("causes", () => {
 			`- ${link(7)} - a (replaces https://github.com/moq-dev/moq/pull/9)\n- ${link(7)} - b (replaces https://github.com/moq-dev/moq/pull/8; incident x)`,
 		);
 		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([9, 8]);
-		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, reviewer: null, incident: "x" }]);
+		expect(culprits(two, repository)).toEqual([
+			{ number: 7, found: null, reviewer: null, severity: null, incident: "x" },
+		]);
 		// Another repository's PR replaces nothing here.
 		expect(read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)")).toMatchObject({
 			replaces: null,
@@ -271,9 +284,9 @@ describe("causes", () => {
 			`- ${link(7)} - lost a frame (incident a)\n- ${link(7)} - again (found by person; incident b)\n- ${link(7)} - plain\n- ${link(7)} - dup (incident a)\n- ${link(8)} - other`,
 		);
 		expect(culprits(lines, repository)).toEqual([
-			{ number: 7, found: null, reviewer: null, incident: "a" },
-			{ number: 7, found: "person", reviewer: null, incident: "b" },
-			{ number: 8, found: null, reviewer: null, incident: null },
+			{ number: 7, found: null, reviewer: null, severity: null, incident: "a" },
+			{ number: 7, found: "person", reviewer: null, severity: null, incident: "b" },
+			{ number: 8, found: null, reviewer: null, severity: null, incident: null },
 		]);
 		expect(causes(lines, repository)).toEqual([7, 8]);
 	});
@@ -281,28 +294,50 @@ describe("causes", () => {
 	test("keeps the reviewer a reviewer finder names, with or without an incident after it", () => {
 		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository);
 		expect(read("lost a frame (found by reviewer Pullfrog)")).toEqual([
-			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: null },
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", severity: null, incident: null },
 		]);
 		expect(read("lost a frame (found by reviewer Pullfrog; incident 123)")).toEqual([
-			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: "123" },
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", severity: null, incident: "123" },
 		]);
 		expect(
 			read("lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)"),
-		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null }]);
+		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", severity: null, incident: null }]);
 		// A bare reviewer names none, and another finder still reads as before.
 		expect(read("lost a frame (found by reviewer)")).toEqual([
-			{ number: 7, found: "reviewer", reviewer: null, incident: null },
+			{ number: 7, found: "reviewer", reviewer: null, severity: null, incident: null },
 		]);
 		expect(read("lost a frame (found by person; incident 123)")).toEqual([
-			{ number: 7, found: "person", reviewer: null, incident: "123" },
+			{ number: 7, found: "person", reviewer: null, severity: null, incident: "123" },
 		]);
 		// Only a reviewer takes a name. A name in its own parenthesis keeps the group from being a finder.
 		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
-			{ number: 7, found: "canary", reviewer: null, incident: "123" },
+			{ number: 7, found: "canary", reviewer: null, severity: null, incident: "123" },
 		]);
 		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
-			{ number: 7, found: null, reviewer: null, incident: null },
+			{ number: 7, found: null, reviewer: null, severity: null, incident: null },
 		]);
+	});
+
+	test("reads a severity with or without a finder and an incident around it", () => {
+		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository)[0];
+		expect(read("lost a frame (severity medium)")).toEqual({
+			number: 7,
+			found: null,
+			reviewer: null,
+			severity: "medium",
+			incident: null,
+		});
+		expect(read("lost a frame (found by reviewer Pullfrog; severity High; incident 123)")).toEqual({
+			number: 7,
+			found: "reviewer",
+			reviewer: "Pullfrog",
+			severity: "high",
+			incident: "123",
+		});
+		expect(read("lost a frame (found by check; severity low)")).toMatchObject({ found: "check", severity: "low" });
+		// A line without one, or with a severity outside the scale, still parses with none.
+		expect(read("lost a frame (found by check; incident 123)")).toMatchObject({ found: "check", severity: null });
+		expect(read("lost a frame (found by check; severity SEV-1)")).toMatchObject({ found: "check", severity: null });
 	});
 
 	test.each([
@@ -718,6 +753,10 @@ describe("PR records", () => {
 		expect(fixes("## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n")).toEqual([
 			"quest land watch",
 		]);
+		// Only a model's fixes count as land fixes: the watcher's base merge and a [land.generated] pass ran none.
+		const body =
+			"## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\nmechanical fix by quest land generate: `regenerated nix` (head y)\nmechanical fix by Claude: `add the file` (head z)\n";
+		expect(fixes(body).filter(ranModel)).toEqual(["Claude"]);
 	});
 
 	test("an Implementer line's own size follows its effort", () => {
@@ -896,9 +935,9 @@ function postedQuery(posted: Posted, queries: string[] = []) {
 	const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
 		const sql = String(init?.body);
 		queries.push(sql);
-		const rows = sql.includes("FROM review_runs")
+		const rows = sql.includes("FROM v_review_runs")
 			? posted.runs
-			: sql.includes("FROM review_rounds")
+			: sql.includes("FROM v_review_rounds")
 				? posted.rounds
 				: sql.includes("FROM v_finding_outcomes")
 					? posted.findings
@@ -1068,7 +1107,7 @@ describe("usage", () => {
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
 		const body11 =
 			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case (found by reviewer Pullfrog)\n" +
-			"* acme/proj#2 : dropped a header\n  (found by a customer; incident page 7)\n" +
+			"* acme/proj#2 : dropped a header\n  (found by a customer; severity high; incident page 7)\n" +
 			"- [acme/proj#99](https://github.com/acme/proj/pull/99) - mistyped\n";
 		const body2 =
 			"Old.\n\n## Models\n\n- Size: XS\n- Implementer: Codex, gpt-6.2-sol, low effort\n\n## Review\n\nRewritten by `quest review` after each round.\n\n- Risk: garbled\n";
@@ -1883,18 +1922,18 @@ exec sh -c "$*"
 			[1, 2, 0],
 			[1, 5.5, 0],
 		]);
-		// The routed Sol reviewer over #10, #5, #6, and #3, each branch's latest record, with its first rounds; its
-		// session and sub-agent price it on #10.
-		const sol = report.reviewers.find((r) => r.size === "L" && r.model === "gpt-6.2-sol" && r.seat !== "shadow")!;
+		// The routed Sol reviewer over #10, #5, #6, #3, and the unsized #13, each branch's latest record, at no level,
+		// since a body's record names none, with its first rounds; its session and sub-agent price it on #10.
+		const sol = report.reviewers.find((r) => r.level === null && r.model === "gpt-6.2-sol" && r.seat !== "shadow")!;
 		expect([sol.reviewed, sol.tally.rounds, sol.firstRounds, sol.spent.pulls, sol.spent.cost]).toEqual([
-			4,
-			9,
-			{ pulls: 4, findings: { high: 4, medium: 0, low: 0 } },
+			5,
+			11,
+			{ pulls: 5, findings: { high: 5, medium: 0, low: 0 } },
 			1,
 			1.25,
 		]);
 		expect(
-			report.reviewers.filter((r) => r.size === "L").map((r) => [r.model, r.effort, r.seat === "shadow"]),
+			report.reviewers.filter((r) => r.level === null).map((r) => [r.model, r.effort, r.seat === "shadow"]),
 		).toEqual([
 			["claude-opus-5-5", "high", false],
 			["gpt-6.2-sol", "high", false],
@@ -1934,7 +1973,7 @@ exec sh -c "$*"
 			"rounds 2.0, findings 3 (high 1, medium 1, low 1): fixed 2, refuted 1, open 0, first rounds 0: 0; 0 land fixes, 1 later fixes; ~$2.00 per merged PR over 1",
 		);
 		expect(text).toContain(
-			"   L  Codex        gpt-6.2-sol      high            4 reviewed: rounds 2.3, findings 8 (high 4, medium 1, low 3): fixed 4, refuted 2, settled 1, open 1, first rounds 4: 4 (high 4); ~$1.25 per PR reviewed over 1\n",
+			"   -  Codex        gpt-6.2-sol      high            5 reviewed: rounds 2.2, findings 10 (high 5, medium 1, low 4): fixed 5, refuted 3, settled 1, open 1, first rounds 5: 5 (high 5); fixed 1.0 per PR; ~$1.25 per PR reviewed over 1\n     7-day escapes 0/3 (0%)\n",
 		);
 		// Spend split among seats nothing told apart is shown, so the text report does not hide it.
 		sol.spent.split = 0.5;
@@ -1962,7 +2001,10 @@ exec sh -c "$*"
 			[10, 11, "reviewer", "Pullfrog", "2026-11-06T20:00:00.000Z"],
 			[2, 11, "customer", null, "2026-11-06T20:00:00.000Z"],
 		]);
-		expect(report.breakages.map((b) => b.incident)).toEqual([null, "page 7"]);
+		expect(report.breakages.map((b) => [b.incident, b.severity])).toEqual([
+			[null, null],
+			["page 7", "high"],
+		]);
 		expect(report.breakages[1]!.culprit).toEqual({
 			number: 2,
 			merged: "2026-10-20T00:00:00.000Z",
@@ -1974,8 +2016,8 @@ exec sh -c "$*"
 		expect(report.breakages[0]!.culprit).toMatchObject({ tier: "high", size: "L" });
 		expect(text).toContain(
 			"Breakages, by the merged fix naming its culprit under ## Caused by:\n" +
-				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
-				"   #2   no tier, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
+				"   #10  tier high, severity unrecorded, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
+				"   #2   tier unrecorded, severity high, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
 		);
 		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.
 		expect(report.tiers).toEqual([
@@ -2032,6 +2074,7 @@ exec sh -c "$*"
 			number,
 			run: `codex:r${number}:1`,
 			head: "c".repeat(40),
+			level: null,
 			tier: "high",
 			classified: "medium",
 			reason: "It moves money.",
@@ -2060,7 +2103,8 @@ exec sh -c "$*"
 			round: 1,
 			severity,
 			outcome,
-			count: 1,
+			path: `src/${severity}.ts`,
+			line: 1,
 		});
 		// A review run from a detached checkout reaches no branch, so only its posted run ties it to its PR.
 		const detached = {
@@ -2077,7 +2121,12 @@ exec sh -c "$*"
 			],
 			posted: {
 				runs: [
-					run(40, { classifier: CLASSIFIER, classifierHarness: "claude", riskFile: "0123456789ab" }),
+					run(40, {
+						level: "XL",
+						classifier: CLASSIFIER,
+						classifierHarness: "claude",
+						riskFile: "0123456789ab",
+					}),
 					// #10's posted run stands over its body's record.
 					run(10, { tier: "low", classified: "low" }),
 					// #2, a culprit older than the window, was reviewed after posts began.
@@ -2132,7 +2181,7 @@ exec sh -c "$*"
 		const role = (id: string) => forty.sessions.find((s) => s.session === id)?.role;
 		expect([role(REVIEWER), role(THIRD), role(CLASSIFIER)]).toEqual(["reviewing", "reviewing", "classifying"]);
 		// The third seat counts in the reviewer rollup.
-		const third = report.reviewers.find((r) => r.size === "XL" && r.seat === "third")!;
+		const third = report.reviewers.find((r) => r.level === "XL" && r.seat === "third")!;
 		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
 		// A posted run names only the tier after any override, so its change has no known source.
 		const high = report.tiers.find((t) => t.tier === "high")!;
@@ -2148,10 +2197,118 @@ exec sh -c "$*"
 			tier: "medium",
 			reviewers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "high" }],
 		});
+		// Its tier, predicted at review, reads beside the severity its fix's line says resulted.
+		expect(usageLines(report).join("\n")).toMatch(/ {3}#2 {3}tier medium, severity high, XS, /);
 		expect(queries).toHaveLength(3);
-		for (const sql of queries) expect(sql).toMatch(/repository = 'acme\/proj' AND number IN \([^)]*\b2\b/);
+		for (const sql of queries)
+			expect(sql).toMatch(/\(id = 1001 OR unresolved = 'acme\/proj'\) AND number IN \([^)]*\b2\b/);
 		expect(usageLines(report).join("\n")).toContain(
 			"  review: Claude Code, claude-opus-5-5, high effort, third; round 1, score 7/10; rounds 1, first round 1 (medium 1); findings 1 (medium 1): fixed 0, refuted 0, settled 1, open 0",
+		);
+	});
+
+	test("reports each level's reviewers by the model and effort that ran them, an override's included", async () => {
+		const SOL = "66666666-0000-4000-8000-000000000001";
+		const OPUS = "66666666-0000-4000-8000-000000000002";
+		const ASTRA = "66666666-0000-4000-8000-000000000003";
+		const OPUS2 = "66666666-0000-4000-8000-000000000004";
+		const branch = {
+			branches: [{ name: "quest/m0/q", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:01:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+		};
+		const run = (run: string, head: string, level: string) => ({
+			number: 41,
+			run,
+			head: head.repeat(40),
+			level,
+			tier: "medium",
+			classified: "medium",
+			reason: "r",
+			riskFile: null,
+			classifier: null,
+			classifierHarness: null,
+			carried: 0,
+		});
+		const round = (run: string, session: string, round: number, model: string, effort: string, seat: string) => ({
+			number: 41,
+			run,
+			harness: model.startsWith("gpt") ? "codex" : "claude",
+			session,
+			round,
+			model,
+			effort,
+			seat,
+			score: 8,
+		});
+		const finding = (session: string, round: number, path: string, line: number, outcome: string) => ({
+			number: 41,
+			harness: session === SOL || session === ASTRA ? "codex" : "claude",
+			session,
+			round,
+			severity: "medium",
+			outcome,
+			path,
+			line,
+		});
+		const fix =
+			"Fix.\n\n## Caused by\n\n- [acme/proj#41](https://github.com/acme/proj/pull/41) - missed it\n\n## Models\n\n- Size: S\n";
+		const { root, deps, sessions } = setup({
+			pulls: [
+				pr(41, "quest/m0/q", "Change.\n\n## Models\n\n- Size: M\n", "2026-11-06T00:00:00Z"),
+				pr(42, "fix/q", fix, "2026-11-08T00:00:00Z", {
+					merged_at: "2026-11-09T00:00:00Z",
+					closed_at: "2026-11-09T00:00:00Z",
+					updated_at: "2026-11-09T00:00:00Z",
+				}),
+			],
+			sessions: [
+				exported(SOL, "gpt-6.2-sol", "xhigh", 3, branch),
+				exported(OPUS, "claude-opus-5-5", "medium", 2, branch),
+				exported(ASTRA, "gpt-6.2-astra", "xhigh", 5, branch),
+				exported(OPUS2, "claude-opus-5-5", "medium", 1, branch),
+			],
+			posted: {
+				runs: [run("r1", "a", "M"), run("r2", "b", "M")],
+				rounds: [
+					round("r1", SOL, 1, "gpt-6.2-sol", "xhigh", "pick"),
+					round("r1", OPUS, 1, "claude-opus-5-5", "medium", "second"),
+					// `--model` put Astra in the pick's seat for the next round; it counts as itself.
+					round("r2", ASTRA, 2, "gpt-6.2-astra", "xhigh", "pick"),
+					round("r2", OPUS2, 2, "claude-opus-5-5", "medium", "second"),
+				],
+				findings: [
+					// Both seats raised it, 2 lines apart: unique to neither.
+					finding(SOL, 1, "src/a.ts", 10, "fixed"),
+					finding(OPUS, 1, "src/a.ts", 12, "fixed"),
+					// Only Sol raised it, and it was fixed.
+					finding(SOL, 1, "src/b.ts", 5, "fixed"),
+					// Only Opus raised it, but it was refuted.
+					finding(OPUS, 1, "src/c.ts", 5, "refuted"),
+					finding(ASTRA, 2, "src/d.ts", 1, "fixed"),
+				],
+			},
+		});
+		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		const rows = report.reviewers
+			.filter((r) => r.level === "M")
+			.map((r) => [
+				r.model,
+				r.effort,
+				r.seat,
+				r.reviewed,
+				r.firstRounds.findings.medium,
+				r.tally.fixed,
+				r.unique,
+				[r.escaped, r.judged],
+				r.spent.cost,
+			]);
+		expect(rows).toEqual([
+			["claude-opus-5-5", "medium", "second", 1, 2, 1, { pulls: 1, findings: 0 }, [1, 1], 3],
+			["gpt-6.2-astra", "xhigh", "pick", 1, 0, 1, { pulls: 1, findings: 1 }, [1, 1], 5],
+			["gpt-6.2-sol", "xhigh", "pick", 1, 2, 2, { pulls: 1, findings: 1 }, [1, 1], 3],
+		]);
+		expect(usageLines(report).join("\n")).toContain(
+			"fixed 2.0 per PR; unique 1 over 1 shared PRs; ~$3.00 per PR reviewed over 1\n     7-day escapes 1/1 (100%)\n",
 		);
 	});
 

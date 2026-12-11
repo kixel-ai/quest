@@ -13,9 +13,8 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ISSUER, verifier } from "../src/oidc";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
 const TOKEN = "laptop-token";
@@ -29,7 +28,6 @@ const NOW = Date.parse("2030-03-04T12:30:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 const sha = (n: number) => String(n).padStart(40, "0");
 
-let clickhouse: TestServer;
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let origin: string;
@@ -37,9 +35,8 @@ let key: CryptoKeyPair;
 let jwksReads = 0;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -57,12 +54,7 @@ beforeAll(async () => {
 		port: 0,
 		...routes({
 			query: {
-				readonly: {
-					url: clickhouse.admin.url,
-					user: READONLY_USER,
-					password: "reader-secret",
-					database: DATABASE,
-				},
+				readonly: clickhouse.reader,
 				tokens: tokenDigests(digest(QUERY_TOKEN)),
 			},
 			ingest: {
@@ -80,7 +72,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 const post = (path: string, body: unknown, token: string | null = TOKEN) =>

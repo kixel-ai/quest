@@ -1,5 +1,5 @@
 // Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
-// `bun test --parallel` runs it on every core.
+// `bun test --parallel` runs its files in separate workers.
 
 import { join } from "node:path";
 import { expect } from "bun:test";
@@ -247,7 +247,8 @@ export function onGitHub(
 		if (mergeBase && !fork)
 			return json({ merge_base_commit: { sha: git(repo, "merge-base", "origin/main", mergeBase[1]!) } });
 		// The gate's walk of the head's merges of the base reads its commits from the checkout.
-		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname)) return objects(url, init)!;
+		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname))
+			return (await objects(url, init))!;
 		// No closed PR here carries the queue's landing comment.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&

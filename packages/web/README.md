@@ -91,26 +91,13 @@ node ../../node_modules/wrangler/bin/wrangler.js secret put ALERT_WEBHOOK
 
 ## Development
 
-From the workspace root, `nix develop` provides the tools. Run `just install`, then `just check` to typecheck, lint, compare Durable Object RPC across versions, and run the Worker suites affected by the branch. Use `just check --all` to select every check or `just check <base>` to select checks against a different base. To select every check and compare RPC against another ref locally, use `QUEST_LAND_BASE=<ref> just check --all`. The gate tasks in [quest.toml](../../quest.toml) reuse passing results for identical inputs and regenerate the Worker assets and types as needed.
-
-`just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
+This package is the legacy Cloudflare Worker scheduled for retirement in [quest/m0/visibility/retire-cf-worker.md](../../quest/m0/visibility/retire-cf-worker.md). Its CI gate tasks, preview launcher, and `deploy.yml` workflow have been removed; `just dev` and `just deploy` remain available locally until retirement completes.
 
 ## Production deployment
 
-Run `just deploy` from the workspace root only through the deploy workflow,
-which runs on a fresh GitHub-hosted runner. The production GitHub Actions
-environment supplies `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
-`CLOUDFLARE_D1_DATABASE_ID`, and `CLOUDFLARE_RAW_BUCKET`. Deployment reuses
-the existing Worker, D1 database, and R2 bucket. The checked-in Wrangler
-config supplies local resource placeholders.
+Run `just deploy` from the workspace root with `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_D1_DATABASE_ID`, and `CLOUDFLARE_RAW_BUCKET` set. Deployment reuses the existing Worker, D1 database, and R2 bucket. The checked-in Wrangler config supplies local resource placeholders.
 
-Once enabled, the [deploy workflow](../../.github/workflows/deploy.yml)
-handles pushes to `main`. Each version is tagged with its commit. If a
-commit would skew Durable Object RPC with a live version, the [deploy
-script](scripts/deploy.ts) deploys compatible intermediate commits first and
-waits for older versions to drain. The deployment token needs permission to
-read Worker versions and Account Analytics in addition to deploying the
-Worker and applying D1 migrations.
+Each version is tagged with its commit. If a commit would skew Durable Object RPC with a live version, the [deploy script](scripts/deploy.ts) deploys compatible intermediate commits first and waits for older versions to drain. The deployment token needs permission to read Worker versions and Account Analytics in addition to deploying the Worker and applying D1 migrations.
 
 ### First deploy from this repository
 

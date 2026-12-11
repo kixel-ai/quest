@@ -1,11 +1,13 @@
 // The watcher's own serial queue, for a base without GitHub's merge queue, such as a private repository on
 // GitHub Team: test one pick at a time on top of the base in the repository's queue workflow, then land
 // exactly the tested tree with the App.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	GitHub,
 	type GitHubDependencies,
+	link,
 	object,
 	type ObjectValue,
 	type RequiredCheck,
@@ -32,8 +34,8 @@ import {
 	unclearedPick,
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { post } from "./land-fixer";
-import { gitAuthentication } from "./land-git";
+import { fixerText, post } from "./land-fixer";
+import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import {
 	finishFallback,
 	forgetHeads,
@@ -60,8 +62,18 @@ import {
 	type Removal,
 	removalLog,
 } from "./land-watch";
-import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads, runnerFailure } from "./land-watch-fix";
+import { excerpt, type PassState, save } from "./land-daemon";
+import {
+	activeFixes,
+	advanceFixes,
+	endPick,
+	type FixContext,
+	parkedPicks,
+	readRemoval,
+	requeuedHeads,
+	runnerFailure,
+} from "./land-watch-fix";
+import { noteGreenBase } from "./land-watch-base";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -143,10 +155,63 @@ function readBuild(state: string): Build | undefined {
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Build) : undefined;
 }
 
-/** One pass of the own queue, and the PRs it changed. `again` asks for the next pass at once, as after a landing. */
-interface Pass {
+/** Snapshot of an actively building own-queue commit, for lightweight conditional check polling between full passes. */
+export interface ActiveBuild {
+	/** The test commit SHA currently building on the queue branch. */
+	commit: string;
+	/** Whether any required check accepts commit statuses (no pinned app), so `/commits/:sha/status` is polled too. */
+	checkStatuses: boolean;
+	/** SHA-256 digest of the commit's REST check-runs (and optional status) response from the last full pass. */
+	digest: string;
+}
+
+/** One pass of the own queue: its log lines, daemon cadence state, and active build snapshot when one is running. */
+export interface OwnPassResult {
 	lines: string[];
-	again: boolean;
+	state: PassState;
+	/** Present when a non-stalled build is actively in flight and eligible for lightweight check polling. */
+	activeBuild?: ActiveBuild;
+}
+
+/**
+ * SHA-256 digest of commit `sha`'s REST check-runs (and commit statuses when `checkStatuses` is true).
+ * Conditional GETs revalidate by ETag via {@link ResponseCache} so unchanged polls return 304 at zero REST quota.
+ */
+async function commitChecksDigest(
+	github: GitHub,
+	repository: Repository,
+	sha: string,
+	checkStatuses: boolean,
+): Promise<string> {
+	const name = `${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
+	const hash = createHash("sha256");
+	const append = async (path: string) => {
+		for (let next: string | undefined = path; next;) {
+			const response = await github.request(next);
+			hash.update(await response.text());
+			hash.update("\0");
+			next = link(response, "next");
+		}
+	};
+	await append(`/repos/${name}/commits/${sha}/check-runs?filter=all&per_page=100`);
+	if (checkStatuses) await append(`/repos/${name}/commits/${sha}/status?per_page=100`);
+	return hash.digest("hex");
+}
+
+/**
+ * Check whether an active own-queue build needs a full pass: returns `true` when its commit's conditional REST
+ * check-runs (or commit-status) response changed since `active.digest`, or its on-disk build record changed.
+ */
+export async function activeBuildChanged(
+	repository: Repository,
+	queue: Pick<OwnQueue, "state">,
+	active: ActiveBuild,
+	deps: GitHubDependencies,
+): Promise<boolean> {
+	const current = readBuild(queue.state);
+	if (!current?.test || current.test.commit !== active.commit || current.drop) return true;
+	const digest = await commitChecksDigest(new GitHub(deps), repository, active.commit, active.checkStatuses);
+	return digest !== active.digest;
 }
 
 /** The pass's GitHub, its repository's name, the App's login, and the queue's own settings. */
@@ -456,12 +521,15 @@ class Queue {
 	 * the PR, merge it with GitHub's merge API pinned to that head, and verify the landed tree is the tested
 	 * one, or fast-forward the base to the tested commit when the PR's branch refuses the push.
 	 */
-	async land(build: Build, plan: Plan, entry: Entry): Promise<void> {
+	async land(build: Build, plan: Plan, entry: Entry, runs: ObjectValue[]): Promise<void> {
 		const { root, state, method, token, read } = this.queue;
 		const number = entry.number;
 		this.ended.add(number);
 		this.landing = true;
 		const test = build.test!;
+		const workflows = runs.flatMap((run) =>
+			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
+		);
 		// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
 		const uncleared = await this.uncleared(entry);
 		if (uncleared !== null) return this.refused(build, plan, entry, "security_pass", uncleared);
@@ -473,6 +541,7 @@ class Queue {
 				input: `${entry.title} (#${number})`,
 			});
 			const done = await landFallback(root, state, plan, entry, commit, build.base, this.deps, token, read);
+			if (done?.startsWith("landed ")) noteGreenBase(state, commit, workflows);
 			return this.fallen(build, done);
 		}
 		if ("reason" in prepared) return this.refused(build, plan, entry, prepared.reason, prepared.detail);
@@ -509,6 +578,7 @@ class Queue {
 			this.deps.warn(
 				`CRITICAL: GitHub ${method} #${number} at ${result.sha} ${landed.faults.join(", and ")}. It stays merged`,
 			);
+		if (landed.parent === build.base && landed.faults.length === 0) noteGreenBase(state, result.sha, workflows);
 		this.lines.push(`landed ${number} ${result.sha}`);
 		await this.end(build, landedView(result.sha), prepared.head);
 	}
@@ -605,13 +675,14 @@ export async function ownPass(
 	queue: OwnQueue,
 	deps: GitHubDependencies,
 	fix?: FixContext,
-): Promise<Pass> {
+): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	const own = new Queue(repository, base, queue, deps, app, fix !== undefined);
 	const { state } = queue;
 	let build = readBuild(state);
 	let again = false;
+	let probeDigest: string | undefined;
 	if (build?.drop) {
 		await own.finishDrop(build);
 		build = undefined;
@@ -698,6 +769,14 @@ export async function ownPass(
 			build = await own.start(plan, entry, build.lost && { pushes: build.lost.pushes, stalled: false });
 			again ||= build === undefined;
 		} else {
+			// Capture the REST digest before checking authoritative GraphQL status so any check completion after this
+			// read is detected on the very next lightweight poll.
+			probeDigest = await commitChecksDigest(
+				github,
+				repository,
+				build.test!.commit,
+				required.some((need) => need.app === null),
+			);
 			const status = await own.status(build, required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
@@ -724,6 +803,7 @@ export async function ownPass(
 					await own.clear(build.branch);
 					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
 					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
+					probeDigest = undefined;
 					again ||= build === undefined;
 				} else if (lost) {
 					// No run to time out, so nothing for the land fixer: hold the pick and say why.
@@ -751,7 +831,7 @@ export async function ownPass(
 						...(url ? { url } : {}),
 					});
 			} else {
-				await own.land(build, plan, entry);
+				await own.land(build, plan, entry, status.runs);
 				build = undefined;
 				again = true;
 			}
@@ -812,12 +892,47 @@ export async function ownPass(
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
 		});
 	}
+	let fixedLines: string[] = [];
+	if (fix) {
+		fixedLines = await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method });
+		own.lines.push(...fixedLines);
+		for (const line of fixedLines) if (line.startsWith("requeued ")) open.add(Number(line.split(" ")[1]));
+		for (const { entry, base: broken, failure, culprit } of parkedPicks(state, base)) {
+			if (open.has(entry.number)) continue;
+			const sha = broken.slice(0, 12);
+			const range = culprit ? ` Likely culprit commits: ${culprit.from.slice(0, 12)}..${sha}.` : "";
+			const moved = plan.base.sha !== broken;
+			open.add(entry.number);
+			await own.show(entry.number, entry.head, {
+				status: "queued",
+				title: moved ? "Re-enqueue pending" : `Waiting for ${base} to move`,
+				summary: `Parked because ${fixerText(failure)} fails on ${fixerText(base)} at ${sha}.${range} ${moved ? `${base} has advanced and the watcher will re-enqueue this pull request.` : `Waiting for ${base} to advance past ${sha} before re-enqueuing.`}`,
+			});
+		}
+	}
 	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
-	if (fix)
-		own.lines.push(
-			...(await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method })),
-		);
-	return { lines: own.lines, again };
+	if (
+		!build &&
+		!own.landing &&
+		fixedLines.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "))
+	)
+		again = true;
+	const checkStatuses = required.some((need) => need.app === null);
+	const activeBuild: ActiveBuild | undefined =
+		!again && build?.test && !build.lost?.stalled
+			? {
+					commit: build.test.commit,
+					checkStatuses,
+					digest:
+						probeDigest ?? (await commitChecksDigest(github, repository, build.test.commit, checkStatuses)),
+				}
+			: undefined;
+	const passState: PassState = again
+		? "immediate"
+		: activeBuild !== undefined || (fix !== undefined && activeFixes(state, deps.now()))
+			? "active"
+			: "idle";
+	return { lines: own.lines, state: passState, ...(activeBuild ? { activeBuild } : {}) };
 }
 
 /**

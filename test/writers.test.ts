@@ -1,6 +1,18 @@
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 
-import { type WriterRow, iterateEntry, parseWriterRows, pullWriters, writerSql } from "../packages/cli/src/writers";
+import { recorded } from "../packages/cli/src/models-record";
+import { QueryUnavailableError, query } from "../packages/cli/src/query";
+import {
+	type WriterRow,
+	iterateEntry,
+	knownWriters,
+	parseWriterRows,
+	pullWriters,
+	writerSql,
+} from "../packages/cli/src/writers";
+import { Tree } from "./fixture";
 
 const row = (fields: Partial<WriterRow>): WriterRow => ({
 	harness: "claude",
@@ -49,11 +61,11 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {
-	expect(writerSql({ owner: "Kixel-AI", repo: "quest", number: 7 })).toContain(
-		"repository = 'kixel-ai/quest' AND has(pulls, 7)",
-	);
-	expect(() => writerSql({ owner: "a'b", repo: "c", number: 7 })).toThrow("is not a repository name");
-	expect(() => writerSql({ owner: "a", repo: "c", number: 0 })).toThrow("is not a PR number");
+	const sql = writerSql({ repository: "Kixel-AI/quest", repositoryId: 9, number: 7 });
+	expect(sql).toContain("(id = 9 OR unresolved = 'kixel-ai/quest') AND has(pulls, 7)");
+	expect(() => writerSql({ repository: "a'b/c", repositoryId: 9, number: 7 })).toThrow("is not a repository name");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 0, number: 7 })).toThrow("is not a repository ID");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 9, number: 0 })).toThrow("is not a PR number");
 	const json =
 		'{"harness":"claude","session":"s","start":"x","arm":"B","cohort":"c","model":null,"effort":null,"cost":2}\n';
 	expect(parseWriterRows(json)).toEqual([
@@ -61,4 +73,82 @@ test("the writer query names only a well-formed PR, and its rows parse strictly"
 	]);
 	expect(() => parseWriterRows(json.replace('"B"', '"C"'))).toThrow("names arm C");
 	expect(() => parseWriterRows(json.replace('"cost":2', '"cost":"2"'))).toThrow("cost is not a number");
+});
+
+test("review writer discovery keeps the transcript model and uses PR Implementers only during a query outage", async () => {
+	const tree = new Tree().write(
+		"projects/-w/session.jsonl",
+		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
+	);
+	const home = tree.path;
+	const pull = { repository: "acme/widget", repositoryId: 9, number: 7 };
+	const turn = { harness: "claude", session: "session" } as const;
+	const endpoint = "https://query.test/api/query?format=json";
+	const env = { CLAUDE_CONFIG_DIR: home, QUEST_INGEST_URL: "https://query.test", QUEST_QUERY_TOKEN: "reader" };
+	const warnings: string[] = [];
+	let bodyReads = 0;
+	const deps = {
+		env,
+		home,
+		async pullModels() {
+			bodyReads++;
+			return recorded(
+				"## Models\n- Implementer: Claude Code, Opus 5.5, high\n- Implementer: Codex\n" +
+					"- Implementer: Codex, openai/gpt-6.2-sol, high\n## Validation\n- Implementer: some-other-model-1\n",
+			);
+		},
+		warn: (message: string) => warnings.push(message),
+	};
+	const healthy = (async () => new Response(JSON.stringify(row({ model: "gpt-6.2-astra" })))) as typeof fetch;
+	expect(await knownWriters(pull, turn, { ...deps, fetch: healthy })).toEqual(["claude-sonnet-5-5", "gpt-6.2-astra"]);
+
+	for (const [status, body, message] of [
+		[302, "", "HTTP 302"],
+		[400, "bad SQL", "HTTP 400"],
+		[401, "unauthorized", "HTTP 401"],
+		[403, "forbidden", "HTTP 403"],
+		[200, "invalid NDJSON", "JSON"],
+		[200, JSON.stringify(row({ cost: undefined })), "cost is not a number"],
+	] as const) {
+		const fetch = (async () => new Response(body, { status })) as typeof globalThis.fetch;
+		await expect(knownWriters(pull, turn, { ...deps, fetch })).rejects.toThrow(message);
+	}
+	await expect(
+		knownWriters(pull, turn, { ...deps, env: { ...env, QUEST_INGEST_URL: "invalid" }, fetch: healthy }),
+	).rejects.toThrow("is not a URL");
+	tree.write("quest/query.json", "{");
+	chmodSync(join(home, "quest", "query.json"), 0o600);
+	await expect(
+		knownWriters(pull, turn, {
+			...deps,
+			env: { ...env, XDG_CONFIG_HOME: home, QUEST_QUERY_TOKEN: undefined },
+			fetch: healthy,
+		}),
+	).rejects.toThrow("query.json is not JSON");
+	expect(bodyReads).toBe(0);
+	expect(warnings).toEqual([]);
+
+	for (const outcome of [
+		{ response: new Response("maintenance", { status: 503 }), reason: "answered HTTP 503" },
+		{ error: new TypeError("connection refused"), reason: "failed: connection refused" },
+		{
+			error: new DOMException("the operation timed out", "TimeoutError"),
+			reason: "failed: the operation timed out",
+		},
+	]) {
+		const fetch = (async () => {
+			if (outcome.error) throw outcome.error;
+			return outcome.response!.clone();
+		}) as typeof globalThis.fetch;
+		await expect(query("SELECT 1", "json", { env, fetch })).rejects.toBeInstanceOf(QueryUnavailableError);
+		expect(await knownWriters(pull, turn, { ...deps, fetch })).toEqual([
+			"claude-sonnet-5-5",
+			"claude-opus-5-5",
+			"gpt-6.2-sol",
+		]);
+		expect(warnings.at(-1)).toBe(
+			`${endpoint} ${outcome.reason}. Using the local transcript and the PR's ## Models for writer lookup.`,
+		);
+	}
+	expect(bodyReads).toBe(3);
 });
