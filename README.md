@@ -2247,7 +2247,10 @@ when no token is configured locally.
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 `stable` publish valid new passes for their checked-out commit when the
 repository opts in with `[repo] task_cache` and the caller grants
-`id-token: write`. An active remote request that fails stops the run. Use
+`id-token: write`. An active remote request that fails stops the run, except
+that a public repository whose owner Kixel Quest does not serve (as on a fork)
+logs one skip line, misses remotely for the rest of the run, and uploads
+nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
 both caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
