@@ -1431,18 +1431,6 @@ function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 	rmSync(backoffPath(env, id), { force: true });
 }
 
-/** The earliest deadline after `after`, epoch ms, at which a failing group is tried again, or null when none is. */
-export function nextRetry(env: NodeJS.ProcessEnv, after: number): number | null {
-	const dir = join(stateDirectory(env), "backoff");
-	if (!existsSync(dir)) return null;
-	let next: number | null = null;
-	for (const name of readdirSync(dir)) {
-		const at = (readObject(join(dir, name)) as Partial<Backoff>).next;
-		if (typeof at === "number" && at > after && (next === null || at < next)) next = at;
-	}
-	return next;
-}
-
 /**
  * A sent session whose tree's record could not name a PR one of its branches may yet head: the latest branch of it or
  * a sub-agent sent with it headed no PR. It is queued again once one does, so that PR's cost and time count it.

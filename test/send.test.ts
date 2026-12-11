@@ -1169,48 +1169,38 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 	return { deps, lock, log, passes, waits, run };
 }
 
-test("a flush retries a failed group itself, a full interval after the failed pass, and beats naming its session", async () => {
+test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	const sent = sender(env, () => (sent.uploads.length < 2 ? 500 : 200), [session("s1", "quest/m0/a")]);
-	const { run, log, passes, waits } = flushing(sent);
-	const start = sent.clock.now;
-	expect(await run()).toBe(false);
-	expect(log[0]).toContain("tried again by the first flush after 1 minute");
-	expect(log[1]).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
-	// Its one-minute backoff ends well before the interval, which holds the next pass off.
-	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
-	expect(waits).toEqual([RECORDS_INTERVAL]);
-	expect(sent.uploads).toHaveLength(2);
-	expect(log.at(-1)).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
-	expect(pending(env)).toEqual([]);
-	// The heartbeat went out on the first pass and is not due again within the interval.
-	expect(sent.beats).toHaveLength(1);
-});
-
-test("a flush waits out a long backoff in steps, passing for a stop queued meanwhile, never sooner than the interval", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	// Kixel Quest recovers by the second upload.
-	const sent = sender(env, () => (sent.uploads.length < 2 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	// Kixel Quest keeps failing until the third upload.
+	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
 	sent.deps.interval = 40 * 60_000;
-	const { run, passes, waits } = flushing(
-		sent,
-		() => {},
-		() => {
-			// A turn ends during the first wait.
-			if (waits.length === 1) queue(stopped(root), env);
-		},
-	);
+	const { run, log, passes, waits, lock } = flushing(sent);
 	const start = sent.clock.now;
 	expect(await run()).toBe(false);
-	// The request is taken up once the interval passes, though its group still backs off and sits that pass out;
-	// the backoff's end brings the pass that sends both stops.
-	expect(passes).toEqual([start, start + RECORDS_INTERVAL, start + 40 * 60_000]);
-	expect(waits).toEqual([RECORDS_INTERVAL, RECORDS_INTERVAL, 40 * 60_000 - 2 * RECORDS_INTERVAL]);
+	expect(log[0]).toContain("tried again by the first flush after 40 minutes");
+	expect(log[1]).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
+	// One pass, then the lock is let go with the group still backing off.
+	expect(passes).toEqual([start]);
+	expect(waits).toEqual([]);
+	expect(lock.held).toBe(false);
+	expect(pending(env)).toHaveLength(1);
+	// A stop a minute later waits out the interval; its group still backs off and sits that pass out.
+	sent.clock.now += 60_000;
+	queue(stopped(root), env);
+	expect(await run()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toHaveLength(2);
+	// A trigger after the backoff sends both stops, failing once more and then recovering on the next trigger.
+	sent.clock.now = start + 40 * 60_000;
+	expect(await run()).toBe(false);
+	sent.clock.now = start + 200 * 60_000;
+	expect(await run()).toBe(true);
+	expect(sent.uploads).toHaveLength(3);
 	expect(pending(env)).toEqual([]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 60_000]);
 });
 
 test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {

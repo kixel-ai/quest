@@ -164,7 +164,8 @@ work or `/quest-import` to bring in open GitHub issues.
 Releases before `quest records flush` ran a resident session-record sender. On
 a host where `quest records install` set one up, remove it before or after
 upgrading, as [README's Session records](README.md#session-records) says: run
-`quest records uninstall` with the old release, or remove the systemd user unit
+`quest records install` with the new release, which now only removes it,
+`quest records uninstall` with the old one, or remove the systemd user unit
 `quest-records.service`, the launchd agent `dev.moq.quest.records`, or the
 Windows scheduled task `Quest Records <SID>` by hand.
 

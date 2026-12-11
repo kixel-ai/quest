@@ -1,8 +1,9 @@
 // `quest records flush`: one run over everything this host sends Kixel Quest, started detached by whatever queues a
 // session's record (the lifecycle hooks, `quest review`, `quest advise`, and agent turns), by a host's hourly timer
 // where one is set up, or by hand. One flush runs per user at a time, and its passes start at least `RECORDS_INTERVAL`
-// apart: a flush that finds another running leaves it its request, and the runner stays until no request or failing
-// group's retry is left, so no queued stop waits for an unrelated trigger.
+// apart: a flush that finds another running leaves it its request, and the runner stays until no request is left, so no
+// queued stop waits for an unrelated trigger. A failing group is not waited for: it is tried again by the next flush a
+// trigger or timer starts after its backoff, so a holder lives at most an interval past the last request.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,7 +16,6 @@ import {
 	type SendDependencies,
 	flushRequest,
 	heartbeat,
-	nextRetry,
 	requestFlush,
 	sendPass,
 	stateDirectory,
@@ -50,17 +50,14 @@ function lastPass(env: NodeJS.ProcessEnv): number | null {
 }
 
 /**
- * When the next pass is due, epoch ms: `RECORDS_INTERVAL` after the last began, once a request calls for one, or once a
- * group that failed since then may be tried again, whichever is later; null when nothing calls for one.
+ * When the next pass is due, epoch ms: `RECORDS_INTERVAL` after the last began, or null when no request calls for one.
  */
 function nextPass(deps: FlushDependencies): number | null {
+	if (!existsSync(flushRequest(deps.env))) return null;
 	const now = deps.now();
 	const last = lastPass(deps.env);
 	// A clock set back never holds passes off for good.
-	const earliest = last === null || last > now ? now : last + RECORDS_INTERVAL;
-	if (existsSync(flushRequest(deps.env))) return earliest;
-	const retry = last === null ? null : nextRetry(deps.env, last);
-	return retry === null ? null : Math.max(earliest, retry);
+	return last === null || last > now ? now : last + RECORDS_INTERVAL;
 }
 
 /**
@@ -97,11 +94,8 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 			for (let at = nextPass(deps); at !== null; at = nextPass(deps)) {
 				const now = deps.now();
 				if (at > now) {
-					// In steps no longer than the interval, so a request made while waiting on a distant retry is
-					// still taken up within it.
-					const until = Math.min(at, now + RECORDS_INTERVAL);
-					log(`waiting until ${new Date(until).toISOString()} for the next pass`);
-					await deps.sleep(until - now);
+					log(`waiting until ${new Date(at).toISOString()} for the next pass`);
+					await deps.sleep(at - now);
 					continue;
 				}
 				rmSync(flushRequest(deps.env), { force: true });

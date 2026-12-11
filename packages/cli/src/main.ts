@@ -1,5 +1,6 @@
 // The `quest` command line: argument parsing and output around the core.
 
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -160,6 +161,7 @@ import { logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
 import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
+import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
 import { heal, init, stubFindings, uninstall } from "./setup";
@@ -2403,8 +2405,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
 				"in the background after queuing a record. Passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One flush runs per user at a time; one that finds another running exits at once, and ` +
-				"the running one passes again for it. The running one stays until no queued stop asks for another pass and no failing group's " +
-				"backoff ends after its last, so a record waits at most that interval, or its backoff, without another trigger. Hosts that should report while no agent runs, such as always-on servers, run it " +
+				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
+				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
 				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
@@ -2458,6 +2460,37 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				),
 				(ok) => (ok ? 0 : 1),
 			);
+		});
+	recordsCommand
+		.command("install")
+		.summary("Deprecated: remove the resident record sender an older quest installed; use quest records flush")
+		.description(
+			"Stop and remove the current user's resident record sender that older quest versions installed: the " +
+				"systemd user unit quest-records.service on Linux, the launchd agent dev.moq.quest.records on macOS, or " +
+				"the Task Scheduler task \\Quest Records <SID> on Windows. Hooks now start quest records flush, so no " +
+				"sender is installed; queued records and host-metrics consent stay. Exits 0 when the sender was removed " +
+				"or absent, and 1 when stopping or removing it failed. This command goes away in a later release.",
+		)
+		.action(() => {
+			warn("quest records install is deprecated and only removes the old sender; hooks run quest records flush");
+			const path = removeSender({
+				platform: process.platform,
+				env: process.env,
+				uid: process.getuid?.() ?? 0,
+				run: (command, args) => {
+					execFileSync(command, args, { stdio: ["ignore", "inherit", "inherit"] });
+				},
+				read: (command, args) => {
+					const { status, error, signal, stdout } = spawnSync(command, args, {
+						encoding: "utf8",
+						stdio: ["ignore", "pipe", "ignore"],
+					});
+					if (error) throw error;
+					if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+					return status === 0 ? stdout : null;
+				},
+			});
+			print(path ? `removed ${path}` : "no record sender service is installed");
 		});
 	recordsCommand
 		.command("incident")

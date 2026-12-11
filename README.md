@@ -3671,9 +3671,10 @@ from its earliest eligible session start. One flush runs per user at a time,
 under an OS file lock, so passes never overlap and a session's uploads reach the
 store in order; a flush that finds another running leaves it the request, which
 the running one takes up. The running one exits once no stop queued since its
-last pass, resend, or unfinished transcript asks for another pass and no failing
-group's backoff ends after it, so a queued record waits at most 15 minutes, or
-its backoff, with no other trigger:
+last pass, resend, or unfinished transcript asks for another pass, so a queued
+record waits at most 15 minutes with no other trigger. It never stays to wait
+out a failing group's backoff: the first flush a stop or timer starts after it
+tries that group again:
 
 ```console
 $ quest records flush
@@ -3688,8 +3689,11 @@ its current pass, which the next one repeats. A flush that fails outside a pass,
 as when it cannot take its lock, leaves the failure for the next stop to say.
 
 Releases before `quest records flush` ran a resident sender that
-`quest records install` set up. Before upgrading a host that installed it, run
-`quest records uninstall` with the old release, or remove it by hand: the
+`quest records install` set up. After upgrading a host that installed it, run
+`quest records install` once more: it is now a deprecated no-op that stops and
+removes that sender for the current user, keeping queued records, and exits 0
+when none is left. Or run `quest records uninstall` with the old release before
+upgrading, or remove it by hand: the
 systemd user unit `quest-records.service` (`systemctl --user disable --now
 quest-records.service`, then delete its file under `~/.config/systemd/user`), the
 launchd agent `dev.moq.quest.records` (`launchctl bootout
