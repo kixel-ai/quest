@@ -34,10 +34,6 @@ Update `README.md` and `quest setup --help`, which say transcripts stay local un
 
 Tests, against a local ingest server and ClickHouse with synthetic transcripts: after an opt-in, a new session's rows in offset order equal its files byte for byte, and appending lines posts only those; a session started before the opt-in, a host that never opted in, and one whose origin changed post nothing to either origin; an opt-out between chunks sends no further chunk and leaves the local files; against a server without the endpoint the records are stored and the transcripts arrive once it gains one.
 
-## Required
-
-- [Transcript ingest endpoint](/quest/m1/transcript-ingest-server.md) - the endpoint, upload type, and table this posts to
-
 ## Closes
 
 - [#1688](https://github.com/kixel-ai/quest/issues/1688)

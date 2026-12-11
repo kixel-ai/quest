@@ -24,6 +24,5 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ split `packages/core` into t
 
 - [Extract packages/protocol for shared OIDC, GitHub App auth, crypto, and task-cache contract](/quest/m1/restructure/extract-auth-protocol.md) - establishes `packages/protocol` first
 - [Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing](/quest/m0/visibility/retire-cf-worker.md) - deletes `packages/web` so Worker-side wire imports need no throwaway migration
-- [Delete unused repo tooling, quest mise, and backwards-compat shims](/quest/m1/slim-quest/delete-unused-tooling.md) - removes `configs.ts` before flattening `packages/core`
 - [Slim quest review status attestation, move ingest preflight async, and delete --carry](/quest/m1/slim-quest/slim-review-and-status.md) - removes dual-backend `forge.ts` plumbing before splitting `packages/github`
 - [Clean up packages/server post-cutover and move sync-tree out of public CLI](/quest/m1/slim-quest/server-post-cutover-cleanup.md) - detaches `packages/server/src/shared` from the CLI bundle

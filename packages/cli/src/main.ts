@@ -87,9 +87,6 @@ import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from 
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
-import { formatLintFinding, lintRepo } from "./lint";
-import { mise } from "./mise";
-import { scaffoldRepo } from "./scaffold";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -562,29 +559,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("mise")
-		.description(
-			"Sync mise.toml's [tools] and mise.lock from the current system's flake.nix dev shell. " +
-				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
-				"Checking uses locally cached Nix inputs and does not run mise.",
-		)
-		.option("--check", "Verify the mise files from cached Nix inputs")
-		.option("--no-lock", "Skip generating or checking mise.lock")
-		.option(
-			"--platform <list>",
-			"Comma-separated platforms to lock or check, overriding settings.lockfile_platforms",
-		)
-		.option("--shell <name>", "Nix dev shell to read", "default")
-		.action((opts: Parameters<typeof mise>[1]) => {
-			pending = mise(root(), opts, process.env)
-				.then(() => 0)
-				.catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
-		});
-
-	program
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
@@ -635,23 +609,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("lint")
-		.summary("Check static repository hygiene and shared config invariants")
-		.description(
-			"Run static repository hygiene checks (em dashes, oversized or compiled binaries, " +
-				"managed config drift, repo config invariants, and auto-detected Rust invariants) and exit non-zero on any finding.",
-		)
-		.action(() => {
-			const findings = lintRepo(root());
-			if (findings.length === 0) {
-				print("quest: lint passed");
-				return;
-			}
-			for (const finding of findings) warn(formatLintFinding(finding));
-			code = 1;
-		});
-
-	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
@@ -664,11 +621,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs and opted-in managed configs with what " +
-				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
+				"A repository's own check also compares its skill stubs with what " +
+				"this binary ships, reporting missing, outdated, or retired stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs or configs follow the PR's own skills and templates, and also skips the quest.toml " +
+				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
@@ -695,10 +652,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option(
-			"--no-stubs",
-			"Skip the comparison of skill stubs and managed configs with this binary's, and skip the quest.toml check",
-		)
+		.option("--no-stubs", "Skip the comparison of skill stubs with this binary's, and skip the quest.toml check")
 		.option(
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
@@ -3400,10 +3354,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
 				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
 				"back to git merge-file.\n\n" +
-				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
-				"quest/** line. Any other command registers the driver " +
-				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
-				"driver an older quest registered; a custom driver stays. Without quest on " +
+				"quest init registers it for quest/**/*.md as the merge.quest driver. Any other command registers the driver " +
+				"in the clone's config when .gitattributes names merge=quest and no config sets it; a driver already set stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
 				"that the file's link lists were not auto-resolved. GitHub's merges ignore merge drivers.",
 		)
@@ -3695,46 +3647,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("init")
-		.description(
-			"Install skill stubs, a quest root, agent pointers, optional managed configs, and the merge driver",
-		)
-		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
-		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
-		.action((options: { configs?: boolean; force?: boolean }) => {
-			if (options.force && !options.configs) throw new Error("--force only applies with --configs");
-			const changes = init(root(), { configs: options.configs, force: options.force });
+		.description("Install skill stubs, a quest root, agent pointers, and the merge driver")
+		.action(() => {
+			const changes = init(root());
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
-
-	program
-		.command("new <directory>")
-		.summary("Create a new repository with Quest's drift-free flake, CI, and managed configs")
-		.description(
-			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
-				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
-		)
-		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)")
-		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
-		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
-		.option("--name <name>", "Repository and package name (defaults to directory basename)")
-		.option("--description <text>", "Short repository description")
-		.option("--no-git", "Skip running `git init -b main`")
-		.action(
-			(
-				directory: string,
-				options: {
-					rust?: boolean;
-					ts?: boolean;
-					python?: boolean;
-					name?: string;
-					description?: string;
-					git?: boolean;
-				},
-			) => {
-				const files = scaffoldRepo(directory, options);
-				for (const file of files) print(file);
-			},
-		);
 
 	program
 		.command("uninstall")
@@ -3750,8 +3667,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "new"].includes(action.name()))
-			heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
 	});
 
 	try {

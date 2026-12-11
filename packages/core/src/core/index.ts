@@ -155,7 +155,6 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
-	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,
@@ -168,23 +167,6 @@ export {
 	newline,
 	planInit,
 } from "./init";
-export {
-	BIOME_BASE,
-	type DetectedRepo,
-	EDITORCONFIG,
-	ENVRC,
-	LF_ATTRIBUTES_LINE,
-	MANAGED_MARKER,
-	RUSTFMT,
-	TSCONFIG_BASE,
-	configDriftFindings,
-	configInvariantFindings,
-	detectRepo,
-	hasManagedConfigs,
-	isManagedContent,
-	managedConfigFiles,
-	planManagedConfigs,
-} from "./configs";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export { parser } from "./parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
@@ -413,4 +395,5 @@ export {
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

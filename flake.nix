@@ -173,7 +173,7 @@
               touch "$out"
             '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
-            # mise and treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
+            # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
@@ -249,7 +249,6 @@
               assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
-                mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
                 # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.
