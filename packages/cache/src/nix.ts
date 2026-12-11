@@ -34,10 +34,7 @@ type Env = BucketKeys<"NIX_B2_PUBLIC_RELEASE" | "NIX_B2_PUBLIC_CI"> & { NIX_SIGN
 /** Admission and reporting are supplied by the Worker that serves the cache. */
 export interface Access {
 	read(authorization: string | undefined, now: number): Promise<Bucket[] | Response>;
-	push(
-		claims: oidc.Claims,
-		now: number,
-	): Promise<{ privateBucket?: Bucket; tagGuarded(): Promise<boolean> } | Response>;
+	push(claims: oidc.Claims): Promise<{ privateBucket?: Bucket; tagGuarded(): Promise<boolean> } | Response>;
 	lost(error: unknown): void;
 }
 
@@ -459,13 +456,8 @@ async function push(
 	now: number,
 	handle: (pusher: Pusher, body: Record<string, unknown>, now: number) => Promise<Response>,
 ): Promise<Response> {
-	let claims: oidc.Claims;
-	try {
-		claims = await oidc.verify(request.headers.get("Authorization") ?? undefined, now);
-	} catch (err) {
-		if (err instanceof oidc.Refused) return json({ error: err.message }, 401);
-		throw err;
-	}
+	const claims = await oidc.verify(request.headers.get("Authorization") ?? undefined);
+	if (claims instanceof Response) return claims;
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
 	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
 	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
@@ -480,7 +472,7 @@ async function push(
 			403,
 		);
 	}
-	const allowed = await access.push(claims, now);
+	const allowed = await access.push(claims);
 	if (allowed instanceof Response) return allowed;
 	// A push fails whole on one failed B2 call, so it rides out B2's brief bursts of 5xx answers that reads fall back from.
 	const retried = (bucket: Bucket): Bucket => ({

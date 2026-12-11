@@ -5,7 +5,7 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./risk";
-import { TASK_VISIBILITIES, type TaskVisibility } from "./task-cache";
+import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";

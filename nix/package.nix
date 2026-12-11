@@ -27,10 +27,11 @@ let
         ../tsconfig.json
         ../packages/cli
         ../packages/core
-        # The host-local sync-tree command bundles the server's readers and GitHub App credentials, kept
-        # in these directories so an import between them needs no list here.
+        ../packages/protocol/package.json
+        ../packages/protocol/src
+        # The host-local sync-tree command bundles the server's readers, kept in this directory so an import
+        # between them needs no list here.
         ../packages/server/src/shared
-        ../packages/cache/src/shared
         ../assets
       ];
     };
@@ -45,6 +46,7 @@ let
         workspaces = [
           ../packages/cli
           ../packages/core
+          ../packages/protocol
         ];
         copy = true;
       }}

@@ -4,11 +4,11 @@ import {
 	parseTaskCacheEvent,
 	parseTaskLookupAnswer,
 	parseTaskPass,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-protocol/task-cache";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { base64url, fromBase64 } from "../src/shared/crypto";
+import { base64url, fromBase64 } from "@kixel-ai/quest-protocol/crypto";
 import worker from "../src/index";
-import { AUDIENCE, ISSUER } from "../src/oidc";
+import { ISSUER, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 const SITE = "https://kixel.quest";
 const NIX = "https://nix.kixel.quest";
@@ -62,7 +62,7 @@ async function token(claims: Record<string, unknown> = {}): Promise<string> {
 	const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
 	const signed = `${encode({ alg: "RS256", kid: KID })}.${encode({
 		iss: ISSUER,
-		aud: AUDIENCE,
+		aud: OIDC_AUDIENCE,
 		exp: NOW / 1000 + 300,
 		repository: "MOQ-Dev/Open",
 		repository_id: "321",

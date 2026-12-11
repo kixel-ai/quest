@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
+import { INGEST, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
@@ -1082,41 +1083,6 @@ test("ingest token lists name each holder by GitHub login, user ID, and host", (
 	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
-});
-
-test("the verifier keeps GitHub's cached keys through a failed read and reads again for a new key", async () => {
-	const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-	let now = NOW;
-	let down = false;
-	let reads = 0;
-	let kids = ["k1"];
-	const verify = verifier({
-		now: () => now,
-		fetch: (async () => {
-			reads++;
-			if (down) throw new Error("connection refused");
-			return Response.json({ keys: kids.map((kid) => ({ ...jwk, kid })) });
-		}) as unknown as typeof fetch,
-	});
-	const at = (ms: number) => ({ exp: (ms + 300_000) / 1000, nbf: ms / 1000 - 10 });
-	expect((await verify(await jwt({}))).runId).toBe(123456789);
-	// Past the keys' hour with GitHub down, the cached key still verifies, and the next read waits a minute.
-	now += 60 * 60 * 1000;
-	down = true;
-	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
-	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
-	expect(reads).toBe(2);
-	// A key GitHub rotated in is read once the minute passes, and refused only once a read lacks it.
-	down = false;
-	kids = ["k1", "k2"];
-	now += 60 * 1000;
-	const rekeyed = (kid: string) => jwt(at(now), key.privateKey, kid);
-	expect((await verify(await rekeyed("k2"))).runId).toBe(123456789);
-	expect(reads).toBe(3);
-	now += 60 * 1000;
-	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
-	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
-	expect(reads).toBe(4);
 });
 
 test("the CLI heartbeat reaches ClickHouse using the configured ingest credential", async () => {

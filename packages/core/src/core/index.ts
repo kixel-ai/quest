@@ -168,7 +168,7 @@ export {
 	planInit,
 } from "./init";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
-export { parser } from "./parse";
+export { parser } from "@kixel-ai/quest-protocol/parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
 
 export { HOLD_PREFIX, ACTIVE_LABEL, isHoldLabel, latestHold, heldToken } from "./hold";
@@ -276,7 +276,7 @@ export {
 	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,
-} from "./task-cache";
+} from "@kixel-ai/quest-protocol/task-cache";
 export {
 	QUOTA_AGE,
 	QUOTA_REQUEST_LIMIT,
@@ -368,7 +368,7 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { CI_AUDIENCE, INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
+export { INGEST, type IngestKind } from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,
@@ -393,7 +393,7 @@ export {
 	reportDirs,
 	splitJunit,
 } from "./ci-reports";
-export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
+export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
 export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

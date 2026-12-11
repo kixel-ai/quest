@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A transcript post, `POST /ingest/transcripts`: one chunk of one session transcript file, which the server stores as
 // one row per line keyed by the line's byte offset, so a retried or overlapping chunk replaces its own lines.
