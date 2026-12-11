@@ -1,5 +1,5 @@
 import { parser } from "./parse";
-import { isPackageUnitName } from "./unit-name";
+import { isPackageUnitName, unitNameSegment } from "./unit-name";
 
 // The wire shapes of Kixel Quest's task result cache: `POST /tasks/lookup` asks which units a run's digests have a
 // recorded pass for, answering each hit with a URL to download it from, and `POST /tasks/upload` records one pass. A
@@ -297,4 +297,23 @@ export function parseTaskPass(value: unknown, unit: TaskUnit): TaskResult {
 	const result = parseTaskResult(value);
 	if (result.task !== unit.task || result.crate !== unit.crate) wire.fail("the pass is another unit's");
 	return result;
+}
+
+/** The storage origin Kixel Quest's task cache keeps passes at, whose presigned URLs a hit names. */
+export const TASK_STORAGE = "https://s3.us-east-005.backblazeb2.com";
+
+/** The path one unit's pass lives at in `visibility`'s bucket, below {@link TASK_STORAGE}. */
+export function taskObjectPath(visibility: TaskVisibility, scope: TaskScope, unit: TaskUnit): string {
+	// Keep the key's percent escapes literal when S3 decodes the request URL.
+	const segment = encodeURIComponent(unitNameSegment(unit.crate ?? "-"));
+	return `/tasks-${visibility}/${scope.repository}/${scope.os}/${scope.arch}/${unit.task}/${segment}/${unit.digest}.json`;
+}
+
+/** The protected branches whose reviewed runs may record passes. */
+const TRUSTED_REFS = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
+const TRUSTED_EVENTS = new Set(["push", "schedule"]);
+
+/** Whether an Actions run may record passes or read private ones: a protected main, nightly, or stable push or schedule. */
+export function taskCacheTrusted(run: { ref: string; protected: boolean; event: string }): boolean {
+	return run.protected && TRUSTED_REFS.has(run.ref) && TRUSTED_EVENTS.has(run.event);
 }

@@ -1,7 +1,7 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
 import { SIZES, type Size, storedSize } from "./doc";
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
 // `quest usage` prints. One session is one record: a resend under the same harness and session ID replaces it. A

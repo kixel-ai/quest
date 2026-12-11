@@ -37,7 +37,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 [tests.tsc]
 tier = "gate"
 phase = "fast"
-paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc"
 
@@ -45,7 +45,7 @@ run = "bun run tsc"
 [tests.tsc-server]
 tier = "gate"
 phase = "fast"
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
+paths = ["packages/protocol/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/server"
 
@@ -53,14 +53,22 @@ run = "bun run tsc -p packages/server"
 [tests.tsc-core]
 tier = "gate"
 phase = "fast"
-paths = ["packages/core/", "tsconfig.json"]
+paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/core"
+
+# The protocol shared with the cache Worker, held to Worker types like the core's readers.
+[tests.tsc-protocol]
+tier = "gate"
+phase = "fast"
+paths = ["packages/protocol/", "tsconfig.json"]
+inputs = ["package.json", "bun.lock"]
+run = "bun run tsc -p packages/protocol"
 
 [tests.tsc-github]
 tier = "gate"
 phase = "fast"
-paths = ["packages/core/", "tsconfig.json"]
+paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/core/src/github"
 
@@ -111,14 +119,14 @@ bash scripts/release-plan.test.sh
 # the server's migrations; the rest of the suite runs the CLI from the workspace packages and assets/.
 [tests.test]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run build
@@ -129,7 +137,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 # the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tests.lifecycle-bin]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run compile
@@ -142,7 +150,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 # the gate, and Nix rather than the pass cache, which also hashes untracked files, decides whether to rebuild.
 [tests.package]
 tier = "gate"
-paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock"]
 cache = false
 run = "nix build --no-link --print-build-logs .#quest"
@@ -151,7 +159,7 @@ run = "nix build --no-link --print-build-logs .#quest"
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
 [tests.server-skew]
 tier = "gate"
-paths = ["packages/core/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
+paths = ["packages/core/", "packages/protocol/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
 inputs = ["package.json", "bun.lock"]
 cache = false
 run = "bun --no-env-file packages/server/scripts/check-skew.ts"
@@ -163,7 +171,7 @@ run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js typ
 [tests.tsc-cache]
 tier = "gate"
 phase = "fast"
-paths = ["packages/cache/", "packages/core/"]
+paths = ["packages/cache/", "packages/protocol/"]
 inputs = ["package.json", "bun.lock"]
 after = ["cache-types"]
 run = "bun --no-env-file tsc -p packages/cache"

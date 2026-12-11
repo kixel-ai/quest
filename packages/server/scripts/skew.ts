@@ -102,6 +102,15 @@ export async function load(root: string): Promise<Wire> {
 	return assemble(server.PARSERS, server.PATHS, sender.PAYLOADS, sender.NOW);
 }
 
+/**
+ * The workspaces whose parsers a revision's wire modules import, each extracted from that revision so a comparison
+ * never resolves the checkout's own. A revision from before the protocol package lacks it and resolves none.
+ */
+const WORKSPACES = [
+	["packages/core", "@kixel-ai/quest-core"],
+	["packages/protocol", "@kixel-ai/quest-protocol"],
+] as const;
+
 function git(root: string, ...args: string[]): string {
 	const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
 	if (result.error) throw result.error;
@@ -110,9 +119,10 @@ function git(root: string, ...args: string[]): string {
 }
 
 /**
- * Extract commit `sha`'s core package and wire modules into a new directory under `parent`, resolving its own core
- * as `@kixel-ai/quest-core` and every other package from `root`'s node_modules, which encloses `parent`. Returns the
- * tree and how to remove it. Throws `MissingWireError` when the commit lacks a wire module.
+ * Extract commit `sha`'s core and protocol packages and wire modules into a new directory under `parent`, resolving
+ * its own core and protocol (when it has one) as `@kixel-ai/quest-core` and `@kixel-ai/quest-protocol`, and every
+ * other package from `root`'s node_modules, which encloses `parent`. Returns the tree and how to remove it. Throws
+ * `MissingWireError` when the commit lacks a wire module.
  */
 export function extract(root: string, sha: string, parent: string): { dir: string; remove(): void } {
 	mkdirSync(parent, { recursive: true });
@@ -123,7 +133,8 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 		const missing = [PARSERS_PATH, PAYLOADS_PATH].filter((path) => !held.includes(path));
 		if (missing.length > 0) throw missingError(`commit ${sha.slice(0, 12)}`, missing);
 		const tar = join(dir, "tree.tar");
-		git(root, "archive", `--output=${tar}`, sha, "packages/core", PARSERS_PATH, PAYLOADS_PATH);
+		const own = WORKSPACES.filter(([path]) => git(root, "ls-tree", "--name-only", sha, "--", path).trim() !== "");
+		git(root, "archive", `--output=${tar}`, sha, ...own.map(([path]) => path), PARSERS_PATH, PAYLOADS_PATH);
 		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.
 		const unpacked = spawnSync("tar", ["-xf", "tree.tar"], { cwd: dir, encoding: "utf8" });
 		if (unpacked.error) throw unpacked.error;
@@ -131,7 +142,7 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 		rmSync(tar);
 		mkdirSync(join(dir, "node_modules/@kixel-ai"), { recursive: true });
 		// A junction, which Windows creates without Developer Mode, needs an absolute target; elsewhere it is a symlink.
-		symlinkSync(join(dir, "packages/core"), join(dir, "node_modules/@kixel-ai/quest-core"), "junction");
+		for (const [path, name] of own) symlinkSync(join(dir, path), join(dir, "node_modules", name), "junction");
 	} catch (error) {
 		remove();
 		throw error;

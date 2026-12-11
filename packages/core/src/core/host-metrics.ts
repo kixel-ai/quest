@@ -1,8 +1,8 @@
 import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
-import { parser } from "./parse";
-import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
-import { isPackageUnitName } from "./unit-name";
+import { parser } from "@kixel-ai/quest-protocol/parse";
+import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "@kixel-ai/quest-protocol/task-cache";
+import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 
 // An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
 // and agent admission waits it logged, and what caching saved it. Names, counters, and task input digests only: no
