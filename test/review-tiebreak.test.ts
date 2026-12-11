@@ -144,9 +144,11 @@ agyFakes(
 		const checks = crossChecks(s.calls());
 		expect(checks).toHaveLength(4);
 		for (const call of checks) {
+			// The fixture's absolute diff path can contain the host harness name.
+			const prompt = call.stdin.replaceAll(s.repo, "<fixture>");
 			// Neither seat learns which model raised what it judges.
 			for (const name of ["gpt-6.2-sol", "claude-opus-5-5", "codex", "Codex", "Opus", "Sol"])
-				expect(call.stdin).not.toContain(name);
+				expect(prompt).not.toContain(name);
 			expect(call.stdin).toContain("[A1] medium src/lib.ts:2 Rounds down");
 		}
 		expect(tiebreaks(s.calls())).toHaveLength(0);
