@@ -67,6 +67,7 @@ import type { Removal } from "./land-watch";
 import {
 	type Disable,
 	disableStage,
+	mergeBranch,
 	type FlakyTest,
 	questName,
 	readFlaky,
@@ -789,7 +790,9 @@ async function take(
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
 		);
-		if (!conflict) writeKnownFlaky(state, checkout, context.root, base.sha);
+		// Off the merge branch the fixer hears of no known flaky test, so it commits no disable.
+		if (!conflict && mergeBranch(context.root, base.sha) === base.ref)
+			writeKnownFlaky(state, checkout, context.root, base.sha);
 		const job: WatchJob = {
 			checkout,
 			started: deps.now(),
@@ -1084,29 +1087,40 @@ async function collect(
 							: (result.cause ?? "unchanged")
 						: "handback";
 		// Only a flaky verdict counts for its test across every PR, whatever becomes of this pick.
-		if (outcome === "flaky" && result.action === "requeue")
-			said.push(
-				...recordFlaky(context.root, state, {
-					job: name,
-					number,
-					dropped: job.dropped,
-					jobs: job.runs ?? [],
-					base: job.base,
-					checkout: job.checkout,
-					packs: job.packs,
-					failure,
-					result,
-					attribution,
-				}),
-			);
+		let repeated: string | undefined;
+		if (outcome === "flaky" && result.action === "requeue") {
+			const flaky = recordFlaky(context.root, state, {
+				job: name,
+				number,
+				dropped: job.dropped,
+				jobs: job.runs ?? [],
+				base: job.base,
+				checkout: job.checkout,
+				packs: job.packs,
+				failure,
+				result,
+				attribution,
+			});
+			said.push(...flaky.output);
+			repeated = flaky.handback;
+		}
 		const rule = stopRule(
 			record!.rounds.filter((item) => item.job !== name),
 			{ outcome, failure },
 		);
 		if (rule) handback = stopReason(rule, { outcome, failure });
+		else if (repeated) handback = repeated;
 		round = rule
 			? { job: name, outcome: "handback", before: entry.head, failure, rule }
-			: { job: name, outcome, before: entry.head, failure, ...(outcome === "handback" ? {} : { after: head }) };
+			: repeated
+				? { job: name, outcome: "handback", before: entry.head, failure }
+				: {
+						job: name,
+						outcome,
+						before: entry.head,
+						failure,
+						...(outcome === "handback" ? {} : { after: head }),
+					};
 		saveRound(state, number, record!, round);
 	}
 
