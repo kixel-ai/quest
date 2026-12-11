@@ -366,7 +366,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
 				"run runs only weekly tests, which run after only weekly tests and setup steps, and no other run " +
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
-				"no pr, gate, release-gate, or other nightly test may run after. --only selects the " +
+				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
 				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
 				"runs after.\n\n" +
