@@ -4380,10 +4380,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
-`quest context` prints the rules agents follow in every task with the unconditional
-rule files that fit its limit, `quest context <pack...>`
-prints on-demand topic packs and `quest context rule:<name>` standard rule files
-(`--list` lists both), and `quest guide`
+`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -4430,14 +4428,17 @@ when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
 `SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
-`Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
-than spilling them to a file, through the hook's `additionalContextLimit`.
-The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
-`~/.claude/rules/*.md`) that Claude Code loads itself, and both harnesses the
-user's `~/.agents/rules` and the repository's `.agents/rules`. Rules under
-`~/.agents/repo-rules` load only in checkouts whose GitHub `origin` their
-required `repos:` frontmatter names (`owner/repo` or `owner/*`); `quest context --help`
-says when. A new session's `SessionStart` (startup or clear) and a Claude Code
+`Quests: ` line, and nothing elsewhere. They also add the primary language
+packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
+for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
+for `flake.nix`), once per session; agents print other packs with
+`quest context <pack>` when their work needs them. Claude Code caps each hook's
+context at 10,000 characters, so its packs come from a second `SessionStart`
+and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
+packs in full, rather than spilling them to a file, through the hook's
+`additionalContextLimit`. Quest loads no rule files: Claude Code reads its
+native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
+overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
@@ -4454,38 +4455,22 @@ PRs too.
 [worktree hooks](#claude-code-checkouts).
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
-hook on shell commands, file edits, and question dialogs denies, with the rule
-as the reason:
+hook on shell commands and question dialogs denies, with the rule as the reason:
 
-- an edit, commit message, or new GitHub post that adds an em dash outside a
-  `>` quote line;
 - a `git push` whose refspecs lack a `:`;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- a new GitHub post (`gh pr create`, `comment`, or `review`, `gh issue create`
-  or `comment`, or `gh api` with a `body` field) without a `(Written by ...)`
-  line;
-- a scratch file written under `/tmp`, outside the checkout, by a redirection,
-  `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start`, `resume`, or `wait` in a shell call that uses
-  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
-  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
-  own harness-managed task and collect its completion notification or use the
-  harness's wait.
-- loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
-  which starves sibling agents;
-- `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
-  workspace whose `.config/nextest.toml` kills hung tests with
-  `terminate-after`, since plain `cargo test` skips it, unless the command
-  starts with `QUEST_USER_ASKED=1` because the user asked for it;
+- loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
   whose own tool description puts the mark first, starts or ends with it).
 
+It never runs on file reads or edits.
+
 Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
-its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
+its `run_command` and `ask_question` calls, since
 its hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --agy` denies the call instead, naming why; only a
@@ -4520,13 +4505,8 @@ Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
 
-The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
-`--body-file -` with a here-document, or a body file. A file
-is read only when its command is the only one on the command line; after
-another command, or piped into `gh`, a body passes unread, since it may hold
-something else by the time the command runs. `quest context` still prints these rules,
-under a last `Checked` section that the hook leaves out, for agents without
-it.
+`quest context` still prints these rules, under a last `Checked` section that
+the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with, as for the worktree
 hooks. Codex asks you to trust the hooks once, and after each upgrade that

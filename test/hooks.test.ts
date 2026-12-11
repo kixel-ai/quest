@@ -1,7 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -18,6 +18,7 @@ import {
 	CODEX_HOOK_COMMAND,
 	CONTEXT_LIMIT,
 	HOOK_COMMAND,
+	PACKS_HOOK_COMMAND,
 	type Target,
 	WORKTREE_COMMAND,
 	WORKTREE_HOOKS,
@@ -25,17 +26,14 @@ import {
 	hook,
 	settingsPath,
 	setup,
-	startContext,
 	targets,
 } from "../packages/cli/src/hooks";
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
-import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
+import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/context";
 import { readRouting } from "../packages/cli/src/routing";
-import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
-import { git } from "../packages/cli/src/git";
 import { noteClaim, readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const EM_DASH = String.fromCharCode(0x2014);
@@ -60,8 +58,17 @@ test("setup creates the settings file with the timeout and every hook, then chan
 	]);
 	const settings = read(path);
 	expect(settings.env).toEqual(CLAUDE_ENV);
-	for (const { event, matcher, settings: extra } of CLAUDE_HOOKS)
-		expect(settings.hooks[event]).toEqual([{ ...(matcher ? { matcher } : {}), hooks: [{ ...ours, ...extra }] }]);
+	const groups: Record<string, unknown[]> = {};
+	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of CLAUDE_HOOKS)
+		(groups[event] ??= []).push({
+			...(matcher ? { matcher } : {}),
+			hooks: [{ type: "command", command, ...extra }],
+		});
+	expect(settings.hooks).toEqual(groups);
+	expect(settings.hooks.SubagentStart).toEqual([
+		{ hooks: [ours] },
+		{ hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
+	]);
 	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [{ ...ours, timeout: 60 }] }]);
 	const written = readFileSync(path, "utf8");
 	expect(written.endsWith("}\n")).toBe(true);
@@ -94,7 +101,7 @@ test("setup keeps other settings and hooks in place", () => {
 	const settings = read(path);
 	expect(Object.keys(settings)).toEqual(["theme", "hooks", "env"]);
 	expect(settings.hooks.SessionStart[0]).toEqual(theirs);
-	expect(settings.hooks.SessionStart).toHaveLength(2);
+	expect(settings.hooks.SessionStart).toHaveLength(3);
 	expect(setup(claude(path), { remove: true })).toHaveLength(3);
 	expect(read(path)).toEqual({ theme: "dark", hooks: { SessionStart: [theirs] }, env: { A: "1" } });
 });
@@ -115,9 +122,12 @@ test("setup replaces an earlier version's entries, including one sharing a group
 	const settings = read(path);
 	expect(settings.hooks.PreToolUse).toEqual([
 		{ matcher: "Bash", hooks: [theirs] },
-		{ matcher: CLAUDE_HOOKS[2]!.matcher, hooks: [ours] },
+		{ matcher: "Bash|AskUserQuestion", hooks: [ours] },
 	]);
-	expect(settings.hooks.SessionStart).toEqual([{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] }]);
+	expect(settings.hooks.SessionStart).toEqual([
+		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
+		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
+	]);
 	expect(setup({ ...claude(path), hooks: [{ event: "Stop" }] })).toEqual([`${path}: installed Quest's hooks`]);
 	expect(Object.keys(read(path).hooks)).toEqual(["PreToolUse", "Stop"]);
 });
@@ -165,7 +175,7 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	const handler = { type: "command", command: AGY_HOOK_COMMAND };
 	const installed = {
 		SessionStart: [handler],
-		PreToolUse: [{ matcher: "run_command|write_file|edit_file|ask_question", hooks: [handler] }],
+		PreToolUse: [{ matcher: "run_command|ask_question", hooks: [handler] }],
 		Stop: [handler],
 	};
 	writeFileSync(path, JSON.stringify(theirs));
@@ -238,6 +248,7 @@ test("setup installs the worktree hooks on request, keeps them on rerun, and rep
 	]);
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
+		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
 		{ hooks: [worktree] },
 	]);
 	expect(Object.keys(settings.hooks).sort()).toEqual(
@@ -247,7 +258,7 @@ test("setup installs the worktree hooks on request, keeps them on rerun, and rep
 	expect(setup(claude(path), { worktrees: true })).toEqual([]);
 
 	expect(setup(claude(path), { worktrees: false })).toEqual([`${path}: installed Quest's hooks`]);
-	expect(Object.keys(read(path).hooks)).toEqual(CLAUDE_HOOKS.map((h) => h.event));
+	expect(Object.keys(read(path).hooks)).toEqual([...new Set(CLAUDE_HOOKS.map((h) => h.event))]);
 	expect(setup(claude(path))).toEqual([]);
 	expect(setup(claude(path), { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
 	setup(claude(path), { remove: true });
@@ -292,6 +303,40 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	expect(JSON.parse(hook({ hook_event_name: event, cwd, source: "compact" }))).toEqual({
 		hookSpecificOutput: { hookEventName: event, additionalContext: CONTEXT },
 	});
+	// No root manifest names a language, so the packs hook adds nothing.
+	expect(hook({ hook_event_name: event, cwd, source: "compact" }, { env: {}, packs: true })).toBe("");
+});
+
+test.each(["SessionStart", "SubagentStart"])(
+	"%s adds the primary language packs for the root's manifests: Claude Code's in a hook of its own, Codex's beside the rules",
+	(event) => {
+		const cwd = checkout(`${REFERENCE_LINE}\n`);
+		const root = dirname(dirname(cwd));
+		for (const file of ["Cargo.toml", "flake.nix"]) writeFileSync(join(root, file), "");
+		// A manifest below the root names no primary language.
+		writeFileSync(join(cwd, "package.json"), "{}");
+		// A directory with a manifest's name is no manifest.
+		mkdirSync(join(root, "package.json"));
+		const input = { hook_event_name: event, cwd, source: "compact" };
+		const packs = contextPacks(["nix", "rust"]);
+		expect(JSON.parse(hook(input, { env: {}, packs: true }))).toEqual({
+			hookSpecificOutput: { hookEventName: event, additionalContext: packs },
+		});
+		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(CONTEXT);
+		expect(JSON.parse(hook(input, { env: {}, codex: true })).hookSpecificOutput.additionalContext).toBe(
+			`${CONTEXT}\n${packs}`,
+		);
+		expect(hook({ ...input, cwd: checkout(null) }, { env: {}, packs: true })).toBe("");
+	},
+);
+
+test("the rules and every primary language pack each fit Claude Code's per-hook context cap", () => {
+	// The stub note's longest form, as a checkout with drifted stubs adds it.
+	const note = 450;
+	expect(CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
+	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
+	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
+	expect(contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
 });
 
 test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
@@ -663,32 +708,9 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 	expect(denied).toBeLessThan(commands.length);
 });
 
-test("Antigravity's PreToolUse checks its file writes, edits, and question dialogs", () => {
+test("Antigravity's PreToolUse checks its question dialogs", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const call = (name: string, args: Record<string, unknown>) => agyHook(agyInput(cwd, name, args));
-	const file = join(cwd, "notes.md");
-	writeFileSync(file, `kept ${EM_DASH} here\n`);
-
-	expect(call("write_file", { Path: file, Content: "plain\n", Overwrite: true })).toBe("");
-	expect(call("write_file", { Path: file, Content: `kept ${EM_DASH} here\nmore\n`, Overwrite: true })).toBe("");
-	expect(agyDenial(call("write_file", { Path: file, Content: `a ${EM_DASH} b\n`, Append: true }))).toBe(RULES.emDash);
-	expect(agyDenial(call("write_file", { Path: "/tmp/scratch.txt", Content: "x" }))).toBe(RULES.tmp);
-	expect(call("edit_file", { Path: file, Target: `kept ${EM_DASH}`, Replacement: `still ${EM_DASH}` })).toBe("");
-	expect(agyDenial(call("edit_file", { Path: file, Target: "here", Replacement: `${EM_DASH} there` }))).toBe(
-		RULES.emDash,
-	);
-	expect(
-		agyDenial(
-			call("edit_file", {
-				Path: file,
-				Edits: [
-					{ Target: "kept", Replacement: "held" },
-					{ Target: "here", Replacement: `there ${EM_DASH}` },
-				],
-			}),
-		),
-	).toBe(RULES.emDash);
-	expect(agyDenial(call("edit_file", { Path: "/tmp/x.md", Target: "a", Replacement: "b" }))).toBe(RULES.tmp);
 
 	const ask = (options: string[]) => call("ask_question", { questions: [{ question: "Which?", options }] });
 	expect(agyDenial(ask(["Keep it", "Drop it"]))).toBe(RULES.recommend);
@@ -720,10 +742,7 @@ test("Antigravity's PreToolUse lets everything through outside Quest, and denies
 	failed(JSON.stringify({ toolCall: { name: "run_command", args: {} } }), "upgrade Antigravity to 1.5.4 or later");
 	// A renamed argument would let the call through unchecked.
 	failed(agyInput(cwd, "run_command", { Command: "pkill node" }), "run_command has no CommandLine argument");
-	failed(
-		agyInput(cwd, "edit_file", { Path: "a", TargetContent: "x" }),
-		"edit_file has no Edits|Replacement argument",
-	);
+	failed(agyInput(cwd, "ask_question", { Question: "Which?" }), "ask_question has no questions argument");
 	failed(
 		JSON.stringify({ hookEventName: "PreToolUse", cwd, toolCall: { name: "run_command", args: [] } }),
 		"toolCall.args",
@@ -896,244 +915,20 @@ test.each([
 	}
 });
 
-test("PreToolUse lazily injects matching topic packs once per session and resets on compact", () => {
+test("PreToolUse adds no context to reads and edits an older setup still sends it", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = sampled();
-	const edit = (file_path: string, extra = {}) =>
-		hook(
-			{
-				hook_event_name: "PreToolUse",
-				cwd,
-				session_id: "s-packs",
-				tool_use_id: "t1",
-				tool_name: "Edit",
-				tool_input: { file_path, old_string: "a", new_string: "b" },
-				...extra,
-			},
-			deps,
-		);
-	const read = (session_id: string, file_path: string) =>
-		hook(
-			{
-				hook_event_name: "PreToolUse",
-				cwd,
-				session_id,
-				tool_use_id: "t0",
-				tool_name: "Read",
-				tool_input: { file_path },
-			},
-			deps,
-		);
-	// First Rust edit injects the rust pack; a second Rust edit injects nothing.
-	expect(JSON.parse(edit("src/lib.rs"))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
-	});
-	expect(edit("src/main.rs")).toBe("");
-	// A session ID of `..` claims inside the state directory and a reset never removes its parent.
-	expect(JSON.parse(edit("src/lib.rs", { session_id: ".." }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
-	});
-	hook({ hook_event_name: "SessionStart", cwd, session_id: "..", source: "startup" }, deps);
-	expect(edit("src/lib.rs", { session_id: ".." })).not.toBe("");
-	expect(existsSync(logDirectory("context", deps.env))).toBe(true);
-	expect(edit("src/main.rs")).toBe("");
-	// A Read in a session whose Edit already loaded the pack injects nothing.
-	expect(read("s-packs", "src/other.rs")).toBe("");
-	// A first Read injects the pack, and neither a later Read nor an Edit repeats it.
-	for (const [session_id, file, pack] of [
-		["s-read-rs", "src/lib.rs", ["rust"]],
-		["s-read-ts", "src/app.ts", ["ts"]],
-		["s-read-ffi", "rs/moq-ffi/src/lib.rs", ["rust", "uniffi"]],
-		["s-read-py", "scripts/tool.py", ["python"]],
-		["s-read-pyproject", "pyproject.toml", ["python"]],
-		["s-read-sh", "scripts/check.sh", ["shell"]],
-		["s-read-envrc", ".envrc", ["shell"]],
-		["s-read-githook", ".githooks/pre-push", ["shell"]],
-		["s-read-workflow", ".github/workflows/ci.yml", ["ci"]],
-		["s-read-quest-toml", "quest.toml", ["ci"]],
-		["s-read-docs", "docs/getting-started.md", ["docs"]],
-		["s-read-doc", "doc/guide.md", ["docs"]],
-	] as const) {
-		expect(JSON.parse(read(session_id, file))).toEqual({
-			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(pack) },
-		});
-		expect(read(session_id, file)).toBe("");
-		expect(edit(file, { session_id })).toBe("");
-	}
-	// A Read of a file no pack covers injects nothing, including reading AGENTS.md/SKILL.md (prompting fires on writes).
-	expect(read("s-read-md", "README.md")).toBe("");
-	expect(read("s-read-agents", "AGENTS.md")).toBe("");
-	expect(read("s-read-skill", ".claude/skills/foo/SKILL.md")).toBe("");
-	// Settings JSON takes no prose prompting rules.
-	expect(edit(".claude/settings.json", { session_id: "s-edit-settings" })).toBe("");
-	// Editing or writing instruction or skill files injects the prompting pack once.
-	for (const [session_id, file] of [
-		["s-edit-agents", "sub/AGENTS.md"],
-		["s-edit-agents-override", "sub/AGENTS.override.md"],
-		["s-edit-review", "REVIEW.md"],
-		["s-edit-skill", "skills/foo/SKILL.md"],
-		["s-edit-rule", ".claude/rules/custom.md"],
-		["s-edit-agents-rule", ".agents/rules/style.md"],
-		["s-edit-repo-rule", ".agents/repo-rules/kixel.md"],
-		["s-edit-asset-skill", "assets/skills/run.md"],
-	] as const) {
-		expect(JSON.parse(edit(file, { session_id }))).toEqual({
-			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
-		});
-		expect(edit(file, { session_id })).toBe("");
-	}
-	// Relative edit paths resolve against the hook's working directory before directory matching.
-	expect(JSON.parse(edit("run.md", { session_id: "s-edit-rel-skill", cwd: join(cwd, "assets", "skills") }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
-	});
-	// Ancestor directories outside the checkout root do not trigger directory-based packs like uniffi.
-	const ffiAncestor = join(tempDir(), "ffi", "site");
-	mkdirSync(join(ffiAncestor, ".git"), { recursive: true });
-	writeFileSync(join(ffiAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
-	expect(JSON.parse(edit("src/app.ts", { session_id: "s-ffi-ancestor", cwd: ffiAncestor }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
-	});
-	// A UniFFI Rust edit injects only the unseen uniffi pack.
-	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
-	});
-	// A PR Bash command injects the pr pack once (including the checkout's `bun run --silent quest` launcher).
-	const prCall = {
-		hook_event_name: "PreToolUse",
-		cwd,
-		session_id: "s-packs",
-		tool_use_id: "t2",
-		tool_name: "Bash",
-		tool_input: { command: "bun run --silent quest pr list" },
-	};
-	expect(hook({ ...prCall, session_id: "s-bun-other", tool_input: { command: "bun run test" } }, deps)).toBe("");
-	expect(JSON.parse(hook(prCall, deps))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["pr"]) },
-	});
-	expect(hook(prCall, deps)).toBe("");
-	// Wrapped and workflow PR commands (`bash -c`, `env`, `quest start|iterate|status`) inject the pr pack once.
-	for (const [session_id, command] of [
-		["s-sh-pr", "env FOO=1 bash -c 'gh pr list'"],
-		["s-start-pr", "quest start quest/m0/foo.md"],
-		["s-iterate-pr", "quest iterate 42"],
-		["s-status-pr", "quest status 42"],
-	] as const) {
-		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual({
-			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["pr"]) },
-		});
-	}
-	// Codex apply_patch injects ts on TypeScript files.
-	expect(
-		JSON.parse(
+	writeFileSync(join(cwd, "lib.rs"), "");
+	for (const [tool_name, tool_input] of [
+		["Read", { file_path: join(cwd, "lib.rs") }],
+		["Edit", { file_path: "/tmp/x.rs", old_string: "a", new_string: `b ${EM_DASH}` }],
+		["apply_patch", { command: "*** Begin Patch\n*** Add File: /tmp/x.ts\n+x\n*** End Patch" }],
+	] as const)
+		expect(
 			hook(
-				{
-					hook_event_name: "PreToolUse",
-					cwd,
-					session_id: "s-packs",
-					turn_id: "turn-1",
-					tool_use_id: "t3",
-					tool_name: "apply_patch",
-					tool_input: { command: "*** Begin Patch\n*** Update File: src/app.ts\n-a\n+b\n*** End Patch" },
-				},
-				deps,
+				{ hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_use_id: "t1", tool_name, tool_input },
+				sampled(),
 			),
-		),
-	).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
-	});
-	// Nix files, justfiles, and `nix`, `nix-*`, or `just` commands, or any command `nix` wraps, inject the nix pack.
-	const nixPack = { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix"]) } };
-	expect(JSON.parse(edit("flake.nix", { session_id: "s-nix-flake" }))).toEqual(nixPack);
-	expect(JSON.parse(edit("nix/shell.nix", { session_id: "s-nix-file" }))).toEqual(nixPack);
-	expect(JSON.parse(edit("Justfile", { session_id: "s-nix-just" }))).toEqual(nixPack);
-	for (const [session_id, command] of [
-		["s-nix-build", "nix build .#quest"],
-		["s-nix-dev", "nix develop -c cargo build"],
-		["s-nix-legacy", "nix-shell --run make"],
-		["s-nix-gate", "quest gate just test"],
-	] as const) {
-		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual(nixPack);
-	}
-	expect(
-		JSON.parse(
-			hook(
-				{ ...prCall, session_id: "s-nix-pr", tool_input: { command: "nix develop --command quest pr list" } },
-				deps,
-			),
-		),
-	).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "pr"]) } });
-	expect(hook({ ...prCall, session_id: "s-nix-not", tool_input: { command: "echo just nix" } }, deps)).toBe("");
-	// Benchmark paths and commands (including taskset-pinned benchmarks) inject the perf pack once without false positives.
-	const perfPack = { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf"]) } };
-	for (const [session_id, file, packs] of [
-		["s-perf-benches", "benches/codec.rs", ["perf", "rust"]],
-		["s-perf-dot-bench", "src/parser.bench.ts", ["perf", "ts"]],
-		["s-perf-dash-bench", "scripts/gate-bench.sh", ["perf", "shell"]],
-	] as const) {
-		expect(JSON.parse(read(session_id, file))).toEqual({
-			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(packs) },
-		});
-		expect(edit(file, { session_id })).toBe("");
-	}
-	expect(JSON.parse(edit("decode.rs", { session_id: "s-perf-rel", cwd: join(cwd, "benches") }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf", "rust"]) },
-	});
-	// Ancestor directories and files outside the checkout (such as Cargo registry sources) do not trigger the perf pack.
-	const benchAncestor = join(tempDir(), "benches", "site");
-	mkdirSync(join(benchAncestor, ".git"), { recursive: true });
-	writeFileSync(join(benchAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
-	expect(JSON.parse(edit("src/app.ts", { session_id: "s-perf-ancestor", cwd: benchAncestor }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
-	});
-	expect(JSON.parse(read("s-perf-outside", join(tempDir(), "criterion", "benches", "main.rs")))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
-	});
-	// Non-benchmark paths do not trigger the perf pack.
-	expect(JSON.parse(edit("src/workbench/perf.ts", { session_id: "s-perf-not-src" }))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
-	});
-	expect(read("s-perf-not-sql", "packages/server/migrations/0016_pr_benchmark.sql")).toBe("");
-	expect(read("s-perf-not-quest", "quest/m1/benchmark/README.md")).toBe("");
-	for (const [session_id, command] of [
-		["s-perf-hyperfine", "hyperfine ./a ./b"],
-		["s-perf-abs", "/usr/bin/perf stat ./bin"],
-		["s-perf-cargo", "cargo +nightly --locked bench --bench codec"],
-		["s-perf-cargo-fg", "cargo flamegraph --bench codec"],
-		["s-perf-script", "scripts/gate-bench.sh overhead"],
-		["s-perf-taskset", "taskset -c 2 hyperfine ./bin"],
-	] as const) {
-		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual(perfPack);
-		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");
-	}
-	expect(
-		JSON.parse(
-			hook(
-				{
-					...prCall,
-					session_id: "s-nix-perf",
-					tool_input: { command: "nix develop -c taskset -c 2 hyperfine ./bin" },
-				},
-				deps,
-			),
-		),
-	).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "perf"]) },
-	});
-	for (const [session_id, command] of [
-		["s-perf-not-echo", "echo perf hyperfine cargo bench scripts/gate-bench.sh"],
-		["s-perf-not-test", "cargo test perf_regression"],
-		["s-perf-not-pid", "taskset -pc 0,2 700"],
-		["s-perf-not-prefix", "performance-check ./bin"],
-	] as const) {
-		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");
-	}
-	// Resume preserves injected packs; compact resets them so they re-inject on next matching edit.
-	hook({ hook_event_name: "SessionStart", cwd, session_id: "s-packs", source: "resume" }, deps);
-	expect(edit("src/lib.rs")).toBe("");
-	hook({ hook_event_name: "SessionStart", cwd, session_id: "s-packs", source: "compact" }, deps);
-	expect(JSON.parse(edit("src/lib.rs"))).toEqual({
-		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
-	});
+		).toBe("");
 });
 
 test("hook refuses malformed input and events it does not handle", () => {
@@ -1141,335 +936,16 @@ test("hook refuses malformed input and events it does not handle", () => {
 	expect(() => hook({ hook_event_name: "Notification", cwd: "/" })).toThrow("quest setup");
 });
 
-/** Write each of `files`, a path to its contents, or a link to its target when the contents start with `-> `. */
-function plant(files: Record<string, string>): void {
-	for (const [path, contents] of Object.entries(files)) {
-		mkdirSync(dirname(path), { recursive: true });
-		if (contents.startsWith("-> ")) symlinkSync(contents.slice(3), path);
-		else writeFileSync(path, contents);
-	}
-}
-
-/** A checkout using Quest with the standard rule files a user and the repository keep, and hooks to call in it. */
-function ruled() {
-	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const root = join(cwd, "..", "..");
-	const home = tempDir();
-	plant({
-		[join(home, ".claude", "rules", "always.md")]: "# User always\n",
-		[join(home, ".claude", "rules", "rust.md")]: '---\npaths:\n  - "**/*.rs"\n---\n# User rust\n',
-		[join(home, ".agents", "rules", "docs.md")]: "---\npaths: docs/**\n---\n# Agents docs\n",
-		[join(root, ".claude", "rules", "web", "ts.md")]: '---\npaths: ["src/**/*.{ts,tsx}"]\n---\n# Repo ts\n',
-		// The usual mirror for harnesses that read `.agents`, which must not load anything twice.
-		[join(root, ".agents", "rules")]: "-> ../.claude/rules",
-	});
-	const env = { ...sampled().env, HOME: home };
-	const call = (input: Record<string, unknown>, codex: boolean) => {
-		const output = hook({ cwd, session_id: "s1", tool_use_id: "t1", ...input }, { env, codex });
-		return output === "" ? "" : (JSON.parse(output).hookSpecificOutput.additionalContext as string);
-	};
-	// Codex's hooks run `quest hook --codex`, since its SessionStart input looks like Claude Code's.
-	const start = (codex: boolean, source = "startup") => call({ hook_event_name: "SessionStart", source }, codex);
-	const claude = (tool_name: string, file_path: string) =>
-		call({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } }, false);
-	const codex = (tool_name: string, tool_input: Record<string, unknown>) =>
-		call({ hook_event_name: "PreToolUse", tool_name, tool_input, turn_id: "u1" }, true);
-	const patch = (header: string) =>
-		codex("apply_patch", { command: `*** Begin Patch\n*** ${header}\n*** End Patch` });
-	return { cwd, root, home, env, start, claude, codex, patch };
-}
-
-test("Codex gets every rule file: unconditional ones at session start, path-scoped ones once per session", () => {
-	const { root, start, codex, patch } = ruled();
-	expect(start(true)).toBe(`${CONTEXT}\n# User always\n`);
-	expect(codex("Bash", { command: "ls" })).toBe("");
-	// A user rule named like a built-in pack loads beside it, not instead of it.
-	expect(patch("Update File: src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
-	expect(patch("Update File: src/other.rs")).toBe("");
-	// Relative globs match the checkout-relative path, braces included, from a cwd below the root, deletions too.
-	expect(patch("Delete File: ../app.tsx")).toBe(`${contextPacks(["ts"])}\n# Repo ts\n`);
-	expect(patch(`Add File: ${join(root, "docs", "guide.md")}`)).toBe(`${contextPacks(["docs"])}\n# Agents docs\n`);
-	// Compaction summarizes the rules away, so they load again; resuming keeps them.
-	start(true, "resume");
-	expect(patch("Update File: src/lib.rs")).toBe("");
-	start(true, "compact");
-	expect(patch("Update File: src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
-});
-
-test("Claude Code gets only the rule files outside .claude/rules, which it loads itself", () => {
-	const { home, start, claude } = ruled();
-	expect(start(false)).toBe(CONTEXT);
-	expect(claude("Read", "src/lib.rs")).toBe(contextPacks(["rust"]));
-	expect(claude("Edit", "../app.ts")).toBe(contextPacks(["ts"]));
-	expect(claude("Read", "../../docs/guide.md")).toBe(`${contextPacks(["docs"])}\n# Agents docs\n`);
-	// A relative glob never matches a file outside the checkout.
-	expect(claude("Read", join(tempDir(), "docs", "x.md"))).toBe("");
-	plant({
-		[join(home, ".agents", "rules", "plain.md")]: "# Agents always\n",
-		// A user's `.agents/rules` file that is a copy of a Claude Code one stays Claude Code's.
-		[join(home, ".agents", "rules", "copy.md")]: `-> ${join(home, ".claude", "rules", "always.md")}`,
-	});
-	expect(start(false)).toBe(`${CONTEXT}\n# Agents always\n`);
-	// An absolute glob matches an absolute path anywhere.
-	const notes = tempDir();
-	plant({ [join(home, ".agents", "rules", "notes.md")]: `---\npaths: ${join(notes, "**")}\n---\n# Notes\n` });
-	expect(claude("Read", join(notes, "a.txt"))).toBe("# Notes\n");
-});
-
-test("rule discovery counts a linked copy once and keeps the repository's to tracked files inside its checkout", () => {
-	const { root, home, env } = ruled();
-	const outside = tempDir();
-	plant({
-		[join(outside, "secret.md")]: "# Secret\n",
-		[join(outside, "rules", "leak.md")]: "# Leaked dir\n",
-		[join(root, "docs", "shared.md")]: "# Shared\n",
-		[join(root, "docs", "private.md")]: "# Private\n",
-		[join(home, ".agents", "rules", "dangling.md")]: `-> ${join(outside, "missing.md")}`,
-		[join(root, ".claude", "rules", "secret.md")]: `-> ${join(outside, "secret.md")}`,
-		[join(root, ".claude", "rules", "outside")]: `-> ${join(outside, "rules")}`,
-		[join(root, ".claude", "rules", "shared.md")]: "-> ../../docs/shared.md",
-		[join(root, ".claude", "rules", "private.md")]: "-> ../../docs/private.md",
-		[join(root, ".claude", "rules", "loop")]: "-> .",
-		[join(root, ".claude", "rules", "cycle-a.md")]: "-> cycle-b.md",
-		[join(root, ".claude", "rules", "cycle-b.md")]: "-> cycle-a.md",
-	});
-	// Until git can read the checkout, it cannot vouch for a linked rule.
-	expect(discoverRules(root, env).find((rule) => rule.name === "shared")).toMatchObject({
-		error: expect.stringContaining("links to a file git cannot check"),
-	});
-	git(root, ["init", "-q"]);
-	git(root, ["add", "docs/shared.md"]);
-	const found = discoverRules(root, env).map((rule) => [rule.name, rule.native, "error" in rule ? rule.error : "ok"]);
-	expect(found).toEqual([
-		["always", true, "ok"],
-		["rust", true, "ok"],
-		["cycle-a", true, expect.stringContaining("cannot read")],
-		["cycle-b", true, expect.stringContaining("cannot read")],
-		["private", true, "links to a file git does not track"],
-		["shared", true, "ok"],
-		["web/ts", true, "ok"],
-		["docs", false, "ok"],
-	]);
-	// A user's own links may leave their home: they are the user's.
-	plant({ [join(home, ".agents", "rules", "notes.md")]: `-> ${join(outside, "secret.md")}` });
-	expect(discoverRules(root, env).map((rule) => rule.name)).toContain("notes");
-	// A repository whose rules directory itself leaves the checkout keeps none of it.
-	const other = join(checkout(`${REFERENCE_LINE}\n`), "..", "..");
-	plant({ [join(other, ".claude", "rules")]: `-> ${join(outside, "rules")}` });
-	expect(discoverRules(other, { HOME: tempDir() })).toEqual([]);
-	// Claude Code handles its own rule files, so their read errors go unreported there.
-	const { start } = ruled();
-	expect(start(false)).toBe(CONTEXT);
-	// A reverse mirror, `.claude/rules -> ../.agents/rules`, still loads a rule git does not track yet,
-	// since `.agents/rules` reaches it without a link; Claude Code reaches it first, so it stays its own.
-	const reverse = join(checkout(`${REFERENCE_LINE}\n`), "..", "..");
-	plant({
-		[join(reverse, ".agents", "rules", "new.md")]: "# New\n",
-		[join(reverse, ".claude", "rules")]: "-> ../.agents/rules",
-	});
-	// So does one in a directory the walk first reaches through an alias, `frontend -> web`.
-	plant({
-		[join(reverse, ".agents", "rules", "web", "page.md")]: "# Page\n",
-		[join(reverse, ".agents", "rules", "frontend")]: "-> web",
-	});
-	git(reverse, ["init", "-q"]);
-	expect(discoverRules(reverse, { HOME: tempDir() }).map((rule) => [rule.name, rule.native, "body" in rule])).toEqual(
-		[
-			["new", true, true],
-			["web/page", true, true],
-		],
-	);
-});
-
-test("rule frontmatter takes standard paths globs and reports what it cannot read", () => {
-	expect(parseRule("# Plain\n")).toEqual({ paths: [], repos: [], body: "# Plain\n" });
-	expect(parseRule("---\n---\n# Empty\n")).toEqual({ paths: [], repos: [], body: "# Empty\n" });
-	expect(parseRule("---\r\ndescription: x\r\n---\r\n# CRLF\r\n")).toEqual({
-		paths: [],
-		repos: [],
-		body: "# CRLF\r\n",
-	});
-	expect(parseRule('---\npaths: "*.rs"\n---\nbody')).toEqual({ paths: ["*.rs"], repos: [], body: "body" });
-	expect(parseRule("---\npaths:\n  - a/**\n  - b/*.ts\n---\n")).toEqual({
-		paths: ["a/**", "b/*.ts"],
-		repos: [],
-		body: "",
-	});
-	expect(parseRule("---\npaths: [a\n---\n")).toHaveProperty("error");
-	expect(parseRule("---\npaths: [1]\n---\n")).toEqual({ error: "`paths` is not a glob or a list of globs" });
-	expect(parseRule("---\n- a\n---\n")).toEqual({ error: "frontmatter is not a YAML mapping" });
-	expect(parseRule("---\npaths: a\n")).toEqual({ error: "frontmatter has no closing `---` line" });
-	expect(parseRule("\uFEFF---\npaths: a\n---\nbody")).toEqual({ paths: ["a"], repos: [], body: "body" });
-	// A malformed rule file is counted at session start and skipped, never failing the hook.
-	const { home, start, patch } = ruled();
-	plant({ [join(home, ".agents", "rules", "bad.md")]: "---\npaths: [\n---\n# Bad\n" });
-	expect(start(true)).toBe(
-		`${CONTEXT}\nQuest skipped 1 rule file it could not read; \`quest context --list\` says why.\n\n# User always\n`,
-	);
-	expect(patch("Update File: src/lib.rs")).not.toContain("# Bad");
-});
-
-test("a start context keeps within the limit, naming the unconditional rules that do not fit", () => {
-	const rule = (name: string, size: number) => ({
-		name,
-		path: `/rules/${name}.md`,
-		real: `/rules/${name}.md`,
-		native: false,
-		paths: [],
-		repos: [],
-		body: "x".repeat(size),
-	});
-	const head = "h".repeat(5_000);
-	const fits = startContext(head, [rule("a", 2_000), rule("b", 2_000)]);
-	expect(fits).toBe(`${head}\n${"x".repeat(2_000)}\n\n${"x".repeat(2_000)}\n`);
-	const over = startContext(head, [rule("a", 3_000), rule("big", 4_000), rule("c", 1_000)]);
-	expect(over.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
-	expect(over).toContain(`\n${"x".repeat(3_000)}\n\n${"x".repeat(1_000)}\n`);
-	expect(over).toEndWith("These rules did not fit in this context; `quest context <name>` prints one: rule:big.\n");
-	// When even the names do not fit, it points to the list.
-	const crowded = startContext("h".repeat(CONTEXT_LIMIT - 100), [rule("n".repeat(200), 500)]);
-	expect(crowded.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
-	expect(crowded).toEndWith("`quest context --list` lists them.\n");
-});
-
-test("quest context lists the rule files and prints one as rule:<name>, apart from its namesake pack", () => {
-	const { root } = ruled();
-	plant({
-		[join(process.env.HOME!, ".claude", "rules", "rust.md")]: '---\npaths: ["**/*.rs"]\n---\n# User rust\n',
-		[join(process.env.HOME!, ".claude", "rules", "always.md")]: "# User always\n",
-		[join(root, ".claude", "rules", "bad.md")]: "---\npaths: [\n",
-	});
-	const list = run("--root", root, "context", "--list");
-	expect(list.code).toBe(0);
-	expect(list.stdout).toContain("perf - Benchmark vetting");
-	expect(list.stdout).toContain("rust - Rust crate conventions");
-	expect(list.stdout).toContain(
-		`\nrule:rust - ${join(process.env.HOME!, ".claude", "rules", "rust.md")} (paths: **/*.rs)\n`,
-	);
-	expect(list.stdout).toContain(
-		`\nrule:web/ts - ${join(root, ".claude", "rules", "web", "ts.md")} (paths: src/**/*.{ts,tsx})\n`,
-	);
-	expect(list.stdout).toContain(
-		`\nrule:bad - ${join(root, ".claude", "rules", "bad.md")} (skipped: frontmatter has no closing \`---\` line)\n`,
-	);
-	expect(run("--root", root, "context", "rust").stdout).toBe(contextPacks(["rust"]));
-	expect(run("--root", root, "context", "perf").stdout).toBe(contextPacks(["perf"]));
-	expect(run("--root", root, "context", "rust", "rule:rust").stdout).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
-	expect(run("--root", root, "context", "rule:web/ts").stdout).toBe("# Repo ts\n");
-	// Without a name, it prints the unconditional rules for agents whose harness runs no hook, skipped ones counted.
-	expect(run("--root", root, "context").stdout).toBe(
-		`${CONTEXT}\n${CHECKED_CONTEXT}\nQuest skipped 1 rule file it could not read; \`quest context --list\` says why.\n\n# User always\n`,
-	);
-	// A readable namesake prints even when another of the name cannot be read.
-	plant({ [join(root, ".claude", "rules", "always.md")]: "---\npaths: [\n" });
-	expect(run("--root", root, "context", "rule:always").stdout).toBe("# User always\n");
-	const bad = run("--root", root, "context", "rule:bad");
-	expect(bad.code).toBe(2);
-	expect(bad.stderr).toContain("frontmatter has no closing");
-	expect(run("--root", root, "context", "rule:nope").stderr).toContain("no rule named rule:nope");
-	expect(run("--root", root, "context", "nope").stderr).toContain("rule files take `rule:<name>`");
-});
-
-/** A `ruled` checkout whose GitHub `origin` is `url`, with `~/.agents/repo-rules` holding `files`. */
-function repoRuled(url: string | null, files: Record<string, string>) {
-	const ruledCheckout = ruled();
-	git(ruledCheckout.root, ["init", "-q"]);
-	if (url !== null) git(ruledCheckout.root, ["remote", "add", "origin", url]);
-	plant(
-		Object.fromEntries(
-			Object.entries(files).map(([name, text]) => [
-				join(ruledCheckout.home, ".agents", "repo-rules", name),
-				text,
-			]),
-		),
-	);
-	return ruledCheckout;
-}
-
-test("rule frontmatter requires repos under ~/.agents/repo-rules and refuses it elsewhere", () => {
-	expect(parseRule("---\nrepos: Kixel-AI/quest\n---\nbody", true)).toEqual({
-		paths: [],
-		repos: ["Kixel-AI/quest"],
-		body: "body",
-	});
-	expect(parseRule("---\nrepos: [a/*, b/c]\npaths: src/**\n---\n", true)).toEqual({
-		paths: ["src/**"],
-		repos: ["a/*", "b/c"],
-		body: "",
-	});
-	const missing = { error: "`repos` is required under ~/.agents/repo-rules" };
-	expect(parseRule("# Plain\n", true)).toEqual(missing);
-	expect(parseRule("---\n---\n", true)).toEqual(missing);
-	expect(parseRule("---\npaths: a\n---\n", true)).toEqual(missing);
-	const malformed = { error: "`repos` is not an `owner/repo` or `owner/*`, or a non-empty list of them" };
-	for (const repos of ["[]", "quest", "a/b/c", "'*/quest'", "a/q*", "[1]", "https://github.com/a/b"])
-		expect(parseRule(`---\nrepos: ${repos}\n---\n`, true)).toEqual(malformed);
-	expect(parseRule("---\nrepos: a/b\n---\n")).toEqual({ error: "`repos` is read only under ~/.agents/repo-rules" });
-	expect(parseRule("---\nrepos:\n---\n")).toEqual({ error: "`repos` is read only under ~/.agents/repo-rules" });
-});
-
-test("~/.agents/repo-rules load only where repos names the checkout's GitHub origin", () => {
-	const files = {
-		"exact.md": "---\nrepos: KIXEL-AI/Quest\n---\n# Exact\n",
-		"org.md": "---\nrepos: [other/x, kixel-ai/*]\n---\n# Org\n",
-		"elsewhere.md": "---\nrepos: moq-dev/moq\n---\n# Elsewhere\n",
-		"docs.md": "---\nrepos: kixel-ai/quest\npaths: docs/**\n---\n# Scoped docs\n",
-		"bad.md": "# No repos\n",
-	};
-	const { root, home, start, claude } = repoRuled("git@github.com:kixel-ai/quest.git", files);
-	const skipped = "\nQuest skipped 1 rule file it could not read; `quest context --list` says why.\n";
-	expect(start(false)).toBe(`${CONTEXT}${skipped}\n# Exact\n\n# Org\n`);
-	expect(start(true)).toBe(`${CONTEXT}${skipped}\n# User always\n\n# Exact\n\n# Org\n`);
-	// `repos:` composes with `paths:`: both must match.
-	expect(claude("Read", "../../docs/guide.md")).toBe(`${contextPacks(["docs"])}\n# Agents docs\n\n# Scoped docs\n`);
-	// Misplaced `repos:` in any other rules directory is an error, never a global rule.
-	plant({
-		[join(home, ".agents", "rules", "leak.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
-		[join(home, ".claude", "rules", "leak2.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
-		[join(root, ".claude", "rules", "leak3.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
-	});
-	const env = { HOME: home };
-	const errors = discoverRules(root, env).flatMap((rule) => ("error" in rule ? [[rule.name, rule.error]] : []));
-	expect(errors).toEqual([
-		["leak2", "`repos` is read only under ~/.agents/repo-rules"],
-		["leak3", "`repos` is read only under ~/.agents/repo-rules"],
-		["leak", "`repos` is read only under ~/.agents/repo-rules"],
-		["bad", "`repos` is required under ~/.agents/repo-rules"],
-	]);
-	const repoRules = (r: string, e: NodeJS.ProcessEnv) =>
-		discoverRules(r, e).flatMap((rule) => (rule.path.includes("repo-rules") && "body" in rule ? [rule.name] : []));
-	expect(repoRules(root, env)).toEqual(["docs", "exact", "org"]);
-	// Without a GitHub origin, no `repos:` rule matches.
-	expect(repoRules(repoRuled(null, files).root, env)).toEqual([]);
-	expect(repoRules(repoRuled("https://gitlab.com/kixel-ai/quest.git", files).root, env)).toEqual([]);
-	expect(repoRules(repoRuled("https://github.com/kixel-ai/other", files).root, env)).toEqual(["org"]);
-});
-
-test("quest context lists repos scopes and inlines matching unconditional rules within the limit", () => {
-	const { root } = repoRuled("https://github.com/kixel-ai/quest.git", {});
-	const home = process.env.HOME!;
-	plant({
-		[join(home, ".agents", "repo-rules", "quest.md")]: "---\nrepos: kixel-ai/quest\npaths: src/**\n---\n# Q\n",
-		[join(home, ".agents", "repo-rules", "org.md")]: "---\nrepos: kixel-ai/*\n---\n# Org rule\n",
-		[join(home, ".agents", "repo-rules", "moq.md")]: "---\nrepos: moq-dev/moq\n---\n# Moq\n",
-		[join(home, ".agents", "repo-rules", "big.md")]: `---\nrepos: kixel-ai/*\n---\n${"x".repeat(CONTEXT_LIMIT)}\n`,
-	});
-	try {
-		const list = run("--root", root, "context", "--list").stdout;
-		expect(list).toContain(
-			`\nrule:quest - ${join(home, ".agents", "repo-rules", "quest.md")} (repos: kixel-ai/quest; paths: src/**)\n`,
-		);
-		expect(list).toContain(
-			`\nrule:org - ${join(home, ".agents", "repo-rules", "org.md")} (repos: kixel-ai/*; always)\n`,
-		);
-		expect(list).not.toContain("rule:moq");
-		const printed = run("--root", root, "context").stdout;
-		expect(printed).toStartWith(`${CONTEXT}\n${CHECKED_CONTEXT}`);
-		expect(printed).toContain("\n# Org rule\n");
-		expect(printed).not.toContain("# Moq");
-		expect(printed).not.toContain("# Q\n");
-		expect(printed).toEndWith("`quest context <name>` prints one: rule:big.\n");
-	} finally {
-		rmSync(join(home, ".agents", "repo-rules"), { recursive: true, force: true });
-	}
+test("quest context prints the rules for a hookless harness, lists its packs, and prints them by name", () => {
+	const root = tempDir();
+	expect(run("--root", root, "context").stdout).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+	const list = run("--root", root, "context", "--list").stdout;
+	expect(list).toContain("pr - Pull request hygiene");
+	expect(list).toContain("rust - Rust crate conventions");
+	expect(run("--root", root, "context", "Rust", "perf").stdout).toBe(contextPacks(["perf", "rust"]));
+	expect(run("--root", root, "context", "pr").stdout).toStartWith("## PR hygiene\n");
+	const missing = run("--root", root, "context", "nope");
+	expect(missing.code).toBe(2);
+	expect(missing.stderr).toContain("no context pack named nope");
+	expect(run("--root", root, "context", "--list", "rust").stderr).toContain("--list takes no names");
 });

@@ -13,18 +13,7 @@ import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
-import {
-	type Rule,
-	claimSessionPacks,
-	contextPacks,
-	discoverRules,
-	packsForToolCall,
-	resetSessionPacks,
-	ruleBodies,
-	ruleKey,
-	rulesForPaths,
-	toolPaths,
-} from "./context";
+import { languageContext } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
@@ -34,6 +23,9 @@ import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
+
+/** The command Claude Code's language-pack hooks run, since it caps each hook's context at `CONTEXT_LIMIT`. */
+export const PACKS_HOOK_COMMAND = "quest hook --packs";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
 export const CODEX_HOOK_COMMAND = "quest hook --codex";
@@ -68,26 +60,30 @@ const SESSION_END_TIMEOUT = 60;
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
  * rules; SubagentStart gives each subagent the same rules, since it starts
- * without the session's. PreToolUse blocks the calls that break a rule a
- * program can check, its question dialogs included. Stop and SubagentStop
- * refuse to end a turn while a gate the agent started still runs in the
- * background, and so do agent turns and waits, except in an attended session's
- * Stop. Stop, SubagentStop and SessionEnd queue records and start a flush.
+ * without the session's. A second hook on each adds the checkout's primary
+ * language packs, within its own context cap. PreToolUse blocks the shell
+ * calls and question dialogs that break a rule a program can check. Stop and
+ * SubagentStop refuse to end a turn while a gate the agent started still runs
+ * in the background, and so do agent turns and waits, except in an attended
+ * session's Stop. Stop, SubagentStop and SessionEnd queue records and start a
+ * flush.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
+	{ event: "SessionStart", matcher: SESSION, command: PACKS_HOOK_COMMAND },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion" },
+	{ event: "SubagentStart", command: PACKS_HOOK_COMMAND },
+	{ event: "PreToolUse", matcher: "Bash|AskUserQuestion" },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
 ];
 
 /**
- * The same for Codex, whose shell commands match as Bash, whose file edits
- * are `apply_patch`, and whose question tools are `request_user_input` and its
- * asynchronous twin. Codex spills hook context beyond a token limit, about
- * 2,500 by default, to a file; the rules' character cap bounds their tokens.
+ * The same for Codex, whose shell commands match as Bash, and whose question
+ * tools are `request_user_input` and its asynchronous twin. Codex spills hook
+ * context beyond a token limit, about 2,500 by default, to a file; raising it
+ * to `CONTEXT_LIMIT` tokens holds the rules and language packs in one output.
  */
 export const CODEX_HOOKS: readonly HookEntry[] = [
 	{
@@ -98,9 +94,8 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 	},
 	{
 		event: "PreToolUse",
-		matcher: "Bash|apply_patch|request_user_input|request_user_input_async",
+		matcher: "Bash|request_user_input|request_user_input_async",
 		command: CODEX_HOOK_COMMAND,
-		settings: { additionalContextLimit: CONTEXT_LIMIT },
 	},
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
 	{ event: "SubagentStop", command: CODEX_HOOK_COMMAND },
@@ -108,8 +103,8 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 ];
 
 /**
- * The same for Antigravity, whose shell, file write, file edit, and question
- * tools are `run_command`, `write_file`, `edit_file`, and `ask_question`. Its
+ * The same for Antigravity, whose shell and question tools are `run_command`
+ * and `ask_question`. Its
  * PreToolUse output can only allow, deny, or ask, so it adds no context, and
  * it blocks in every writable mode: `--dangerously-skip-permissions`,
  * `accept-edits`, and the default. SessionStart keeps where each conversation
@@ -117,7 +112,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
  */
 export const AGY_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", command: AGY_HOOK_COMMAND },
-	{ event: "PreToolUse", matcher: "run_command|write_file|edit_file|ask_question", command: AGY_HOOK_COMMAND },
+	{ event: "PreToolUse", matcher: "run_command|ask_question", command: AGY_HOOK_COMMAND },
 	{ event: "Stop", command: AGY_HOOK_COMMAND },
 ];
 
@@ -335,6 +330,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		handler.type === "command" &&
 		typeof handler.command === "string" &&
 		(handler.command === HOOK_COMMAND ||
+			handler.command === PACKS_HOOK_COMMAND ||
 			handler.command === CODEX_HOOK_COMMAND ||
 			handler.command.endsWith(WORKTREE_COMMAND))
 	);
@@ -381,8 +377,10 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** Whether Codex runs the hook (`quest hook --codex`), which loads no rule files itself. */
+	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
+	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
+	packs?: boolean;
 	/** Start a records flush in the background once a stop queued a record; absent under test. */
 	flush?: () => void;
 }
@@ -395,7 +393,8 @@ const BLOCK_ON_TASKS =
  * What `quest hook` prints for the Claude Code or Codex hook event in `input`,
  * or "" when it adds nothing, in a repository whose root instructions carry
  * Quest's reference line. SessionStart and SubagentStart add `quest context`
- * to the session's context, so its agents never run the command themselves.
+ * to the session's context, so its agents never run the command themselves,
+ * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason. Stop and SubagentStop refuse to end the turn while a
  * gate the agent started runs in the background, and so do agent turns and
@@ -411,12 +410,12 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "SubagentStart": {
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			if (typeof value.session_id === "string" && (event === "SubagentStart" || value.source !== "resume"))
-				resetSessionPacks(
-					value.session_id,
-					typeof value.agent_id === "string" ? value.agent_id : null,
-					deps.env,
-				);
+			if (deps.packs) {
+				const languages = languageContext(root);
+				return languages === ""
+					? ""
+					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: languages } });
+			}
 			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 			let note = "";
 			try {
@@ -427,9 +426,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
-			// Claude Code loads its own rule files; Codex loads none.
-			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
-			const context = startContext(`${CONTEXT}${note}`, rules);
+			const languages = deps.codex ? languageContext(root) : "";
+			const context = languages === "" ? `${CONTEXT}${note}` : `${CONTEXT}${note}\n${languages}`;
 			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
 			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
 			const id =
@@ -465,47 +463,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					? ""
 					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
 			}
-			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
+			const rules = broken({ tool: value.tool_name, input: value.tool_input });
 			if (rules.length === 0) {
 				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
 					const result = codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env);
 					if (result !== undefined)
 						return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 				}
-				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
-				const touched = toolPaths(value.tool_name, value.tool_input);
-				const matched =
-					touched.length > 0
-						? rulesForPaths(
-								discoverRules(root, deps.env, { native: deps.codex === true }),
-								touched,
-								value.cwd,
-								root,
-							)
-						: [];
-				const fresh = new Set(
-					claimSessionPacks(
-						value.session_id,
-						typeof value.agent_id === "string" ? value.agent_id : null,
-						[...packs, ...matched.map(ruleKey)],
-						deps.env,
-					),
-				);
-				const freshPacks = packs.filter((pack) => fresh.has(pack));
-				const freshRules = matched.filter((rule) => fresh.has(ruleKey(rule)));
-				const context = [
-					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
-					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
-				].join("\n");
 				const updatedInput = deps.codex ? undefined : claudeRoute(value);
-				if (context === "" && updatedInput === undefined) return "";
-				return JSON.stringify({
-					hookSpecificOutput: {
-						hookEventName: event,
-						...(context && { additionalContext: context }),
-						updatedInput,
-					},
-				});
+				return updatedInput === undefined
+					? ""
+					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
 			}
 			const reason = rules.join("\n");
 			return JSON.stringify({
@@ -558,8 +526,6 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
  */
 const AGY_ARGUMENTS: Record<string, readonly string[]> = {
 	run_command: ["CommandLine"],
-	write_file: ["Path", "Content"],
-	edit_file: ["Path", "Edits|Replacement"],
 	ask_question: ["questions"],
 };
 
@@ -611,7 +577,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
 		if (missing.length > 0)
 			throw new Error(`${call.name} has no ${missing.join(" or ")} argument; upgrade Quest for this Antigravity`);
-		const rules = broken({ tool: call.name, input: args, cwd: value.cwd });
+		const rules = broken({ tool: call.name, input: args });
 		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
 	} catch (error) {
 		return agyDeny(error);
@@ -761,35 +727,6 @@ function reachHead(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | 
 	} catch (error) {
 		return `quest: cannot note this session's branch, so its record may name no PR: ${error instanceof Error ? error.message : String(error)}`;
 	}
-}
-
-/** Points to the rules a start hook's context had no room to name. */
-const RULES_POINTER = "\nSome rules here did not fit in this context; `quest context --list` lists them.\n";
-
-/**
- * `head`, such as the rules and any stub note, with a count of the `rules`
- * that cannot be read, then the bodies of the unconditional ones that fit
- * within `CONTEXT_LIMIT`, naming those that do not, or pointing to
- * `quest context --list` when even their names do not fit.
- */
-export function startContext(head: string, rules: readonly Rule[]): string {
-	const malformed = rules.filter((rule) => "error" in rule).length;
-	const fixed =
-		malformed > 0
-			? `${head}\nQuest skipped ${malformed} rule ${malformed === 1 ? "file" : "files"} it could not read; \`quest context --list\` says why.\n`
-			: head;
-	const always = rules.filter((rule) => "body" in rule && rule.paths.length === 0);
-	const bodies = always.map((rule) => `\n${"body" in rule ? rule.body.trim() : ""}\n`);
-	const all = fixed + bodies.join("");
-	if (all.length <= CONTEXT_LIMIT) return all;
-	let text = fixed;
-	const omitted: string[] = [];
-	always.forEach((rule, i) => {
-		if (text.length + bodies[i]!.length + RULES_POINTER.length <= CONTEXT_LIMIT) text += bodies[i];
-		else omitted.push(rule.name);
-	});
-	const named = `\nThese rules did not fit in this context; \`quest context <name>\` prints one: ${omitted.map((name) => `rule:${name}`).join(", ")}.\n`;
-	return text + (text.length + named.length <= CONTEXT_LIMIT ? named : RULES_POINTER);
 }
 
 /**
