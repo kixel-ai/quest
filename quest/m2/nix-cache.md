@@ -17,7 +17,7 @@ Already completed (2026-11-27..12-03):
 
 Remaining once `moq-dev/moq` clears `## Waiting`:
 
-1. Copy whatever `nix-moq-dev` gained since 2026-11-28 into `nix-public-release` (server-side S3 `CopyObject` per missing key, NARs before narinfos, with a short-lived B2 key for both buckets). For any narinfo `nix-public-release` already holds with matching `StorePath`, `NarHash`, `NarSize`, and `References`, preserve both `nix.moq.dev-1` and `nix.kixel.quest-2` signatures (reporting any mismatch as a conflict rather than overwriting).
+1. Copy whatever `nix-moq-dev` gained since 2026-11-28 into `nix-public-release` (server-side S3 `CopyObject` per missing key, NARs before narinfos, with a short-lived B2 key for both buckets). For any narinfo `nix-public-release` already holds with matching `StorePath`, `NarHash`, `NarSize`, and `References`, add the source's `nix.moq.dev-1` `Sig` line if absent so both `nix.moq.dev-1` and `nix.kixel.quest-2` signatures are present (reporting any mismatch as a conflict rather than overwriting).
 2. Re-sign the newly copied narinfos with `nix.kixel.quest-2` through `/push/narinfo` and verify every `nix-moq-dev` path in `nix-public-release` carries valid `nix.moq.dev-1` and `nix.kixel.quest-2` signatures.
 3. Add `{ "pattern": "nix.moq.dev", "custom_domain": true }` to `packages/cache/wrangler.jsonc` and accept `nix.moq.dev` beside `nix.HOST` in `packages/cache/src/index.ts`, deploy `packages/cache`, and verify a released `moq` path substitutes from `https://nix.moq.dev` trusting only `nix.moq.dev-1`.
 

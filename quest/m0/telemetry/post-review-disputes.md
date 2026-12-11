@@ -14,8 +14,7 @@ The server ingest and schema changes already landed ([kixel-ai/quest#1507](https
 
 Implementation notes:
 
-- Wire `finding.body`, `round.notes`, and `disputes` (carrying peer refutations, tiebreaker rulings/models, and writer responses in `PostedDispute`) from `packages/cli/src/review.ts` through `reviewRun()` in `packages/cli/src/review-record.ts`.
-- Remove the newly sent fields from `Unsent` in `packages/server/test/wire.ts` once emitted.
+- Wire `finding.body`, `round.notes`, and `disputes` (carrying peer refutations, tiebreaker rulings/models, and writer responses in `PostedDispute`) from `packages/cli/src/review.ts` through `reviewRun()` in `packages/cli/src/review-record.ts` (`CANONICAL.reviews` in `packages/server/test/wire.ts` already carries these fields).
 - Ensure same-upload `"refuted"` outcomes and Round 1+ tiebreaker dismissals/upholds round-trip cleanly through `packages/cli/src/posted-reviews.ts` and ClickHouse's `ui_tiebreaker_escapes` / `review_runs` views.
 
 Tests: unit and round-trip tests in `test/review-record.test.ts` and `test/review-tiebreak.test.ts` verifying `PostedDispute` entries (peer refutations, tiebreaker rulings/models, writer responses), finding `body`, and round `notes` are emitted on `/reviews`, accepted by `packages/server`, and read back via `posted-reviews.ts`.

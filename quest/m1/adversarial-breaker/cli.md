@@ -2,9 +2,9 @@
 
 ## Goal
 
-Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access (or taken-over and live-cleared) High-risk `M`–`XL` PRs. `quest break` runs `gpt-6.2-sol` in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
+Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access High-risk `M`–`XL` PRs (taken-over contributor PRs stay excluded until kernel confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)). `quest break` runs `gpt-6.2-sol` in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
 
-Non-goals: modifying `quest review`'s zero-execution sandbox; running untrusted contributor PRs without takeover + live `security-pass clear`; replacing Seat 2 (Opus); or OS-level filesystem/namespace sandboxing (split into [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)).
+Non-goals: modifying `quest review`'s zero-execution sandbox; running contributor PRs before kernel OS confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md); replacing Seat 2 (Opus).
 
 ## Plan
 
@@ -16,7 +16,7 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - Support manual `quest break <pr>` (`--force` to bypass the 25% draw and cache) alongside `--auto` (used by `/quest-review`), where `--auto` exits cleanly as `skipped` when the PR is outside the 25% arm, below High risk or `M`, or already has a cached `clean` result for the current head SHA.
 - **Trust gate (`packages/cli/src/break.ts`):**
   - Read live PR author permissions, takeover state, and `security-pass` from GitHub (`QUEST_FORGE=github` semantics, matching `quest merge --land`).
-  - For write-access authors, proceed directly. For contributor PRs (non-write authors), require **both** a live writer takeover (`Maintainer decision: takeover`, per `assets/AGENTS.md` Contributors) **and** live `security-pass clear` for the exact head SHA and PR body in **both** `--auto` and manual runs; refuse with a clear non-zero exit otherwise.
+  - For write-access authors, proceed directly. Until OS confinement ships in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md), refuse all non-write-access contributor PRs cleanly (`skipped` under `--auto`, explicit non-zero refusal on manual `quest break <pr>`). Once `sandbox.md` lands, contributor PRs require **both** a live writer takeover (`Maintainer decision: takeover`, per `assets/AGENTS.md` Contributors) **and** live `security-pass clear` for the exact head SHA and PR body in **both** `--auto` and manual runs.
   - Keep `quest review` untouched on execution; `just review-sandbox` must remain green unchanged.
 - **Credential & filesystem isolation for generated commands:**
   - Create a disposable worktree at the PR's committed head SHA under `.worktrees/` (always removed on exit/signals).
@@ -34,7 +34,7 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - On exit 3 (Codex outage), handle like a reviewer outage (keep draft, record under `## Waiting`).
 - **Telemetry emission & tests:**
   - Emit `"breaking"` session records with `breakerVerdict` and `breakerSummary` (removing the fields from `Unsent` and the `"breaking"` / `breakerVerdict` enum entries from `Unemitted` in `packages/server/test/wire.ts`; no `arm` wire field).
-  - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal without both takeover and live `security-pass clear`, credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
+  - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal in v1 (both `--auto` skip and manual non-zero refusal), credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
 
 ## Required
 

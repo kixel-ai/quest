@@ -12,7 +12,7 @@ Amended 2026-12-06 (maintainer, `/quest-plan` prioritizing the `kixel.quest` cut
 
 Amended 2026-12-10 (maintainer, `/quest-plan` CI velocity overhaul and backlog audit): ✅ keep [ci](/quest/m0/ci/README.md) and all CI, merge-queue, cache, and gate velocity quests in `m0`. `insight/` (zero open claims) and `cache-savings-digest/` moved to `m1`, `advise-stop-sender.md` split into [post-review-disputes.md](/quest/m0/telemetry/post-review-disputes.md) (inside `telemetry/`) and [review-cross-host-stalls.md](/quest/m1/review-cross-host-stalls.md), and already-shipped `telemetry/sender-cadence.md` (empty draft PR [kixel-ai/quest#1189](https://github.com/kixel-ai/quest/pull/1189)) was deleted. Only `telemetry/` remains to move once its open PR claims clear.
 
-`quest mv` refuses a quest with a claim branch or open PR, since claims are matched by branch name and a moved quest would read as unclaimed. Move `quest/m0/telemetry` to `quest/m1/telemetry` in one PR once no quest under `telemetry/` is claimed (check `quest check` after the move for links or plain-text mentions) and delete this quest. Avoid starting new claims under `quest/m0/telemetry/` while existing claims drain so `telemetry/` does not stay pinned in `m0`.
+`quest mv` refuses a quest with a claim branch or open PR, since claims are matched by branch name and a moved quest would read as unclaimed. Move `quest/m0/telemetry` to `quest/m1/telemetry` in one PR once no quest under `telemetry/` is claimed (check `quest check` after the move for links or plain-text mentions) and delete this quest.
 
 ## Waiting
 

@@ -10,7 +10,7 @@ Non-goals: running offline replay evals or maintaining a synthetic golden set (t
 
 Decided 2026-12-07 (maintainer, `/quest-plan` of evals and pipeline confidence):
 
-- **Post-ship audit scope.** ✅ Audit ~30–50 live PRs (covering both Round 1 dismissals and Round 2+ rounds) after [cross-host stall detection](/quest/m0/telemetry/post-review-disputes.md) posts live disputes, using real production outcomes and zero replay tokens (rejected: relying on aggregate `dispute-rulings.md` win rates and weekly `mistake-audit.md` alone). Why: [the tiebreaker spike](/docs/spikes/review-tiebreaker-eval.md) tested the v3 two-job prompt on only 4 PRs and skipped a live A/B.
+- **Post-ship audit scope.** ✅ Audit ~30–50 live PRs (covering both Round 1 dismissals and Round 2+ rounds) after [post-review-disputes.md](/quest/m0/telemetry/post-review-disputes.md) posts live disputes, using real production outcomes and zero replay tokens (rejected: relying on aggregate `dispute-rulings.md` win rates and weekly `mistake-audit.md` alone). Why: [the tiebreaker spike](/docs/spikes/review-tiebreaker-eval.md) tested the v3 two-job prompt on only 4 PRs and skipped a live A/B.
 - **Recommendation tracking.** ✅ Read `tiebreak.recommendation` from local `.git/quest/review/` state across hosts during this one-time audit rather than changing the `PostedDispute` wire schema upfront (rejected: adding `recommendation` to ClickHouse ingest before proving writers actually use it).
 
 What to measure and report:
@@ -30,7 +30,7 @@ What to measure and report:
 
 ## Required
 
-- [Cross-host score-progress stall detection and verdict invariant](/quest/m0/telemetry/post-review-disputes.md) - posts tiebreaker disputes and rulings to Kixel Quest
+- [Post review disputes, finding bodies, and round notes to Kixel Quest](/quest/m0/telemetry/post-review-disputes.md) - posts tiebreaker disputes and rulings to Kixel Quest
 
 ## Related
 
