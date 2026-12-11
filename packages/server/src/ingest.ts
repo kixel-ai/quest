@@ -1,16 +1,22 @@
-// `POST /ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint parsing its body
+// `/ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint parsing its body
 // with the core parser its sender checks against, and inserting the rows it maps to (src/rows.ts). Every table is a
 // ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
 // server times on receipt, so a retried one is a second beat naming the same ended sessions.
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
-// for its own run attempt in a repository of an allowed owner. A transcript chunk is stored only for a repository the
-// Kixel Quest App admits, so a server with none admitted stores none.
+// for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
+// reviews and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
 
-import { INGEST, TASK_CACHE_EVENTS_PATH, type IngestKind } from "@kixel-ai/quest-core/core";
+import {
+	INGEST,
+	TASK_CACHE_EVENTS_PATH,
+	type IngestKind,
+	type RecordUpload,
+	type ReviewUpload,
+} from "@kixel-ai/quest-core/core";
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
-import { type Connection, insert } from "./shared/clickhouse";
+import { type Connection, insert, rows as query } from "./shared/clickhouse";
 import { boundedBytes, json } from "./shared/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
@@ -43,24 +49,27 @@ export interface IngestConfig {
 /** Who authorized a post. */
 type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims };
 
-/** A post's rows, and the GitHub ID of the repository that must be admitted to store them, null for none. */
+/** A post's rows and the repository references to check before storing any of them. */
 interface Post {
 	rows: rows.Rows;
-	admit: number | null;
+	admit: number | RecordUpload | ReviewUpload | null;
 }
 
-/** Rows any repository may store; the Worker retirement moves records and reviews onto admission. */
+/** Rows any repository may store. */
 const open = (written: rows.Rows): Post => ({ rows: written, admit: null });
 
 /** Each endpoint's post from its parsed body; `/ingest/ci` may refuse its poster with a reason. */
 const ENDPOINTS: {
 	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => Post | string;
 } = {
-	records: (body, sender, now) => open(rows.records(PARSERS.records(body), sender, now)),
+	records: (body, sender, now) => {
+		const upload = PARSERS.records(body);
+		return { rows: rows.records(upload, sender, now), admit: upload };
+	},
 	reviews: (body, sender, now) => {
 		const upload = PARSERS.reviews(body);
 		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
-		return open(rows.reviews(upload, sender, new Date(now).toISOString(), ids));
+		return { rows: rows.reviews(upload, sender, new Date(now).toISOString(), ids), admit: upload };
 	},
 	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
 	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
@@ -94,15 +103,21 @@ const ENDPOINTS: {
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
+const REPOSITORIES = "/ingest/repositories";
 const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { path }]) => [path, kind as IngestKind]));
 
 /** Whether `path` is an ingest endpoint. */
-export const isIngest = (path: string): boolean => path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
+export const isIngest = (path: string): boolean =>
+	path === REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
 
-async function authorize(request: Request, kind: IngestKind, config: IngestConfig): Promise<Poster | Response> {
+async function authorize(
+	request: Request,
+	kind: IngestKind | "repositories",
+	config: IngestConfig,
+): Promise<Poster | Response> {
 	const unauthorized = (why: string) => refuse(401, why, { "WWW-Authenticate": "Bearer" });
 	const token = bearer(request.headers.get("Authorization"));
 	if (token === null) return unauthorized("an ingest token is required as `Authorization: Bearer <token>`");
@@ -127,14 +142,73 @@ async function authorize(request: Request, kind: IngestKind, config: IngestConfi
 	return { kind: "oidc", claims };
 }
 
+/** The App's current names and IDs, excluding a name another repository has taken over. */
+async function repositories(db: Connection) {
+	const eligible = await query<{ name: string; repository_id: number }>(
+		db,
+		"SELECT name, repository_id FROM v_repositories WHERE admitted AND name = shown ORDER BY name",
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	return new Map(eligible.map(({ name, repository_id }) => [name, repository_id]));
+}
+
+/** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
+async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<string | null> {
+	if (typeof upload === "number") return (await admitted(db, upload)) ? null : String(upload);
+	const eligible = await repositories(db);
+	const primary = "runs" in upload ? upload.runs[0] : (upload.records[0] ?? upload.breakages[0]);
+	if (primary) {
+		if (eligible.get(primary.repository) !== upload.repositoryId)
+			return `${primary.repository} (id ${upload.repositoryId})`;
+	} else if (![...eligible.values()].includes(upload.repositoryId)) return String(upload.repositoryId);
+	if (!("outcomes" in upload) || upload.outcomes.length === 0) return null;
+	for (const outcome of upload.outcomes) if (!eligible.has(outcome.repository)) return outcome.repository;
+
+	// v_finding_outcomes attributes an outcome to its posted round first, even after another repository takes
+	// the name. Send just the referenced keys as one external table, so a large post stays out of the URL.
+	const keys = upload.outcomes.map(({ repository, number, harness, session, round }) =>
+		JSON.stringify({ repository, number, harness, session, round }),
+	);
+	const form = new FormData();
+	form.set("refs", new Blob([keys.join("\n")]), "refs.json");
+	const [revoked] = await query<{ repository: string }>(db, form, {
+		refs_format: "JSONEachRow",
+		refs_structure: "repository String, number UInt32, harness String, session String, round UInt16",
+		query: `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+			SELECT repository FROM review_rounds FINAL
+			WHERE (repository, number, harness, session, round) IN (SELECT * FROM refs)
+			AND if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2))
+				NOT IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted)
+			LIMIT 1`,
+	});
+	return revoked?.repository ?? null;
+}
+
+function unavailable(path: string, error: unknown) {
+	console.error(`${path}: the admission check or insert failed`, error);
+	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
+}
+
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
-	const kind = KINDS.get(path);
+	const kind = path === REPOSITORIES ? "repositories" : KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
-	if (request.method !== "POST") return refuse(405, "use POST with the JSON body", { Allow: "POST" });
+	const method = kind === "repositories" ? "GET" : "POST";
+	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
 	const poster = await authorize(request, kind, config);
 	if (poster instanceof Response) return poster;
+	if (kind === "repositories") {
+		try {
+			return json(
+				200,
+				{ repositories: [...(await repositories(config.db)).keys()] },
+				{ "Cache-Control": "no-store" },
+			);
+		} catch (error) {
+			return unavailable(path, error);
+		}
+	}
 	const { limit } = INGEST[kind];
 	const body = await boundedBytes(request, limit);
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
@@ -173,15 +247,16 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (typeof parsed === "string") return refuse(403, parsed);
 	const counts: Record<string, number> = {};
 	try {
-		if (parsed.admit !== null && !(await admitted(config.db, parsed.admit)))
-			return refuse(403, `repository ${parsed.admit} is not one the Kixel Quest App admits here`);
+		if (parsed.admit !== null) {
+			const denied = await checkAdmission(config.db, parsed.admit);
+			if (denied !== null) return refuse(403, `repository ${denied} is not one the Kixel Quest App admits here`);
+		}
 		for (const [table, values] of Object.entries(parsed.rows)) {
 			counts[table] = values.length;
 			if (values.length > 0) await insert(config.db, table, values);
 		}
 	} catch (error) {
-		console.error(`${path}: the admission check or insert failed`, error);
-		return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
+		return unavailable(path, error);
 	}
 	return json(200, { rows: counts });
 }

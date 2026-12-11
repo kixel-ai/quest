@@ -3623,10 +3623,18 @@ records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
 runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 `/ingest/queue` (`{"repositoryId", "events"}`, the repository's GitHub ID read
-once, at its first event) without waiting on them. The ingest server lists no
-repositories, so records and reviews still need this host's `quest login`:
-Kixel Quest's `GET /forge` decides which repositories they cover, and a
-refused or missing sign-in drops queued records as on Kixel Quest. With ingest
+once, at its first event) without waiting on them.
+
+With the same ingest bearer token, `GET /ingest/repositories` returns
+`{"repositories":["owner/repo", ...]}` with the current lowercase names
+covered by the Kixel Quest App. On every record or review upload, including
+retries, the server checks the repository ID and name and every review
+outcome's repository. If any is outside that coverage or the name and ID
+disagree, it refuses the whole post with HTTP 403 before storing any rows.
+
+The CLI still uses Kixel Quest's `GET /forge` for preflight, so records and
+reviews still need this host's `quest login`. A refused or missing sign-in
+drops queued records as on Kixel Quest. With ingest
 configured, a flush drains records queued for the production Worker at
 `https://kixel.quest` to that ingest server and still checks eligibility at
 `https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended

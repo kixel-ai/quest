@@ -926,6 +926,7 @@ test("host uploads, late events and record retries reach the distilled operation
 	const start = iso(hour + 1000);
 	const end = iso(hour + 2000);
 	const repository = "example/host-metrics";
+	await admit(db, repository);
 	const sessionId = crypto.randomUUID();
 	const post = async (kind: string, body: unknown, token = HOST_TOKEN) => {
 		const response = await fetch(new URL(`/ingest/${kind}`, server.url), {
@@ -1078,7 +1079,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		rulesVersion: "dev",
 	});
 	const records = {
-		repositoryId: 1,
+		repositoryId: repositoryId(repository),
 		records: [
 			record(sessionId, null, [identified, historical], [model]),
 			record("middle", sessionId, []),

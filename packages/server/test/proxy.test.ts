@@ -189,6 +189,7 @@ test("every route but the server's own needs a valid Access application token, G
 	// The server's own routes keep their own authentication.
 	expect((await get("/api/query")).status).toBe(405);
 	expect((await get("/api/query", token, { method: "POST", body: "SELECT 1" })).status).toBe(401);
+	expect((await get("/ingest/repositories", token)).status).toBe(401);
 	expect((await get("/ingest/records", token, { method: "POST", body: "{}" })).status).toBe(401);
 	expect((await get("/webhooks/github", token, { method: "POST", body: "{}" })).status).toBe(404);
 	expect(seen).toBeUndefined();

@@ -19,6 +19,7 @@ import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { type Endpoint, PATHS } from "../src/wire";
 import { concurrent, sharedClickHouse } from "./clickhouse";
+import { admit, repositoryId } from "./seed";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
@@ -222,4 +223,100 @@ test("each endpoint refuses a token issued for another", async () => {
 	expect((await post("task-cache", CANONICAL["task-cache"][0], INGEST_SECRET)).status).toBe(401);
 	expect((await post("records", CANONICAL.records[0], QUERY_SECRET)).status).toBe(401);
 	await expect(read("SELECT 1", INGEST_SECRET)).rejects.toThrow(`${QUERY_PATH}?format=json answered HTTP 401`);
+});
+
+const repositories = (token = INGEST_SECRET) =>
+	fetch(origin + "/ingest/repositories", { headers: { authorization: `Bearer ${token}` } });
+
+test("only an ingest token can list repositories", async () => {
+	for (const token of [QUERY_SECRET, CACHE_SECRET, "wrong"]) expect((await repositories(token)).status).toBe(401);
+	const wrongMethod = await fetch(origin + "/ingest/repositories", { method: "POST" });
+	expect(wrongMethod.status).toBe(405);
+	expect(wrongMethod.headers.get("Allow")).toBe("GET");
+	const response = await repositories();
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({ repositories: ["kixel-ai/quest"] });
+});
+
+test("records and reviews bind the posted name to its admitted ID", async () => {
+	const other = "kixel-ai/other";
+	await admit(db, other);
+	const records = CANONICAL.records[0];
+	const reviews = CANONICAL.reviews[0];
+	const wrong = repositoryId(other);
+	expect((await post("records", { ...records, repositoryId: wrong }, INGEST_SECRET)).status).toBe(403);
+	expect((await post("records", { ...records, repositoryId: wrong, records: [] }, INGEST_SECRET)).status).toBe(403);
+	expect((await post("reviews", { ...reviews, repositoryId: wrong }, INGEST_SECRET)).status).toBe(403);
+	expect(await read(`SELECT 1 FROM sessions WHERE repository_id = ${wrong}`)).toEqual([]);
+	expect(await read(`SELECT 1 FROM breakage_reports WHERE repository_id = ${wrong}`)).toEqual([]);
+	expect(await read(`SELECT 1 FROM review_runs WHERE repository_id = ${wrong}`)).toEqual([]);
+});
+
+test("revocation after preflight blocks retries and every outcome before inserting any rows", async () => {
+	const repository = "kixel-ai/revoked";
+	const id = repositoryId(repository);
+	await admit(db, repository);
+	const records = {
+		repositoryId: id,
+		records: [{ ...CANONICAL.records[0].records[0], repository, session: "retry" }],
+		breakages: [],
+	};
+	const reviews = {
+		repositoryId: id,
+		runs: [{ ...CANONICAL.reviews[2].runs[0], repository }],
+		outcomes: [],
+	};
+	const outcome = { ...CANONICAL.reviews[0].outcomes[0], repository, session: "outside" };
+	const mixed = {
+		repositoryId: REPOSITORY_ID,
+		runs: [{ ...CANONICAL.reviews[2].runs[0], number: 71 }],
+		outcomes: [outcome],
+	};
+	const listing = async () => ((await (await repositories()).json()) as { repositories: string[] }).repositories;
+	expect(await listing()).toContain(repository);
+	expect((await post("records", records, INGEST_SECRET)).status).toBe(200);
+	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(200);
+	expect((await post("reviews", mixed, INGEST_SECRET)).status).toBe(200);
+	await insert(db, "app_repositories", [
+		{ repository_id: id, installation: 1, admitted: false, at: new Date(NOW).toISOString() },
+	]);
+	expect((await post("records", records, INGEST_SECRET)).status).toBe(403);
+	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(403);
+	expect((await post("reviews", mixed, INGEST_SECRET)).status).toBe(403);
+	expect(await listing()).not.toContain(repository);
+	const denied = {
+		...mixed,
+		runs: [{ ...mixed.runs[0], number: 72 }],
+		outcomes: [...CANONICAL.reviews[0].outcomes, { ...outcome, session: "denied", outcome: "superseded" }],
+	};
+	expect((await post("reviews", denied, INGEST_SECRET)).status).toBe(403);
+	expect((await post("reviews", { ...denied, runs: [] }, INGEST_SECRET)).status).toBe(403);
+	expect(await read("SELECT 1 FROM review_runs WHERE number = 72")).toEqual([]);
+	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
+});
+
+test("admitting a new holder of a name does not authorize outcomes on a revoked holder's rounds", async () => {
+	const repository = "kixel-ai/reused";
+	const id = repositoryId(repository);
+	await admit(db, repository);
+	const review = CANONICAL.reviews[0];
+	const upload = {
+		repositoryId: id,
+		runs: [{ ...review.runs[0], repository }],
+		outcomes: [],
+	};
+	expect((await post("reviews", upload, INGEST_SECRET)).status).toBe(200);
+	const at = new Date(NOW).toISOString();
+	await insert(db, "repository_names", [{ repository_id: id + 1, name: repository, at, source: "seed" }]);
+	await insert(db, "app_repositories", [
+		{ repository_id: id, installation: 1, admitted: false, at },
+		{ repository_id: id + 1, installation: 1, admitted: true, at },
+	]);
+	const late = {
+		repositoryId: REPOSITORY_ID,
+		runs: [],
+		outcomes: [{ ...review.outcomes[0], repository }],
+	};
+	expect((await post("reviews", late, INGEST_SECRET)).status).toBe(403);
+	expect(await read(`SELECT 1 FROM finding_outcomes WHERE repository = '${repository}'`)).toEqual([]);
 });
