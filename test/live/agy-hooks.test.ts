@@ -19,7 +19,6 @@ import { strippedEnvironment } from "../../packages/cli/src/agent";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
 
-
 const installed = spawnSync("agy", ["--version"], { encoding: "utf8" }).status === 0;
 
 interface Step {

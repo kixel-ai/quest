@@ -129,9 +129,9 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 test("Antigravity's shell is checked as Claude Code's, and file tools are no longer checked", () => {
 	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([DENIED_REWRITE]);
 	for (const tool of ["Write", "Edit", "MultiEdit", "apply_patch", "write_file", "edit_file", "Read"])
-		expect(broken({ tool, input: { file_path: "/tmp/x", content: "a \u2014 b", command: "git rebase main" } })).toEqual(
-			[],
-		);
+		expect(
+			broken({ tool, input: { file_path: "/tmp/x", content: "a \u2014 b", command: "git rebase main" } }),
+		).toEqual([]);
 });
 
 test("a standalone command names its unwrapped argv and where its last argument ends", () => {

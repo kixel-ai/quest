@@ -61,7 +61,10 @@ test("setup creates the settings file with the timeout and every hook, then chan
 	expect(settings.env).toEqual(CLAUDE_ENV);
 	const groups: Record<string, unknown[]> = {};
 	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of CLAUDE_HOOKS)
-		(groups[event] ??= []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command, ...extra }] });
+		(groups[event] ??= []).push({
+			...(matcher ? { matcher } : {}),
+			hooks: [{ type: "command", command, ...extra }],
+		});
 	expect(settings.hooks).toEqual(groups);
 	expect(settings.hooks.SubagentStart).toEqual([
 		{ hooks: [ours] },

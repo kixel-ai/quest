@@ -5,14 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import {
-	REFERENCE_MARKER,
-	lines,
-	programName,
-	shellScript,
-	simpleCommands,
-	unwrap,
-} from "@kixel-ai/quest-core/core";
+import { REFERENCE_MARKER, lines, programName, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase, or picked
