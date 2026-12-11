@@ -28,6 +28,7 @@ function host() {
 	const controlled = <T extends Entry>(file: Host<T>): Host<T> => ({
 		...file,
 		memory: () => state.memory,
+		idleFloor: true,
 		pressure: () => 0,
 		running: (entry) => entry.pid !== undefined && !state.dead.has(entry.pid),
 		sleep: async (ms) => {

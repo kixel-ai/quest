@@ -1662,8 +1662,8 @@ working set and those of the commands ranked ahead of it, on top of the working
 set of each running command admitted in the last minute, or the last 10 seconds
 for a light one, whose memory may not show yet, so a burst cannot all start on
 one reading. The head of the queue with nothing heavy running, and a priority
-command, need at most one command's memory; on macOS that head starts whatever
-memory `vm_stat` reports, since macOS compresses and swaps rather than kill
+command, need at most one command's memory; on macOS, with nothing gated
+running, that head starts whatever memory `vm_stat` reports, since macOS compresses and swaps rather than kill
 processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates. A command

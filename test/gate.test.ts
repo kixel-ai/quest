@@ -138,6 +138,7 @@ function testHost(
 	return {
 		...fileHost(directory, () => state.now),
 		memory: () => state.memory,
+		idleFloor: true,
 		pressure: () => state.pressure ?? 0,
 		sleep: async (ms) => {
 			events.push(`sleep ${ms}`);
@@ -436,6 +437,11 @@ test("where the host has no idle floor, as on macOS, an idle queue's head starts
 	expect(await atOnce(limits, host, { charge: unit })).toBe("started");
 	// With a command running, the next one still waits for its memory.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
+	// So does a light command beside another, so a burst of them is still paced.
+	const check = { lane: "light" as const, charge: { cpu: 1, memory: LIGHT_MEMORY } };
+	const light = { ...testHost(tempDir(), { now: 0, memory: 0 }), idleFloor: false };
+	expect(await atOnce(limits, light, check)).toBe("started");
+	expect(await atOnce(limits, light, check)).toBe("memory");
 	// A host with the floor holds even its idle head.
 	expect(await atOnce(limits, testHost(tempDir(), { now: 0, memory: 0 }), { charge: unit })).toBe("memory");
 });
@@ -2129,7 +2135,12 @@ test.skipIf(process.platform === "win32")(
 		stubEnv("QUEST_GATE_PRIORITY", undefined);
 		const ready = join(tempDir(), "ready");
 		let waited = false;
-		const host: Host = { ...fileHost(tempDir()), memory: () => (waited ? Infinity : 0), pressure: () => 0 };
+		const host: Host = {
+			...fileHost(tempDir()),
+			memory: () => (waited ? Infinity : 0),
+			idleFloor: true,
+			pressure: () => 0,
+		};
 		const sleep = host.sleep;
 		host.sleep = async (ms, signal) => {
 			if (waited) return sleep(ms, signal);

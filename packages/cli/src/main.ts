@@ -310,7 +310,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
 				"also waits for available memory of its working set, and those queued ahead of it, on top of the working set of each " +
 				"command admitted in the last minute (10 seconds for a light one), and on Linux while memory pressure (PSI some " +
-				"avg10) is 10% or more, unless it is that first command, which on macOS also skips the memory wait. A " +
+				"avg10) is 10% or more, unless it is that first command, which on macOS with nothing gated running also skips the memory wait. A " +
 				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
 				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +

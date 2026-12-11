@@ -830,8 +830,8 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
  * so a burst cannot all start on one reading. A light command, at most LIGHT_MEMORY for under LIGHT_MS, counts for only
  * LIGHT_MS, and a light caller needs only its own memory, so it never waits behind a head waiting for memory and holds
  * back a head waiting for memory at most LIGHT_MS. The head of the queue with nothing heavy running, and a priority
- * caller, need at most one command's memory; that head needs none where `host.idleFloor` is false. Every other caller
- * also waits while memory pressure is at least PRESSURE.
+ * caller, need at most one command's memory; with nothing gated running at all, that head needs none where
+ * `host.idleFloor` is false. Every other caller also waits while memory pressure is at least PRESSURE.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
@@ -894,7 +894,7 @@ export async function admit(
 		const head = lane !== "priority" && ahead.length === 0 && admitted.every((entry) => entry.light);
 		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
-		if (reason === null && (host.idleFloor || !head)) {
+		if (reason === null && (host.idleFloor || !head || admitted.length > 0)) {
 			const reserve = sum(lane === "queue" ? [...ahead, charge] : [charge], "memory");
 			// A light command ends within LIGHT_MS, so its memory may not show for only that long.
 			const ramp = sum(
