@@ -2646,7 +2646,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
-				"Outside an agent session, none is avoided; in a Claude Code session the hook did not name, the review fails. " +
+				"If /api/query returns HTTP 5xx or is unreachable, the review warns and uses the PR's ## Models Implementer entries plus the local transcript. " +
+				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
@@ -2989,11 +2990,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
-						writers: async (pull) =>
+						writers: (pull, pullModels) =>
 							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 								env: process.env,
 								home: homedir(),
 								fetch,
+								pullModels,
+								warn,
 							}),
 						posting,
 						// A PR's own build reads no forge, so it takes no PR for merged.
