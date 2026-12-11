@@ -190,16 +190,16 @@ async function receipts(
  * someone edited since is not the queue's word.
  */
 export async function landedHeads(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<string[]> {
-	const head = string(object(row.head).sha);
+	const head = () => string(object(row.head).sha);
 	if (typeof row.merged_at === "string") {
 		// GitHub's merge made a commit of its own, so no queue moved the branch to the commit that landed.
-		if (typeof row.merge_commit_sha === "string" && row.merge_commit_sha !== head) return [head];
-		const moved = (await receipts(github, repository, Number(row.number))).find(({ commit }) => commit === head);
-		return moved && moved.tested !== head ? [moved.tested, head] : [head];
+		if (typeof row.merge_commit_sha === "string" && row.merge_commit_sha !== head()) return [head()];
+		const moved = (await receipts(github, repository, Number(row.number))).find(({ commit }) => commit === head());
+		return moved && moved.tested !== head() ? [moved.tested, head()] : [head()];
 	}
 	if (row.state !== "closed") return [];
 	for (const { commit, tested } of await receipts(github, repository, Number(row.number))) {
-		if (head !== commit && head !== tested) continue;
+		if (head() !== commit && head() !== tested) continue;
 		if (await reaches(github, repository, commit, string(object(row.base).ref))) return [tested, commit];
 	}
 	return [];
