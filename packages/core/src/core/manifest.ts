@@ -21,7 +21,7 @@ export const CARGO_SHARED = [
 /** Files at a JS workspace's root that every package installs or tests with, besides its lockfile. */
 export const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
 
-/** Each workspace kind's root files whose effect on each unit only its resolved closure, in its digest, tells. */
+/** Each workspace kind's root manifests or lockfiles that can affect dependency resolution. */
 export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.lock"] } as const;
 
 /** Each workspace kind's root files that every unit reads whole. */
