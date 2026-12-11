@@ -12,4 +12,4 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit):
 
 - ✅ **Spike first, then gate both local dev and `main` merge queue if proven:** validate coverage-indexed test selection via a historical-PR + mutation replay on `moq-dev/moq` targeting >80% test CPU savings and >99% recall; if the bar holds, roll out to both local inner loops and the `main` merge queue (`gate` tier) while keeping full affected-crate suites on `stable` and the 6h `main -> stable` nightly (rejected: restricting TIA to local dev only, which leaves merge-queue test CPU unchanged).
 
-This epic finishes once the replay spike validates the recall/savings bar and `quest tia` ships and is validated in `quest test`.
+This epic finishes once the replay spike validates the recall/savings bar and `quest tia` ships and is validated in `quest test`. The spike (2026-12-11, [results](/docs/spikes/tia.md)) missed the savings bar; the epic's fate waits on the maintainer decision in [the rollout quest](/quest/m1/tia/rollout.md).
