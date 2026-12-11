@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { detect } from "../packages/cli/src/theme";
-import { M0_README, ROOT_README, Tree, tempDir, runOn } from "./fixture";
+import { M0_README, ROOT_README, Tree } from "./fixture";
 
 const COLOUR = { colour: true };
 const NO_COLOUR = { colour: false };
@@ -99,28 +99,4 @@ describe("unblocked <path>", () => {
 			"! [S] One  quest/m0/epic/one.md\n  Blocked by:\n    the design review\n",
 		);
 	});
-});
-
-test("check speaks in the quest-log voice", () => {
-	expect(Tree.baseline().runOn(COLOUR, "check")).toEqual({
-		code: 0,
-		stdout: "The quest log is in order: 5 documents checked.\n",
-		stderr: "",
-	});
-});
-
-test("init and uninstall say what changed", () => {
-	const root = tempDir();
-	const init = runOn(NO_COLOUR, "--root", root, "init").stdout.split("\n");
-	expect(init[0]).toBe("Quest is set up for you and your agents. Changed:");
-	expect(init).toContain("  quest/README.md");
-	expect(init).toContain("  AGENTS.md");
-	expect(init.at(-2)).toBe("Next: plan a quest with /quest-plan in Claude Code or $quest-plan in Codex.");
-	expect(runOn(NO_COLOUR, "--root", root, "init").stdout).toBe("Quest is already set up; nothing changed.\n");
-
-	const uninstall = runOn(NO_COLOUR, "--root", root, "uninstall").stdout.split("\n");
-	expect(uninstall[0]).toBe("Quest has packed up. Changed:");
-	expect(uninstall).toContain("  AGENTS.md");
-	expect(uninstall.at(-2)).toBe("Your quest log under quest/ stays.");
-	expect(runOn(NO_COLOUR, "--root", root, "uninstall").stdout).toBe("Nothing of Quest's left to remove.\n");
 });

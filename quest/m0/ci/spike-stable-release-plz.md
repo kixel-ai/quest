@@ -17,7 +17,7 @@ Non-goals: rolling out `stable` branches across the other 7 repositories or modi
 
 Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI redesign):
 
-- ✅ Validate the two-step library model on `kixel-ai/rind` (`main -> stable` refreshed by green nightly with zero version bumps and manual merge, then stock upstream `release-plz` on `stable` with a bump-only fast-path check, plus automated `stable -> main` merge PR) before rolling out across all 8 repositories (rejected: custom `release-plz update` single-PR wrapper everywhere; skipping the spike and rewriting all 8 repos upfront; single-branch `quest-release/` classification from closed [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)).
+- ✅ Validate the two-step library model on `kixel-ai/rind` (`main -> stable` refreshed by green nightly with zero version bumps and manual merge, then stock upstream `release-plz` on `stable` via scheduled direct publish per the 2026-12-04 decision below, plus automated `stable -> main` merge PR) before rolling out across all 8 repositories (rejected: custom `release-plz update` single-PR wrapper everywhere; skipping the spike and rewriting all 8 repos upfront; single-branch `quest-release/` classification from closed [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)).
 - ✅ Every `main -> stable` promotion requires a manual maintainer merge; `main` is the dev/slop playground and never auto-promotes.
 - ✅ Automated low-risk `stable -> main` merge PR (merge commit, never squashed) resolved by the land fixer replaces manual `--admin` back-merges (rejected: manual `stable -> main` merges before every cut).
 
@@ -25,14 +25,13 @@ Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the sh
 
 Implementation notes:
 
-- Before enabling any `stable` merge queue, guard automatic flaky-disable PR creation in `packages/cli/src/land-watch-fix.ts` / `land-watch-flaky.ts` so it only triggers when the queue base is the repository's `merge` branch (`main`), never `stable` (a repeated flake on `stable` hands back with diagnosis for a fix or revert rather than auto-opening a test-disable PR against `stable`, and [red suites](/quest/m0/ci/red-suites.md) later adds automated red-suite filing for it). Add a unit/regression test proving repeated `flaky` verdicts on `stable` never open an automatic flaky-disable PR against `stable`.
-- In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset, once the `main`-only flaky-disable guard above is deployed):
+- Once a `quest` release with the merge-branch-only flaky-disable guard is deployed, in `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
   - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` on every candidate.
   - Run the scheduled publish on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes), admitting the release App as `stable`'s only bypass actor (a `repo-settings` change), and drop rind's `release_always = false`, which would skip a bump that did not come from a Release PR.
   - Wire the green coalesced nightly on `main` to check exact tip-tree equality (`main^{tree} == stable^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree stable main` against `stable^{tree}`, with no `git diff --quiet` precheck): if it conflicts or differs, advance `quest-sync/main-to-stable` to the verified green SHA and ensure one `quest-sync/main-to-stable -> stable` Promotion PR is open (with a required `release-plz` dry-run version preview in the PR body, breaking bumps marked, without committing bumps); otherwise close any stale open Promotion PR from an earlier SHA.
   - Wire a workflow on every push to `stable`, App bypass pushes included, to check exact tip-tree equality (`stable^{tree} == main^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree main stable` against `main^{tree}`, with no `git diff --quiet` precheck so submodule bumps are never skipped): open/update a low-risk `quest-sync/stable-to-main -> main` merge-commit PR if it conflicts or differs, or close any stale open back-sync PR otherwise.
   - Exercise all four paths on real PRs/commits: (1) green nightly -> `main -> stable` promotion, (2) a scheduled publish of a patch and of a breaking bump, plus one whose bump push loses a race with a landing, (3) manual cherry-pick backport past a breaking commit on `main`, and (4) automated `stable -> main` back-sync.
-- Record measured timings, cache hit rates, and any edge cases in [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
+- Record measured timings, cache hit rates, and any edge cases in [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
@@ -42,4 +41,4 @@ Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
 ## Related
 
-- [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract
+- [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract

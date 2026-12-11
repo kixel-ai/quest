@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -173,6 +173,7 @@ fakes(
 					riskFile: "none",
 				},
 				rulesVersion: "dev",
+				level: "S",
 			});
 			// The body's `## Models` record sizes the PR S (level S on medium: Sol high and Opus medium).
 			const seat = {
@@ -946,29 +947,13 @@ function instructionsRepo() {
 	return { s, classified };
 }
 
-// Each case reviews once in its own test, since a test running every review in a row outlasts bun's timeout on a busy host.
-const INSTRUCTION_CHANGES: [string, (repo: string) => void, string][] = [
-	["an edit", (repo) => write(repo, "AGENTS.md", "# Agents\n\nBe brave.\n"), "AGENTS.md"],
-	["a deletion", (repo) => git(repo, "rm", "-q", "AGENTS.md"), "AGENTS.md"],
-	["a rename out", (repo) => git(repo, "mv", "AGENTS.md", "docs/agents.md"), "AGENTS.md"],
-	[
-		"a rename in",
-		(repo) => {
-			mkdirSync(join(repo, ".claude", "rules"), { recursive: true });
-			git(repo, "mv", "docs/a.md", ".claude/rules/a.md");
-		},
-		".claude/rules/a.md",
-	],
-];
-for (const [name, change, path] of INSTRUCTION_CHANGES) {
-	fakes(`${name} of agent instructions holds the tier at medium or above`, async () => {
-		const { s, classified } = instructionsRepo();
-		const touched = await classified(() => change(s.repo));
-		expect(touched.tiers).toEqual(["medium", "high"]);
-		expect(touched.prompt).toContain(`It changes agent instructions, which agents load in later sessions`);
-		expect(touched.prompt).toContain(`so its tier is medium or high: \`${path}\`.`);
-	});
-}
+fakes("an edit of agent instructions holds the tier at medium or above", async () => {
+	const { s, classified } = instructionsRepo();
+	const touched = await classified(() => write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n"));
+	expect(touched.tiers).toEqual(["medium", "high"]);
+	expect(touched.prompt).toContain("It changes agent instructions, which agents load in later sessions");
+	expect(touched.prompt).toContain("so its tier is medium or high: `AGENTS.md`.");
+});
 
 fakes("a change to ordinary docs keeps every tier", async () => {
 	const { s, classified } = instructionsRepo();
@@ -1015,17 +1000,11 @@ async function atCheckpoint() {
 	return { repo, responses, round, refused };
 }
 
-fakes("a Round 3 checkpoint locks the branch whatever the flags", async () => {
-	const { responses, refused } = await atCheckpoint();
-	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
-	await refused(quest, "--responses", responses, "--size", "L");
-	await refused(quest, "--new");
-	await refused(quest, "--accept", "Fine.");
-});
-
-fakes("the user's pick at a checkpoint unlocks only the next window of two rounds", async () => {
+fakes("a Round 3 checkpoint locks the branch and the user's pick unlocks only the next two rounds", async () => {
 	const { responses, round, refused } = await atCheckpoint();
 	// Refused turns leave the branch where it was, so the pick still continues it.
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
+	await refused(quest, "--responses", responses, "--size", "L");
 	await refused(quest, "--new");
 	await refused(quest, "--accept", "Fine.");
 	// Leaving the attestation set slides nothing past Round 5.

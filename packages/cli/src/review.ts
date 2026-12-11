@@ -655,10 +655,10 @@ export interface ReviewDependencies {
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
 	/**
-	 * The models of the PR's writers to review no weaker than, given its open PR, or undefined for a branch with none;
-	 * without it, no writer is known.
+	 * The models of the PR's writers to review no weaker than, given its open PR (undefined for a branch with none)
+	 * and a lazy read of its Models record for use during an outage. Without this lookup, no writer is known.
 	 */
-	writers?: (pull: IdentifiedPull | undefined) => Promise<string[]>;
+	writers?: (pull: IdentifiedPull | undefined, pullModels: () => Promise<ModelsRecord>) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -3849,13 +3849,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
 	// The PR's own record names its size, so the author passes no flag for it.
-	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
+	const readModels = async () => deps.models?.(root, baseRef, branch);
+	const record = options.size === undefined ? await readModels() : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
 	const writers =
 		(options.exclude ?? []).length > 0 || options.accept !== undefined
 			? []
-			: ((await deps.writers?.(checked)) ?? []);
+			: ((await deps.writers?.(checked, async () => (options.size === undefined ? record : readModels()))) ?? []);
 	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;

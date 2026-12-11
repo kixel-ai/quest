@@ -9,15 +9,12 @@ import { readPostedReviews } from "../../cli/src/posted-reviews";
 import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
 import { insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { DAY, repositoryId, reviewRun, round, session } from "./seed";
 
 const TOKEN = "query-token";
-const PASSWORD = "reader-secret";
 
-let clickhouse: TestServer;
 let server: ReturnType<typeof Bun.serve>;
 let env: NodeJS.ProcessEnv;
 
@@ -41,10 +38,9 @@ const NOW = Date.now();
 const RENAMED = NOW - 4 * DAY;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	await migrate(clickhouse.admin, PASSWORD);
+	const clickhouse = await sharedClickHouse();
 	const now = NOW;
-	await insert({ ...clickhouse.admin, database: DATABASE }, "sessions", [
+	await insert(clickhouse.db, "sessions", [
 		// The armed writer that started PR 5: Opus is its largest priced model; the spend naming no model is skipped.
 		session({
 			session: "start",
@@ -124,7 +120,7 @@ beforeAll(async () => {
 			models: [spend("claude-fable-5-2", "high", 100)],
 		}),
 	]);
-	const db = { ...clickhouse.admin, database: DATABASE };
+	const db = clickhouse.db;
 	await insert(db, "repository_names", [
 		{ repository_id: WIDGET, name: "acme/gadget", at: "2000-01-01T00:00:00Z", source: "seed" },
 		{ repository_id: WIDGET, name: "acme/widget", at: iso(RENAMED), source: "repository.renamed" },
@@ -199,11 +195,11 @@ beforeAll(async () => {
 		port: 0,
 		...routes({
 			query: {
-				readonly: { url: clickhouse.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE },
+				readonly: clickhouse.reader,
 				tokens: tokenDigests(digest),
 			},
 			ingest: {
-				db: { ...clickhouse.admin, database: DATABASE },
+				db: clickhouse.db,
 				tokens: ingestTokens(`kixelated:1@workstation=${createHash("sha256").update("ingest").digest("hex")}`),
 				oidc: null,
 				now: Date.now,
@@ -215,7 +211,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
@@ -254,18 +249,23 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
 	const pull = { repository: "acme/widget", repositoryId: WIDGET, number: 5 };
-	expect(await knownWriters(pull, null, { env, fetch, home: "/nonexistent" })).toEqual([
-		"claude-opus-5-5",
-		"gpt-6.2-sol",
-	]);
-	// No `query.json` either: an empty env alone would read this host's own and query its server.
-	const unconfigured = { XDG_CONFIG_HOME: "/nonexistent" };
-	expect(await knownWriters(pull, null, { env: unconfigured, fetch, home: "/nonexistent" })).toEqual([]);
-	expect(await knownWriters(undefined, null, { env, fetch, home: "/nonexistent" })).toEqual([]);
+	const deps = {
+		env,
+		fetch,
+		home: "/nonexistent",
+		pullModels: async () => null,
+		warn: (message: string) => {
+			throw new Error(message);
+		},
+	};
+	expect(await knownWriters(pull, null, deps)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
+	// No token in the environment or the config directory, which would otherwise be this host's own.
+	expect(await knownWriters(pull, null, { ...deps, env: { XDG_CONFIG_HOME: "/nonexistent" } })).toEqual([]);
+	expect(await knownWriters(undefined, null, deps)).toEqual([]);
 	// A configured server that refuses fails the review rather than dropping the writer.
-	await expect(
-		knownWriters(pull, null, { env: { ...env, QUEST_QUERY_TOKEN: "wrong" }, fetch, home: "/nonexistent" }),
-	).rejects.toThrow(/HTTP 401/);
+	await expect(knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } })).rejects.toThrow(
+		/HTTP 401/,
+	);
 });
 
 test("a renamed repository's PR keeps the writers and reviews posted under its former name", async () => {

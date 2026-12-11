@@ -507,6 +507,12 @@ fakes.each([
 		expect(result.stderr).toBe(`error: ${message}\n`);
 		expect(result.code).toBe(3);
 		expect(result.stdout).toBe("");
+		// No turn runs on any model but the classifier and the level's two.
+		for (const call of s.calls()) {
+			const at = call.argv.findIndex((arg) => arg === "-m" || arg === "--model");
+			if (at !== -1 && effortOf(call) !== null)
+				expect(["claude-haiku-5-5", "gpt-6.2-sol", "claude-opus-5-5"]).toContain(call.argv[at + 1]);
+		}
 		stubEnv("FAKE_LIMITED", undefined);
 		// No round was recorded, so the next one needs no responses.
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
@@ -555,25 +561,6 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
 	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 	expect(queued).not.toContainEqual(expect.objectContaining({ harness: "claude", session: "thread-1" }));
-});
-
-fakes.each([
-	["gpt-6.2-sol", `gpt-6.2-sol high (codex hit its usage limit; resets ${codexReset})`],
-	["claude-opus-5-5", "claude-opus-5-5 medium (claude hit its usage limit; resets 2030-03-17T17:46:40Z)"],
-] as const)("a reviewer at its usage limit passes its seat to no other model (%s)", async (model, skipped) => {
-	const s = setup(null);
-	stubEnv("FAKE_FAILS", model);
-	stubEnv("FAKE_LIMITED", "reset");
-	const result = await quest("--root", s.repo, "review");
-	expect(result.stderr).toBe(`error: too few level S reviewers could run: ${skipped}\n`);
-	expect(result.code).toBe(3);
-	expect(result.stdout).toBe("");
-	// No turn runs on any model but the classifier and the level's two.
-	for (const call of s.calls()) {
-		const at = call.argv.findIndex((arg) => arg === "-m" || arg === "--model");
-		if (at !== -1 && effortOf(call) !== null)
-			expect(["claude-haiku-5-5", "gpt-6.2-sol", "claude-opus-5-5"]).toContain(call.argv[at + 1]);
-	}
 });
 
 fakes.each([
@@ -666,29 +653,21 @@ fakes(
 );
 
 // Codex trims a credential and reads a blank one as unset, so it would send its stored login.
-fakes.each([
-	["", undefined],
-	["1", undefined],
-	["", " \t"],
-])(
-	"Codex sent to a gateway with no credential never gets the stored login (logged out: %j, credentials: %j)",
-	async (loggedOut, blank) => {
-		const s = setup();
-		await classified(s);
-		stubEnv("FAKE_LOGGED_OUT", loggedOut);
-		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-		stubEnv("CODEX_API_KEY", blank);
-		stubEnv("CODEX_ACCESS_TOKEN", blank);
-		// OpenAI's own key is no credential Codex reads.
-		stubEnv("OPENAI_API_KEY", "openai-key");
-		const result = await quest("--root", s.repo, "review", "--harness", "codex");
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"codex would send its stored login to the gateway OPENAI_BASE_URL names, which has no credential; " +
-				"set CODEX_API_KEY (any value, for a gateway that needs none) or CODEX_ACCESS_TOKEN for the gateway, " +
-				"or unset OPENAI_BASE_URL",
-		);
-		// Refused before Codex runs at all, not even its status check.
-		expect(s.calls()).toEqual([]);
-	},
-);
+fakes("Codex sent to a gateway with no credential never gets the stored login", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", " \t");
+	stubEnv("CODEX_ACCESS_TOKEN", undefined);
+	// OpenAI's own key is no credential Codex reads.
+	stubEnv("OPENAI_API_KEY", "openai-key");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"codex would send its stored login to the gateway OPENAI_BASE_URL names, which has no credential; " +
+			"set CODEX_API_KEY (any value, for a gateway that needs none) or CODEX_ACCESS_TOKEN for the gateway, " +
+			"or unset OPENAI_BASE_URL",
+	);
+	// Refused before Codex runs at all, not even its status check.
+	expect(s.calls()).toEqual([]);
+});

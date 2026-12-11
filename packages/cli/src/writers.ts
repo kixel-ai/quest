@@ -4,8 +4,8 @@
 import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core/core";
 import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
-import { canonicalModel } from "./models-record";
-import { type QueryDependencies, query, queryConfigured } from "./query";
+import { canonicalModel, type recorded } from "./models-record";
+import { type QueryDependencies, QueryUnavailableError, query, queryConfigured } from "./query";
 
 /** One model's spend in one writing session on the PR, as the query returns it. */
 export interface WriterRow {
@@ -131,20 +131,32 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 /**
  * The models of the writers a review of `pull` stays no weaker than: the latest turn of the session running it,
  * `turn`, read from its transcript, since a writer reviewing in the turn that pushed its head has not sent its record
- * yet; and every model the PR's writers spent on, as Kixel Quest records them. A host with no query token in its
- * environment or `query.json` reads no record.
+ * yet; and every model the PR's writers spent on, as Kixel Quest records them. During a query outage, use the PR's
+ * Implementer models instead. A host with no query token in its environment or `query.json` reads no record.
  */
 export async function knownWriters(
 	pull: WrittenPull | undefined,
 	turn: TranscriptSession | null,
-	deps: QueryDependencies & { home: string },
+	deps: QueryDependencies & {
+		home: string;
+		pullModels: () => Promise<ReturnType<typeof recorded> | null | undefined>;
+		warn: (message: string) => void;
+	},
 ): Promise<string[]> {
 	const models: string[] = [];
 	const latest = turn === null ? null : latestModel(turn, deps);
 	if (latest !== null) models.push(latest);
 	if (pull !== undefined && queryConfigured(deps.env)) {
-		const recorded = await readPullWriters(pull, deps);
-		if (recorded !== null) models.push(...recorded.models);
+		try {
+			const writers = await readPullWriters(pull, deps);
+			if (writers !== null) models.push(...writers.models);
+		} catch (error) {
+			if (!(error instanceof QueryUnavailableError)) throw error;
+			deps.warn(`${error.summary}. Using the local transcript and the PR's ## Models for writer lookup.`);
+			for (const { fields } of (await deps.pullModels())?.implementers ?? []) {
+				if (fields !== null && fields.model !== "unknown") models.push(canonicalModel(fields.model));
+			}
+		}
 	}
 	return models;
 }
