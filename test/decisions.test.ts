@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
-import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson } from "../packages/cli/src/decisions";
+import {
+	decisionRows,
+	firstSent,
+	sessionAnswers,
+	sessionDecisions,
+	sessionPosts,
+	wilson,
+} from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
@@ -89,7 +96,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 	};
 }
 
-// Only the fields `askedDecisions` reads.
+// Only the fields `sessionDecisions` reads.
 /** A session's record, routed in writer A/B `arm` when it names one. */
 const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rulesVersion = "v1") =>
 	({
@@ -136,17 +143,18 @@ function build(
 	files: string[],
 	role: Role = "implementing",
 	extra: Partial<Session> = {},
-	{ rulesVersion, ...more }: Partial<Parameters<typeof askedDecisions>[0]> & { rulesVersion?: string } = {},
+	{ rulesVersion, ...more }: Partial<Parameters<typeof sessionDecisions>[0]> & { rulesVersion?: string } = {},
 ): DecisionRecord[] {
 	const s = session(files, extra);
 	const answers = sessionAnswers(s, "acme/proj");
 	return answers === null
 		? []
-		: askedDecisions({
+		: sessionDecisions({
 				repository: "acme/proj",
 				session: s,
 				record: record(role, [7], "A", rulesVersion),
 				answers,
+				posts: sessionPosts(s, "acme/proj")!,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
 				known: ["acme/proj"],
@@ -156,7 +164,7 @@ function build(
 
 const read = (files: string[], role: Role = "implementing", extra: Partial<Session> = {}) => build(files, role, extra);
 
-describe("askedDecisions", () => {
+describe("sessionDecisions", () => {
 	test("records each answer with its recommendation, pick, wait, load, and the writer's arm", () => {
 		const path = transcript(
 			skillTurn("2026-11-06T09:00:00Z", "quest-start"),
@@ -328,7 +336,7 @@ describe("askedDecisions", () => {
 		const branches = [{ name: "scratch", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:00:00Z") }];
 		const claimed = { name: "quest/m0/a", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") };
 		const start = { origin: "acme/proj", repositories: ["acme/proj"], branch: "scratch", branches: [claimed] };
-		const on = (more: Partial<Parameters<typeof askedDecisions>[0]>) =>
+		const on = (more: Partial<Parameters<typeof sessionDecisions>[0]>) =>
 			build([path], "implementing", { branches }, { pulls: [pull(7, BODY)], ...more }).map((d) => d.number);
 		expect(on({ start })).toEqual([7]);
 		expect(on({})).toEqual([null]);
@@ -353,7 +361,7 @@ describe("askedDecisions", () => {
 			repository: "stranger/proj",
 			created: at("2026-11-06T10:00:00Z"),
 		};
-		const on = (pulls: Pull[], more: Partial<Parameters<typeof askedDecisions>[0]> = {}) =>
+		const on = (pulls: Pull[], more: Partial<Parameters<typeof sessionDecisions>[0]> = {}) =>
 			build([path], "implementing", { branches }, { pulls, ...more }).map((d) => d.number);
 		expect(on([own, stranger])).toEqual([7]);
 		expect(on([stranger])).toEqual([null]);
@@ -397,6 +405,63 @@ describe("askedDecisions", () => {
 		// Another fork's PR from a branch of the same name replaces nothing.
 		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
 	});
+});
+
+test("each entry a post introduced is one unasked decision, indexed apart, on the PR its post or branch names", () => {
+	const at = (time: string) => Date.parse(time);
+	const call = (id: string, timestamp: string, name: string, input: object) => ({
+		type: "assistant",
+		timestamp,
+		message: { content: [{ type: "tool_use", id, name, input }] },
+	});
+	const path = transcript(
+		...asked("q1", "2026-11-06T10:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		// A bare edit posts to the PR its branch heads.
+		call("p1", "2026-11-06T10:05:00Z", "Bash", {
+			command: "gh pr edit --body-file - <<'EOF'\n## Decisions\n\n- Agent: one\n- Agent: two\nEOF",
+		}),
+		call("p2", "2026-11-06T10:20:00Z", "mcp__t3-code__pull_request_update", {
+			repository: "acme/proj",
+			number: 8,
+			body: "## Decisions\n\n- Agent: three\n",
+		}),
+	);
+	const branches = [
+		{
+			name: "quest/m0/a",
+			first: at("2026-11-06T10:00:00Z"),
+			last: at("2026-11-06T10:30:00Z"),
+		},
+	];
+	// #7's post left two waiting items; the one before it, none.
+	const history = new Map([
+		[
+			7,
+			[
+				{ at: at("2026-11-06T09:00:00Z"), body: "" },
+				{ at: at("2026-11-06T10:05:20Z"), body: BODY },
+			],
+		],
+	]);
+	const found = build(
+		[path],
+		"implementing",
+		{ branches },
+		{ pulls: [pull(7, ""), { ...pull(8, ""), branch: "quest/m0/b" }], history },
+	);
+	expect(found.map((d) => [d.surfaced, d.index, d.number, d.at, d.load.prompts, d.load.waiting])).toEqual([
+		[true, 1, 7, "2026-11-06T10:01:01.000Z", 1, 0],
+		[false, 1, 7, "2026-11-06T10:05:00.000Z", 1, 2],
+		[false, 2, 7, "2026-11-06T10:05:00.000Z", 1, 2],
+		[false, 3, 8, "2026-11-06T10:20:00.000Z", 0, 0],
+	]);
+	expect(found.slice(1).every((d) => d.category === "local-choice" && d.title === "local-choice entry")).toBe(true);
+	expect(JSON.stringify(found)).not.toContain("Agent");
+	// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one at index 1 to keep.
+	const dir = tempDir();
+	firstSent([found[0]!], dir, true);
+	const later = found.map((d) => ({ ...d, load: { ...d.load, waiting: 5 } }));
+	expect(firstSent(later, dir, true).map((d) => d.load.waiting)).toEqual([0, 5, 5, 5]);
 });
 
 test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {

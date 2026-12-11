@@ -20,4 +20,3 @@ Once both waits clear, a PR records what was checked and deletes this quest and 
 ## Required
 
 - [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - the cutover step verification covers; it requires the webhook cutover
-- [Surface ingestion freshness and host coverage health on Overview](/quest/m0/visibility/ingestion-health.md) - verifies live host coverage and stream freshness in Grafana Overview

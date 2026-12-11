@@ -47,7 +47,6 @@ export {
 	size,
 	storedSize,
 } from "./doc";
-export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
@@ -92,7 +91,9 @@ export {
 	type LandGenerated,
 	isGenerated,
 	type ManifestTask,
+	TASK_PHASES,
 	TASK_TIERS,
+	type TaskPhase,
 	type TaskPick,
 	type TaskTier,
 	parseQuestManifest,
@@ -165,7 +166,6 @@ export {
 	installedStubs,
 	lines,
 	newline,
-	planAudits,
 	planInit,
 } from "./init";
 export {
@@ -203,6 +203,8 @@ export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeW
 export {
 	ARMS,
 	type Arm,
+	BREAKER_VERDICTS,
+	type BreakerVerdict,
 	type EndedSession,
 	type GatedRun,
 	type Heartbeat,

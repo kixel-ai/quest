@@ -86,11 +86,12 @@ test("a seat's round and score are null once the latest reviewed run leaves it o
 });
 
 test("the posted review query names only well-formed PRs, and its rows parse strictly", () => {
-	expect(postedSql({ owner: "Acme", repo: "Proj" }, [3, 5]).runs).toContain(
-		"repository = 'acme/proj' AND number IN (3, 5)",
+	expect(postedSql({ owner: "Acme", repo: "Proj", id: 9 }, [3, 5]).runs).toContain(
+		"(id = 9 OR unresolved = 'acme/proj') AND number IN (3, 5)",
 	);
-	expect(() => postedSql({ owner: "a'b", repo: "c" }, [1])).toThrow("is not a repository name");
-	expect(() => postedSql({ owner: "a", repo: "c" }, [0])).toThrow("0 is not a PR number");
+	expect(() => postedSql({ owner: "a'b", repo: "c", id: 9 }, [1])).toThrow("is not a repository name");
+	expect(() => postedSql({ owner: "a", repo: "c", id: 0 }, [1])).toThrow("0 is not a repository ID");
+	expect(() => postedSql({ owner: "a", repo: "c", id: 9 }, [0])).toThrow("0 is not a PR number");
 	expect(() => parseRuns(lines(run("r1", { tier: "dire" })))).toThrow('tier is "dire"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { seat: "fourth" })))).toThrow('seat is "fourth"');
 	expect(() => parseRounds(lines(round("r1", "s", 1, { score: "8" })))).toThrow("score is not a count");

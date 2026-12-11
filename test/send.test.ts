@@ -26,7 +26,7 @@ import {
 	parseUpload,
 	parseWorkerUpload,
 } from "../packages/core/src/core";
-import { hook, runHook } from "../packages/cli/src/hooks";
+import { agyHook, hook, runHook } from "../packages/cli/src/hooks";
 import { logCall, readCalls } from "../packages/cli/src/calls";
 import {
 	HEARTBEAT_INTERVAL,
@@ -1873,6 +1873,128 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	]);
 });
 
+test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record, never its queued tokens too", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", [
+		"-C",
+		root,
+		"-c",
+		"user.name=t",
+		"-c",
+		"user.email=t@t",
+		"commit",
+		"-q",
+		"--allow-empty",
+		"-m",
+		"base",
+	]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "t3code/start"]);
+	const logs = join(tempDir(), "brain", "c1", ".system_generated", "logs");
+	mkdirSync(logs, { recursive: true });
+	const path = join(logs, "transcript.jsonl");
+	writeFileSync(
+		path,
+		`${JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-11-06T10:00:00Z" })}\n`,
+	);
+	// The fields agy 1.5.27 documents for every hook event.
+	const event = (hookEventName: string, conversationId = "c1") =>
+		agyHook(
+			JSON.stringify({ conversationId, workspacePaths: [root], transcriptPath: path, hookEventName, cwd: root }),
+			env,
+		);
+	expect(event("SessionStart")).toBe("");
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	expect(event("Stop")).toBe("");
+	// A native subagent is a conversation of its own, with hooks of its own.
+	expect(event("SessionStart", "child")).toBe("");
+	expect(event("Stop", "child")).toBe("");
+	const routing: Routing = {
+		size: "L",
+		picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+		arm: "B",
+		cohort: "l-neon-writer",
+		passed: [],
+	};
+	saveRouting(env, "agy", "c1", routing);
+	// `quest advise` queued the same conversation with the tokens its turn reported, which token-max's record outranks.
+	queue(
+		{
+			harness: "agy",
+			session: "c1",
+			cwd: root,
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: null,
+			branch: "quest/m0/a",
+			untracked: {
+				model: "gemini-4-neon",
+				effort: "high",
+				input: 5,
+				cached: 0,
+				output: 1,
+				end: Date.parse("2026-11-06T10:05:00Z"),
+			},
+		},
+		env,
+	);
+	// token-max 0.1.1 names no branch or repository for an Antigravity conversation, so its kept start places it.
+	const agy = (id: string, extra: Partial<Session> = {}) =>
+		session(id, "unused", { harness: "agy", repositories: null, branches: [], cwd: root, files: [path], ...extra });
+	const unpriced = {
+		model: "gemini-9",
+		effort: "high",
+		input: 1,
+		cacheWrite: 0,
+		cacheRead: 0,
+		output: 1,
+		cost: 0,
+		complete: false,
+	};
+	const { deps, uploads } = sender(
+		env,
+		200,
+		[agy("c1", { cost: 7 }), agy("child", { parent: "c1", models: [unpriced], cost: 0, complete: false })],
+		() => {},
+		[opened(7, "quest/m0/a", "2026-11-06T10:30:00Z")],
+	);
+	await sendPass(deps);
+	const records = parseWorkerUpload(uploads[0]!.body).records;
+	expect(records.map((r) => [r.harness, r.session, r.pulls, r.branch, r.cost, r.complete, r.routing])).toEqual([
+		["agy", "c1", [7], "quest/m0/a", 7, true, routing],
+		// A model token-max cannot price leaves the child's cost a lower bound.
+		["agy", "child", [7], "quest/m0/a", 0, false, null],
+	]);
+});
+
+test("an agy agent's reported tokens outlast its own Stop hook's entry where token-max lists no transcript", async () => {
+	const env = home();
+	const root = checkout();
+	const path = join(tempDir(), "transcript.jsonl");
+	writeFileSync(path, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	const untracked = {
+		model: "gemini-4-neon",
+		effort: "high",
+		input: 100,
+		cached: 0,
+		output: 10,
+		end: start + 60_000,
+	};
+	// Queue files list in no set order, so several sessions make either order of the two entries show.
+	const ids = ["w1", "w2", "w3", "w4", "w5", "w6"];
+	for (const session of ids) {
+		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
+		queue({ harness: "agy", session, cwd: root, start, pull: null, branch: "quest/m0/a", untracked }, env);
+		queue({ harness: "agy", session, transcript: path, cwd: root }, env);
+	}
+	const { deps, uploads } = sender(env, 200, []);
+	await sendPass(deps);
+	const records = parseWorkerUpload(uploads[0]!.body).records;
+	expect(records.map((r) => [r.session, r.branch, r.models[0]!.output])).toEqual(
+		ids.map((id) => [id, "quest/m0/a", 10]),
+	);
+});
+
 /** A transcript in which the session asked one question and the person took the recommendation a minute later. */
 function askedTranscript(): string {
 	const questions = [
@@ -1964,6 +2086,73 @@ test("the sender posts each session's asked decisions after its records, retryin
 		},
 	});
 	expect(pending(env)).toEqual([]);
+});
+
+test("the sender posts each Agent: entry its session introduced into a PR body it posted as one unasked decision", async () => {
+	const env = home();
+	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
+	queue(stopped(checkout()), env);
+	const lines = [
+		// The session read an entry another session already posted, which it carries without claiming.
+		{
+			type: "user",
+			timestamp: "2026-11-06T10:20:00Z",
+			message: {
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "v",
+						content: "## Decisions\n\n- Agent: kept the old flag\n",
+					},
+				],
+			},
+		},
+		{
+			type: "assistant",
+			timestamp: "2026-11-06T10:21:00Z",
+			message: {
+				content: [
+					{
+						type: "tool_use",
+						id: "e",
+						name: "Bash",
+						input: {
+							command:
+								"gh pr edit 7 --body \"$(cat <<'EOF'\n## Decisions\n\n- Agent: kept the old flag\n- Agent: named the new one plainly\nEOF\n)\"",
+						},
+					},
+				],
+			},
+		},
+	];
+	const transcript =
+		readFileSync(askedTranscript(), "utf8") + lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcriptFile(transcript)] })]);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 2 })]);
+	expect((posts[0]!.body as { decisions: unknown[] }).decisions).toEqual([
+		expect.objectContaining({
+			number: 7,
+			index: 1,
+			surfaced: true,
+			category: "scope",
+		}),
+		// Indexed apart from the asked one, so neither replaces the other.
+		expect.objectContaining({
+			number: 7,
+			session: "s1",
+			index: 1,
+			at: "2026-11-06T10:21:00.000Z",
+			title: "local-choice entry",
+			category: "local-choice",
+			surfaced: false,
+			answer: null,
+			load: { prompts: 1, waiting: 0, answerMs: null },
+		}),
+	]);
+	expect(JSON.stringify(posts)).not.toContain("flag");
+	expect(JSON.stringify(posts)).not.toContain("plainly");
 });
 
 test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {

@@ -418,7 +418,7 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	const deps = (number: number) => ({
 		env: process.env,
 		queue: () => {},
-		posting: async () => ({ repository: "acme/widget", number }),
+		posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 	});
 	const at = async (size: Size, number: number) =>
 		(await review({ root: s.repo, size, fresh: true }, deps(number))).level;
@@ -466,14 +466,14 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 				{
 					env: process.env,
 					queue: () => {},
-					posting: async () => ({ repository: "acme/widget", number }),
+					posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 					merged: merge,
 				},
 			)
 		).level;
 	const common = join(s.repo, ".git");
 	// Each PR here draws no exploration shift, so its level is its size and risk's.
-	const pull = (number: number) => ({ repository: "acme/widget", number });
+	const pull = (number: number) => ({ repository: "acme/widget", repositoryId: 1, number });
 	expect(await at("L", 7)).toBe("L");
 	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
 	expect(asked).toEqual([]);
@@ -514,7 +514,7 @@ fakes("an advisor's lookup of a merged PR follows any round's head, not only the
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const pull = { repository: "acme/widget", number: 7 };
+	const pull = { repository: "acme/widget", repositoryId: 1, number: 7 };
 	const run = () =>
 		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
 	await run();
@@ -547,7 +547,9 @@ fakes(
 					{
 						env: process.env,
 						queue: () => {},
-						...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+						...(number !== undefined && {
+							identify: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+						}),
 					},
 				)
 			).level;
@@ -584,7 +586,9 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 				{
 					env: process.env,
 					queue: () => {},
-					...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+					...(number !== undefined && {
+						identify: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+					}),
 				},
 			)
 		).level;
@@ -596,7 +600,7 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
 	};
 	await expect(review({ root: s.repo, size: "S" }, deps)).rejects.toThrow(
 		"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
@@ -616,7 +620,7 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
 	};
 	expect((await review({ root: s.repo, size: "S", fresh: true }, deps)).level).toBe("S");
 });
@@ -756,7 +760,7 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	const deps = (number?: number) => ({
 		env: process.env,
 		queue: () => {},
-		posting: async () => (number === undefined ? null : { repository: "acme/widget", number }),
+		posting: async () => (number === undefined ? null : { repository: "acme/widget", repositoryId: 1, number }),
 	});
 	const restart = (x: number) => {
 		git(s.repo, "reset", "-q", "--hard", "origin/main");

@@ -61,11 +61,11 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {
-	expect(writerSql({ owner: "Kixel-AI", repo: "quest", number: 7 })).toContain(
-		"repository = 'kixel-ai/quest' AND has(pulls, 7)",
-	);
-	expect(() => writerSql({ owner: "a'b", repo: "c", number: 7 })).toThrow("is not a repository name");
-	expect(() => writerSql({ owner: "a", repo: "c", number: 0 })).toThrow("is not a PR number");
+	const sql = writerSql({ repository: "Kixel-AI/quest", repositoryId: 9, number: 7 });
+	expect(sql).toContain("(id = 9 OR unresolved = 'kixel-ai/quest') AND has(pulls, 7)");
+	expect(() => writerSql({ repository: "a'b/c", repositoryId: 9, number: 7 })).toThrow("is not a repository name");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 0, number: 7 })).toThrow("is not a repository ID");
+	expect(() => writerSql({ repository: "a/c", repositoryId: 9, number: 0 })).toThrow("is not a PR number");
 	const json =
 		'{"harness":"claude","session":"s","start":"x","arm":"B","cohort":"c","model":null,"effort":null,"cost":2}\n';
 	expect(parseWriterRows(json)).toEqual([
@@ -81,7 +81,7 @@ test("review writer discovery keeps the transcript model and uses PR Implementer
 		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
 	);
 	const home = tree.path;
-	const pull = { repository: "acme/widget", number: 7 };
+	const pull = { repository: "acme/widget", repositoryId: 9, number: 7 };
 	const turn = { harness: "claude", session: "session" } as const;
 	const endpoint = "https://query.test/api/query?format=json";
 	const env = { CLAUDE_CONFIG_DIR: home, QUEST_INGEST_URL: "https://query.test", QUEST_QUERY_TOKEN: "reader" };

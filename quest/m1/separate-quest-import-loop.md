@@ -45,4 +45,3 @@ Implementation guidance:
 - [Commit and push decision-blocked draft checkpoints before prompting](/quest/m1/decision-checkpoint-push.md) - sibling workflow quest planned together
 - [Flag unasked consequential decisions in quest review to hold auto-merge](/quest/m1/review-decision-gate.md) - also edits the `Auto-merge` / `Ask first` rules moved into `assets/AGENTS.md` here
 - [Clarify read-only follow-up scope and run-loop queued-plan wording](/quest/m1/instructions-followup-rules.md) - also updates `assets/skills/run.md` loop guidance
-- [Audit agent instructions](/quest/m1/audit-instructions.md) - full recurring audit of shipped instructions
