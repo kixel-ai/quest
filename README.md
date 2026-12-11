@@ -2040,7 +2040,7 @@ keyed task gets:
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
-  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_RESOLVER_*`, and `NEXTEST_*` variables, over the
   dev shell's; the digest records each of these variables the task ends up
   with by value, whether the shell or the caller set it, so a flag a shell
   hook reads from an untracked file still misses
@@ -2138,9 +2138,10 @@ The batch digest reads:
 - the task's `inputs`
 - the digests of the tasks it runs `after`
 
-A batch runs uncached if any selected crate's closure declares a path crate
-that `cargo metadata` lists nowhere, such as an optional one enabled only
-by a task's `--features` on a crate outside the workspace.
+A batch runs uncached with a configured lockfile override, or if any selected
+crate's closure declares a path crate that `cargo metadata` lists nowhere,
+such as an optional one enabled only by a task's `--features` on a crate
+outside the workspace.
 
 A task with `workspace = "js"` selects and caches individual packages the root
 `package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,

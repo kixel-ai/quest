@@ -90,7 +90,13 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 type CargoConfig = [provenance: string, text: string, location: string[] | null];
 
 /** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
-export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
+export function cargoConfigs(
+	top: string,
+	env: NodeJS.ProcessEnv,
+	hashWorkspaceLock: boolean,
+): CargoConfig[] | { uncached: string } {
+	const overriddenLock = { uncached: "it uses a Cargo lockfile override" };
+	if (hashWorkspaceLock && env.CARGO_RESOLVER_LOCKFILE_PATH !== undefined) return overriddenLock;
 	const dirs: [string, string][] = [];
 	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
 		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
@@ -122,6 +128,8 @@ export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[]
 			}
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
+			if (hashWorkspaceLock && (config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined)
+				return overriddenLock;
 			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
 			if (origin !== "home") ancestorDirs.set(dir, canonical);
@@ -581,7 +589,7 @@ export function reads(
 		const stem = path.replace(/\.[^./]*$/, "");
 		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
 		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
-		// configuration. The workspace's manifest and lockfile count only as far as the unit's closure reads them.
+		// configuration. Workspace manifests and lockfiles have their own place in the cache key.
 		return (
 			(dir === undefined || dir === "") &&
 			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
@@ -605,8 +613,8 @@ export function inputFiles(
 }
 
 /**
- * Whether a change to `changed` can reach `unit`'s tests: a file its digest reads, or its workspace's root manifest or
- * lockfile, whose effect on each unit only its resolved closure, compared against the cache, tells.
+ * Whether a change to `changed` can reach `unit`'s tests, through its files, an unlisted path dependency,
+ * or a shared workspace input.
  */
 export function unitSelected(
 	task: ManifestTask,

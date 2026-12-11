@@ -810,7 +810,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				...Object.fromEntries(variables(io.env, task.pass)),
 				...task.environment,
 			};
-			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
+			const cargoConfig = cargoConfigs(top, effective, isCargo);
 			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)

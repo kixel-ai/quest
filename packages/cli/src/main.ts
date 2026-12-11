@@ -403,7 +403,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
-				'A task with workspace = "js" works the same way over the packages the root package.json\'s workspaces ' +
+				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
@@ -424,7 +424,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"uncached. A Cargo batch reads the selected crates and their path dependencies, the registry and " +
 				"Git packages they resolve to with their features, the full Cargo.lock and root Cargo.toml, " +
 				"every local package manifest Cargo discovers, .cargo/config.toml, rust-toolchain.toml, " +
-				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
+				".config/nextest.toml, files outside the member crates its paths select, and inputs. A batch with a " +
+				"configured lockfile override runs uncached. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
 				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
