@@ -363,7 +363,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
-				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"gate, nightly, release-gate, and weekly; a run of one includes the tiers before it, except that a weekly " +
+				"run runs only weekly tests and no other run includes them, and a release-gate run skips each nightly " +
+				"test that sets release_gate = false. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
 				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
 				"runs after.\n\n" +

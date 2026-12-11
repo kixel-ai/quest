@@ -550,7 +550,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
 	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
-		if (consent === undefined) return;
+		// A server older than the weekly tier refuses the whole upload holding one; see Unemitted in the wire test.
+		if (consent === undefined || options.tier === "weekly") return;
 		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history, and the units
 		// it left out of the tasks that run, --only's included.
 		const skipped =

@@ -56,7 +56,6 @@ Decided 2026-12-06 (maintainer, `/quest-import` of [kixel-ai/quest#1489](https:/
 
 ## Required
 
-- [Add stable branch key, weekly tier, release_gate opt-out, and nightly cache defaults to manifest.ts](/quest/m0/ci/manifest-stable-tiers.md) - defines `weekly` and `release_gate = false` in `manifest.ts`
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - validates warm hosted caching before rolling out the shared batch workflow
 
 ## Related

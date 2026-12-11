@@ -22,7 +22,6 @@ Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in
 ## Required
 
 - [Share task results across hosts through Kixel Quest](/quest/m0/ci/task-cache-remote.md) - provides the OIDC remote task-result lookup and upload this spike wires and measures
-- [Add stable branch key, weekly tier, release_gate opt-out, and nightly cache defaults to manifest.ts](/quest/m0/ci/manifest-stable-tiers.md) - enables deterministic Nix `nightly`/`release-gate` caching and `weekly` tier exclusion in `manifest.ts`
 
 ## Related
 

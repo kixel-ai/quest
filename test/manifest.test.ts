@@ -18,7 +18,7 @@ test("a task takes its defaults and every declared field", () => {
 	const parsed = manifest(`
 [repo]
 merge = "trunk"
-release = "release"
+stable = "release"
 cache = ["devShells.default", "packages.default"]
 invalidate_all = ["flake.lock"]
 shell = ["nix/"]
@@ -52,7 +52,7 @@ nix = false
 `);
 	expect(parsed.repo).toEqual({
 		merge: "trunk",
-		release: "release",
+		stable: "release",
 		cache: ["devShells.default", "packages.default"],
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
@@ -76,6 +76,7 @@ nix = false
 		excludeUnits: [],
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
+		releaseGate: true,
 		environment: {},
 		pass: [],
 		junit: null,
@@ -194,7 +195,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] },
+		repo: { merge: "main", stable: "stable", cache: [], invalidateAll: [], shell: [] },
 		tasks: [],
 		fmt: null,
 	});
@@ -218,7 +219,7 @@ tier = "pr"
 run = "x"
 
 [tests.a]
-tier = "weekly"
+tier = "monthly"
 run = ""
 paths = "src/"
 os = ["linux", "linux", "beos"]
@@ -239,7 +240,7 @@ after = ["a"]
 		"quest.toml: [repo] invalidate_all: `/abs`: it starts with /, but a pattern is a path from the repository root",
 		"quest.toml: [tests.bad name]: a task name holds only letters, digits, `_`, and `-`",
 		"quest.toml: [tests.a]: unknown key `runs`",
-		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate",
+		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 		"quest.toml: [tests.a] run: expected a non-empty string",
 		"quest.toml: [tests.a] nix: expected true or false",
 		"quest.toml: [tests.a] os: `beos`: expected one of linux, macos, windows",
@@ -407,7 +408,7 @@ test("a run of a tier also runs the tiers before it", () => {
 
 test("the release tier and the [tasks.*] table are gone", () => {
 	expect(problems('[tests.a]\ntier = "release"\nrun = "x"\n')).toEqual([
-		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate",
+		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate, weekly",
 	]);
 	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual([
 		"quest.toml: top level: `[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
@@ -574,4 +575,141 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		QUEST_TIER: "x",
 	});
 	expect(problems("fmt = 1\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
+});
+
+test("[repo] stable names the branch main promotes into, and the old release key says so", () => {
+	expect(manifest('[repo]\nstable = "lts"\n').repo.stable).toBe("lts");
+	expect(problems('[repo]\nrelease = "release"\n')).toEqual([
+		"quest.toml: [repo] release: is now `stable`, the branch `main` promotes into (`stable` unless set)",
+	]);
+});
+
+const tiers = manifest(`
+[tests.lint]
+tier = "pr"
+run = "x"
+
+[tests.e2e]
+tier = "gate"
+run = "x"
+
+[tests.interop]
+tier = "nightly"
+run = "x"
+
+[tests.soak]
+tier = "nightly"
+run = "x"
+release_gate = false
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+
+[tests.fuzz]
+tier = "weekly"
+run = "x"
+after = ["soak", "lint"]
+`);
+
+const byTier = (tier: TaskPick["tier"]) =>
+	pickTasks(tiers, { tier, only: null, changed: null, os: ["linux"] }).map((task) => task.name);
+
+test("a weekly run runs only weekly tests, with what they run after, and no other tier's run includes them", () => {
+	expect(byTier("pr")).toEqual(["lint"]);
+	expect(byTier("gate")).toEqual(["lint", "e2e"]);
+	expect(byTier("nightly")).toEqual(["lint", "e2e", "interop", "soak"]);
+	expect(byTier("weekly")).toEqual(["lint", "soak", "fuzz"]);
+	// A test of another tier cannot run after a weekly one, which would pull it into that tier's run.
+	expect(
+		problems('[tests.w]\ntier = "weekly"\nrun = "x"\n[tests.n]\ntier = "release-gate"\nrun = "x"\nafter = ["w"]\n'),
+	).toEqual(["quest.toml: [tests.n] after: `w` is in the later tier weekly, so a release-gate run would pull it in"]);
+});
+
+test("a release-gate run skips a signal-only nightly test, which no release-gating test may run after", () => {
+	expect(byTier("release-gate")).toEqual(["lint", "e2e", "interop", "package"]);
+	expect(tiers.tasks.map(({ name, releaseGate }) => ({ name, releaseGate }))).toEqual([
+		{ name: "lint", releaseGate: true },
+		{ name: "e2e", releaseGate: true },
+		{ name: "interop", releaseGate: true },
+		{ name: "soak", releaseGate: false },
+		{ name: "package", releaseGate: true },
+		{ name: "fuzz", releaseGate: false },
+	]);
+	expect(
+		problems(`
+[tests.soak]
+tier = "nightly"
+run = "x"
+release_gate = false
+
+[tests.build]
+tier = "nightly"
+run = "x"
+after = ["soak"]
+release_gate = true
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+after = ["build"]
+
+[tests.chaos]
+tier = "nightly"
+run = "x"
+after = ["soak"]
+release_gate = false
+
+[tests.gate]
+tier = "gate"
+run = "x"
+release_gate = false
+
+[tests.bad]
+tier = "nightly"
+run = "x"
+release_gate = "no"
+`),
+	).toEqual([
+		"quest.toml: [tests.gate] release_gate: applies only to a nightly test; every earlier tier gates a release",
+		"quest.toml: [tests.bad] release_gate: expected true or false",
+		"quest.toml: [tests.build] after: runs after `soak`, which sets `release_gate = false`, so a release-gate run would pull it in",
+		"quest.toml: [tests.package] after: runs after `soak` through `build`, which sets `release_gate = false`, so a release-gate run would pull it in",
+	]);
+});
+
+test("a deterministic nightly or release-gate test may reuse a pass, but a weekly test never does", () => {
+	const parsed = manifest(`
+[tests.interop]
+tier = "nightly"
+run = "x"
+
+[tests.matrix]
+tier = "nightly"
+run = "x"
+cache = true
+
+[tests.package]
+tier = "release-gate"
+run = "x"
+
+[tests.bench]
+tier = "release-gate"
+run = "x"
+metrics = "out/bench.json"
+
+[tests.fuzz]
+tier = "weekly"
+run = "x"
+`);
+	expect(parsed.tasks.map(({ name, cache }) => ({ name, cache }))).toEqual([
+		{ name: "interop", cache: false },
+		{ name: "matrix", cache: true },
+		{ name: "package", cache: true },
+		{ name: "bench", cache: false },
+		{ name: "fuzz", cache: false },
+	]);
+	expect(problems('[tests.fuzz]\ntier = "weekly"\nrun = "x"\ncache = true\n')).toEqual([
+		"quest.toml: [tests.fuzz] cache: a weekly test must run again on the same code, so its result cannot be reused",
+	]);
 });
