@@ -6,7 +6,10 @@
 // body it read counts for whoever first posted it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
+import { questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/core";
 import { eachLine, parseLine } from "./messages";
+import { ghCommand, values } from "./rules";
+import { type Simple, parse } from "./shell";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
 export interface Posted {
@@ -200,86 +203,122 @@ function postArguments(call: Call): Arguments | null {
 		};
 	}
 	for (const command of call.commands) {
-		// A backslash-newline continues a command on its next line.
-		const text = shellLines(command).replace(/\\\r?\n/g, " ");
-		const pr = new RegExp(
-			`${COMMAND}(?:gh|(?:bun run (?:--silent )?)?\\S*quest(?:\\s+--root\\s+\\S+)?)\\s+pr((?:\\s+(?:-R|--repo)[\\s=]\\S+)?)\\s+(create|edit)\\b(.*)`,
-		).exec(text);
-		if (pr) {
-			const args = `${pr[1]} ${pr[3]}`;
-			const file = bodyFile(pr[3]!, text.slice(0, pr.index + 1));
-			if (file === undefined) return null;
-			const edited = pr[2] === "edit" ? editTarget(pr[3]!) : null;
-			return {
-				file,
-				number: edited?.number ?? null,
-				repository:
-					edited?.repository ?? /(?:^|\s)(?:-R|--repo)[\s=]['"]?([\w.-]+\/[\w.-]+)/.exec(args)?.[1] ?? null,
-				create: pr[2] === "create",
-			};
-		}
-		const api = new RegExp(`${COMMAND}gh\\s+api\\b(.*)`).exec(text);
-		// The pull request itself, not its comments, reviews, or files.
-		const path = api && /\brepos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?(?![\w/])/.exec(api[1]!);
-		if (api && path && /\bbody=/.test(api[1]!)) {
-			const file = /\bbody=@(['"]?)([^\s'"]+)\1/.exec(api[1]!)?.[2];
-			return {
-				file: file === undefined || STDIN.includes(file) ? null : file,
-				number: path[2] ? Number(path[2]) : null,
-				repository: path[1]!,
-				create: !path[2],
-			};
-		}
+		const post = shellPost(command);
+		if (post !== null) return post;
+	}
+	return null;
+}
+
+const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0"]);
+
+/**
+ * The first post a shell command line makes, read with the hook's shell parser, so here-documents, quoting, line
+ * continuations, wrappers, and `sh -c` scripts read as the shell runs them.
+ */
+function shellPost(line: string): Arguments | null {
+	const { commands } = parse(line);
+	for (const [i, simple] of commands.entries()) {
+		const { argv } = unwrap(simple.argv);
+		const [path, ...args] = argv;
+		const script = shellScript(argv);
+		const name = path === undefined ? undefined : basename(path);
+		const post =
+			script !== undefined
+				? shellPost(script)
+				: ghPost(
+						name === "gh" ? ghCommand(args) : name === "quest" ? questCommand(args) : [],
+						simple,
+						commands[i - 1],
+					);
+		if (post !== null) return post;
 	}
 	return null;
 }
 
 /**
- * A command's lines without its here-documents' bodies, which are a command's input, such as a script whose text names
- * posts it never makes, rather than commands.
+ * The post a `gh` or `quest` command's arguments make: a `pr create` or `pr edit` with a body, or a `gh api` write to
+ * a pull request with a `body` field. `previous` is the command before it, which may be a `cat` piping its body.
  */
-function shellLines(command: string): string {
-	const lines: string[] = [];
-	const ends: string[] = [];
-	for (const line of command.split("\n")) {
-		if (ends.length > 0) {
-			if (line === ends[0]) ends.shift();
-			continue;
-		}
-		lines.push(line);
-		for (const match of line.matchAll(/(?<!<)<<(?![<-])\s*(['"]?)([\w.-]+)\1/g)) ends.push(match[2]!);
+function ghPost(args: string[], simple: Simple, previous: Simple | undefined): Arguments | null {
+	const [group, command, ...rest] = args;
+	if (group === "api") {
+		const fields = [command ?? "", ...rest];
+		const path = fields
+			.map((field) => /^\/?repos\/([\w.-]+\/[\w.-]+)\/pulls(?:\/(\d+))?$/.exec(field))
+			.find((match) => match !== null);
+		const body = [
+			...values(fields, ["-f", "--raw-field"], { attached: ["-f"] }),
+			...values(fields, ["-F", "--field"], { attached: ["-F"] }),
+		].find((field) => field.startsWith("body="));
+		if (!path || body === undefined) return null;
+		const file = body.startsWith("body=@") ? body.slice("body=@".length) : null;
+		return {
+			file: file === null || STDIN.has(file) ? null : file,
+			number: path[2] ? Number(path[2]) : null,
+			repository: path[1]!,
+			create: !path[2],
+		};
 	}
-	return lines.join("\n");
+	if (group !== "pr" || (command !== "create" && command !== "edit")) return null;
+	const inline = values(rest, ["-b", "--body"], { attached: ["-b"] }).at(-1);
+	const read = values(rest, ["-F", "--body-file"], { attached: ["-F"] }).at(-1);
+	if (inline === undefined && read === undefined) return null;
+	const target = command === "edit" ? editTarget(firstPositional(rest)) : null;
+	return {
+		file: read === undefined ? catFile(inline!) : bodyFile(read, simple, previous),
+		number: target?.number ?? null,
+		repository: target?.repository ?? values(rest, ["-R", "--repo"], { attached: ["-R"] }).at(-1) ?? null,
+		create: command === "create",
+	};
 }
 
-/** Where a command line starts a command: its start, after a separator or `$(`, then any variable assignments. */
-const COMMAND = String.raw`(?:^|[;&|(\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*`;
-
-const STDIN = ["-", "/dev/stdin", "/dev/fd/0"];
+/** The file a `--body "$(cat FILE)"` word, as the shell parser leaves it, reads, or null for a body given inline. */
+const catFile = (word: string) => /^\$\(\s*cat\s+(['"]?)([^\s'"()<]+)\1\s*\)$/.exec(word)?.[2] ?? null;
 
 /**
- * The body file a `gh pr` post's `args` read, null for a body in the command's own text, or `undefined` for a post with
- * no body. `--body "$(cat FILE)"`, stdin redirected from FILE, and stdin piped from `cat FILE` in `before`, the line up
- * to the command and its separator, all read FILE.
+ * The file a `--body-file` post reads: the file it names, or for stdin, the file redirected into it or piped from the
+ * `cat` before it, or null for a here-document in the call's own text.
  */
-function bodyFile(args: string, before: string): string | null | undefined {
-	const read = /(?:^|\s)(?:--body-file|-F)(?:=|\s*)(['"]?)([^\s'"]+)\1/.exec(args)?.[2];
-	const inline = /(?:^|\s)(?:--body|-b)(?:=|\s+)(.*)/.exec(args)?.[1];
-	if (read === undefined) {
-		if (inline === undefined) return undefined;
-		return /^["']?\$\(\s*cat\s+(['"]?)([^\s'"()<][^\s'"()]*)\1\s*\)/.exec(inline)?.[2] ?? null;
-	}
-	if (!STDIN.includes(read)) return read;
-	return (
-		/(?:^|[^<])<(?![<(])\s*(['"]?)([^\s'"<>]+)\1/.exec(args)?.[2] ??
-		/\bcat\s+(['"]?)([^\s'"|]+)\1\s*\|$/.exec(before)?.[2] ??
-		null
-	);
+function bodyFile(read: string, simple: Simple, previous: Simple | undefined): string | null {
+	if (!STDIN.has(read)) return read;
+	if (simple.stdin !== undefined) return null;
+	const fed = simple.redirects.filter(({ op, fd }) => op === "<" && !fd).at(-1);
+	if (fed !== undefined) return fed.target;
+	const [name, ...files] = previous === undefined ? [] : unwrap(previous.argv).argv;
+	return name === "cat" && files.length === 1 ? files[0]! : null;
 }
 
-/** The PR a `gh pr edit`'s arguments name by number or URL, or null for none, as a bare edit of the branch's PR. */
-function editTarget(args: string): { number: number; repository: string | null } | null {
-	const first = /^\s+(\S+)/.exec(args)?.[1];
+/** `gh pr edit`'s options that take the next word. */
+const EDIT_VALUED = new Set(
+	["assignee", "label", "project", "reviewer"]
+		.flatMap((what) => [`--add-${what}`, `--remove-${what}`])
+		.concat([
+			"-B",
+			"--base",
+			"-b",
+			"--body",
+			"-F",
+			"--body-file",
+			"-m",
+			"--milestone",
+			"-R",
+			"--repo",
+			"-t",
+			"--title",
+		]),
+);
+
+/** The first word of `args` that is no option nor an option's value. */
+function firstPositional(args: string[]): string | undefined {
+	for (let i = 0; i < args.length; i++) {
+		if (EDIT_VALUED.has(args[i]!)) i++;
+		else if (!args[i]!.startsWith("-")) return args[i];
+	}
+	return undefined;
+}
+
+/** The PR a `gh pr edit`'s argument names by number or URL, or null for none, as a bare edit of the branch's PR. */
+function editTarget(first: string | undefined): { number: number; repository: string | null } | null {
 	if (first === undefined) return null;
 	if (/^\d+$/.test(first)) return { number: Number(first), repository: null };
 	const url = PULL_URL.exec(first);

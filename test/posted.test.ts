@@ -369,7 +369,7 @@ describe("postedEntries", () => {
 		).toEqual([[8, ["inline"]]]);
 	});
 
-	test("reads a body from $(cat FILE), stdin redirected or piped from FILE, and a command continued across lines", () => {
+	test("reads a body from $(cat FILE), stdin redirected or piped from FILE, and a command continued across lines or run by a shell", () => {
 		const posts = (command: string) =>
 			claude(call("Write", { file_path: "/w/.tmp/pr.md", content: body("one") }), call("Bash", { command }));
 		expect(posts(`gh pr edit 7 --body "$(cat .tmp/pr.md)"`)).toEqual([[7, ["one"]]]);
@@ -377,6 +377,7 @@ describe("postedEntries", () => {
 		expect(posts("cat .tmp/pr.md | gh pr edit 7 -F -")).toEqual([[7, ["one"]]]);
 		expect(posts("gh pr -R acme/proj edit 7 \\\n  --body-file .tmp/pr.md")).toEqual([[7, ["one"]]]);
 		expect(posts("gh pr -R other/repo edit 7 --body-file .tmp/pr.md")).toEqual([]);
+		expect(posts("nix develop --command bash -c 'gh pr edit 7 --body-file .tmp/pr.md'")).toEqual([[7, ["one"]]]);
 		expect(posts("gh api repos/acme/proj/pulls/7/comments -f body=@.tmp/pr.md")).toEqual([]);
 	});
 
