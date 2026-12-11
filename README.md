@@ -2316,9 +2316,10 @@ and its hits are not copied back. A fallback other than Kixel Quest gets no
 token, so it serves only public repositories, anonymously.
 
 Plain HTTP does not authenticate the server: while it is down, another local
-account could bind its port and collect the token, so serve loopback on a
-privileged port. Keep the cache host in `NO_PROXY`, or a configured HTTP proxy
-receives its requests and token.
+account could bind its port and collect the token. A privileged port prevents
+this on Linux but not on macOS, where any account may bind one, so there serve
+loopback only on hosts whose accounts you trust. Keep the cache host in
+`NO_PROXY`, or a configured HTTP proxy receives its requests and token.
 
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 `stable` publish valid new passes for their checked-out commit when the
