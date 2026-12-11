@@ -129,6 +129,15 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
 			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
 		FROM numbers(${40 * taskHoursPerDay * taskDays})`,
+		// An hourly heartbeat per host, and a decision on every fourth session, one in ten of whose sessions never arrived.
+		`INSERT INTO heartbeats (host, at, ended)
+		SELECT ${pick(hosts, "number")}, ${ago(`intDiv(number, 4) * 3600000`)}, []
+		FROM numbers(${4 * 24 * days})`,
+		`INSERT INTO decisions (repository, harness, session, surfaced, ordinal, at, title, role, model, effort, category, prompts, waiting, rules_version)
+		SELECT ${pick(repos, "number * 4")}, ${pick("['claude', 'codex']", "number * 4")},
+			if(number % 10 = 0, concat('lost-', toString(number)), toString(number * 4)), false, 0,
+			${ago(`(number * 4 * ${Math.floor((days * day) / sessions)})`)}, 'Pick', 'implementing', 'claude-opus-5-5', 'high', 'scope', 1, 0, '1'
+		FROM numbers(${sessions / 4})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
 			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(intDiv(number, 8) * 60, ${quotaPerHour})), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')

@@ -83,7 +83,7 @@ export interface PlanAdvice {
 	rationale: string;
 }
 
-/** The tokens a turn reported, for a CLI whose transcripts token-max cannot read, as agy's. */
+/** The tokens an agy turn reported, counted only where token-max lists no transcript for its session. */
 export interface Untracked {
 	model: string;
 	effort: string;
@@ -101,7 +101,7 @@ export interface AdviseSession {
 	model: string;
 	effort: string;
 	session: string;
-	/** Its tokens, for a session token-max cannot read; null when it reported none. */
+	/** Its tokens, for an agy session token-max may not list; null when it reported none. */
 	usage: Omit<Untracked, "model" | "effort" | "end"> | null;
 }
 
@@ -135,7 +135,7 @@ interface State {
 	calls: Call[];
 }
 
-/** API list prices in USD per million tokens, for models whose transcripts token-max cannot price. */
+/** API list prices in USD per million tokens, for the agy turns token-max lists no transcript for. */
 export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
@@ -176,7 +176,7 @@ export type AdviseQuestDependencies = Omit<AdviseDependencies, "pull" | "merged"
 	resolveBase?(root: string, signal?: AbortSignal): Promise<{ ref: string; sha: string }>;
 };
 
-/** A session an advise run started, for the record sender, with the tokens of one token-max cannot read. */
+/** A session an advise run started, for the record sender, with the tokens an agy one reported. */
 export interface Advising {
 	harness: string;
 	session: string;
@@ -828,7 +828,7 @@ export function priced(tokens: Untracked): Spent {
 	};
 }
 
-/** A session token-max cannot read, as `quest usage` and the sender count it, from the tokens its turn reported. */
+/** A session token-max lists no transcript for, as `quest usage` and the sender count it, from the tokens its turn reported. */
 export function untrackedSession(input: {
 	harness: string;
 	session: string;
@@ -854,6 +854,15 @@ export function untrackedSession(input: {
 		skippedLines: 0,
 		files: [],
 	};
+}
+
+/**
+ * The `untracked` sessions `listed` lacks: token-max's record of a session, priced from its whole transcript, outranks
+ * the tokens its turns reported, so neither report nor sender counts it twice.
+ */
+export function unlisted(untracked: Session[], listed: Session[]): Session[] {
+	const ids = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
+	return untracked.filter((s) => !ids.has(`${s.harness}\0${s.id}`));
 }
 
 /** A session a quest command started and kept on the branch, which `quest usage` counts in its role. */
@@ -893,7 +902,7 @@ export function savedAdvice(common: string): KeptSession[] {
 
 /**
  * The kept sessions that ended since `since`, epoch ms, each once however many sources keep it: a pin fixing its role,
- * branch, and PR, and, for an agy turn, which token-max cannot read, a session priced from the tokens it reported.
+ * branch, and PR, and, for an agy turn, a session priced from the tokens it reported, for where token-max lists none.
  */
 export function keptSessions(
 	root: string,
