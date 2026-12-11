@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "../packages/cli/src/seatbelt";
+import { which } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 
 /** The confined program in these tests: a shell whose builtins read, write, and connect without starting another. */
@@ -157,12 +158,19 @@ test("agy outside the Nix store runs from its resolved program alone", () => {
 	expect(agyPrograms(link, process.env)).toEqual([BASH]);
 });
 
-const nix = test.if(Bun.which("nix-store") !== null && Bun.which("bash")?.startsWith("/nix/store/") === true);
+// The dev shell's git, a store program whose closure holds the libraries it loads from other store paths.
+const storeGit = (() => {
+	const git = which("git", process.env);
+	return git && which("nix-store", process.env) ? realpathSync(git) : undefined;
+})();
 
-nix("agy in the Nix store runs from its store path's whole runtime closure", () => {
-	const bash = realpathSync(Bun.which("bash")!);
-	const programs = agyPrograms(bash, process.env);
-	const own = bash.split("/").slice(0, 4).join("/");
-	expect(programs).toContain(own);
-	expect(programs.every((path) => path.startsWith("/nix/store/"))).toBe(true);
-});
+test.if(storeGit?.startsWith("/nix/store/") === true)(
+	"agy in the Nix store runs from its whole runtime closure",
+	() => {
+		const git = storeGit!;
+		const programs = agyPrograms(git, process.env);
+		expect(programs).toContain(git.split("/").slice(0, 4).join("/"));
+		expect(programs.length).toBeGreaterThan(1);
+		for (const path of programs) expect(path).toMatch(/^\/nix\/store\/[^/]+$/);
+	},
+);

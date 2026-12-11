@@ -2,7 +2,7 @@
 
 ## Goal
 
-Make `just review-sandbox` (`test/live/review-sandbox.test.ts` + `test/live/agy-hooks.test.ts`) cleanly runnable from non-interactive host-configuration timers on signed-in Linux and macOS hosts (weekly and on Claude Code, Codex, or Antigravity CLI version changes): emit a concise summary naming each tested CLI's exact detected version and pass/fail status, exit non-zero cleanly when any required CLI control or sandbox confinement check fails (rather than silently skipping a broken or missing CLI on a signed-in host), cover macOS Seatbelt `agy` confinement once [agy-macos-seatbelt.md](/quest/m1/agy-macos-seatbelt.md) lands, and note the automated cadence in [model-check.md](/quest/m1/model-check.md).
+Make `just review-sandbox` (`test/live/review-sandbox.test.ts` + `test/live/agy-hooks.test.ts`) cleanly runnable from non-interactive host-configuration timers on signed-in Linux and macOS hosts (weekly and on Claude Code, Codex, or Antigravity CLI version changes): emit a concise summary naming each tested CLI's exact detected version and pass/fail status, exit non-zero cleanly when any required CLI control or sandbox confinement check fails (rather than silently skipping a broken or missing CLI on a signed-in host), cover macOS Seatbelt `agy` confinement, and note the automated cadence in [model-check.md](/quest/m1/model-check.md).
 
 Non-goals: running `just review-sandbox` on GitHub-hosted runners or in `tier = "gate"` (it spends real CLI logins and usage); storing host timers, launchd/systemd units, or alerting config in this repository (tracked in host configuration).
 
@@ -17,15 +17,11 @@ Implementation notes:
 - Inspect `test/live/review-sandbox.test.ts`, `test/live/agy-hooks.test.ts`, and `justfile`'s `review-sandbox` recipe:
   - Record and print each tested CLI's exact version (`claude --version`, `codex --version`, `agy --version`) and OS/arch in a concise summary (and optional JSON output path if helpful for host timers) so failure alerts immediately pinpoint which CLI upgrade regressed sandbox isolation.
   - Require an explicit mechanism for a host timer to declare its expected CLIs (e.g. `QUEST_SANDBOX_CLIS=claude,codex,agy` or `--clis ...`, defaulting to all three on scheduled runs unless narrowed by the host's timer config so a host intentionally omitting one CLI does not false-page) and fail loud (non-zero exit) whenever any expected CLI is missing/logged out or a control plant fails to fire, while still allowing interactive `-t <filter>` overrides when a developer tests one CLI locally.
-  - Verify both Linux (`bwrap` / CLI flags + `agy-hooks.test.ts`) and macOS (Seatbelt confinement from [agy-macos-seatbelt.md](/quest/m1/agy-macos-seatbelt.md) plus Claude/Codex sandbox checks) pass cleanly under `just review-sandbox`.
+  - Verify both Linux (`bwrap` / CLI flags + `agy-hooks.test.ts`) and macOS (Seatbelt confinement from `packages/cli/src/seatbelt.ts` plus Claude/Codex sandbox checks) pass cleanly under `just review-sandbox`.
 - Update [model-check.md](/quest/m1/model-check.md) to note that `just review-sandbox` runs on the scheduled host cadence (keeping it as a check in `model-check.md` only when bumping pinned model IDs or verifying a new CLI).
 - Host-side systemd/launchd timers and failure paging are tracked in host configuration (follow-up issue filed there).
 
 Tests: unit tests (using fake CLIs) for version extraction and non-interactive failure reporting; live verification via `just review-sandbox` on Linux and macOS (SSHing to a macOS host for the macOS leg if started on Linux) confirming version summary output and clean exit code.
-
-## Required
-
-- [Confine read-only agy on macOS with a native Seatbelt profile](/quest/m1/agy-macos-seatbelt.md) - lands macOS `agy` Seatbelt confinement and its live sandbox tests
 
 ## Related
 
