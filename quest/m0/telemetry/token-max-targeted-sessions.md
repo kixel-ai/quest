@@ -2,9 +2,9 @@
 
 ## Goal
 
-Pass targeted `--session` and pre-scan `--harness` filters to `token-max sessions` in `quest implementer`, `quest records sender`, and `quest usage` once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) ships, eliminating full-corpus transcript scans and multi-day CPU/RSS spikes on agent hosts while preserving session attribution and lineage completeness.
+Pass targeted `--session` and pre-scan `--harness` filters to `token-max sessions` in `quest implementer`, `quest records flush`, and `quest usage` once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) ships, eliminating full-corpus transcript scans and multi-day CPU/RSS spikes on agent hosts while preserving session attribution and lineage completeness.
 
-Non-goals: deduplicating multi-URL sender passes (handled independently in [Deduplicate token-max runs across mixed URL buckets in quest records sender](/quest/m0/telemetry/sender-dedup-token-max.md)) or modifying `token-max` itself.
+Non-goals: deduplicating multi-URL sender passes (handled independently in [Deduplicate token-max runs across mixed URL buckets in quest records flush](/quest/m0/telemetry/sender-dedup-token-max.md)) or modifying `token-max` itself.
 
 ## Plan
 
@@ -14,7 +14,7 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 
 1. **Shared consumed-harnesses list (`packages/cli/src/usage.ts`):** derive `runTokenMax()`'s repeatable `--harness` flags from the same canonical harness list that `parseSessions()` accepts, namely `TOKEN_MAX_HARNESSES`, which already maps token-max's `antigravity` to `agy`, so `--harness` stays in sync and never drops `agy` sessions.
 2. **`quest implementer` (`packages/cli/src/implementer.ts`):** pass `--harness <named.harness> --session <named.session>` instead of scanning all sessions since `firstTime`.
-3. **`quest records sender` (`packages/cli/src/send.ts`):** pass repeatable `--harness` and `--session <id>` for the queued stops in the pass (relying on `token-max`'s transitive join-graph closure for subagents, parents, and forks). Verify the `owners(exported, started)` fallback at `packages/cli/src/send.ts:886` for a deleted-checkout subagent whose own transcript and `started` record name no repository: confirm with synthetic tests whether the emitted session trees already supply its repository, and if any deleted-checkout case relies on an unrelated session sharing `cwd`, keep a narrow compatibility fallback rather than silently dropping or reassigning records.
+3. **`quest records flush` (`packages/cli/src/send.ts`):** pass repeatable `--harness` and `--session <id>` for the queued stops in the pass (relying on `token-max`'s transitive join-graph closure for subagents, parents, and forks). Verify the `owners(exported, started)` fallback at `packages/cli/src/send.ts:886` for a deleted-checkout subagent whose own transcript and `started` record name no repository: confirm with synthetic tests whether the emitted session trees already supply its repository, and if any deleted-checkout case relies on an unrelated session sharing `cwd`, keep a narrow compatibility fallback rather than silently dropping or reassigning records.
 4. **Version/flag gating:** fail loudly and clearly if an older `token-max` binary on `PATH` rejects `--session` or repeatable `--harness`, without conflating an unsupported flag with a missing or unindexed session.
 5. **Verification:** add unit tests in `test/implementer.test.ts`, `test/send.test.ts`, and `test/usage.test.ts` comparing complete synthetic records from targeted export against the existing windowed export (including deleted-checkout `owners()` fallback, remembered retries, subagent/fork trees, and an unrelated session sharing `cwd`), and record before/after CPU and peak RSS on an agent host in PR `## Validation`.
 
@@ -28,5 +28,5 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 
 ## Related
 
-- [Deduplicate token-max runs across mixed URL buckets in quest records sender](/quest/m0/telemetry/sender-dedup-token-max.md) - independent sender-pass optimization
+- [Deduplicate token-max runs across mixed URL buckets in quest records flush](/quest/m0/telemetry/sender-dedup-token-max.md) - independent sender-pass optimization
 - [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - touches the same token-max harness list

@@ -1,23 +1,13 @@
-// The opted-in local log of what caching and path skipping saved: one line per `quest test` and per hourly scrape of a
-// configured cache's `/metrics`, under `$XDG_STATE_HOME/quest/cache-savings/`, which the host-metrics sender drains.
-import type {
-	CacheSavingsSummary,
-	CacheScrapeDelta,
-	SavingOutcome,
-	TaskResult,
-	UnitSaving,
-} from "@kixel-ai/quest-core/core";
+// The opted-in local log of what caching and path skipping saved: one line per `quest test`, under
+// `$XDG_STATE_HOME/quest/cache-savings/`, which each `quest records flush` drains (see host-logs.ts).
+import type { CacheSavingsSummary, SavingOutcome, TaskResult, UnitSaving } from "@kixel-ai/quest-core/core";
 import { appendLog, logDirectory } from "./waits";
 
 /** The directory of the cache-savings log, which opting out of host metrics removes. */
 export const cacheSavingsDirectory = (env: NodeJS.ProcessEnv) => logDirectory("cache-savings", env);
 
 /** Append to today's cache-savings log; the caller holds host-metric consent. */
-export function logCacheSavings(
-	entry: CacheSavingsSummary | CacheScrapeDelta,
-	now: number,
-	env: NodeJS.ProcessEnv,
-): void {
+export function logCacheSavings(entry: CacheSavingsSummary, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(cacheSavingsDirectory(env), entry, now, "cache savings");
 }
 

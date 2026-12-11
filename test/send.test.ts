@@ -26,11 +26,10 @@ import {
 	parseUpload,
 	parseWorkerUpload,
 } from "../packages/core/src/core";
-import { agyHook, hook, runHook } from "../packages/cli/src/hooks";
-import { logCall, readCalls } from "../packages/cli/src/calls";
+import { agyHook, hook } from "../packages/cli/src/hooks";
+import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
 	HEARTBEAT_INTERVAL,
-	RECORDS_INTERVAL,
 	type Pending,
 	type SendDependencies,
 	heartbeat,
@@ -38,7 +37,6 @@ import {
 	postIngest,
 	queue,
 	reportIncident,
-	runSender,
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
@@ -63,11 +61,10 @@ function checkout(): string {
 	return dir;
 }
 
-/** A user's state and config, with a token for `URL_` unless told otherwise, and a sender running. */
+/** A user's state and config, with a token for `URL_` unless told otherwise. */
 function home(token: string | null = "secret"): NodeJS.ProcessEnv {
 	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
 	mkdirSync(join(env.XDG_STATE_HOME, "quest", "records"), { recursive: true });
-	writeFileSync(senderPid(env), String(process.pid));
 	if (token !== null) writeTokens(env, { [URL_]: token });
 	return env;
 }
@@ -77,8 +74,6 @@ function transcript(): string {
 	writeFileSync(path, `{"type":"summary"}\n{"type":"user","timestamp":"2026-11-06T10:00:00Z"}\n`);
 	return path;
 }
-
-const senderPid = (env: NodeJS.ProcessEnv) => join(env.XDG_STATE_HOME!, "quest", "records", "sender.pid");
 
 const stopped = (cwd: string) => ({ harness: "claude", session: "s1", transcript: transcript(), cwd });
 
@@ -159,7 +154,6 @@ function sender(
 	const transcripts: { path: string; token: string; text: string }[] = [];
 	const asked: string[] = [];
 	const windows: Date[] = [];
-	const slept: number[] = [];
 	const beats: { token: string; body: Heartbeat }[] = [];
 	const beat = { status: 200 };
 	const clock = clockOf(env);
@@ -226,12 +220,7 @@ function sender(
 			return sessions;
 		},
 		waits: () => [],
-		calls: () => [],
 		now: () => clock.now,
-		sleep: async (ms) => {
-			slept.push(ms);
-			clock.now += ms;
-		},
 		interval: 60_000,
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			// Kixel Quest says which repositories it serves, at GET /forge, before anything is posted.
@@ -277,7 +266,7 @@ function sender(
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, transcripts, asked, windows, slept, clock, beats, beat };
+	return { deps, uploads, transcripts, asked, windows, clock, beats, beat };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -953,13 +942,13 @@ test("a failing group backs off, doubling, without widening the others' window",
 	const root = checkout();
 	queue(stopped(root), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again by the first flush after 1 minute");
 	// Within its wait, the group sits the pass out: no token-max run, no upload.
 	failing.clock.now += 30_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	expect(failing.windows).toHaveLength(1);
 	failing.clock.now += 30_000;
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again by the first flush after 2 minutes");
 	failing.clock.now += 60_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	// Another repository's stop, queued later, is sent from its own start meanwhile.
@@ -1104,126 +1093,182 @@ test("Claude Code and Codex queue the session when a turn, subagent, or session 
 	expect(pending(env)).toHaveLength(6);
 });
 
-test.each([false, true])("SessionEnd leaves sender notices for the next visible stop (Codex: %s)", (codex) => {
+test.each([false, true])("SessionEnd leaves flush notices for the next visible stop (Codex: %s)", (codex) => {
 	const env = home();
 	const cwd = checkout();
 	const deps = { env, codex };
 	const base = { cwd, session_id: "s1", transcript_path: transcript() };
-	writeFileSync(senderPid(env), "");
-	writeFailure(env, "sender failed");
+	writeFailure(env, "flush failed");
 	expect(hook({ ...base, hook_event_name: "SessionEnd" }, deps)).toBe("");
 	expect(pending(env)).toHaveLength(1);
 	const stop = { ...base, hook_event_name: "Stop", background_tasks: [] };
-	const { systemMessage } = JSON.parse(hook(stop, deps));
-	expect(systemMessage).toContain("sender failed");
-	expect(systemMessage).toContain("no session record sender runs on this host");
-	// Both notices have now been seen.
+	expect(JSON.parse(hook(stop, deps)).systemMessage).toBe("quest: flush failed");
+	// The notice has now been seen.
 	expect(hook(stop, deps)).toBe("");
 });
 
-test("the sender retries on the next records pass, keeping the minute tick", async () => {
+test.each([false, true])("every stop that queues starts a flush (Codex: %s)", (codex) => {
 	const env = home();
-	writeFileSync(senderPid(env), "");
+	const cwd = checkout();
+	let started = 0;
+	const deps = { env, codex, flush: () => started++ };
+	const base = { cwd, session_id: "s1", transcript_path: transcript() };
+	hook({ ...base, hook_event_name: "Stop", background_tasks: [], ...(codex && { turn_id: "t1" }) }, deps);
+	hook({ ...base, hook_event_name: "SessionEnd" }, deps);
+	expect(started).toBe(2);
+	// Nothing queued, as for a user signed in nowhere, starts nothing.
+	const signedOut = { ...deps, env: home(null) };
+	hook({ ...base, hook_event_name: "SessionEnd" }, signedOut);
+	expect(started).toBe(2);
+	const agyTranscript = join(tempDir(), "transcript.jsonl");
+	writeFileSync(agyTranscript, `{"step_index":0,"created_at":"2026-11-06T10:00:00Z"}\n`);
+	const agy = JSON.stringify({ hookEventName: "Stop", cwd, conversationId: "c1", transcriptPath: agyTranscript });
+	agyHook(agy, env, deps.flush);
+	expect(started).toBe(3);
+});
+
+/**
+ * Flush dependencies over `sender`'s, with a lock held by at most one flush at a time and a sleep that moves the
+ * sender's clock, noting each wait and, from the flush's own stamp, each pass's start.
+ */
+function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () => {}, onSleep: () => void = () => {}) {
+	const lock = { held: false };
+	const passes: number[] = [];
+	const waits: number[] = [];
+	const stamp = join(sent.deps.env.XDG_STATE_HOME!, "quest", "records", "flush", "passed");
+	const note = () => {
+		const at = existsSync(stamp) ? Number(readFileSync(stamp, "utf8")) : null;
+		if (at !== null && at !== passes.at(-1)) passes.push(at);
+	};
+	const deps: FlushDependencies = {
+		...sent.deps,
+		host: "laptop",
+		lock: async () => {
+			if (lock.held) return null;
+			lock.held = true;
+			return async () => {
+				onRelease();
+				lock.held = false;
+			};
+		},
+		sleep: async (ms) => {
+			note();
+			waits.push(ms);
+			sent.clock.now += ms;
+			onSleep();
+		},
+	};
+	const log: string[] = [];
+	const run = async (with_: FlushDependencies = deps) => {
+		try {
+			return await flush(with_, (line) => log.push(line));
+		} finally {
+			note();
+		}
+	};
+	return { deps, lock, log, passes, waits, run };
+}
+
+test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
+	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	let status = 500;
-	const { deps, uploads, slept, clock } = sender(env, () => status, [session("s1", "quest/m0/a")]);
-	const log: string[] = [];
-	deps.sleep = async (ms) => {
-		slept.push(ms);
-		clock.now += ms;
-		status = 200;
-		if (slept.length === 15) expect(uploads).toHaveLength(1);
-		if (slept.length === 16) throw new Error("stopped");
-	};
-	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
-	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
-	expect(slept).toEqual(Array(16).fill(60_000));
-	// The failed pass keeps the session; the next sends it, and clears the queue. A failed pass still beats,
-	// naming the session whose upload failed.
-	expect(uploads).toHaveLength(2);
-	expect(log).toEqual([
-		expect.stringContaining("tried again in 15 minutes"),
-		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
-		`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`,
-	]);
+	// Kixel Quest keeps failing until the third upload.
+	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
+	sent.deps.interval = 40 * 60_000;
+	const { run, log, passes, waits, lock } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await run()).toBe(false);
+	expect(log[0]).toContain("tried again by the first flush after 40 minutes");
+	expect(log[1]).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
+	// One pass, then the lock is let go with the group still backing off.
+	expect(passes).toEqual([start]);
+	expect(waits).toEqual([]);
+	expect(lock.held).toBe(false);
+	expect(pending(env)).toHaveLength(1);
+	// A stop a minute later waits out the interval; its group still backs off and sits that pass out.
+	sent.clock.now += 60_000;
+	queue(stopped(root), env);
+	expect(await run()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toHaveLength(2);
+	// A trigger after the backoff sends both stops, failing once more and then recovering on the next trigger.
+	sent.clock.now = start + 40 * 60_000;
+	expect(await run()).toBe(false);
+	sent.clock.now = start + 200 * 60_000;
+	expect(await run()).toBe(true);
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 60_000]);
+});
+
+test("a flush that finds another running leaves it the request, which it takes up an interval later", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	let second: Promise<boolean> | undefined;
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => {
+		if (sent.uploads.length !== 1) return;
+		// Queued while the first pass uploads, then requested by a flush that finds the lock held.
+		queue(stopped(root), env);
+		second = other.run();
+	});
+	const first = flushing(sent);
+	const other = { run: () => first.run({ ...first.deps }) };
+	const start = sent.clock.now;
+	expect(await first.run()).toBe(true);
+	expect(await second).toBe(true);
+	expect(first.log).toContain("another flush is running, which takes up this request");
+	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+	expect(first.lock.held).toBe(false);
+});
+
+test("a request made as the running flush releases its lock is taken up, not stranded", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	let releases = 0;
+	const first = flushing(sent, () => {
+		if (++releases > 1) return;
+		// Requested after the runner's last check, by a flush that still finds the lock held.
+		queue(stopped(root), env);
+		void flush({ ...first.deps, lock: async () => null }, () => {});
+	});
+	expect(await first.run()).toBe(true);
+	expect(releases).toBe(2);
+	expect(sent.uploads).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
 });
 
-test("a busy sender scans at startup and at most four times in the first hour", async () => {
+test("a flush started within the interval of the last pass waits for it, and a clock set back waits for nothing", async () => {
 	const env = home();
-	const root = checkout();
-	const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	const scans: number[] = [];
-	const start = clock.now;
-	const list = deps.sessions;
-	deps.sessions = (since) => {
-		scans.push(clock.now - start);
-		return list(since);
-	};
-	queue(stopped(root), env);
-	deps.sleep = async (ms) => {
-		clock.now += ms;
-		if (clock.now - start === HEARTBEAT_INTERVAL) throw new Error("stopped");
-		if ((clock.now - start) % RECORDS_INTERVAL === 60_000) queue(stopped(root), env);
-	};
-	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
-	expect(scans).toEqual([0, RECORDS_INTERVAL, 2 * RECORDS_INTERVAL, 3 * RECORDS_INTERVAL]);
+	const sent = sender(env, 200, []);
+	const start = sent.clock.now;
+	const { run, passes, waits, log } = flushing(sent);
+	await run();
+	sent.clock.now += 5 * 60_000;
+	await run();
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([RECORDS_INTERVAL - 5 * 60_000]);
+	expect(log).toContain(`waiting until ${new Date(start + RECORDS_INTERVAL).toISOString()} for the next pass`);
+	sent.clock.now = start - 60_000;
+	await run();
+	expect(passes.at(-1)).toBe(start - 60_000);
+	expect(waits).toHaveLength(1);
 });
 
-test.each([200, 500])("a heartbeat due after a records pass names its new stop (first response %i)", async (status) => {
+test("a flush that fails outside its steps leaves the failure for the next stop hook", async () => {
 	const env = home();
-	const root = checkout();
-	const { deps, beats, beat, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	const start = clock.now;
-	clock.now = start - 35 * 60_000;
-	await heartbeat(deps);
-	clock.now = start;
-	beat.status = status;
-	const log: string[] = [];
-	deps.sleep = async (ms) => {
-		clock.now += ms;
-		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
-		if (clock.now === start + RECORDS_INTERVAL) {
-			expect(beats).toHaveLength(1);
-			expect(windows).toEqual([]);
-			expect(pending(env)).toHaveLength(1);
-		}
-		if (clock.now === start + RECORDS_INTERVAL + 60_000) {
-			expect(beats).toHaveLength(2);
-			expect(uploads).toHaveLength(1);
-			expect(pending(env)).toEqual([]);
-			beat.status = 200;
-		}
-		if (clock.now === start + RECORDS_INTERVAL + 2 * 60_000) throw new Error("stopped");
+	const { deps, run } = flushing(sender(env, 200, []));
+	deps.lock = async () => {
+		throw new Error("flock is not installed");
 	};
-	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
-	expect(windows).toHaveLength(1);
-	expect(beats.slice(1).map((attempt) => attempt.body.ended)).toEqual(
-		Array(status === 500 ? 2 : 1).fill([{ repository: "acme/proj", harness: "claude", session: "s1" }]),
+	await expect(run()).rejects.toThrow("flock is not installed");
+	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toBe(
+		"a records flush failed, so queued records wait: flock is not installed\n",
 	);
-	expect(log[0]).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
-	if (status === 500) expect(log[1]).toContain("heartbeats answered 500");
-	expect(log.at(-1)).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
-});
-
-test("a stop with no sender running queues the session and says so once per outage", () => {
-	const env = home();
-	const root = checkout();
-	writeFileSync(senderPid(env), "999999999");
-	const down = queue(stopped(root), env);
-	expect(down).toEqual({
-		notices: [expect.stringContaining("no session record sender runs on this host")],
-		queued: true,
-	});
-	expect(down.notices[0]).toContain("quest records install");
-	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: true });
-	expect(pending(env)).toHaveLength(2);
-	// A sender that ran again and stopped is a new outage.
-	writeFileSync(senderPid(env), "999999998");
-	expect(queue(stopped(root), env).notices).toHaveLength(1);
-	writeFileSync(senderPid(env), String(process.pid));
-	expect(queue(stopped(root), env).notices).toEqual([]);
 });
 
 test("a stop queued while its earlier record uploads stays queued", async () => {
@@ -1400,6 +1445,24 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	expect(pending(env)).toEqual([]);
 	// s2 stays remembered, as main heads no PR either.
 	expect(remembered(env)).toEqual(["s2"]);
+});
+
+test("a flush sends the resend its own pass queues, an interval later, with no other trigger", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	await sendPass(sender(env, 200, [first]).deps);
+	const s2 = later(env, root, "s2");
+	const next = sender(env, 200, [first, s2], () => {}, [opened(9, "fix/x", "2026-11-06T13:30:00Z")]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const { run, passes } = flushing(next);
+	await run();
+	expect(
+		next.uploads.map((upload) => parseWorkerUpload(upload.body).records.map((r) => [r.session, r.pulls])),
+	).toEqual([[["s2", []]], [["s1", [9]]]]);
+	expect(passes).toEqual([Date.parse("2026-11-06T14:00:00Z"), Date.parse("2026-11-06T14:00:00Z") + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a session whose checkout is deleted names the repository and PR it started on", async () => {
@@ -2584,103 +2647,6 @@ test("the legacy Worker is sent records without their quest version, which it re
 	expect(records.map((r) => [r.session, "rulesVersion" in r])).toEqual([["s1", false]]);
 });
 
-test.each(["retry-off", "retry-back-on", "mid-lookup"])(
-	"shell exits are joined only under current consent (%s)",
-	async (change) => {
-		const env = home();
-		env.QUEST_INGEST_URL = URL_;
-		env.QUEST_INGEST_TOKEN = "static";
-		const configure = (hostMetrics: boolean) =>
-			setupTelemetry({ hostMetrics, decisions: true, transcripts: false }, { env, say: () => {} });
-		const root = checkout();
-		const now = Date.parse("2026-11-06T10:40:00Z");
-		const at = new Date(now).toISOString();
-		const after = new Date(now + 1000).toISOString();
-		const tool = {
-			cwd: root,
-			session_id: "s1",
-			tool_name: "Bash",
-			hook_event_name: "PostToolUseFailure",
-			tool_response: { exitCode: 17 },
-		};
-		const call = (id: string) =>
-			runHook(
-				{ ...tool, tool_use_id: id },
-				{
-					env,
-					sample: () => ({ at: after, cgroup: null, usage: null }),
-				},
-			);
-		const hostRuns = join(env.XDG_STATE_HOME!, "quest", "host-runs");
-		const sidecar = join(hostRuns, "exits", at.slice(0, 10) + ".jsonl");
-		await call("before-opt-in");
-		expect(existsSync(hostRuns)).toBe(false);
-		await configure(true);
-		logCall(
-			{
-				kind: "start",
-				harness: "claude",
-				session: "s1",
-				agent: null,
-				call: "allowed",
-				command: "git status",
-				at,
-				cgroup: null,
-				usage: null,
-			},
-			env,
-		);
-		await call("allowed");
-		expect(readFileSync(sidecar, "utf8")).toContain('"exit":17');
-		expect(readdirSync(hostRuns)).toEqual(["exits"]);
-		expect(
-			readFileSync(join(env.XDG_STATE_HOME!, "quest", "calls", at.slice(0, 10) + ".jsonl"), "utf8"),
-		).not.toContain('"exit"');
-		queue(stopped(root), env);
-		const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-		deps.calls = (since) => readCalls(since, env);
-		const worker = deps.fetch;
-		const statuses: (number | null | undefined)[] = [];
-		deps.fetch = (async (input, init) => {
-			const url = String(input);
-			if (url === URL_ + "/forge") return worker(input, init);
-			if (url === URL_ + "/ingest/decisions") return Response.json({ refused: [] });
-			expect(url).toBe(URL_ + "/ingest/records");
-			statuses.push(parseUpload(JSON.parse(String(init?.body))).records[0]?.shell?.[0]?.calls[0]?.exit);
-			return Response.json({}, { status: change !== "mid-lookup" && statuses.length === 1 ? 502 : 200 });
-		}) as typeof fetch;
-		if (change === "mid-lookup") {
-			const github = deps.github;
-			let edited = false;
-			deps.github = () => {
-				const base = github();
-				return {
-					...base,
-					fetch: (async (input, init) => {
-						if (new URL(String(input)).pathname === "/graphql") {
-							await configure(false);
-							await configure(true);
-							edited = true;
-						}
-						return base.fetch(input, init);
-					}) as typeof fetch,
-				};
-			};
-			await sendPass(deps);
-			expect(edited).toBe(true);
-			expect(statuses).toEqual([null]);
-		} else {
-			await expect(sendPass(deps)).rejects.toThrow("answered 502");
-			await configure(false);
-			if (change === "retry-back-on") await configure(true);
-			clock.now += 60_000;
-			await sendPass(deps);
-			expect(statuses).toEqual([17, null]);
-		}
-		expect(existsSync(sidecar)).toBe(false);
-	},
-);
-
 test("an ingest host whose Kixel Quest sign-in is refused drops its queued records and says so once", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
@@ -2860,7 +2826,7 @@ test.each([
 	["custom Worker to ingest", undefined, "https://ingest.example"],
 	["distinct ingest origins", "https://staging.example", "https://ingest.example"],
 	["ingest to Worker", URL_, undefined],
-])("records wait across %s, and the sender says so once", async (_mode, from, to) => {
+])("records wait across %s, and the flush says so once", async (_mode, from, to) => {
 	const env = home();
 	const root = checkout();
 	const hooks = { ...env, QUEST_INGEST_URL: from, QUEST_INGEST_TOKEN: from ? "hook-token" : undefined };
@@ -2881,7 +2847,7 @@ test.each([
 	expect(pending(env)).toEqual(before);
 	expect(said()).toEqual([
 		expect.stringContaining(
-			`session records queued for ${from ? `${from}/ingest` : URL_} wait, since this sender posts to ${to ? `${to}/ingest` : URL_}`,
+			`session records queued for ${from ? `${from}/ingest` : URL_} wait, since this flush posts to ${to ? `${to}/ingest` : URL_}`,
 		),
 	]);
 	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
@@ -3024,7 +2990,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	]);
 });
 
-test("hooks and the sender read ingest.json alike, and a queue keeps its origin when the file names another", async () => {
+test("hooks and a flush read ingest.json alike, and a queue keeps its origin when the file names another", async () => {
 	const env = home();
 	const configure = (url: string) =>
 		writeFileSync(ingestPath(env), JSON.stringify({ url, token: "static" }), { mode: 0o600 });
@@ -3037,7 +3003,7 @@ test("hooks and the sender read ingest.json alike, and a queue keeps its origin 
 	await sendPass(deps);
 	expect(queue(stopped(root), env).notices).toEqual([
 		expect.stringContaining(
-			`session records queued for ${URL_}/ingest wait, since this sender posts to https://other.example/ingest`,
+			`session records queued for ${URL_}/ingest wait, since this flush posts to https://other.example/ingest`,
 		),
 	]);
 	expect(uploads).toEqual([]);

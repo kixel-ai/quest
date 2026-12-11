@@ -1515,6 +1515,7 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 	// A finished agy turn queues its cumulative untracked spend for the record sender.
 	stubEnv("FAKE_MODE", "");
 	const queued: unknown[] = [];
+	let flushes = 0;
 	expect(
 		await runAgent(
 			{
@@ -1533,9 +1534,12 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 				stderr: () => {},
 				admit: async () => {},
 				queue: (stopped) => queued.push(stopped),
+				flush: () => flushes++,
 			},
 		),
 	).toBe(0);
+	// The supervisor starts the flush once the turn is over, so the turn's teardown cannot kill it.
+	expect(flushes).toBe(1);
 	expect(queued).toMatchObject([
 		{
 			harness: "agy",

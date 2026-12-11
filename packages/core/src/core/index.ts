@@ -295,11 +295,9 @@ export {
 	parseQuota,
 } from "./quota";
 export {
-	CONFIGURED_GROUPS,
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,
 	type CargoBaseline,
-	type CgroupPrefixes,
 	type CommandMetrics,
 	type GroupUsage,
 	HOST_HARNESSES,
@@ -320,7 +318,6 @@ export {
 	type WaitReason,
 	WORKLOAD_GROUPS,
 	type WorkloadGroup,
-	classifyCgroup,
 	emptyHostMetrics,
 	freshHostMetrics,
 	parseHostLogEntry,

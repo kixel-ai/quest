@@ -189,7 +189,6 @@ test("an advising session is attributed to its pinned PR with the advising role"
 		evidence: [],
 		pulls: [pull],
 		waits: [],
-		calls: [],
 		since: 0,
 		pins: new Map([["agy\0conv", { pull: pull.url, branch: "quest/m0/a", role: "advising", origin: "acme/proj" }]]),
 	});

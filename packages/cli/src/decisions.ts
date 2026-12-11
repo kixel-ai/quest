@@ -1,4 +1,4 @@
-// The decisions a session made, read from its own transcript on this host, for the record sender to post and
+// The decisions a session made, read from its own transcript on this host, for a records flush to post and
 // `quest usage` to roll up, beside the escapes of the PRs they concern. Each answer to a blocking question is one asked
 // `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry the session
 // introduced into a PR body it posted is one unasked `local-choice`, as `postedEntries` finds them. Dispute rulings are

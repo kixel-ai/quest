@@ -35,7 +35,6 @@ import {
 	direct,
 	fileHost,
 	gate,
-	gateSlots,
 	group,
 	inside,
 	type Admission,
@@ -184,7 +183,6 @@ test("a running cold admission keeps its memory reservation past RECENT_MS until
 		{ id: "b", at, ...me },
 	];
 	host.publish(host.ledger(), builds(-RECENT_MS - 1));
-	expect(gateSlots(host)).toEqual({ running: 2, queued: 0 });
 	// 5 GiB less their 4 GiB leaves less than one budget.
 	expect(memoryRoom(limits, host, 0)).toBe(false);
 	host.publish(host.ledger(), builds(-PEAK_MS - 1));
