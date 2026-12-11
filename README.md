@@ -1192,7 +1192,11 @@ framework's own form, naming that follow-up quest. The watcher validates that
 commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
 the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
 in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
-epic's README when the base has none. With no milestone, the test is recorded but never disabled. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
+epic's README when the base has none. With no milestone, the test is recorded but never disabled. Only a queue
+on the merge branch, `[repo] merge` in the base's `quest.toml` (`main` unless set), records flaky verdicts
+and disables a test: on any other, such as `stable`, a skip would land a change `main` never had, so its rounds
+are told of no known flaky test and record none, and the requeue limit hands a PR back with advice to repair the
+test or revert its cause on the merge branch, then port it. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
 request with its Review recorded, and enqueues it like any other, with no
 maintainer's pick. A refused disable waits for the test's next flake, and a
 pull request GitHub refuses to enqueue says so and waits for a maintainer. Once

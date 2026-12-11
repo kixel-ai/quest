@@ -53,6 +53,7 @@ import {
 	flakyQuest,
 	RECENT,
 	readFlaky,
+	mergeBranch,
 	recordFlaky,
 	saveFlaky,
 	writeKnownFlaky,
@@ -1464,6 +1465,23 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 	expect(readFlaky(state)[0].quest).toBe("quest/m10/flaky/render-timeout.md");
 });
 
+test("the merge branch is quest.toml's [repo] merge, read alone so another release's manifest still names it", () => {
+	const root = initRepository();
+	const commit = (text: string | null) => {
+		if (text === null) rmSync(join(root, "quest.toml"), { force: true });
+		else writeFileSync(join(root, "quest.toml"), text);
+		execFileSync("git", ["-C", root, "add", "-A"]);
+		execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "tree"]);
+		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	};
+	expect(mergeBranch(root, commit(null))).toBe("main");
+	expect(mergeBranch(root, commit("[repo]\nshell = []\n"))).toBe("main");
+	// Keys and tables this release does not know leave [repo] merge readable.
+	expect(mergeBranch(root, commit('[repo]\nmerge = "trunk"\nfuture = 1\n[tests.a]\nbogus = true\n'))).toBe("trunk");
+	expect(mergeBranch(root, commit("[repo]\nmerge = 1\n"))).toBeNull();
+	expect(mergeBranch(root, commit("[repo\n"))).toBeNull();
+});
+
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
@@ -2644,6 +2662,50 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		github.now = Date.parse(at(62));
 		expect(await watch()).toEqual([`requeued 7 ${heads[2]}`, "runner 6", `requeued 6 ${heads[1]}`]);
 		expect(warnings).toHaveLength(1);
+	});
+
+	test("off the merge branch a flaky test is never recorded or disabled, and the requeue limit hands the PR back", async () => {
+		const { repo, state, fix, context } = setup();
+		// quest.toml names another merge branch, so main's queue stands in for stable's.
+		const base = repo.advance({ "quest.toml": '[repo]\nmerge = "trunk"\n' });
+		const head = repo.pull(7, { "feature.txt": "new\n" });
+		const pull: Pull = { number: 7, head, enqueues: [{ createdAt: at(1), actor: "maintainer" }], removals: [] };
+		const github = { ...world([pull], []), origin: repo.origin };
+		// A test the merge branch's queue saw flake, in the state both queues share, is known there only.
+		const known = { failure: "just test: render_timeout", quest: "quest/m0/flaky/render-timeout.md" };
+		saveFlaky(state, [{ ...known, verdicts: [{ job: "watch-job-a.json", number: 5, at: at(0), jobs: [] }] }]);
+		// So each round here is told of no known flaky test, and may disable nothing.
+		fix.round(7, `[ ! -e .git/quest-land-flaky.json ]\n${flakyScript}`);
+		for (let round = 1; round <= REQUEUE_LIMIT; round++) {
+			const minute = round * 10;
+			pull.queued = undefined;
+			pull.removals.push({
+				id: `R${round}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: head,
+			});
+			github.runs.push({ ...failedRun(7, at(minute - 2), base), id: round });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 7 failed_checks fix",
+				"fixing 7",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(minute + 2));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				round < REQUEUE_LIMIT ? `requeued 7 ${head}` : "handback 7",
+			]);
+		}
+		// Its verdicts here are not recorded, so none counts toward a disable on the merge branch.
+		expect(readFlaky(state)).toMatchObject([{ ...known, verdicts: [{ number: 5 }] }]);
+		expect(github.mutations).toEqual([`enqueuePullRequest 7 ${head}`, `enqueuePullRequest 7 ${head}`]);
+		const comment = github.comments[7].at(-1)!.body;
+		expect(comment).toContain("stop rule (requeue limit)");
+		expect(comment).toContain(
+			"revert its cause on trunk, then port the change to main, whose queue never disables a test.",
+		);
 	});
 
 	test("a test seen flaking twice is disabled in its own pull request, which the watcher enqueues", async () => {

@@ -67,6 +67,7 @@ import type { Removal } from "./land-watch";
 import {
 	type Disable,
 	disableStage,
+	mergeBranch,
 	type FlakyTest,
 	questName,
 	readFlaky,
@@ -159,6 +160,18 @@ export type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod }
 
 const JOB = /^watch-job-.*\.json$/;
 const REMOVAL = /^removal-\d+\.json$/;
+/**
+ * What a PR handed back for flaking at the requeue limit needs: on the merge branch, a look at whether the flake is its
+ * own; elsewhere, such as on `stable`, whose queue never disables a test, the test repaired or its cause reverted on the
+ * merge branch and ported. "Repair", since `fixerText` breaks up "fix" as a closing keyword.
+ */
+function flakyAdvice(root: string, base: { ref: string; sha: string }): string {
+	const merge = mergeBranch(root, base.sha);
+	if (merge === base.ref) return "run /quest-iterate before picking it again.";
+	const branch = merge ?? "the merge branch";
+	return `repair the flaky test or revert its cause on ${branch}, then port the change to ${base.ref}, whose queue never disables a test.`;
+}
+
 /** How the watcher signs the base merges it makes itself, with no model. */
 export const MERGER = "quest land watch";
 /** How a requeue comment says the fixer found the failure was not the PR's, by its cause. */
@@ -789,7 +802,9 @@ async function take(
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
 		);
-		if (!conflict) writeKnownFlaky(state, checkout, context.root, base.sha);
+		// Off the merge branch the fixer hears of no known flaky test, so it may commit no disable.
+		if (!conflict && mergeBranch(context.root, base.sha) === base.ref)
+			writeKnownFlaky(state, checkout, context.root, base.sha);
 		const job: WatchJob = {
 			checkout,
 			started: deps.now(),
@@ -1083,8 +1098,13 @@ async function collect(
 							? "unchanged"
 							: (result.cause ?? "unchanged")
 						: "handback";
-		// Only a flaky verdict counts for its test across every PR, whatever becomes of this pick.
-		if (outcome === "flaky" && result.action === "requeue")
+		// Only a flaky verdict counts for its test across every PR, whatever becomes of this pick, and only on the
+		// merge branch: elsewhere nothing disables a test, so the pick's own requeue limit hands it back.
+		if (
+			outcome === "flaky" &&
+			result.action === "requeue" &&
+			mergeBranch(context.root, job.base.sha) === job.base.ref
+		)
 			said.push(
 				...recordFlaky(context.root, state, {
 					job: name,
@@ -1191,7 +1211,9 @@ async function collect(
 						? "run /quest-review on its head before picking it again."
 						: round?.rule === "environment"
 							? "check the runner's health, such as its free disk and writable caches, then pick it again."
-							: "run /quest-iterate before picking it again."
+							: round?.rule === "requeued" && result?.action === "requeue" && result.cause === "flaky"
+								? flakyAdvice(context.root, job.base)
+								: "run /quest-iterate before picking it again."
 			}`
 		: result?.action === "handback"
 			? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
