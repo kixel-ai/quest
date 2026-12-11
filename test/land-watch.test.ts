@@ -4111,7 +4111,8 @@ describe("adaptive active-build polling", () => {
 			() => ticks >= 6,
 			() => activePollDelay(limits.values(), clock),
 		);
-		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, ACTIVE_MIN_DELAY, IDLE_DELAY, 1000]);
+		// The landing waits one settling pause for GitHub to mark the moved branch's PR merged.
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, ACTIVE_MIN_DELAY, 500, IDLE_DELAY, 1000]);
 	});
 
 	test("own-queue daemon runs a safety-net full pass after 60s even when check state has not changed, and never skips an immediate post-land pass while a fixer runs", async () => {
