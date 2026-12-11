@@ -72,7 +72,17 @@ import {
 } from "./agent";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
-import { type ClaimDependencies, forgeMerged, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import {
+	type ClaimDependencies,
+	forgeMerged,
+	held,
+	currentRepository,
+	openDrafts,
+	reach,
+	target,
+	upstream,
+	upstreamRefs,
+} from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
@@ -85,7 +95,7 @@ import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
-import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
@@ -393,6 +403,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"failure is a miss. A failed task skips the tasks after it, and " +
 				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
 				"malformed.\n\n" +
+				'A pr or gate run finishes the tests that set phase = "fast", such as format, lint, and type checks, ' +
+				"and the setup steps they run after, before it starts any other task, and skips the rest once one " +
+				"of them fails; --no-phases starts them all at once, as nightly, release-gate, and weekly runs " +
+				"always do. A fast test may run after setup steps and other fast tests only, and the phases add " +
+				"nothing to any digest.\n\n" +
 				'A task with workspace = "cargo" has a unit per crate of the Cargo workspace at the repository root, ' +
 				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
@@ -412,10 +427,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
 				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
 				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
-				"sources those import, and the bun.lock packages its closure resolves to. Misses run at once with " +
-				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
-				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
-				"testsuites whose file lies in its directory.\n\n" +
+				"sources those import, and the bun.lock packages its closure resolves to. Each miss runs at once in a " +
+				"run of its own, with QUEST_UNITS naming it and QUEST_BUN_FILTERS holding its --filter=<package>, " +
+				"such as bun run --elide-lines=0 $QUEST_BUN_FILTERS test, so each package that exits 0 records its " +
+				"pass whatever its siblings do. A task declaring a junit report runs its misses in one run instead, " +
+				"which caches none of them when it fails; the report, written from the repository root, gives each " +
+				"package the testsuites whose file lies in its directory.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly and weekly tiers that declares no " +
 				"metrics and that no other task runs after (a nightly test may opt in; a weekly test cannot), takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
@@ -471,6 +488,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			[],
 		)
 		.option("--fail-fast", "Stop every running task once one fails")
+		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
 		.option("--query", "Print the picked tasks as JSON instead of running them")
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
@@ -484,6 +502,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
+				phases: boolean;
 				query?: boolean;
 				report?: string;
 				cache: boolean;
@@ -499,6 +518,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
+						phases: options.phases,
 						query: options.query ?? false,
 						report: options.report,
 						cache: options.cache,
@@ -1067,9 +1087,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
-				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
-				"Quest's hooks kept, it notes the claimed branch in $XDG_STATE_HOME/quest/started, so the session's " +
-				"record names the PR though its rollout names only the branch it started on.\n\n" +
+				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
+				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
+				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
+				"the branch it started in and token-max names none for an Antigravity conversation.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
@@ -2151,18 +2172,27 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`the visibility server ${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}. Fails when Kixel ` +
 				"Quest records no writer for the PR or its writers ran no running arm; the coordinator then runs the " +
 				"first entry of quest models <size> that can run. Prints harness, model, effort, arm, and cohort, " +
-				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object.",
+				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object. Looks the PR's " +
+				"repository up on GitHub first, so sessions recorded under a former name count. " +
+				FORGE_WRITES.trim(),
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
 		.option("--json", "Print one JSON object")
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			const work = readPullWriters(pull, { env: process.env, fetch }).then((writers) => {
-				if (writers === null)
-					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-				return iterateEntry(writers);
-			});
+			const work = currentRepository(new GitHub(claimDependencies().github()), pull)
+				.then(({ repository, id }) =>
+					readPullWriters(
+						{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
+						{ env: process.env, fetch },
+					),
+				)
+				.then((writers) => {
+					if (writers === null)
+						throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+					return iterateEntry(writers);
+				});
 			settle(work, (entry) => {
 				if (options.json) print(JSON.stringify(entry));
 				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
@@ -2175,8 +2205,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
-				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
-				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex, last reached as Quest noted, else the one it started on, when " +
+				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
+				"sender would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -3153,8 +3183,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
 				"One call runs on a branch (or quest) at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
-				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
-				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
+				"with its level, the models it passed over, and each session it started and, for agy, the tokens it reported, which " +
+				"count, priced at the model's API list rate or marked incomplete where no rate is known, only where token-max " +
+				"lists no transcript for the session. Each " +
 				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
@@ -3551,7 +3582,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a timeout: just under the 1h prompt-cache TTL. " +
 				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
 				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
-				"The start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
+				"Claude Code's and Codex's start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
 				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
@@ -3655,16 +3686,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
-				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's PreToolUse, whose run_command, write_file, edit_file, and ask_question " +
-				"calls get the same checks, with no context, sampling, or routing. Antigravity runs a call whose hook fails, " +
-				"so instead of exiting 1 it denies the call, naming why.",
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
+				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
+				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.option("--agy", "The event is Antigravity's PreToolUse")
+		.option("--agy", "The event is Antigravity's")
 		.action((options: { codex?: boolean; agy?: boolean }) => {
 			if (options.agy) {
 				if (options.codex) throw new UsageError("--agy and --codex name different agents");

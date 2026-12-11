@@ -184,6 +184,15 @@ export async function destination(
 	return { repository: up.repository, id: up.id, fixed: self.parent === null };
 }
 
+/** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
+export async function currentRepository(
+	client: GitHub,
+	repository: Repository,
+): Promise<{ repository: Repository; id: number }> {
+	const { repository: named, id } = await repositoryInfo(client, repository, METADATA_TTL);
+	return { repository: named, id };
+}
+
 /**
  * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
  * permission, served from the cache unasked within `ttl`.

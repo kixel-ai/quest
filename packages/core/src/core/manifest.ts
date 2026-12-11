@@ -44,6 +44,13 @@ export type WorkspaceKind = (typeof WORKSPACES)[number];
 export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate", "weekly"] as const;
 export type TaskTier = (typeof TASK_TIERS)[number];
 
+/**
+ * When a test starts within a `pr` or `gate` run: every selected `fast` test, such as a format, lint, or type check,
+ * and the setup steps it runs after, finish before any `main` task starts, and a failing `fast` test skips them all.
+ */
+export const TASK_PHASES = ["fast", "main"] as const;
+export type TaskPhase = (typeof TASK_PHASES)[number];
+
 /** Whether a run of tier `run` includes a test of tier `task`. */
 function includes(run: TaskTier, task: TaskTier): boolean {
 	if (run === "weekly" || task === "weekly") return run === task;
@@ -137,6 +144,8 @@ export interface ManifestTask {
 	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
 	tier: TaskTier | null;
+	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
+	phase: TaskPhase | null;
 	/** The Bash script the task runs from the repository root. */
 	run: string;
 	/** The tasks that must pass first, which a run of this one also runs. */
@@ -158,8 +167,9 @@ export interface ManifestTask {
 	/**
 	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
 	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
-	 * every cache miss run at once through `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`; or null
-	 * for a task that runs as one unit.
+	 * Cargo's misses run at once through `QUEST_UNITS` and `QUEST_CARGO_PACKAGES`, and each JS miss in a run of its own
+	 * through `QUEST_UNITS` and `QUEST_BUN_FILTERS` (all at once when it declares a report); or null for a task that runs
+	 * as one unit.
 	 */
 	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
@@ -217,7 +227,7 @@ const SETUP_KEYS = [
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "paths", "cache", "release_gate"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
@@ -504,6 +514,12 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		else if (TASK_TIERS.includes(table.tier as TaskTier)) tier = table.tier as TaskTier;
 		else read.problem(field("tier"), `expected one of ${TASK_TIERS.join(", ")}`);
 	}
+	let phase: TaskPhase = "main";
+	if (kind === "test" && table.phase !== undefined) {
+		const value = TASK_PHASES.find((each) => each === table.phase);
+		if (value !== undefined) phase = value;
+		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
+	}
 	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
 
 	const list = (key: string, parse: (where: string, value: unknown) => string[]) =>
@@ -512,6 +528,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		name,
 		kind,
 		tier: kind === "setup" ? null : (tier ?? "pr"),
+		phase: kind === "setup" ? null : phase,
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
@@ -583,7 +600,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		if (/\bQUEST_CRATE\b/.test(run))
 			read.problem(
 				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
+				"`QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 			);
 	}
 	return task;
@@ -657,6 +674,9 @@ function checkAfter(read: Reader, tasks: ManifestTask[]): void {
 			// task, since a change reaches it only through producers its tier's run picks from.
 			else if (task.tier !== null && first.tier !== null && !includes(task.tier, first.tier))
 				read.problem(where, `\`${name}\` is a ${first.tier} test, which a ${task.tier} run must not pull in`);
+			// A fast test finishes before any main task starts, so it cannot wait on one; setup steps run in either.
+			if (task.phase === "fast" && first.phase === "main")
+				read.problem(where, `\`${name}\` is a main-phase test, which a fast-phase test cannot run after`);
 			const missing = task.os.filter((host) => !first.os.includes(host));
 			if (missing.length > 0) read.problem(where, `\`${name}\` does not run on ${missing.join(", ")}`);
 		}

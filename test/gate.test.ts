@@ -19,6 +19,7 @@ import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
+import { ptr } from "bun:ffi";
 import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
 import {
 	admit,
@@ -26,7 +27,11 @@ import {
 	cpuLoad,
 	CPU_SAMPLE_MS,
 	GROUP_TREE,
+	accountHome,
+	LIBC,
+	passwdDir,
 	claimDirectory,
+	spawnedHome,
 	direct,
 	fileHost,
 	gate,
@@ -67,7 +72,7 @@ import {
 	statProcess,
 } from "../packages/cli/src/interrupt";
 import { argumentBoundary, main } from "../packages/cli/src/main";
-import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
+import { measuredRun, alive as ownerAlive, questScope, scopeGroup, START_LIMIT } from "../packages/cli/src/supervise";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -111,7 +116,7 @@ function testHost(
 		recent: RECENT_MS,
 		load: () => state.load,
 		memory: () => state.memory,
-		memoryGroup: () => undefined,
+		accountsMemory: () => false,
 		sleep: async (ms) => {
 			events.push(`sleep ${ms}`);
 			state.now += ms;
@@ -542,7 +547,7 @@ async function measured(busy: (number | undefined)[]) {
 		total += cores * ms * 1000;
 		usage = total;
 	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
+	await measure(host, { id: "build", group: () => buildGroup }, stop.signal);
 	return { published, admissions: host.ledger().admissions, samples };
 }
 
@@ -732,7 +737,7 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 		{ group: buildGroup, held: 3 * GiB },
 	];
 	let sample: { group?: string; held?: number } = {};
-	host.memoryGroup = () => sample.group;
+	host.accountsMemory = () => true;
 	host.held = (group) => (group === sample.group ? sample.held : undefined);
 	const published: string[] = [];
 	const publish = host.publish;
@@ -750,7 +755,7 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 		state.now += SETTLE_MS;
 		sample = next;
 	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
+	await measure(host, { id: "build", group: () => sample.group }, stop.signal);
 	expect(published).toEqual([`${buildGroup} 2 GiB at ${2 * SETTLE_MS}`, `${buildGroup} 5 GiB at ${3 * SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([{ ...measuredBuild(0, 5 * GiB), cores: 0 }]);
 });
@@ -1276,6 +1281,34 @@ test("every caller on this host shares one ledger, whatever its environment or s
 	expect(directory({ HOME: tempDir() })).toBe(shared);
 });
 
+// Windows reads the account's profile directory, with no `$HOME` to prefer.
+test.skipIf(process.platform === "win32")(
+	"the account's home ignores an overridden HOME, as older gates read it",
+	() => {
+		stubEnv("HOME", tempDir());
+		const home = accountHome();
+		expect(home).not.toBe(process.env.HOME);
+		// Older Quests looked the account up in a child without `$HOME`, so both name the same ledger.
+		expect(home).toBe(spawnedHome());
+	},
+);
+
+test("the account lookup loads macOS libc by absolute path, never from the cwd", () => {
+	// A bare leaf name lets dyld search the cwd, which may be a fork PR's worktree.
+	expect(LIBC.darwin).toBe("/usr/lib/libSystem.B.dylib");
+});
+
+test.skipIf(process.platform === "win32")("an empty passwd home reads as no home, not a cwd-relative path", () => {
+	const strings = new Uint8Array([0, ...new TextEncoder().encode("/home/a"), 0]);
+	const entry = new Uint8Array(128);
+	const at = (offset: number, start: number) =>
+		new DataView(entry.buffer).setBigUint64(offset, BigInt(ptr(strings, start)), true);
+	at(48, 0);
+	expect(passwdDir(entry, 48)).toBeNull();
+	at(48, 1);
+	expect(passwdDir(entry, 48)).toBe("/home/a");
+});
+
 // An account missing from the user database has a UID, which Windows lacks.
 test.skipIf(process.platform === "win32")("an account without a home shares a private directory by UID", () => {
 	const uid = process.getuid!();
@@ -1764,21 +1797,24 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		const host = fileHost(tempDir());
 		const unit = `quest-gate-${randomUUID()}.scope`;
 		const done = join(tempDir(), "done");
-		expect(host.usage(unit)).toBeUndefined();
 		const spin = ["/bin/sh", "-c", `while [ ! -e ${quote(done)} ]; do :; done`];
 		const owned = scope(unit);
+		expect(owned.group()).toBeUndefined();
 		const result = owned(spin, process.env, cancellation().cancel);
+		let group: string | undefined;
+		await until(() => (group = owned.group()) !== undefined);
+		// The handshake's cgroup is the one systemd names for the scope.
+		expect(group).toBe(scopeGroup(unit));
 		let seen = 0;
-		await until(() => (seen = host.usage(unit) ?? 0) > 0);
+		await until(() => (seen = host.usage(group!) ?? 0) > 0);
 		// The shell holds memory, which its scope's cgroup reports.
-		const group = host.memoryGroup(unit);
-		expect(group === undefined).toBe(!memoryCgroups());
-		if (group !== undefined) expect(host.held(group)).toBeGreaterThan(0);
+		expect(host.accountsMemory()).toBe(memoryCgroups());
+		if (host.accountsMemory()) expect(host.held(group!)).toBeGreaterThan(0);
 		writeFileSync(done, "");
 		expect(await result).toBe(0);
 		expect(owned.cpu()).toBeGreaterThanOrEqual(Math.floor(seen / 1000));
-		await until(() => host.usage(unit) === undefined);
-		if (group !== undefined) expect(host.held(group)).toBeUndefined();
+		await until(() => host.usage(group!) === undefined);
+		if (host.accountsMemory()) expect(host.held(group!)).toBeUndefined();
 	});
 
 	test("records its command's peak, which the command's next run reserves", async () => {

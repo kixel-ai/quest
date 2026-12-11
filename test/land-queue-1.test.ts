@@ -6,9 +6,10 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
+import { authenticatedRead } from "../packages/cli/src/land-git";
 import { enqueue } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
+import { gitAuthentication } from "../packages/core/src/github/git-auth";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,

@@ -1,0 +1,19 @@
+# [M] Slim quest hook and context to minimal core plus SessionStart language packs
+
+## Goal
+
+Shrink `quest hook`, `packages/cli/src/rules.ts`, and `packages/cli/src/context.ts` by ~1,300 LOC: eliminate 100% of `PreToolUse` hook spawns on file reads and edits (`Read`, `Write`, `Edit`, `MultiEdit`, `apply_patch`, `write_file`, `edit_file`), delete the overbuilt style/hygiene rules (`emDash`, `footer`, `tmp`, `nextest`, `pidWait`) and duplicate shell parser (`packages/cli/src/shell.ts`), delete the 5-directory `.claude/rules/` walker and lazy per-file pack injector, and inject primary repo-detected language packs once at `SessionStart`/`SubagentStart` while keeping `quest context <pack>` as a thin on-demand lookup.
+
+Non-goals: removing `packages/core/src/core/rules.ts` (the quest-tree validator for `quest check`), removing the 5 high-value safety/workflow `PreToolUse` guards (`rewrite`, `refspec`, `pkill`, `load`, `recommend`), or removing `SessionStart`/`Stop` lifecycle and telemetry hooks.
+
+## Plan
+
+Decided 2026-12-10 (maintainer, `/quest-plan` feature audit after running `quest advise` on `hooks.ts`/`rules.ts`/`context.ts`): ✅ adopt **Minimal Hook Core + SessionStart language packs** (~1,300 LOC cut, eliminating every `Read`/`Write`/`Edit`/`apply_patch` hook spawn and fixing Codex's too-late `apply_patch` timing by injecting repo-detected primary language packs once at `SessionStart`/`SubagentStart`, while delegating custom path-scoped rules to native `.claude/rules/` and nested `AGENTS.md`) (rejected: Minimal Hook Core without SessionStart language packs; incremental pruning keeping lazy `PreToolUse` injection; keeping hooks/rules/context as-is).
+
+- Narrow `packages/cli/src/rules.ts` `RULES` and `broken()` to the 5 safety/dialog guards (`rewrite`, `refspec`, `pkill`, `load`, `recommend`, dropping `agentWait` alongside [delete-worktree-and-agent.md](/quest/m1/slim-quest/delete-worktree-and-agent.md)); delete `emDash`, `footer`, `tmp`, `nextest`, `pidWait`, `yes > /dev/null`, `applyPatch`, `gh`, `mktemp`, `body`, `dashes`/`adds`, `cargoSubcommand`/`libtest`/`nextestKills`, and all file write/edit tool branches.
+- Delete `packages/cli/src/shell.ts` (207 LOC) and reuse a small shared simple-command tokenizer from `packages/core/src/core/command.ts` + `packages/core/src/core/wrappers.ts` for `broken()`, `runningTasks()`, and `standaloneCommand()`.
+- Shrink `packages/cli/src/context.ts` (543 LOC): keep `CONTEXT_PACKS`, `contextPack`/`contextPacks`, `REVIEW`, and a lightweight `SessionStart` repo-language detector (checking root manifests like `Cargo.toml`, `package.json`/`tsconfig.json`, `pyproject.toml`, `flake.nix` without depending on deleted `configs.ts`) that injects the matching primary language packs once at `SessionStart`/`SubagentStart` within Claude Code's 10,000-char hook limit (leaving specialized packs such as `ci`, `docs`, `perf`, `uniffi`, `prompting` on-demand via `quest context <pack>`). Delete `packsForPath`, `packsForCommand`, `packsForToolCall`, `toolPaths`, `parseRule`, `discoverRules`, `rulesForPaths`, `ruleBodies`, `ruleKey`, `claimSessionPacks`, and `resetSessionPacks`.
+- Simplify `packages/cli/src/hooks.ts`: narrow `PreToolUse` matchers to `Bash|AskUserQuestion` (Claude), `Bash|request_user_input|request_user_input_async` (Codex), and `run_command|ask_question` (Antigravity); remove `resetSessionPacks` and `PreToolUse` pack/rule injection from `hook()`.
+- Fold `assets/context/pr.md` essentials into PR skills or `CONTEXT.md` (keeping `CONTEXT.md` + injected primary language packs comfortably under Claude Code's 10,000-char limit) and remove `CHECKED_CONTEXT` entries for deleted rules.
+- Update `test/hooks.test.ts` and `test/rules.test.ts` for the minimal guard set, `SessionStart` language-pack injection, and `quest setup` output.
+- Verification: `just check` and `just test` pass.

@@ -18,8 +18,16 @@ export const ROLES = [
 	"auditing",
 	"merging",
 	"coordinating",
+	"breaking",
 ] as const;
 export type Role = (typeof ROLES)[number];
+
+/**
+ * How a `quest break` session ended: it ran a failing reproducer against the PR head, found none, or could not run one
+ * (its model or toolchain failed), which counts as neither.
+ */
+export const BREAKER_VERDICTS = ["reproduced", "clean", "outage"] as const;
+export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];
 
 /**
  * What a session waited on, timed by the tool that waited: queued in `quest gate`, running a gated command, waiting
@@ -177,6 +185,8 @@ export interface SessionRecord {
 	 * reads one without it, from a sender older than the field, as `unknown`; the legacy Worker is sent none.
 	 */
 	rulesVersion: string;
+	/** A `breaking` session's outcome; null or absent for any other role, or one that ended before it had one. */
+	breakerVerdict?: BreakerVerdict | null;
 }
 
 /**
@@ -209,7 +219,8 @@ const {
 
 /**
  * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; only
- * `turns` and `rulesVersion` may be absent, which senders older than them leave out.
+ * `turns`, `rulesVersion`, and `breakerVerdict` may be absent, which senders older than them leave out. Only a
+ * `breaking` session carries a verdict.
  */
 export function parseRecord(value: unknown): SessionRecord {
 	if (!isObject(value)) return fail("not an object");
@@ -234,6 +245,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"split",
 		"routing",
 		"rulesVersion",
+		"breakerVerdict",
 	];
 	exact(value, keys, "the record");
 	const pulls = Array.isArray(value.pulls) ? value.pulls : fail("pulls");
@@ -292,7 +304,17 @@ export function parseRecord(value: unknown): SessionRecord {
 		split: value.split === null ? null : fail("a split"),
 		routing: value.routing === null ? null : parseRouting(value.routing),
 		rulesVersion: value.rulesVersion === undefined ? "unknown" : text(value.rulesVersion, "rules version"),
+		...(value.breakerVerdict === undefined
+			? {}
+			: {
+					breakerVerdict:
+						value.breakerVerdict === null
+							? null
+							: oneOf(value.breakerVerdict, BREAKER_VERDICTS, "breaker verdict"),
+				}),
 	};
+	if ((record.breakerVerdict ?? null) !== null && record.role !== "breaking")
+		fail(`a breaker verdict on role ${record.role}`);
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");
 	return record;

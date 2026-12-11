@@ -257,6 +257,8 @@ function timedWaits(w: LoggedWait): SessionWait[] {
  * quest does not know, and throws.
  */
 function readFacts(s: Session): TranscriptFacts | null {
+	// Quest reads no Antigravity transcript facts yet, so an agy session's waits and turns stay unknown.
+	if (s.harness === "agy") return null;
 	try {
 		return transcriptFacts(s.harness, s.files);
 	} catch (error) {

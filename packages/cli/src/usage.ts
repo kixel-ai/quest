@@ -37,7 +37,7 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { keptSessions, savedAdvice, untrackedSession } from "./advise";
+import { keptSessions, savedAdvice, unlisted, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
@@ -494,7 +494,20 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	return parseSessions(result.stdout);
 }
 
-/** The Claude Code and Codex sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
+/**
+ * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. Any harness filter
+ * passed to token-max must take its names from here, so it never drops one quest counts.
+ */
+export const TOKEN_MAX_HARNESSES: ReadonlyMap<string, string> = new Map([
+	["claude", "claude"],
+	["codex", "codex"],
+	["antigravity", "agy"],
+]);
+
+/**
+ * The Claude Code, Codex, and Antigravity sessions `token-max sessions` printed, one JSON object per line, failing on
+ * any field it lacks.
+ */
 export function parseSessions(text: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
@@ -515,8 +528,8 @@ export function parseSessions(text: string): Session[] {
 		.flatMap((line) => {
 			const row = JSON.parse(line) as Record<string, unknown> | null;
 			if (row === null || typeof row !== "object") return fail("a JSON object");
-			// Quest reads only Claude Code and Codex transcripts, and saved advice brings the agy sessions in itself.
-			if (!["claude", "codex"].includes(word(row.harness, "a harness"))) return [];
+			const harness = TOKEN_MAX_HARNESSES.get(word(row.harness, "a harness"));
+			if (harness === undefined) return [];
 			const repositories = row.repositories;
 			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
 			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
@@ -527,7 +540,7 @@ export function parseSessions(text: string): Session[] {
 			return [
 				{
 					host: optional(row.host, "a host"),
-					harness: word(row.harness, "a harness"),
+					harness,
 					id: optional(row.session, "a session ID"),
 					parent: optional(row.parent, "a parent"),
 					review: flag(row.review, "a review mark"),
@@ -2192,7 +2205,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	);
 	// The window's PRs and the culprits its merged fixes name, which the breakage report reads beyond it.
 	const posted = await readPostedReviews(
-		repository,
+		{ ...repository, id: up.github.repositoryId },
 		[
 			...all.map((pull) => pull.number),
 			...attribution.filter((fix) => fix.state === "merged").flatMap((fix) => causes(fix.body, repository)),
@@ -2217,7 +2230,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
 		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
-		// pin their branch, and each brings the untracked sessions token-max cannot read.
+		// pin their branch, and each brings its untracked agy session where token-max lists none.
 		const origin = key(up.github.head);
 		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
@@ -2236,7 +2249,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				}),
 			);
 		}
-		const sessions = [...kept, ...advised.sessions, ...agyAgentSessions];
+		const sessions = [...kept, ...unlisted([...advised.sessions, ...agyAgentSessions], kept)];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),

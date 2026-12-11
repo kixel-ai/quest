@@ -2,6 +2,7 @@
 // for CPU load and free memory before starting the command. Linux measures the
 // CPUs busy; elsewhere the 1-minute load average stands in for them. The gate then owns
 // the command's descendants until they stop, and holds nothing else while it runs.
+import { CString, dlopen, FFIType, ptr, read } from "bun:ffi";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -40,16 +41,7 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import {
-	cgroupMetrics,
-	cgroupUsage,
-	measuredRun,
-	questScope,
-	scopeGroup,
-	startTime,
-	subgroup,
-	systemdScopes,
-} from "./supervise";
+import { cgroupMetrics, cgroupUsage, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
 
@@ -114,10 +106,10 @@ export interface Host {
 	 */
 	publish(base: Ledger, admissions: Admission[]): boolean;
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
-	/** CPU microseconds the processes in systemd scope `unit` have used, or undefined while it does not exist. */
-	usage(unit: string): number | undefined;
-	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel accounts it no memory. */
-	memoryGroup(unit: string): string | undefined;
+	/** CPU microseconds the processes in cgroup `group` have used, or undefined once it is gone. */
+	usage(group: string): number | undefined;
+	/** Whether the kernel accounts memory to cgroups, so other callers can read a scope's from its cgroup. */
+	accountsMemory(): boolean;
 	/**
 	 * Bytes cgroup `group` holds now, less the inactive file cache that available memory already counts as free, or
 	 * undefined once it is gone.
@@ -227,9 +219,13 @@ interface LinuxMemoryOptions {
 	show?: (uid: number) => string;
 }
 
-/** Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's caps. */
+/**
+ * Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's
+ * caps. They are the unit's configuration, not its state, so a process asks once however often its admission polls.
+ */
 function showSlice(uid: number): string {
 	if (uid !== process.getuid?.()) throw new Error(`gate can only ask systemd for its own user's ${BACKGROUND_SLICE}`);
+	if (shownSlice !== undefined) return shownSlice;
 	const show = spawnSync("systemctl", ["--user", "show", BACKGROUND_SLICE, "-p", "MemoryMax,MemoryHigh"], {
 		encoding: "utf8",
 	});
@@ -237,8 +233,10 @@ function showSlice(uid: number): string {
 		throw new Error(
 			`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`,
 		);
-	return show.stdout;
+	return (shownSlice = show.stdout);
 }
+
+let shownSlice: string | undefined;
 
 /** The smaller of `systemctl show`'s `MemoryMax` and `MemoryHigh` in bytes, or Infinity when both are unset. */
 function sliceCap(shown: string): number {
@@ -320,8 +318,8 @@ export function linuxMemory({
 		const slice = `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
 		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
 		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
-		// unread. Nothing runs in it then, so its cap is all its headroom. Once it exists its
-		// files answer, sparing every later poll the spawn. A walk from a slice that does not
+		// unread (see `showSlice`). Nothing runs in it then, so its cap is all its headroom. Once
+		// it exists its files answer. A walk from a slice that does not
 		// exist still reads its ancestors' limits.
 		if (!bound(resolve(cgroups), slice)) {
 			const cap = sliceCap(show(uid));
@@ -448,10 +446,52 @@ function cgroupHeld(group: string): number | undefined {
 /**
  * The account's home directory from the user database, not `$HOME`, which
  * callers may override; null for an account missing from it. Bun's `userInfo()`
- * prefers `$HOME`, so a child without one looks the account up.
+ * prefers `$HOME`, so this asks libc's `getpwuid_r`, which also reaches macOS
+ * Directory Services and Linux NSS accounts, as `userInfo()` without `$HOME` does.
  */
 export function accountHome(): string | null {
 	if (process.platform === "win32") return userInfo().homedir;
+	const offset = PW_DIR[process.platform as keyof typeof PW_DIR];
+	return offset === undefined ? spawnedHome() : passwdHome(process.getuid!(), offset);
+}
+
+/** Where `struct passwd` keeps `pw_dir` on 64-bit hosts: macOS adds `pw_change` and `pw_class` before it. */
+const PW_DIR = { darwin: 48, linux: 32 } as const;
+/** The libc each platform loads: an absolute macOS path, since dyld may resolve a bare leaf name from the cwd, which can be an untrusted worktree. */
+export const LIBC = { darwin: "/usr/lib/libSystem.B.dylib", linux: "libc.so.6" } as const;
+const ENOENT = 2;
+const ERANGE = 34;
+
+function passwdHome(uid: number, offset: number): string | null {
+	const libc = dlopen(LIBC[process.platform as keyof typeof LIBC], {
+		getpwuid_r: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+	});
+	try {
+		// Larger than either platform's `struct passwd`.
+		const entry = new Uint8Array(128);
+		const found = new BigUint64Array(1);
+		for (let size = 4096; ; size *= 2) {
+			const strings = new Uint8Array(size);
+			const code = libc.symbols.getpwuid_r(uid, ptr(entry), ptr(strings), size, ptr(found));
+			if (code === ERANGE && size < 1 << 20) continue;
+			// libuv, behind Bun's `userInfo()`, reads a missing entry as ENOENT, as some NSS modules report it.
+			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
+			if (code !== 0)
+				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
+			return passwdDir(entry, offset);
+		}
+	} finally {
+		libc.close();
+	}
+}
+
+/** The `pw_dir` of a filled `struct passwd`; null when empty, since an empty home would make the ledger path cwd-relative. */
+export function passwdDir(entry: Uint8Array, offset: number): string | null {
+	return new CString(read.ptr(ptr(entry), offset)).toString() || null;
+}
+
+/** The account's home as `userInfo()` reads it in a child without `$HOME`, where libc's layout is unknown. */
+export function spawnedHome(): string | null {
 	const script = `try {
 		process.stdout.write(require("node:os").userInfo().homedir);
 	} catch (error) {
@@ -608,13 +648,6 @@ const CPU_FILE = "cpu";
  */
 export function fileHost(directory: string, now = Date.now, uid?: number): Host {
 	const path = (version: number) => join(directory, String(version));
-	// A scope's cgroup never moves, so systemd is asked for it once.
-	const groups = new Map<string, string>();
-	const scoped = (unit: string) => {
-		const group = groups.get(unit) ?? scopeGroup(unit);
-		if (group !== undefined) groups.set(unit, group);
-		return group;
-	};
 	let accounted: boolean | undefined;
 	const latest = (): number => {
 		let names: string[];
@@ -697,15 +730,9 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			return true;
 		},
 		sleep: (ms, signal) => sleep(ms, undefined, { signal }),
-		usage(unit) {
-			const group = scoped(unit);
-			// Null once the scope ended, and systemd removed its cgroup.
-			return group === undefined ? undefined : (cgroupUsage(group) ?? undefined);
-		},
-		memoryGroup(unit) {
-			accounted ??= memoryCgroups();
-			return accounted ? scoped(unit) : undefined;
-		},
+		// Null once the scope ended, and systemd removed its cgroup.
+		usage: (group) => cgroupUsage(group) ?? undefined,
+		accountsMemory: () => (accounted ??= memoryCgroups()),
 		held: cgroupHeld,
 	};
 }
@@ -999,14 +1026,18 @@ export async function admit(
 }
 
 /**
- * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
- * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
+ * Until `signal` aborts, sample the CPU use and memory of the admitted command in its scope's cgroup,
+ * which `group` returns once the command entered it, every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
  * sample in the last PEAK_MS, rounded, and `memory` at the most bytes it held at a sample,
  * rounded up to MEMORY_STEP, and
  * record the scope's cgroup, from which other callers read what it holds now, so they count it at
  * its busiest rather than at a lull.
  */
-export async function measure(host: Host, admission: { id: string; unit: string }, signal: AbortSignal) {
+export async function measure(
+	host: Host,
+	admission: { id: string; group: () => string | undefined },
+	signal: AbortSignal,
+) {
 	const samples: { at: number; cores: number }[] = [];
 	// The command's scope starts with no CPU use, so a burst before the first sample still counts.
 	let previous = { at: host.now(), usage: 0 };
@@ -1021,7 +1052,8 @@ export async function measure(host: Host, admission: { id: string; unit: string 
 		}
 		// Sample the host's CPUs too, so a gate arriving while this command runs measures them at once.
 		host.load();
-		const usage = host.usage(admission.unit);
+		const scope = admission.group();
+		const usage = scope === undefined ? undefined : host.usage(scope);
 		const at = host.now();
 		if (usage !== undefined) {
 			// A clock stepped backward yields no rate for its interval.
@@ -1031,7 +1063,7 @@ export async function measure(host: Host, admission: { id: string; unit: string 
 		while (samples.length > 0 && samples[0].at <= at - PEAK_MS) samples.shift();
 		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
 		// Other gates read the scope's memory live from its cgroup, once it exists.
-		group ??= host.memoryGroup(admission.unit);
+		if (scope !== undefined && host.accountsMemory()) group ??= scope;
 		const held = group === undefined ? undefined : host.held(group);
 		if (held !== undefined) memory = Math.max(memory ?? 0, Math.ceil(held / MEMORY_STEP) * MEMORY_STEP);
 		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
@@ -1167,8 +1199,10 @@ function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
 	let peak: number | null = null;
 	let held: number | null = null;
+	let entered: string | undefined;
 	const run: Owner = async (command, env, cancel, report) => {
 		peak = held = null;
+		entered = undefined;
 		let sampler: ReturnType<typeof setInterval> | undefined;
 		let failed = false;
 		const sample = (group: string) => {
@@ -1188,12 +1222,11 @@ function background(unit: string, enclosing: string | null): Measuring {
 				cancel,
 				within: enclosing,
 				slice: BACKGROUND_SLICE,
-				// Sampled only for the host-runs log. Not on entry, which would read the launcher's shell.
-				entered:
-					report &&
-					((group) => {
-						sampler = setInterval(() => sample(group), WORKING_SET_MS);
-					}),
+				entered: (group) => {
+					entered = group;
+					// Sampled only for the host-runs log. Not on entry, which would read the launcher's shell.
+					if (report) sampler = setInterval(() => sample(group), WORKING_SET_MS);
+				},
 				resources: (group) => {
 					// Stop before the drain, whose leftover descendants and removed cgroup are not the command's.
 					clearInterval(sampler);
@@ -1209,7 +1242,7 @@ function background(unit: string, enclosing: string | null): Measuring {
 			if (failed) held = null;
 		}
 	};
-	return Object.assign(run, { cpu: () => used, peak: () => peak, workingSet: () => held });
+	return Object.assign(run, { cpu: () => used, peak: () => peak, workingSet: () => held, group: () => entered });
 }
 
 /** How often a background scope's working set is sampled for the host-runs log while its command runs. */
@@ -1218,9 +1251,15 @@ const WORKING_SET_MS = 500;
 /**
  * An owner that also reports the CPU milliseconds its last run used, the most memory its scope held, file cache
  * included (the kernel's `memory.peak`), and, when it reported metrics, the most working set (see `cgroupHeld`) a
- * WORKING_SET_MS sample saw; each null when it could not read them.
+ * WORKING_SET_MS sample saw; each null when it could not read them. `group` is the cgroup its current run's command
+ * entered, as the scope's handshake reported it, so no one asks systemd for it.
  */
-export type Measuring = Owner & { cpu(): number | null; peak(): number | null; workingSet(): number | null };
+export type Measuring = Owner & {
+	cpu(): number | null;
+	peak(): number | null;
+	workingSet(): number | null;
+	group(): string | undefined;
+};
 
 /** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
 export const scope = (unit: string): Measuring => background(unit, null);
@@ -1620,8 +1659,8 @@ async function gated(
 	const stop = new AbortController();
 	// Held as a value until the command ends, so a failure never goes unhandled meanwhile.
 	const measuring =
-		admitted !== undefined && unit !== undefined
-			? measure(admitted.host, { id: admitted.id, unit }, stop.signal).then(
+		admitted !== undefined && "group" in run
+			? measure(admitted.host, { id: admitted.id, group: run.group }, stop.signal).then(
 					() => undefined,
 					(error: unknown) => ({ error }),
 				)

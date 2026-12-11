@@ -13,8 +13,10 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+// `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 type Unsent = {
+	records: "breakerVerdict";
 	decisions: "outcome" | "disputes";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
 };
@@ -27,10 +29,16 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
+	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
 	// The parser refuses a note above low severity.
 	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
-	decisions: `decisions.outcome=${string}` | `decisions.disputes.${string}` | "decisions.category=review-dispute";
+	decisions:
+		| `decisions.outcome=${string}`
+		| `decisions.disputes.${string}`
+		| "decisions.category=review-dispute"
+		| "decisions.actor.role=breaking";
 	// quest test logs no weekly run's cache savings until a server that accepts the tier is live (issue 1772).
 	"host-metrics": "cacheSavings.tier=weekly";
 };
