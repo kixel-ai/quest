@@ -25,6 +25,7 @@ import {
 	type ManifestTask,
 	type TaskResult,
 	type TaskTier,
+	type TaskUnit,
 	type UnitSaving,
 	matches,
 	parseQuestManifest,
@@ -32,6 +33,7 @@ import {
 	splitJunit,
 	reachedPaths,
 	shellPatterns,
+	taskNamesFit,
 	unitMatches,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
@@ -49,22 +51,25 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
+	SHELL_LIVE_PREFIXES,
+	SHELL_LIVE_VARIABLES,
+	SHELL_STABLE_VARIABLES,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 	type TreeFile,
+	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
 	inputFiles,
-	shellEnvironment,
 	shellVariables,
 	taskCache,
 	treeFiles,
 	unitSelected,
-	workspaceManifest,
 } from "./task-cache";
 import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { type RemoteHit, remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
@@ -82,12 +87,21 @@ export interface TestOptions {
 	os: Host[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
+	/**
+	 * On a `pr` or `gate` run, finish the `fast` phase's tests before starting any `main` task, and skip those after a
+	 * `fast` failure; false runs both phases at once, as other tiers always do.
+	 */
+	phases: boolean;
 	/** Print the picked tasks as JSON instead of running them. */
 	query: boolean;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
 	report: string | undefined;
-	/** Take and record passes in this user's task cache; false runs every task and records nothing. */
+	/** Take and record cached passes; false bypasses both local and remote caches. */
 	cache: boolean;
+	/** Take and record passes on disk unless false. */
+	localCache?: boolean;
+	/** Look up and, on protected CI, upload passes unless false. */
+	remoteCache?: boolean;
 }
 
 /** Where `quest test` writes, what it runs with, and its clock. */
@@ -98,6 +112,8 @@ export interface TestIO {
 	now(): number;
 	/** This invocation of Quest, when the CLI owns the task gate. */
 	entry?: string[];
+	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
+	fetch?: typeof globalThis.fetch;
 }
 
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -382,60 +398,13 @@ const KEYED_VARIABLES = [
  * Prefixes of keyed variables, such as `CARGO_PROFILE_DEV_DEBUG`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`, and
  * `NEXTEST_PROFILE`, less the carried ones that only place or size a build, such as `CARGO_TARGET_DIR`.
  */
-const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
+const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARGO_RESOLVER_", "NEXTEST_"];
 
 /**
- * The caller's variables the dev shell's captured environment starts from, unrecorded: where it runs, as whom, and how
- * Nix, Quest's gate, and mbx reach their state and credentials, none of which a passing result depends on. A location
- * varies by session, such as `TMPDIR`, so keying it would miss every time. `PATH` differs between a host's sessions
- * while a keyed task takes its tools from the dev shell, which puts its own first. Windows needs its own to start any
- * program.
+ * The caller's variables carried into keyed tasks unrecorded: where it runs, as whom, and how Nix, Quest's gate,
+ * and mbx reach their state and credentials. Disk-backed capture receives only the stable non-secret subset.
  */
-const CARRIED_VARIABLES = [
-	"PATH",
-	"HOME",
-	"CARGO_HOME",
-	"CARGO_TARGET_DIR",
-	"CARGO_BUILD_TARGET_DIR",
-	"CARGO_BUILD_JOBS",
-	"SSH_AUTH_SOCK",
-	"GH_TOKEN",
-	"GITHUB_TOKEN",
-	"CLAUDE_CODE_SESSION_ID",
-	"CODEX_THREAD_ID",
-	"NIX_USER_CONF_FILES",
-	"XDG_CONFIG_DIRS",
-	"XDG_DATA_DIRS",
-	"USER",
-	"LOGNAME",
-	"TERM",
-	"TMPDIR",
-	"XDG_CACHE_HOME",
-	"XDG_CONFIG_HOME",
-	"XDG_DATA_HOME",
-	"XDG_STATE_HOME",
-	"XDG_RUNTIME_DIR",
-	"DBUS_SESSION_BUS_ADDRESS",
-	"NIX_CONFIG",
-	"NIX_REMOTE",
-	"NIX_SSL_CERT_FILE",
-	"SSL_CERT_FILE",
-	"SYSTEMROOT",
-	"WINDIR",
-	"COMSPEC",
-	"PATHEXT",
-	"USERPROFILE",
-	"APPDATA",
-	"LOCALAPPDATA",
-	"TEMP",
-	"TMP",
-];
-
-/**
- * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
- * credentials and profiles, such as mbx's remote reads.
- */
-const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
+const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
 /**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
@@ -550,7 +519,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
 	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
-		if (consent === undefined) return;
+		// A server older than the weekly tier refuses the whole upload holding one; see Unemitted in the wire test and
+		// https://github.com/kixel-ai/quest/issues/1772 to lift this once that server is live.
+		if (consent === undefined || options.tier === "weekly") return;
 		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history, and the units
 		// it left out of the tasks that run, --only's included.
 		const skipped =
@@ -592,7 +563,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Every program is found before any task starts, so a missing one fails the run rather than one task.
 	const problem = flakeProblem(workingTree(top), tasks);
 	if (problem !== null) throw new Error(problem);
-	const caching = options.cache && tasks.some((task) => task.cache);
+	const local = options.cache && options.localCache !== false;
+	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
+	const caching = (local || remote) && tasks.some((task) => task.cache);
+	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
+	const taskEnv = taskCacheEnvironment(io.env);
 	// The cache fingerprints the flake's dev shell with Nix even from inside a dev shell.
 	const fingerprint = caching && tasks.some((task) => task.nix);
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
@@ -604,16 +579,35 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const value = action();
 		return [value, io.now() - begun];
 	};
+	const timedAsync = async <T>(action: () => Promise<T>): Promise<[T, number]> => {
+		const begun = io.now();
+		const value = await action();
+		return [value, io.now() - begun];
+	};
 	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, io.env, nixStats ?? undefined));
-	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
-	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
-	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
-	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
-	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, taskEnv, nixStats ?? undefined));
+	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
+	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
+	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
+	// that result, whether the shell or the caller set them. Repositories whose custom `shellHook` reads mutable
+	// untracked files outside `drvPath` opt out via `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`
+	// (and `--no-cache` bypasses the cache altogether). A remote-only run (`--no-local-cache`) neither trusts nor leaves
+	// an entry, since another same-user job may have written it.
+	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
+	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
-		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
+		[captured, devShellCaptureMs] = await timedAsync(() =>
+			cachedShellEnvironment({
+				nix: nix!,
+				top,
+				drvPath: shell!,
+				env: io.env,
+				liveCarried: carried,
+				useCache: useShellEnvCache,
+				log: nixStats ?? undefined,
+			}),
+		);
 	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
@@ -622,14 +616,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			? null
 			: {
 					...captured,
-					...Object.fromEntries(variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
+					...Object.fromEntries(variables(taskEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
 				};
 	const keyedEffective =
 		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	// This repository's dev shell, already entered with the toolchain its flake now evaluates to (checked against the
 	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
 	// in the captured environment, the shell its digest names.
-	const direct = tasks.some((task) => task.nix) && inDevShell(io.env, top, shell ?? undefined, nixStats ?? undefined);
+	const direct =
+		tasks.some((task) => task.nix) && inDevShell(taskEnv, top, shell ?? undefined, nixStats ?? undefined);
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;
@@ -661,15 +656,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		// settings apply once the shell is entered, as a task's do.
 		const passed = Object.fromEntries(
 			variables(
-				io.env,
+				taskEnv,
 				tasks.flatMap((task) => (task.workspace === "cargo" ? task.pass : [])),
 			),
 		);
 		const keyedMetadata = cargo.nix && keyedEnv !== null;
 		const shelled = cargo.nix && keyedEnv === null && !direct;
 		const env = shelled
-			? io.env
-			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : io.env), ...cargo.environment };
+			? taskEnv
+			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : taskEnv), ...cargo.environment };
 		const assigned = Object.entries(cargo.environment).map(([name, value]) => `${name}=${value}`);
 		const argv = shelled
 			? inShell([...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
@@ -719,8 +714,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const reachedWhole = (task: ManifestTask) =>
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
-	const units = tasks.flatMap<Unit>((task) => {
-		if (task.workspace === null) return [{ task, member: null, name: task.name, digest: null }];
+	const selections = tasks.flatMap<Unit[]>((task) => {
+		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
 		const members = membersOf(task).members.filter(
 			(member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)),
 		);
@@ -743,8 +738,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						),
 					);
 		}
-		return selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }));
+		return selected.length === 0
+			? []
+			: [selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }))];
 	});
+	const units = selections.flat();
 	if (units.length === 0) {
 		io.stderr("quest: no unit to run\n");
 		await logSavings([]);
@@ -757,37 +755,49 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				`crate ${unit.member!.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${(unit.member as CargoCrate).id}`,
 			);
 
-	const cache = caching ? taskCache(io.env) : null;
-	const hits = new Map<Unit, TaskResult>();
-	/**
-	 * The digest of everything `unit` reads in `files`, given the digests of the units it runs after, or why no digest
-	 * can name it, while the run uses the cache.
-	 */
+	const cache = caching && local ? taskCache(io.env) : null;
+	const hits = new Map<Unit, { result: TaskResult; latencyMs: number | null }>();
+	// Cache groups the disk cache missed, with each unit's remote key.
+	const remoteMisses: { group: Unit[]; keys: TaskUnit[] }[] = [];
+	// Cargo unifies features across the selected crates. Its task must replay or execute that exact selection.
+	const cacheGroups = selections.flatMap((batch) =>
+		batch[0]!.task.workspace === "cargo" ? [batch] : batch.map((unit) => [unit]),
+	);
+	// The build key is shared, while the cache still stores each crate's report and metrics individually.
+	const cacheKey = (unit: Unit) =>
+		unit.task.workspace === "cargo" ? digest([unit.digest, unit.member!.name]) : unit.digest!;
+	/** The digest of everything a cache group reads, including the digests of the groups it runs after. */
 	let digestOf:
 		| ((
-				unit: Unit,
+				group: Unit[],
 				files: TreeFile[],
 				prior: Map<Unit, string | null>,
 		  ) => { digest: string } | { uncached: string })
 		| null = null;
-	if (cache !== null) {
-		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
-		digestOf = (unit, files, prior) => {
-			const { task, member } = unit;
-			const read = inputFiles(
-				task,
-				files,
-				manifest.repo.invalidateAll,
-				member === null ? null : workspaceUnit(task, member),
-			);
+	if (caching) {
+		const cargoFiles = workspace === null ? [] : ["Cargo.lock", ...workspace.manifests];
+		const cargoInputs = new WeakMap<TreeFile[], string>();
+		digestOf = (group, files, prior) => {
+			const { task, member } = group[0]!;
+			const isCargo = task.workspace === "cargo";
+			const read = new Set<TreeFile>();
+			for (const { member } of group)
+				for (const file of inputFiles(
+					task,
+					files,
+					manifest.repo.invalidateAll,
+					member === null ? null : workspaceUnit(task, member),
+				))
+					read.add(file);
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
 			const before = units.filter((each) => task.after.includes(each.task.name));
 			const after = before.map((each) => prior.get(each) ?? null);
-			if (read.some((file) => file.oid === DIRTY))
+			if ([...read].some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
-			if (member !== null && member.unlisted.length > 0)
+			const unlisted = group.flatMap(({ member }) => member?.unlisted ?? []);
+			if (unlisted.length > 0)
 				return {
-					uncached: `cargo metadata lists no crate at ${member.unlisted.join(", ")}, a path dependency it may build`,
+					uncached: `cargo metadata lists no crate at ${[...new Set(unlisted)].join(", ")}, a path dependency it may build`,
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
@@ -795,17 +805,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			// pass list's, then its environment table's.
 			const effective: NodeJS.ProcessEnv = {
 				...keyedEnv,
-				...Object.fromEntries(variables(io.env, task.pass)),
+				...Object.fromEntries(variables(taskEnv, task.pass)),
 				...task.environment,
 			};
-			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
+			const cargoConfig = cargoConfigs(top, effective);
 			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
+			// Manifests outside the selection can still contribute features (e.g. workspace-wide unification).
+			// Read them and the lockfile even if Git ignores them or the task's paths exclude them.
+			let cargoGraph = isCargo ? cargoInputs.get(files) : undefined;
+			if (isCargo && cargoGraph === undefined) {
+				cargoGraph = digest(cargoFiles.map((path) => [path, readFileSync(join(top, path), "utf8")]));
+				cargoInputs.set(files, cargoGraph);
+			}
 			const key = digest({
-				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
-				version: 7,
+				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
+				version: isCargo ? 8 : 7,
 				system: `${process.arch}-${process.platform}`,
 				shell: shell!,
 				run: task.run,
@@ -815,45 +832,86 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				cargoConfig,
 				junit: task.junit,
 				metrics: task.metrics,
-				unit:
-					member === null
+				unit: isCargo
+					? { kind: "cargo", crates: group.map(({ member }) => [member!.name, member!.packages]), cargoGraph }
+					: member === null
 						? null
-						: {
-								kind: task.workspace,
-								name: member.name,
-								packages: member.packages,
-								// A JS package's root manifest is one of the files it reads whole.
-								manifest:
-									task.workspace === "cargo"
-										? workspaceManifest(cargoManifest!, (member as CargoCrate).names)
-										: null,
-							},
-				files: read.map((file) => [file.path, file.mode, file.oid]),
+						: { kind: task.workspace, name: member.name, packages: member.packages, manifest: null },
+				files: files.filter((file) => read.has(file)).map((file) => [file.path, file.mode, file.oid]),
 				after,
 			});
 			return { digest: key };
 		};
 		const files = treeFiles(top);
 		const digests = new Map<Unit, string | null>();
-		for (const unit of units) {
-			const key = digestOf(unit, files, digests);
-			unit.digest = "digest" in key ? key.digest : null;
-			digests.set(unit, unit.digest);
-			if (!unit.task.cache) continue;
+		for (const group of cacheGroups) {
+			const key = digestOf(group, files, digests);
+			for (const unit of group) {
+				unit.digest = "digest" in key ? key.digest : null;
+				digests.set(unit, unit.digest);
+			}
+			if (!group[0]!.task.cache) continue;
 			if ("uncached" in key) {
-				io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
+				for (const unit of group) io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
 				continue;
 			}
-			const hit = await cache.get(key.digest);
-			if (hit === undefined) continue;
-			const junit = hit.reports.find((each) => each.name === "junit.xml");
-			if (junit !== undefined) {
-				const checked = junitReport(Buffer.from(junit.base64, "base64"));
-				if (checked.problem !== null || checked.failedTests.length > 0) continue;
+			const found = new Map<Unit, TaskResult>();
+			if (cache !== null)
+				for (const unit of group) {
+					const hit = await cache.get(cacheKey(unit));
+					if (hit === undefined || !validLocalJunit(hit)) break;
+					found.set(unit, hit);
+				}
+			if (found.size === group.length) {
+				for (const [unit, hit] of found) hits.set(unit, { result: hit, latencyMs: null });
+				continue;
 			}
-			hits.set(unit, hit);
+			if (!remote) continue;
+			const keys = group.map((unit) => taskKey(unit, cacheKey(unit)));
+			const unfit = group.find((_, index) => !taskNamesFit(keys[index]!));
+			if (unfit === undefined) remoteMisses.push({ group, keys });
+			else
+				io.stderr(
+					`quest: ${unfit.name} is not cached remotely, since its task or crate name does not fit the remote key\n`,
+				);
 		}
 	}
+	const remoteCache =
+		remoteMisses.length === 0 ? null : await remoteTaskCache(top, manifest.repo.taskCache!, io, !local);
+	if (remoteCache !== null) {
+		const found: (RemoteHit | null)[] = await remoteCache.lookup(remoteMisses.flatMap(({ keys }) => keys));
+		let next = 0;
+		// Like the disk cache, a group replays only when every unit in it hits.
+		for (const { group } of remoteMisses) {
+			const results = group.map(() => found[next++] ?? null);
+			if (group.every((unit, index) => results[index] && validRemoteHit(unit.task, results[index].result)))
+				for (const [index, unit] of group.entries()) hits.set(unit, results[index]!);
+		}
+	}
+	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
+	// writes, even when the test in between replays a cached pass.
+	const needed = new Set<string>();
+	for (const unit of units) if (unit.task.kind === "test" && !hits.has(unit)) needed.add(unit.task.name);
+	for (const task of [...tasks].reverse()) {
+		if (task.kind === "setup" && options.only?.includes(task.name)) needed.add(task.name);
+		if (needed.has(task.name)) for (const name of task.after) needed.add(name);
+	}
+	const omitSetup = (unit: Unit) => unit.task.kind === "setup" && !needed.has(unit.task.name);
+	// The fast phase: the fast tests and the setup steps they run after, which a pr or gate run finishes first, each main
+	// unit waiting on them as on its `after` tasks. Only for scheduling: digests read `after` alone, so a fast hit lets
+	// main start at once. Cumulative tiers run everything, so a format failure never costs a nightly or release its
+	// other signal.
+	const fast = new Set<string>();
+	if (options.phases && (options.tier === "pr" || options.tier === "gate"))
+		for (const task of [...tasks].reverse())
+			if (task.phase === "fast" || fast.has(task.name)) {
+				fast.add(task.name);
+				for (const name of task.after) fast.add(name);
+			}
+	// Fast units first, which keeps `after`'s order, since a fast test runs after no main one: a fast hit replays before
+	// the scan reaches the main units it releases.
+	const fastUnits = units.filter((unit) => fast.has(unit.task.name));
+	const scheduled = [...fastUnits, ...units.filter((unit) => !fast.has(unit.task.name))];
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
 	// `after`, since what it writes under that digest must not vary either. Units come after those they run after.
 	const keyed = new Set<Unit>();
@@ -883,7 +941,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
 	if (capture) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
-	const callers: NodeJS.ProcessEnv = { ...io.env };
+	const callers: NodeJS.ProcessEnv = { ...taskEnv };
 	delete callers.QUEST_BASE;
 	const nested = io.env.QUEST_GATE_ADMITTED === "1";
 	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
@@ -899,7 +957,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, task.pass)) } : callers),
+			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(taskEnv, task.pass)) } : callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
@@ -935,25 +993,41 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
-	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+	const publishPass = async (unit: Unit, key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+		const withResources: TaskResult = {
+			...pass,
+			resources: {
+				provenance: "local",
+				cpuMs: measured?.cpuMs ?? null,
+				peakMemBytes: measured?.peakMemBytes ?? null,
+				ioReadBytes: measured?.ioReadBytes ?? null,
+				ioWriteBytes: measured?.ioWriteBytes ?? null,
+			},
+		};
+		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry. Resources
+		// go only while the consent lock is held, so withdrawing consent mid-upload cannot send them.
+		const upload = remoteCache?.upload;
+		if (upload !== undefined) {
+			let uploading = false;
+			await consent?.(() => {
+				uploading = true;
+				return upload(taskKey(unit, key), withResources);
+			}).catch((error: unknown) => {
+				if (uploading) throw error;
+				warnHostMetrics(error);
+			});
+			if (!uploading) await upload(taskKey(unit, key), pass);
+		}
+		if (cache === null) return;
 		let publishing = false;
 		await consent?.(() => {
 			publishing = true;
-			return cache!.set(key, {
-				...pass,
-				resources: {
-					provenance: "local",
-					cpuMs: measured?.cpuMs ?? null,
-					peakMemBytes: measured?.peakMemBytes ?? null,
-					ioReadBytes: measured?.ioReadBytes ?? null,
-					ioWriteBytes: measured?.ioWriteBytes ?? null,
-				},
-			});
+			return cache.set(key, withResources);
 		}).catch((error: unknown) => {
 			if (publishing) throw error;
 			warnHostMetrics(error);
 		});
-		if (!publishing) await cache!.set(key, pass);
+		if (!publishing) await cache.set(key, pass);
 	};
 	let stopping = false;
 	// Where each unit's gate writes its measures for a consenting run, private to it; Windows gates measure none.
@@ -995,10 +1069,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	try {
 		await new Promise<void>((done) => {
 			const schedule = () => {
-				for (const unit of units) {
+				for (const unit of scheduled) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
 					const { task } = unit;
-					const before = units.filter((each) => task.after.includes(each.task.name));
+					const before = units.filter(
+						(each) =>
+							task.after.includes(each.task.name) || (!fast.has(task.name) && fastUnits.includes(each)),
+					);
 					const blocker = before.find((each) => {
 						const outcome = outcomes.get(each);
 						return outcome !== undefined && outcome !== "passed";
@@ -1007,8 +1084,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						outcomes.set(unit, "skipped");
 						io.stderr(`quest: ${unit.name} skipped, since ${blocker.task.name} did not pass\n`);
 					} else if (!stopping && before.every((each) => outcomes.get(each) === "passed")) {
-						// A workspace task's units start together: its hits replay, and its misses run as one batch,
-						// since they share its reports and Cargo's build lock, and one Cargo builds them in parallel.
+						// Preserve ordering through omitted steps when an earlier setup is still needed elsewhere.
+						if (omitSetup(unit)) {
+							outcomes.set(unit, "passed");
+							continue;
+						}
+						// A workspace task's hits replay and its misses run together, sharing its reports.
+						// A Cargo task has either all hits or all misses, preserving its package selection.
 						if (task.workspace !== null && !clearReports(unit)) continue;
 						const misses: Unit[] = [];
 						for (const each of units) {
@@ -1017,7 +1099,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							if (hit === undefined) misses.push(each);
 							else replay(each, hit);
 						}
-						if (misses.length > 0) start(misses);
+						// A JS package's pass is its own run's exit, so a failing sibling costs it nothing. A task that
+						// declares a report runs one batch, since concurrent runs would write over its one file.
+						if (task.workspace === "js" && declared(task).length === 0)
+							for (const miss of misses) start([miss]);
+						else if (misses.length > 0) start(misses);
 					}
 				}
 				if (running.size === 0) done();
@@ -1052,50 +1138,56 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			 * Pass `unit` on a recorded pass of the same inputs, writing the reports it recorded under --report and,
 			 * for a task of one unit, where the task declares them, so no earlier run's report stands in for them.
 			 */
-			const replay = (unit: Unit, hit: TaskResult) => {
+			const replay = (unit: Unit, hit: { result: TaskResult; latencyMs: number | null }) => {
 				const destination = reportDir(report, unit);
 				try {
 					if (unit.task.workspace === null)
 						for (const { path, name } of declared(unit.task)) {
 							const file = join(top, path);
 							rmSync(file, { force: true });
-							const recorded = hit.reports.find((each) => each.name === name);
+							const recorded = hit.result.reports.find((each) => each.name === name);
 							if (recorded === undefined) continue;
 							mkdirSync(dirname(file), { recursive: true });
 							writeFileSync(file, Buffer.from(recorded.base64, "base64"));
 						}
 					if (destination !== null) {
 						mkdirSync(destination, { recursive: true });
-						for (const { name, base64 } of hit.reports)
+						for (const { name, base64 } of hit.result.reports)
 							writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
 					}
 				} catch (error) {
 					finish(unit, "failed", `: cannot copy its cached reports: ${(error as Error).message}`);
 					return;
 				}
+				const remoteHit = hit.latencyMs !== null;
+				if (remoteHit && cache !== null)
+					writes.push(
+						cache.set(cacheKey(unit), hit.result).catch((error: unknown) => {
+							writeFailure ??= error;
+						}),
+					);
 				outcomes.set(unit, "passed");
 				results.set(unit, "hit");
-				if (capture) savings.set(unit, hitSaving(savingName(unit), "hit-local", hit, null));
+				if (capture)
+					savings.set(
+						unit,
+						hitSaving(savingName(unit), remoteHit ? "hit-remote" : "hit-local", hit.result, hit.latencyMs),
+					);
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
-			/**
-			 * Why `unit`'s inputs, or those of the tasks it runs after, are no longer what its digest named, read
-			 * again from `files` once it ran, or null when they are.
-			 */
 			/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
 			const rediscovered = new WeakMap<TreeFile[], JsWorkspace>();
+			/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
 			const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
-				// Its prerequisites' digests are read again too, since their inputs, such as a Cargo configuration, may
-				// have changed while it ran.
 				const fresh = new Map<Unit, string | null>();
-				const prerequisites = new Set<Unit>([unit]);
-				for (const each of [...units].reverse())
-					if ([...prerequisites].some((later) => later.task.after.includes(each.task.name)))
-						prerequisites.add(each);
-				for (const each of units) {
-					if (!prerequisites.has(each)) continue;
-					const again = digestOf!(each, files, fresh);
-					fresh.set(each, "digest" in again ? again.digest : null);
+				const prerequisites = new Set<string>([unit.task.name]);
+				for (const each of [...tasks].reverse())
+					if (prerequisites.has(each.name)) for (const before of each.after) prerequisites.add(before);
+				for (const group of cacheGroups) {
+					const { task } = group[0]!;
+					if (!prerequisites.has(task.name) || (task === unit.task && !group.includes(unit))) continue;
+					const again = digestOf!(group, files, fresh);
+					for (const each of group) fresh.set(each, "digest" in again ? again.digest : null);
 				}
 				if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
 				// A JS package's digest names the lock packages discovery resolved, which an install meanwhile may
@@ -1239,7 +1331,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (status === null && problems.length === 0) {
 						// Record only passes with valid reports.
 						const record = (unit: Unit) =>
-							cache !== null && task.cache && unit.digest !== null && malformed.length === 0;
+							(cache !== null || remoteCache?.upload !== undefined) &&
+							task.cache &&
+							unit.digest !== null &&
+							malformed.length === 0;
 						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
 						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
 						// this handler would end the run while other tasks still run.
@@ -1250,15 +1345,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							} catch (error) {
 								files = `its inputs could not be read again: ${(error as Error).message}`;
 							}
+						const recheck = (unit: Unit, files: TreeFile[]): string | null => {
+							try {
+								return changedSince(unit, files);
+							} catch (error) {
+								return `its inputs could not be read again: ${(error as Error).message}`;
+							}
+						};
+						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
 						for (const unit of batch) {
 							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
-							if (!record(unit) || files === null) continue;
-							let changed: string | null;
-							try {
-								changed = typeof files === "string" ? files : changedSince(unit, files);
-							} catch (error) {
-								changed = `its inputs could not be read again: ${(error as Error).message}`;
-							}
+							if (!record(unit)) continue;
+							const changed = Array.isArray(files) ? recheck(unit, files) : files;
 							if (changed !== null) {
 								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
 								continue;
@@ -1266,7 +1364,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
 							writes.push(
 								publishPass(
-									unit.digest!,
+									unit,
+									cacheKey(unit),
 									{
 										task: task.name,
 										crate: unit.member?.name ?? null,
@@ -1310,6 +1409,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	const counts = new Map<Outcome, number>();
 	for (const unit of units) {
+		if (omitSetup(unit)) continue;
 		const outcome = outcomes.get(unit) ?? "skipped";
 		counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
 		const result = results.get(unit);
@@ -1342,11 +1442,41 @@ interface Unit {
 	member: WorkspaceMember | null;
 	/** The task's name, then `:` and the member's for one member. */
 	name: string;
-	/** The digest of everything it reads, when the run uses the cache. */
+	/** The digest of the inputs, shared by all the selected crates of a Cargo task. */
 	digest: string | null;
 }
 
 const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.member?.name ?? null });
+const taskKey = (unit: Unit, digest: string): TaskUnit => ({
+	task: unit.task.name,
+	crate: unit.member?.name ?? null,
+	digest,
+});
+
+function validLocalJunit(hit: TaskResult): boolean {
+	const junit = hit.reports.find((each) => each.name === "junit.xml");
+	if (junit === undefined) return true;
+	const checked = junitReport(Buffer.from(junit.base64, "base64"));
+	return checked.problem === null && checked.failedTests.length === 0;
+}
+
+/** A remote pass must carry every valid report the task declares, with no failed testcases. */
+function validRemoteHit(task: ManifestTask, hit: TaskResult): boolean {
+	const outputs = declared(task);
+	return (
+		hit.reports.length === outputs.length &&
+		outputs.every(({ name }) => {
+			const report = hit.reports.find((each) => each.name === name);
+			if (report === undefined) return false;
+			const bytes = Buffer.from(report.base64, "base64");
+			if (name === "junit.xml") {
+				const checked = junitReport(bytes);
+				return checked.problem === null && checked.failedTests.length === 0;
+			}
+			return reportProblem(name, bytes) === null;
+		})
+	);
+}
 
 /** A whole workspace task is a baseline only when every expected member ran successfully. */
 function cargoBaselines(

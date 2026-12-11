@@ -41,7 +41,7 @@ const NAME_LIMIT = 200;
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /** `quest test`'s digest: a hex SHA-256. */
-const DIGEST = /^[0-9a-f]{64}$/;
+export const DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** Where the run that measured a pass's resources ran, as the host holding the pass sees it. */
@@ -150,15 +150,23 @@ function scope(value: Record<string, unknown>): TaskScope {
 	};
 }
 
+const fitsTask = (value: unknown): value is string =>
+	typeof value === "string" && value.length <= NAME_LIMIT && TASK.test(value);
+
+const fitsCrate = (value: unknown): value is string | null =>
+	value === null || (typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value));
+
+/** Whether a unit's task and crate names fit the remote cache's storage key. */
+export function taskNamesFit({ task, crate }: Pick<TaskUnit, "task" | "crate">): boolean {
+	return fitsTask(task) && fitsCrate(crate);
+}
+
 /** A name that is short and matches the pattern for its part of a storage key. */
 const named = (value: unknown, pattern: RegExp, field: string): string =>
 	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
 function crateOf(value: unknown, field: string): string | null {
-	if (value === null) return null;
-	return typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value)
-		? value
-		: wire.fail(field);
+	return fitsCrate(value) ? value : wire.fail(field);
 }
 
 function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) => T): T[] {
@@ -267,7 +275,7 @@ export function parseTaskUpload(value: unknown): TaskUpload {
 	};
 }
 
-/** A lookup's answer for `units`, or an error naming what it malforms. */
+/** A lookup's answer for `units`, or an error naming what it malforms. Which hit URLs get fetched is the caller's call. */
 export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]): TaskLookupAnswer {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("the answer is not an object");
@@ -278,7 +286,7 @@ export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]
 		if (hit === null) return null;
 		if (!isObject(hit)) return fail(`results[${index}] is not an object`);
 		exact(hit, ["seconds", "url"], `results[${index}]`);
-		if (typeof hit.url !== "string" || !hit.url.startsWith("https://")) fail(`results[${index}]'s url`);
+		if (typeof hit.url !== "string" || !/^https?:\/\//.test(hit.url)) fail(`results[${index}]'s url`);
 		return { seconds: wire.count(hit.seconds, `results[${index}]'s seconds`), url: hit.url as string };
 	});
 	return { results };

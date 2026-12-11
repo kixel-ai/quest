@@ -103,6 +103,8 @@ export interface RunOptions {
 	slice?: string;
 	/** Reads the CPU microseconds a measured run's cgroup used; `cgroupUsage` when omitted. */
 	usage?(group: string): number | null;
+	/** Told the cgroup once a measured command runs in it, so it can be sampled while the command runs. */
+	entered?(group: string): void;
 	/** Sample additional opted-in resources before the cgroup is released. */
 	resources?(group: string, peakMemBytes?: number): void;
 }
@@ -727,6 +729,7 @@ function contain(
 			group = join("/sys/fs/cgroup", path);
 			if (interrupted) return;
 			admitted = true;
+			if (describe.measure) options.entered?.(group);
 			admission.end("admitted\n");
 		});
 

@@ -12,17 +12,20 @@ export const TAG = "quest";
 /** The `/design/theme.md` quest size colors. */
 export const SIZE_COLORS = { XS: "#9ba5b4", S: "#4ade80", M: "#4da3ff", L: "#b98cff", XL: "#ff9a3c" } as const;
 
-/** Quest and review states, colored by what they ask of a reader. */
+/** Quest, review and host states, colored by what they ask of a reader. */
 export const STATE_COLORS = {
 	ready: "green",
 	claimed: "blue",
 	waiting: "orange",
 	blocked: "red",
-	parked: "text",
 	scheduled: "purple",
 	low: "green",
 	medium: "orange",
 	high: "red",
+	active: "green",
+	stale: "red",
+	"no heartbeat": "orange",
+	unattributed: "text",
 } as const;
 
 /** A ClickHouse query as the data source's SQL editor saves it; format 0 is a time series and 1 a table. */
@@ -71,7 +74,7 @@ export interface GridPos {
 
 export interface Panel {
 	id: number;
-	type: "table" | "timeseries" | "stat" | "row";
+	type: "table" | "timeseries" | "barchart" | "stat" | "row";
 	title: string;
 	description?: string;
 	gridPos: GridPos;
@@ -210,7 +213,7 @@ function tableOverrides(): Override[] {
 				{ id: "custom.cellOptions", value: { type: "color-text" } },
 			],
 		},
-		...["state", "risk_tier", "culprit_tier", "tier"].map((name) => ({
+		...["state", "risk_tier", "culprit_tier", "tier", "host_status"].map((name) => ({
 			matcher: { id: "byName" as const, options: name },
 			properties: [
 				{ id: "mappings", value: [colors(STATE_COLORS)] },
@@ -308,16 +311,54 @@ export function chart(id: QueryId, size: { w: number; h: number }, options: Char
 						{ id: "custom.stacking", value: { mode: "none" } },
 					],
 				})),
-				...(options.hidden ?? []).map((name) => ({
-					matcher: column(name),
-					properties: [
-						{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } },
-						{ id: "unit", value: "none" },
-					],
-				})),
+				...(options.hidden ?? []).map(hide),
 			],
 		},
 		options: { legend: { displayMode: "list", placement: "bottom", showLegend: true }, tooltip: { mode: "multi" } },
+	};
+}
+
+/** Leaves a field off the plot and legend, keeping it in the tooltip. */
+function hide(name: string): Override {
+	return {
+		matcher: column(name),
+		properties: [
+			{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } },
+			{ id: "unit", value: "none" },
+		],
+	};
+}
+
+/** Bar options: the value unit, whether each row's fields stack into one bar, and fields left off. */
+export interface BarOptions {
+	unit: string;
+	stacked?: boolean;
+	hidden?: string[];
+}
+
+/** Horizontal bars, one group per row labeled by the query's first, text column, one bar per numeric field. */
+export function bars(id: QueryId, size: { w: number; h: number }, options: BarOptions): Draft {
+	return {
+		...size,
+		type: "barchart",
+		title: query(id).title,
+		description: query(id).description,
+		datasource: DATASOURCE,
+		targets: [target(id, "table")],
+		fieldConfig: {
+			defaults: { unit: options.unit, custom: { fillOpacity: 80, lineWidth: 1 } },
+			overrides: (options.hidden ?? []).map(hide),
+		},
+		options: {
+			orientation: "horizontal",
+			stacking: options.stacked ? "normal" : "none",
+			showValue: "auto",
+			groupWidth: 0.7,
+			barWidth: 0.9,
+			xTickLabelRotation: 0,
+			legend: { displayMode: "list", placement: "bottom", showLegend: true },
+			tooltip: { mode: "multi" },
+		},
 	};
 }
 

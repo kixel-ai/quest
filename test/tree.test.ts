@@ -10,7 +10,7 @@ import { basename } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { collect } from "../packages/cli/src/tree";
-import { EPIC_README, M0_README, ONE, TWO, Tree } from "./fixture";
+import { ONE, TWO, Tree } from "./fixture";
 
 const tree = Tree.baseline;
 
@@ -653,79 +653,33 @@ describe("scheduled", () => {
 	});
 });
 
-describe("parked", () => {
-	const parked = "\n## Parked\n\n- until the mesh ships - kept for the demo\n";
-
-	test("a parked quest is blocked until the section is deleted, and work requiring it names the quest", () => {
-		const t = tree().append("quest/m0/epic/one.md", parked);
-		t.accepts();
-		expect(t.ready()).toEqual([]);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual(["Parked: until the mesh ships - kept for the demo"]);
-		expect(t.blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
-		t.write("quest/m0/epic/one.md", ONE);
-		expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual([]);
+describe("quest-plan ban and removed Parked section", () => {
+	test("Parked is rejected as an unknown heading", () => {
+		tree().append("quest/m0/epic/one.md", "\n## Parked\n\n- until the mesh ships\n").rejects("unknown '## Parked'");
 	});
 
-	test("a parked epic or milestone holds back every quest under it", () => {
-		for (const [readme, body] of [
-			["quest/m0/epic/README.md", EPIC_README],
-			["quest/m0/README.md", M0_README],
-		]) {
-			const t = tree().append(readme, parked);
-			t.accepts();
-			expect(t.ready()).toEqual([]);
-			expect(t.blockers("quest/m0/epic/one.md")).toEqual([
-				readme,
-				"  Parked: until the mesh ships - kept for the demo",
-			]);
-			t.write(readme, body);
-			expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
-		}
-	});
-
-	test("parking is listed before a date, on the quest and on an epic above it", () => {
-		const t = tree()
-			.append("quest/m0/epic/one.md", `${parked}\n## Scheduled\n\n- 2027-01-15\n`)
-			.append("quest/m0/epic/README.md", `\n## Scheduled\n\n- 2027-01-01\n${parked}`);
-		t.accepts();
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual([
-			"Parked: until the mesh ships - kept for the demo",
-			"Scheduled: 2027-01-15",
-			"quest/m0/epic/README.md",
-			"  Parked: until the mesh ships - kept for the demo",
-			"  Scheduled: 2027-01-01",
-		]);
-	});
-
-	test("a second item is rejected", () => {
+	test("rejects quest-plan in ## Goal (including subheadings and split formatting) and ## Waiting", () => {
+		const goal = tree().write(
+			"quest/m0/epic/one.md",
+			"# [S] One\n\n## Goal\n\n### Run `/quest-plan` after beta\n\nDefer to **quest**-plan.\n",
+		);
+		goal.rejects("quest/m0/epic/one.md:5: '## Goal' must not reference 'quest-plan'");
+		goal.rejects("quest/m0/epic/one.md:7: '## Goal' must not reference 'quest-plan'");
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- until spring\n- until summer\n")
-			.rejects("quest/m0/epic/one.md:10: '## Parked' holds one item");
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Waiting\n\n- moq-dev/moq: upstream feature.\n  Advance it with `$quest-plan` in moq-dev/moq.\n",
+			)
+			.rejects("quest/m0/epic/one.md:9: '## Waiting' must not reference 'quest-plan'");
 	});
 
-	test("a blank item is rejected", () => {
+	test("allows quest-plan provenance in ## Plan, branch names, and hyphenated compounds", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n-\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must say why and when to resume");
-	});
-
-	test("an item opening with a link is rejected", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- [Two](/quest/m0/epic/two.md) - resume once it lands\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must not open with a link");
-	});
-
-	test("the root is not parked", () => {
-		tree()
-			.append("quest/README.md", "\n## Parked\n\n- until spring\n")
-			.rejects("'## Parked' parks a quest, epic, or milestone");
-	});
-
-	test("an empty section is rejected and parks nothing", () => {
-		const t = tree().append("quest/m0/epic/one.md", "\n## Parked\n");
-		t.rejects("'## Parked' is empty");
-		expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
+			.write(
+				"quest/m0/epic/one.md",
+				"# [S] One\n\n## Goal\n\nShip the quest-planning helper.\n\n## Plan\n\nDecided 2026-12-01 (maintainer, `/quest-plan`): build it.\n\n## Waiting\n\n- Maintainer: merge the `quest-plan/foo` PR.\n",
+			)
+			.accepts();
 	});
 });
 

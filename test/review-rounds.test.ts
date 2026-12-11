@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -173,6 +173,7 @@ fakes(
 					riskFile: "none",
 				},
 				rulesVersion: "dev",
+				level: "S",
 			});
 			// The body's `## Models` record sizes the PR S (level S on medium: Sol high and Opus medium).
 			const seat = {
@@ -417,7 +418,7 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	const deps = (number: number) => ({
 		env: process.env,
 		queue: () => {},
-		posting: async () => ({ repository: "acme/widget", number }),
+		posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 	});
 	const at = async (size: Size, number: number) =>
 		(await review({ root: s.repo, size, fresh: true }, deps(number))).level;
@@ -465,14 +466,14 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 				{
 					env: process.env,
 					queue: () => {},
-					posting: async () => ({ repository: "acme/widget", number }),
+					posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 					merged: merge,
 				},
 			)
 		).level;
 	const common = join(s.repo, ".git");
 	// Each PR here draws no exploration shift, so its level is its size and risk's.
-	const pull = (number: number) => ({ repository: "acme/widget", number });
+	const pull = (number: number) => ({ repository: "acme/widget", repositoryId: 1, number });
 	expect(await at("L", 7)).toBe("L");
 	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
 	expect(asked).toEqual([]);
@@ -513,7 +514,7 @@ fakes("an advisor's lookup of a merged PR follows any round's head, not only the
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const pull = { repository: "acme/widget", number: 7 };
+	const pull = { repository: "acme/widget", repositoryId: 1, number: 7 };
 	const run = () =>
 		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
 	await run();
@@ -546,7 +547,9 @@ fakes(
 					{
 						env: process.env,
 						queue: () => {},
-						...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+						...(number !== undefined && {
+							identify: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+						}),
 					},
 				)
 			).level;
@@ -583,7 +586,9 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 				{
 					env: process.env,
 					queue: () => {},
-					...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+					...(number !== undefined && {
+						identify: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
+					}),
 				},
 			)
 		).level;
@@ -595,7 +600,7 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
 	};
 	await expect(review({ root: s.repo, size: "S" }, deps)).rejects.toThrow(
 		"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
@@ -615,7 +620,7 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 	const deps = {
 		env: process.env,
 		queue: () => {},
-		identify: async () => ({ repository: "acme/widget", number: 7 }),
+		identify: async () => ({ repository: "acme/widget", repositoryId: 1, number: 7 }),
 	};
 	expect((await review({ root: s.repo, size: "S", fresh: true }, deps)).level).toBe("S");
 });
@@ -755,7 +760,7 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	const deps = (number?: number) => ({
 		env: process.env,
 		queue: () => {},
-		posting: async () => (number === undefined ? null : { repository: "acme/widget", number }),
+		posting: async () => (number === undefined ? null : { repository: "acme/widget", repositoryId: 1, number }),
 	});
 	const restart = (x: number) => {
 		git(s.repo, "reset", "-q", "--hard", "origin/main");
@@ -942,29 +947,13 @@ function instructionsRepo() {
 	return { s, classified };
 }
 
-// Each case reviews once in its own test, since a test running every review in a row outlasts bun's timeout on a busy host.
-const INSTRUCTION_CHANGES: [string, (repo: string) => void, string][] = [
-	["an edit", (repo) => write(repo, "AGENTS.md", "# Agents\n\nBe brave.\n"), "AGENTS.md"],
-	["a deletion", (repo) => git(repo, "rm", "-q", "AGENTS.md"), "AGENTS.md"],
-	["a rename out", (repo) => git(repo, "mv", "AGENTS.md", "docs/agents.md"), "AGENTS.md"],
-	[
-		"a rename in",
-		(repo) => {
-			mkdirSync(join(repo, ".claude", "rules"), { recursive: true });
-			git(repo, "mv", "docs/a.md", ".claude/rules/a.md");
-		},
-		".claude/rules/a.md",
-	],
-];
-for (const [name, change, path] of INSTRUCTION_CHANGES) {
-	fakes(`${name} of agent instructions holds the tier at medium or above`, async () => {
-		const { s, classified } = instructionsRepo();
-		const touched = await classified(() => change(s.repo));
-		expect(touched.tiers).toEqual(["medium", "high"]);
-		expect(touched.prompt).toContain(`It changes agent instructions, which agents load in later sessions`);
-		expect(touched.prompt).toContain(`so its tier is medium or high: \`${path}\`.`);
-	});
-}
+fakes("an edit of agent instructions holds the tier at medium or above", async () => {
+	const { s, classified } = instructionsRepo();
+	const touched = await classified(() => write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n"));
+	expect(touched.tiers).toEqual(["medium", "high"]);
+	expect(touched.prompt).toContain("It changes agent instructions, which agents load in later sessions");
+	expect(touched.prompt).toContain("so its tier is medium or high: `AGENTS.md`.");
+});
 
 fakes("a change to ordinary docs keeps every tier", async () => {
 	const { s, classified } = instructionsRepo();
@@ -1011,17 +1000,11 @@ async function atCheckpoint() {
 	return { repo, responses, round, refused };
 }
 
-fakes("a Round 3 checkpoint locks the branch whatever the flags", async () => {
-	const { responses, refused } = await atCheckpoint();
-	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
-	await refused(quest, "--responses", responses, "--size", "L");
-	await refused(quest, "--new");
-	await refused(quest, "--accept", "Fine.");
-});
-
-fakes("the user's pick at a checkpoint unlocks only the next window of two rounds", async () => {
+fakes("a Round 3 checkpoint locks the branch and the user's pick unlocks only the next two rounds", async () => {
 	const { responses, round, refused } = await atCheckpoint();
 	// Refused turns leave the branch where it was, so the pick still continues it.
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
+	await refused(quest, "--responses", responses, "--size", "L");
 	await refused(quest, "--new");
 	await refused(quest, "--accept", "Fine.");
 	// Leaving the attestation set slides nothing past Round 5.

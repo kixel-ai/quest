@@ -13,9 +13,8 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ISSUER, verifier } from "../src/oidc";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
 const TOKEN = "laptop-token";
@@ -29,7 +28,6 @@ const NOW = Date.parse("2030-03-04T12:30:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 const sha = (n: number) => String(n).padStart(40, "0");
 
-let clickhouse: TestServer;
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let origin: string;
@@ -37,9 +35,8 @@ let key: CryptoKeyPair;
 let jwksReads = 0;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
+	const clickhouse = await sharedClickHouse();
+	db = clickhouse.db;
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -57,12 +54,7 @@ beforeAll(async () => {
 		port: 0,
 		...routes({
 			query: {
-				readonly: {
-					url: clickhouse.admin.url,
-					user: READONLY_USER,
-					password: "reader-secret",
-					database: DATABASE,
-				},
+				readonly: clickhouse.reader,
 				tokens: tokenDigests(digest(QUERY_TOKEN)),
 			},
 			ingest: {
@@ -80,7 +72,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
 });
 
 const post = (path: string, body: unknown, token: string | null = TOKEN) =>
@@ -183,6 +174,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		arm: "A",
 		cohort: "m-writer-effort",
 		rules_version: "v0.37.0",
+		breaker_verdict: null,
 		input_tokens: 11,
 		cache_write_tokens: 22,
 		cache_read_tokens: 33,
@@ -231,6 +223,35 @@ test("records land as sessions and breakages under the token's host, and a retry
 	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([
 		{ size: null, model: null, arm: null },
 	]);
+});
+
+test("a breaking session lands with its outcome, read back through v_priced_sessions", async () => {
+	await admit(db, "kixel-ai/quest");
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [
+			record({ session: "b1", role: "breaking", breakerVerdict: "reproduced" }),
+			record({ session: "b2", role: "breaking", breakerVerdict: "clean" }),
+			record({ session: "b3", role: "breaking" }),
+		],
+		breakages: [],
+	});
+	expect(
+		await select(
+			"SELECT session, role, breaker_verdict FROM v_priced_sessions WHERE session LIKE 'b_' ORDER BY session",
+		),
+	).toEqual([
+		{ session: "b1", role: "breaking", breaker_verdict: "reproduced" },
+		{ session: "b2", role: "breaking", breaker_verdict: "clean" },
+		{ session: "b3", role: "breaking", breaker_verdict: null },
+	]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "b4", breakerVerdict: "clean" })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {

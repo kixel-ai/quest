@@ -16,15 +16,16 @@ import { tempDir } from "./fixture";
 const GiB = 2 ** 30;
 const MiB = 2 ** 20;
 
-test("a command reserves its recent peak with headroom, within a floor and one command's memory", () => {
-	expect(reservation(4 * GiB, undefined)).toBe(4 * GiB);
-	expect(reservation(4 * GiB, 0)).toBe(PEAK_FLOOR);
-	expect(reservation(4 * GiB, 400 * MiB)).toBe(Math.ceil(400 * MiB * PEAK_HEADROOM));
-	// A heavy build never reserves less than a cold command would.
-	expect(reservation(4 * GiB, 20 * GiB)).toBe(4 * GiB);
-	expect(reservation(4 * GiB, 4 * GiB)).toBe(4 * GiB);
-	// A small host's budget caps the floor too.
-	expect(reservation(128 * MiB, 0)).toBe(128 * MiB);
+test("a command reserves its recent peak with headroom, within a floor and a cap above the cold budget", () => {
+	expect(reservation(2 * GiB, 64 * GiB, undefined)).toBe(2 * GiB);
+	expect(reservation(2 * GiB, 64 * GiB, 0)).toBe(PEAK_FLOOR);
+	expect(reservation(2 * GiB, 64 * GiB, 400 * MiB)).toBe(Math.ceil(400 * MiB * PEAK_HEADROOM));
+	// A heavy build reserves more than a cold command, up to 4 GiB.
+	expect(reservation(2 * GiB, 64 * GiB, 3 * GiB)).toBe(Math.ceil(3 * GiB * PEAK_HEADROOM));
+	expect(reservation(2 * GiB, 64 * GiB, 20 * GiB)).toBe(4 * GiB);
+	// A small host's quarter caps it, and the floor too.
+	expect(reservation(GiB, 4 * GiB, 20 * GiB)).toBe(GiB);
+	expect(reservation(128 * MiB, 512 * MiB, 0)).toBe(128 * MiB);
 });
 
 test("peaks roll over a command's latest runs, age out, and stay apart per command, directory, and units", () => {

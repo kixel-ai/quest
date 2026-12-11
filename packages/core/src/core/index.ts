@@ -89,8 +89,12 @@ export {
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
+	type LandGenerated,
+	isGenerated,
 	type ManifestTask,
+	TASK_PHASES,
 	TASK_TIERS,
+	type TaskPhase,
 	type TaskPick,
 	type TaskTier,
 	parseQuestManifest,
@@ -101,7 +105,7 @@ export {
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
-export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
+export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
@@ -201,6 +205,8 @@ export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeW
 export {
 	ARMS,
 	type Arm,
+	BREAKER_VERDICTS,
+	type BreakerVerdict,
 	type EndedSession,
 	type GatedRun,
 	type Heartbeat,
@@ -287,6 +293,7 @@ export {
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	taskNamesFit,
 	parseTaskResult,
 	parseTaskUpload,
 } from "./task-cache";
@@ -311,6 +318,7 @@ export {
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
 	type HostGateRun,
+	type LoggedGateRun,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostPressure,

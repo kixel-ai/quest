@@ -7,7 +7,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Connection } from "../src/shared/clickhouse";
+import { onProcessEnd } from "../../../test/teardown";
+import { type Connection, exec } from "../src/shared/clickhouse";
+import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
 
 /** A running server, and how to stop it. */
 export interface TestServer {
@@ -154,4 +156,65 @@ export async function startClickHouse(): Promise<TestServer> {
 				await exited;
 			})()),
 	};
+}
+
+/** Connections to the process-wide migrated ClickHouse server shared by non-DDL-mutating test files. */
+export interface SharedClickHouse {
+	admin: Omit<Connection, "database">;
+	db: Connection;
+	reader: Connection;
+	grafana: Connection;
+}
+
+const SHARED_READER_PASSWORD = "reader-secret";
+const SHARED_GRAFANA_PASSWORD = "grafana";
+
+let shared: { server: TestServer; connections: SharedClickHouse } | undefined;
+
+/**
+ * Return the process-wide migrated ClickHouse server, starting and migrating it once and truncating every table
+ * plus the query cache between test files. Stopped when the test process finishes its last file.
+ */
+export async function sharedClickHouse(): Promise<SharedClickHouse> {
+	if (!shared) {
+		const server = await startClickHouse();
+		try {
+			const db: Connection = { ...server.admin, database: DATABASE };
+			await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
+			await setPassword(db, GRAFANA_USER, SHARED_GRAFANA_PASSWORD);
+			const connections: SharedClickHouse = {
+				admin: server.admin,
+				db,
+				reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
+				grafana: { ...db, user: GRAFANA_USER, password: SHARED_GRAFANA_PASSWORD },
+			};
+			shared = { server, connections };
+			onProcessEnd(async () => {
+				const current = shared;
+				shared = undefined;
+				await current?.server.stop();
+			});
+			return connections;
+		} catch (error) {
+			await server.stop();
+			throw error;
+		}
+	}
+	await exec(shared.connections.db, `TRUNCATE ALL TABLES FROM ${DATABASE}`);
+	await exec(shared.connections.db, "SYSTEM DROP QUERY CACHE");
+	return shared.connections;
+}
+
+/** Run `work` over `items` with at most `limit` in flight at once, keeping ClickHouse under its 10s query cap on loaded hosts. */
+export async function concurrent<T>(
+	items: readonly T[],
+	limit: number,
+	work: (item: T) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, async () => {
+			while (next < items.length) await work(items[next++]!);
+		}),
+	);
 }

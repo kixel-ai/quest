@@ -2,6 +2,7 @@
 // for CPU load and free memory before starting the command. Linux measures the
 // CPUs busy; elsewhere the 1-minute load average stands in for them. The gate then owns
 // the command's descendants until they stop, and holds nothing else while it runs.
+import { CString, dlopen, FFIType, ptr, read } from "bun:ffi";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -40,16 +41,7 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import {
-	cgroupMetrics,
-	cgroupUsage,
-	measuredRun,
-	questScope,
-	scopeGroup,
-	startTime,
-	subgroup,
-	systemdScopes,
-} from "./supervise";
+import { cgroupMetrics, cgroupUsage, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
 
@@ -59,7 +51,7 @@ import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
  * (see `processStart`), so a reused process ID holds nothing. `queued` marks a caller still
  * waiting for its turn instead, as of `at`: it holds a place in the queue, the ledger's order of
  * queued entries, and no slot. `cores` is the most CPUs the command kept busy over any
- * SETTLE_MS of the last RECENT_MS, `group` the cgroup of its systemd scope, from which other
+ * SETTLE_MS of the last PEAK_MS, `group` the cgroup of its systemd scope, from which other
  * gates read the memory it holds now, and `memory` the most bytes it held at a sample, where its
  * gate measures them (see `measure`). `reserve` is the memory a queued or admitted command claims until its scope
  * reports what it holds, from its recent peaks (see gate-peaks.ts), or one command's memory where absent.
@@ -86,12 +78,17 @@ export interface Ledger {
 export interface Host {
 	/**
 	 * The host's CPU load in CPUs, or undefined until it can be measured: on Linux the CPUs busy
-	 * lately (see `busyCpus`), which each call also samples for every gate on the host, elsewhere
-	 * the 1-minute load average.
+	 * lately plus the runnable tasks waiting for one (see `cpuLoad`), which each call also samples
+	 * for every gate on the host, elsewhere the 1-minute load average.
 	 */
 	load(): number | undefined;
 	/**
-	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `busyCpus`), which caps the sum
+	 * How long, in milliseconds, an admission counts as one more unit of load: about as long as `load` takes to
+	 * reflect a new command (see RECENT_MS and LOADAVG_RECENT_MS).
+	 */
+	recent: number;
+	/**
+	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `cpuLoad`), which caps the sum
 	 * of the running commands' own peaks; undefined where the host keeps no such history, which leaves it uncapped.
 	 */
 	peak(): number | undefined;
@@ -109,10 +106,10 @@ export interface Host {
 	 */
 	publish(base: Ledger, admissions: Admission[]): boolean;
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
-	/** CPU microseconds the processes in systemd scope `unit` have used, or undefined while it does not exist. */
-	usage(unit: string): number | undefined;
-	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel accounts it no memory. */
-	memoryGroup(unit: string): string | undefined;
+	/** CPU microseconds the processes in cgroup `group` have used, or undefined once it is gone. */
+	usage(group: string): number | undefined;
+	/** Whether the kernel accounts memory to cgroups, so other callers can read a scope's from its cgroup. */
+	accountsMemory(): boolean;
 	/**
 	 * Bytes cgroup `group` holds now, less the inactive file cache that available memory already counts as free, or
 	 * undefined once it is gone.
@@ -147,10 +144,24 @@ export interface Waited {
 export const SETTLE_MS = 5000;
 
 /**
- * How long an admission counts against the host's headroom. The 1-minute load
- * average and available memory take about this long to reflect a new command.
+ * How long an admission counts against the host's headroom where the load is Linux's busy CPUs and run queue: about
+ * long enough for those and available memory to reflect a new command's start. Its full peak takes longer to show;
+ * PEAK_MS guards that once it runs.
  */
-export const RECENT_MS = 60_000;
+export const RECENT_MS = 15_000;
+
+/**
+ * How long an admission counts against the host's headroom where the load is the 1-minute load average, which takes
+ * about this long to reflect a new command. Windows reports no load average, so there admissions alone measure it,
+ * and they count this long too.
+ */
+export const LOADAVG_RECENT_MS = 60_000;
+
+/**
+ * How long a running command, and on Linux the host, count at their busiest, so a lull between phases frees nothing,
+ * and how long a running command's reservation counts against available memory while it ramps up.
+ */
+export const PEAK_MS = 60_000;
 
 /** The step a command's recorded memory peak rounds up to, so a growing build rewrites the ledger only per step. */
 export const MEMORY_STEP = 64 * 1024 * 1024;
@@ -158,8 +169,8 @@ export const MEMORY_STEP = 64 * 1024 * 1024;
 /** The shortest span busy CPUs are measured over; a caller with no sample this old waits this long for one. */
 export const CPU_SAMPLE_MS = 1000;
 
-/** The memory one gated build or test stack is assumed to need. */
-export const COMMAND_MEMORY = 4 * 2 ** 30;
+/** The memory a gated build or test stack with no recorded peak is assumed to need. */
+export const COMMAND_MEMORY = 2 * 2 ** 30;
 
 /** Usable memory: physical RAM, or a smaller cgroup/container limit. */
 export function usableMemory(uid?: number): number {
@@ -170,16 +181,17 @@ export function usableMemory(uid?: number): number {
 
 /**
  * Derive the limits from the host: no configuration. The load counts every
- * CPU of the host, including ones outside this process's affinity, so its
- * limit is one per host CPU. Each admission reserves one
- * command's memory, though never more than a quarter of a small host's RAM.
+ * CPU of the host, including ones outside this process's affinity, and its
+ * limit is two per host CPU, so commands that wait on I/O or on each other overlap.
+ * A cold admission reserves one command's memory, though never more than a
+ * quarter of a small host's RAM; one with recorded peaks reserves from those (see `reservation`).
  */
 export function hostLimits(
 	processors = Math.max(availableParallelism(), cpus().length),
 	memory = usableMemory(),
 ): Limits {
 	return {
-		load: processors,
+		load: 2 * processors,
 		memory: Math.min(COMMAND_MEMORY, memory / 4),
 	};
 }
@@ -207,9 +219,13 @@ interface LinuxMemoryOptions {
 	show?: (uid: number) => string;
 }
 
-/** Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's caps. */
+/**
+ * Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's
+ * caps. They are the unit's configuration, not its state, so a process asks once however often its admission polls.
+ */
 function showSlice(uid: number): string {
 	if (uid !== process.getuid?.()) throw new Error(`gate can only ask systemd for its own user's ${BACKGROUND_SLICE}`);
+	if (shownSlice !== undefined) return shownSlice;
 	const show = spawnSync("systemctl", ["--user", "show", BACKGROUND_SLICE, "-p", "MemoryMax,MemoryHigh"], {
 		encoding: "utf8",
 	});
@@ -217,8 +233,10 @@ function showSlice(uid: number): string {
 		throw new Error(
 			`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`,
 		);
-	return show.stdout;
+	return (shownSlice = show.stdout);
 }
+
+let shownSlice: string | undefined;
 
 /** The smaller of `systemctl show`'s `MemoryMax` and `MemoryHigh` in bytes, or Infinity when both are unset. */
 function sliceCap(shown: string): number {
@@ -300,8 +318,8 @@ export function linuxMemory({
 		const slice = `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
 		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
 		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
-		// unread. Nothing runs in it then, so its cap is all its headroom. Once it exists its
-		// files answer, sparing every later poll the spawn. A walk from a slice that does not
+		// unread (see `showSlice`). Nothing runs in it then, so its cap is all its headroom. Once
+		// it exists its files answer. A walk from a slice that does not
 		// exist still reads its ancestors' limits.
 		if (!bound(resolve(cgroups), slice)) {
 			const cap = sliceCap(show(uid));
@@ -321,27 +339,27 @@ interface CpuSample {
 
 /**
  * The CPUs busy now, over the span closest to SETTLE_MS, and at peak, the most over any such span in the last
- * RECENT_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
+ * PEAK_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
  * which this call adds to: user, nice, system, IRQ, and steal time count, idle and I/O wait do not, so tasks blocked
  * on disk leave their CPUs free. Undefined while no sample is at least CPU_SAMPLE_MS old.
  *
- * Busy CPUs top out at the CPU count however much more work is runnable, so less than one idle CPU
- * reads as unbounded load: the host may be oversubscribed by any amount, and has no CPU for one
- * more command.
+ * Busy CPUs top out at the CPU count however much more work is runnable, so the load now also counts the runnable
+ * tasks beyond the CPU count, from `stat`'s `procs_running` at this reading, which wait for a CPU: a saturated host
+ * with a long run queue reads over the load limit of twice its CPUs (see `hostLimits`). The peak counts busy CPUs
+ * only, as it caps what the running commands kept busy (see `busiest`).
  */
-export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
+export function cpuLoad(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
 	// user nice system idle iowait irq softirq steal; guest time is already in user and nice.
 	const fields = /^cpu +(\d+(?: +\d+){7})/m.exec(stat)?.[1]?.split(/ +/).map(Number);
 	const cpus = stat.match(/^cpu\d+ /gm)?.length ?? 0;
-	if (fields === undefined || cpus === 0)
+	const runnable = Number(/^procs_running (\d+)$/m.exec(stat)?.[1]);
+	if (fields === undefined || cpus === 0 || !Number.isInteger(runnable))
 		throw new Error(`gate cannot read Linux CPU time from ${join(proc, "stat")}`);
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
 	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
 	// A clock stepped backward dates samples in the future; they are dropped with the stale ones.
-	const samples = readSamples(file).filter(
-		(sample) => sample.at <= now && sample.at > now - RECENT_MS - 2 * SETTLE_MS,
-	);
+	const samples = readSamples(file).filter((sample) => sample.at <= now && sample.at > now - PEAK_MS - 2 * SETTLE_MS);
 	const newest = samples.at(-1);
 	if (newest === undefined || newest.at <= now - CPU_SAMPLE_MS) {
 		mkdirSync(dirname(file), { recursive: true });
@@ -354,15 +372,15 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
 	const latest = busy(current);
 	if (latest === undefined) return undefined;
 	const peak = samples
-		.filter((sample) => sample.at > now - RECENT_MS)
+		.filter((sample) => sample.at > now - PEAK_MS)
 		.reduce((most, sample) => Math.max(most, busy(sample) ?? 0), latest);
-	return { now: latest, peak };
+	return { now: latest + Math.max(0, runnable - cpus), peak };
 }
 
 /**
  * The CPUs busy over the span ending at `end`, from the earlier sample closest to SETTLE_MS before it, at least
  * CPU_SAMPLE_MS and at most twice SETTLE_MS older; undefined without one, or for counters that ran backward, as in
- * a sample from another boot. Less than one idle CPU reads as Infinity (see `busyCpus`).
+ * a sample from another boot.
  */
 function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number | undefined {
 	const base = samples
@@ -378,8 +396,7 @@ function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number 
 	const ticks = end.total - base.total;
 	const busy = end.busy - base.busy;
 	if (ticks <= 0 || busy < 0) return undefined;
-	const used = (busy / ticks) * cpus;
-	return cpus - used < 1 ? Infinity : used;
+	return (busy / ticks) * cpus;
 }
 
 /** The CPU samples in `file`, oldest first, or none where it is missing or malformed. */
@@ -429,10 +446,52 @@ function cgroupHeld(group: string): number | undefined {
 /**
  * The account's home directory from the user database, not `$HOME`, which
  * callers may override; null for an account missing from it. Bun's `userInfo()`
- * prefers `$HOME`, so a child without one looks the account up.
+ * prefers `$HOME`, so this asks libc's `getpwuid_r`, which also reaches macOS
+ * Directory Services and Linux NSS accounts, as `userInfo()` without `$HOME` does.
  */
 export function accountHome(): string | null {
 	if (process.platform === "win32") return userInfo().homedir;
+	const offset = PW_DIR[process.platform as keyof typeof PW_DIR];
+	return offset === undefined ? spawnedHome() : passwdHome(process.getuid!(), offset);
+}
+
+/** Where `struct passwd` keeps `pw_dir` on 64-bit hosts: macOS adds `pw_change` and `pw_class` before it. */
+const PW_DIR = { darwin: 48, linux: 32 } as const;
+/** The libc each platform loads: an absolute macOS path, since dyld may resolve a bare leaf name from the cwd, which can be an untrusted worktree. */
+export const LIBC = { darwin: "/usr/lib/libSystem.B.dylib", linux: "libc.so.6" } as const;
+const ENOENT = 2;
+const ERANGE = 34;
+
+function passwdHome(uid: number, offset: number): string | null {
+	const libc = dlopen(LIBC[process.platform as keyof typeof LIBC], {
+		getpwuid_r: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+	});
+	try {
+		// Larger than either platform's `struct passwd`.
+		const entry = new Uint8Array(128);
+		const found = new BigUint64Array(1);
+		for (let size = 4096; ; size *= 2) {
+			const strings = new Uint8Array(size);
+			const code = libc.symbols.getpwuid_r(uid, ptr(entry), ptr(strings), size, ptr(found));
+			if (code === ERANGE && size < 1 << 20) continue;
+			// libuv, behind Bun's `userInfo()`, reads a missing entry as ENOENT, as some NSS modules report it.
+			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
+			if (code !== 0)
+				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
+			return passwdDir(entry, offset);
+		}
+	} finally {
+		libc.close();
+	}
+}
+
+/** The `pw_dir` of a filled `struct passwd`; null when empty, since an empty home would make the ledger path cwd-relative. */
+export function passwdDir(entry: Uint8Array, offset: number): string | null {
+	return new CString(read.ptr(ptr(entry), offset)).toString() || null;
+}
+
+/** The account's home as `userInfo()` reads it in a child without `$HOME`, where libc's layout is unknown. */
+export function spawnedHome(): string | null {
 	const script = `try {
 		process.stdout.write(require("node:os").userInfo().homedir);
 	} catch (error) {
@@ -452,7 +511,7 @@ export function accountHome(): string | null {
 /**
  * The Linux PID namespace this process runs in, such as a sandbox's own, or undefined elsewhere.
  * A gate only sees the process IDs of its namespace, so it cannot tell whether a gate in another
- * one still runs, and would drop that gate's admission a minute after it was admitted.
+ * one still runs, and would drop that gate's admission its recent window after it was admitted.
  */
 export function pidNamespace(): string | undefined {
 	if (process.platform !== "linux") return undefined;
@@ -577,7 +636,7 @@ function remove(file: string) {
 	}
 }
 
-/** The file in the ledger's directory holding the host's recent CPU samples (see `busyCpus`). */
+/** The file in the ledger's directory holding the host's recent CPU samples (see `cpuLoad`). */
 const CPU_FILE = "cpu";
 
 /**
@@ -589,13 +648,6 @@ const CPU_FILE = "cpu";
  */
 export function fileHost(directory: string, now = Date.now, uid?: number): Host {
 	const path = (version: number) => join(directory, String(version));
-	// A scope's cgroup never moves, so systemd is asked for it once.
-	const groups = new Map<string, string>();
-	const scoped = (unit: string) => {
-		const group = groups.get(unit) ?? scopeGroup(unit);
-		if (group !== undefined) groups.set(unit, group);
-		return group;
-	};
 	let accounted: boolean | undefined;
 	const latest = (): number => {
 		let names: string[];
@@ -619,11 +671,13 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			}
 		}
 	};
+	const recent = process.platform === "linux" ? RECENT_MS : LOADAVG_RECENT_MS;
 	return {
+		recent,
 		load: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
+			process.platform === "linux" ? cpuLoad("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
 		peak: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
+			process.platform === "linux" ? cpuLoad("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
 		// macOS counts reclaimable cache as used, so only its load is gated.
 		memory: () =>
 			process.platform === "darwin"
@@ -667,7 +721,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			for (const name of readdirSync(directory)) {
 				const file = join(directory, name);
 				try {
-					if (/^\d+$/.test(name) ? Number(name) < newest.version : statSync(file).mtimeMs < now() - RECENT_MS)
+					if (/^\d+$/.test(name) ? Number(name) < newest.version : statSync(file).mtimeMs < now() - recent)
 						remove(file);
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -676,34 +730,29 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			return true;
 		},
 		sleep: (ms, signal) => sleep(ms, undefined, { signal }),
-		usage(unit) {
-			const group = scoped(unit);
-			// Null once the scope ended, and systemd removed its cgroup.
-			return group === undefined ? undefined : (cgroupUsage(group) ?? undefined);
-		},
-		memoryGroup(unit) {
-			accounted ??= memoryCgroups();
-			return accounted ? scoped(unit) : undefined;
-		},
+		// Null once the scope ended, and systemd removed its cgroup.
+		usage: (group) => cgroupUsage(group) ?? undefined,
+		accountsMemory: () => (accounted ??= memoryCgroups()),
 		held: cgroupHeld,
 	};
 }
 
 /**
- * The memory a caller is admitted against while the `running` admissions hold the host and the
- * `recent` ones are not yet reflected in it. `memory` is the host's available memory less what each
+ * The memory a caller is admitted against while the `running` admissions hold the host, those admitted within
+ * PEAK_MS not yet fully reflected in it, as a build's setup can take longer than the recent window. `memory` is the host's available memory less what each
  * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
- * available memory already reflects. `reserved` is what the recent running admissions take from it
+ * available memory already reflects. `reserved` is what those running admissions take from it
  * on top: each one's reservation (see `reserveOf`), or for a measured one, what the larger of that
  * and its peak adds beyond what it holds now, less what `memory` already took. A command that ended,
  * its gate gone or its scope removed, freed its memory, which available memory shows at once, so it
  * takes nothing.
  */
-function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
+function standing(limits: Limits, host: Host, running: Admission[]) {
+	const since = host.now() - PEAK_MS;
 	let grows = 0;
 	let reserved = 0;
 	for (const admission of running) {
-		const isRecent = recent.includes(admission);
+		const isRecent = admission.at > since;
 		if (admission.group === undefined) {
 			// Not measured yet, or on a host whose kernel accounts no memory to cgroups.
 			if (isRecent) reserved += reserveOf(limits, admission);
@@ -730,11 +779,11 @@ function snapshot(host: Host) {
 	const now = host.now();
 	const live = ledger.admissions.filter((admission) => host.running(admission));
 	const queued = live.filter(
-		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - RECENT_MS),
+		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - host.recent),
 	);
 	const admissions = ledger.admissions.filter((admission) => !admission.queued);
 	const running = admissions.filter((admission) => live.includes(admission));
-	const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+	const recent = admissions.filter((admission) => admission.at > now - host.recent);
 	return { queued, running, recent };
 }
 
@@ -762,8 +811,7 @@ function busiest(host: Host, running: Iterable<Admission>): number {
  * waiting for CPUs never holds back what only needs memory.
  */
 export function memoryRoom(limits: Limits, host: Host, reserved: number): boolean {
-	const { running, recent } = snapshot(host);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const { memory, reserved: recentMemory } = standing(limits, host, snapshot(host).running);
 	return memory - recentMemory - reserved * limits.memory >= limits.memory;
 }
 
@@ -782,7 +830,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
 	if (measured === undefined) return "load";
 	const used = busiest(host, running);
 	const load = running.length > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const { memory, reserved: recentMemory } = standing(limits, host, running);
 	if (load > limits.load || used >= limits.load) return "load";
 	if (memory < limits.memory) return "memory";
 	const pending = queued + reserved;
@@ -807,8 +855,8 @@ export interface AdmitOptions {
 /**
  * Wait until the host has room for a command, then record its admission. The
  * load and available memory lag new work, so each admission from the last
- * minute counts as one more unit of load, and each one still running as its
- * reservation taken from available memory:
+ * `host.recent` counts as one more unit of load, and each one from the last PEAK_MS
+ * still running as its reservation taken from available memory:
  *
  * 1. While load and memory have room even counting those, admit at once.
  * 2. While only the raw load and memory have room, admit one command at a
@@ -826,8 +874,9 @@ export interface AdmitOptions {
  * soon take the whole host again. So where gates measure their commands (see
  * `measure`), the load counts as at least the CPUs those commands kept busy at
  * their busiest in the last minute, capped on Linux at the most the host kept
- * busy then (see `busiest`), and nothing is admitted while they kept every CPU
- * busy. Likewise its memory can lull, so available memory counts
+ * busy then (see `busiest`), and nothing is admitted while that reaches the
+ * load limit; on Linux that cap never exceeds the CPU count, so the floor only
+ * shrinks the headroom under twice the CPUs. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
  * measured recent admission reserves that, or its reservation if more, rather
  * than its reservation on top of it.
@@ -842,7 +891,7 @@ export interface AdmitOptions {
  * while the host has room for them all. Only the head of the queue waits out the spacing. A place
  * lasts until its caller is admitted, cancelled, or its gate ends; one whose
  * gate's start time is unknown, as on Windows, could pass for a reused process
- * ID, so its caller refreshes it, and it frees a minute after the last refresh.
+ * ID, so its caller refreshes it, and it frees `host.recent` after the last refresh.
  * A `priority` caller goes ahead of the queue and waits only for memory, never
  * for load, whether or not another gated command runs. Its admissions still
  * count against every other caller's headroom, so it goes first while the host
@@ -880,16 +929,16 @@ export async function admit(
 			admission.queued
 				? // A place whose gate cannot be told from a reused process ID lasts only while refreshed.
 					admission.id === place ||
-					(live.has(admission) && (admission.start !== undefined || admission.at > now - RECENT_MS))
-				: // A running admission stays in the ledger past the minute, so later callers still see its slot.
-					admission.at > now - RECENT_MS || live.has(admission),
+					(live.has(admission) && (admission.start !== undefined || admission.at > now - host.recent))
+				: // A running admission stays in the ledger past its recent window, so later callers still see its slot.
+					admission.at > now - host.recent || live.has(admission),
 		);
 		const admissions = kept.filter((admission) => !admission.queued);
 		const running = new Set(admissions.filter((admission) => live.has(admission)));
-		const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+		const recent = admissions.filter((admission) => admission.at > now - host.recent);
 		if (kept.some((admission) => admission.at > now)) {
-			// Date those now, so they still count and space admissions but expire a minute after
-			// the step. A forward step can only expire admissions up to a minute early.
+			// Date those now, so they still count and space admissions but expire `host.recent` after
+			// the step. A forward step can only expire admissions up to that early.
 			host.publish(
 				ledger,
 				kept.map((admission) => ({ ...admission, at: Math.min(admission.at, now) })),
@@ -898,7 +947,7 @@ export async function admit(
 		}
 		const position = kept.findIndex((admission) => admission.id === place);
 		const mine = kept[position];
-		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - RECENT_MS / 2))) {
+		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - host.recent / 2))) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const entry = { id: place, at: now, ...self, queued: true };
 			host.publish(
@@ -922,7 +971,7 @@ export async function admit(
 		const used = priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
 		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
-		const { memory, reserved } = standing(limits, host, [...running], recent);
+		const { memory, reserved } = standing(limits, host, [...running]);
 		// Every caller queued ahead takes a slot before this one, so it starts first only while
 		// the host has room for them all.
 		const taken = recent.length + ahead;
@@ -977,14 +1026,18 @@ export async function admit(
 }
 
 /**
- * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
- * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
- * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample,
+ * Until `signal` aborts, sample the CPU use and memory of the admitted command in its scope's cgroup,
+ * which `group` returns once the command entered it, every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
+ * sample in the last PEAK_MS, rounded, and `memory` at the most bytes it held at a sample,
  * rounded up to MEMORY_STEP, and
  * record the scope's cgroup, from which other callers read what it holds now, so they count it at
  * its busiest rather than at a lull.
  */
-export async function measure(host: Host, admission: { id: string; unit: string }, signal: AbortSignal) {
+export async function measure(
+	host: Host,
+	admission: { id: string; group: () => string | undefined },
+	signal: AbortSignal,
+) {
 	const samples: { at: number; cores: number }[] = [];
 	// The command's scope starts with no CPU use, so a burst before the first sample still counts.
 	let previous = { at: host.now(), usage: 0 };
@@ -999,17 +1052,18 @@ export async function measure(host: Host, admission: { id: string; unit: string 
 		}
 		// Sample the host's CPUs too, so a gate arriving while this command runs measures them at once.
 		host.load();
-		const usage = host.usage(admission.unit);
+		const scope = admission.group();
+		const usage = scope === undefined ? undefined : host.usage(scope);
 		const at = host.now();
 		if (usage !== undefined) {
 			// A clock stepped backward yields no rate for its interval.
 			if (at > previous.at) samples.push({ at, cores: (usage - previous.usage) / ((at - previous.at) * 1000) });
 			previous = { at, usage };
 		}
-		while (samples.length > 0 && samples[0].at <= at - RECENT_MS) samples.shift();
+		while (samples.length > 0 && samples[0].at <= at - PEAK_MS) samples.shift();
 		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
 		// Other gates read the scope's memory live from its cgroup, once it exists.
-		group ??= host.memoryGroup(admission.unit);
+		if (scope !== undefined && host.accountsMemory()) group ??= scope;
 		const held = group === undefined ? undefined : host.held(group);
 		if (held !== undefined) memory = Math.max(memory ?? 0, Math.ceil(held / MEMORY_STEP) * MEMORY_STEP);
 		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
@@ -1144,30 +1198,68 @@ export const inside: Owner = plain(true);
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
 	let peak: number | null = null;
+	let held: number | null = null;
+	let entered: string | undefined;
 	const run: Owner = async (command, env, cancel, report) => {
-		peak = null;
-		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
-			env: { ...env, [GROUP]: undefined },
-			cancel,
-			within: enclosing,
-			slice: BACKGROUND_SLICE,
-			resources: (group) => {
-				const metrics = cgroupMetrics(group);
-				peak = metrics.peakMemBytes ?? null;
-				report?.(metrics);
-			},
-		});
-		used = cpu === null ? null : Math.round(cpu / 1000);
-		return status;
+		peak = held = null;
+		entered = undefined;
+		let sampler: ReturnType<typeof setInterval> | undefined;
+		let failed = false;
+		const sample = (group: string) => {
+			if (failed) return;
+			try {
+				const now = cgroupHeld(group);
+				if (now !== undefined) held = Math.max(held ?? 0, now);
+			} catch (error) {
+				// The reading only informs the host-runs log, so it never changes how the run ends.
+				failed = true;
+				process.stderr.write(`quest gate: cannot sample the command's memory: ${message(error)}\n`);
+			}
+		};
+		try {
+			const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
+				env: { ...env, [GROUP]: undefined },
+				cancel,
+				within: enclosing,
+				slice: BACKGROUND_SLICE,
+				entered: (group) => {
+					entered = group;
+					// Sampled only for the host-runs log. Not on entry, which would read the launcher's shell.
+					if (report) sampler = setInterval(() => sample(group), WORKING_SET_MS);
+				},
+				resources: (group) => {
+					// Stop before the drain, whose leftover descendants and removed cgroup are not the command's.
+					clearInterval(sampler);
+					const metrics = cgroupMetrics(group);
+					peak = metrics.peakMemBytes ?? null;
+					report?.(metrics);
+				},
+			});
+			used = cpu === null ? null : Math.round(cpu / 1000);
+			return status;
+		} finally {
+			clearInterval(sampler);
+			if (failed) held = null;
+		}
 	};
-	return Object.assign(run, { cpu: () => used, peak: () => peak });
+	return Object.assign(run, { cpu: () => used, peak: () => peak, workingSet: () => held, group: () => entered });
 }
 
+/** How often a background scope's working set is sampled for the host-runs log while its command runs. */
+const WORKING_SET_MS = 500;
+
 /**
- * An owner that also reports the CPU milliseconds its last run used and the most memory its scope held, file cache
- * included (the kernel's `memory.peak`), each null when it could not read them.
+ * An owner that also reports the CPU milliseconds its last run used, the most memory its scope held, file cache
+ * included (the kernel's `memory.peak`), and, when it reported metrics, the most working set (see `cgroupHeld`) a
+ * WORKING_SET_MS sample saw; each null when it could not read them. `group` is the cgroup its current run's command
+ * entered, as the scope's handshake reported it, so no one asks systemd for it.
  */
-export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
+export type Measuring = Owner & {
+	cpu(): number | null;
+	peak(): number | null;
+	workingSet(): number | null;
+	group(): string | undefined;
+};
 
 /** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
 export const scope = (unit: string): Measuring => background(unit, null);
@@ -1401,6 +1493,8 @@ interface Observed {
 	/** What its admission waited on. */
 	waited?: Waited;
 	resources?: Partial<CommandMetrics>;
+	/** The most working set a sample of the command's scope saw, where its owner sampled one. */
+	workingSet?: number | null;
 }
 
 /**
@@ -1492,6 +1586,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 									exit: status,
 									cancelled: cancel.signal.aborted,
 									...commandMetrics(resources),
+									peakWorkingSetBytes: observed.workingSet ?? null,
 								},
 								now,
 								process.env,
@@ -1544,11 +1639,12 @@ async function gated(
 			};
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
-			const limits = hostLimits(undefined, usableMemory(user));
+			const memory = usableMemory(user);
+			const limits = hostLimits(undefined, memory);
 			const { id, waited } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
 				priority: process.env[PRIORITY] === "1",
-				reserve: reservation(limits.memory, peaks && advisory(() => peaks.read(work))),
+				reserve: reservation(limits.memory, memory, peaks && advisory(() => peaks.read(work))),
 			});
 			admitted = { host, id };
 			observed.admitted = Date.now();
@@ -1563,8 +1659,8 @@ async function gated(
 	const stop = new AbortController();
 	// Held as a value until the command ends, so a failure never goes unhandled meanwhile.
 	const measuring =
-		admitted !== undefined && unit !== undefined
-			? measure(admitted.host, { id: admitted.id, unit }, stop.signal).then(
+		admitted !== undefined && "group" in run
+			? measure(admitted.host, { id: admitted.id, group: run.group }, stop.signal).then(
 					() => undefined,
 					(error: unknown) => ({ error }),
 				)
@@ -1586,7 +1682,10 @@ async function gated(
 		);
 	} finally {
 		stop.abort();
-		if ("cpu" in run) observed.cpu = run.cpu();
+		if ("cpu" in run) {
+			observed.cpu = run.cpu();
+			observed.workingSet = run.workingSet();
+		}
 	}
 	const failed = await measuring;
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);

@@ -86,6 +86,9 @@ const IGNORED_PNAMES = new Set([
 	"libnice",
 	"nasm",
 	"rust-bindgen-hook",
+	// Local dev-stack services (S3-compatible store and the dev PostgreSQL) that run from Nix, not CLI tools mise pins.
+	"garage",
+	"postgresql",
 	// Kotlin's compiler runs on the JRE Nix wraps in, which no mise pin matches; only a nightly compile lane uses it.
 	"kotlin",
 	// Nix code generation and NixOS deploy tools (including the NixOS base image upload), which only run where Nix does.

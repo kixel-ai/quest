@@ -92,7 +92,6 @@ person.
 - `scripts/release-plan.sh` - decides which merges publish a release
 - `scripts/release-lock.ts` - determines whether changed lockfile resolutions affect a CLI release
 - `justfile` - the production deploy entry point the workflow runs
-- `.github/workflows/deploy.yml` - runs the Worker deploy with production credentials
 - `packages/cache/wrangler.jsonc` - sets the cache Worker's routes, owner allowlist, and credential bindings
 - `packages/cache/src/` - admits cache readers and writers, mints storage credentials, and signs Nix paths
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations

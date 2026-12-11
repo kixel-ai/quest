@@ -6,18 +6,7 @@
 // mention of a path is plain text, which the caller reports rather than
 // rewriting.
 
-import {
-	type Doc,
-	type Entry,
-	type Heading,
-	type Link,
-	PARKED,
-	has,
-	holds,
-	parse,
-	rooted,
-	withoutFragment,
-} from "./doc";
+import { type Doc, type Entry, type Heading, type Link, has, holds, parse, rooted, withoutFragment } from "./doc";
 import { HEADINGS, LIST_SECTIONS, finishedMilestone } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
@@ -115,23 +104,20 @@ function following(doc: Doc, heading: Heading): Heading[] {
 }
 
 /**
- * Drop every list entry, in a list section other than `Parked`, that opens
- * with a link to a deleted document, and a section heading left with no entries;
- * any other link to a deleted document becomes its plain text. Then drop
- * every `Required` link to a finished milestone, whether this removal emptied
- * it or the link was already stale, and every epic's `Required` link to a
- * quest it holds, which it already waits for, repeating until nothing changes
- * so the result passes `quest check`. Returns the new text of every surviving
- * document that changed.
+ * Drop every list entry, in a list section, that opens with a link to a deleted
+ * document, and a section heading left with no entries; any other link to a
+ * deleted document becomes its plain text. Then drop every `Required` link to
+ * a finished milestone, whether this removal emptied it or the link was
+ * already stale, and every epic's `Required` link to a quest it holds, which
+ * it already waits for, repeating until nothing changes so the result passes
+ * `quest check`. Returns the new text of every surviving document that changed.
  */
 export function remove(sources: Source[], deleted: (path: string) => boolean): Map<string, string> {
 	const texts = new Map(sources.filter((s) => !deleted(s.path)).map((s) => [s.path, s.text]));
 	const changed = new Set<string>();
 	const target = (entry: Entry) => (entry.target === null ? null : rooted(entry.target));
 	const linksDeleted = (entry: Entry) => {
-		// `quest check` rejects a `Parked` item opening with a link, but dropping one
-		// would unpark the work unasked; keep it for the check to report.
-		if (entry.section === null || entry.section === PARKED || !LIST_SECTIONS.includes(entry.section)) return false;
+		if (entry.section === null || !LIST_SECTIONS.includes(entry.section)) return false;
 		const path = target(entry);
 		return path !== null && deleted(path);
 	};
@@ -168,14 +154,10 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));
 }
 
-/**
- * `doc` with each link `unlinking` accepts replaced by its text as written, or `null` if it has
- * none. A `Parked` item's opening link stays, as in `remove`.
- */
+/** `doc` with each link `unlinking` accepts replaced by its text as written, or `null` if it has none. */
 function unlink(text: string, doc: Doc, unlinking: (link: Link) => boolean): string | null {
 	const edits = new Map<number, { length: number; text: string }>();
 	for (const link of doc.links) {
-		if (link.section === PARKED && link.position === "entry") continue;
 		if (!unlinking(link)) continue;
 		const [start, end] = link.range;
 		edits.set(start, { length: end - start, text: text.slice(link.label[0], link.label[1]) });

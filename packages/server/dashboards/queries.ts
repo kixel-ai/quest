@@ -48,15 +48,45 @@ export interface Query {
 export const queries = {
 	pulse: {
 		title: "Cross-repository pulse",
-		description:
-			"Activity in the selected window. Waiting items are the current entries on open PRs and unparked quests.",
+		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
 		sql: `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
 			prs_waiting + quests_waiting AS open_waiting_items
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${WINDOW} AND ${REPO}) AS m,
 				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${WINDOW} AND ${REPO}) AS b,
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
-				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE state != 'parked' AND ${REPO}) AS q`,
+				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE ${REPO}) AS q`,
+	},
+	health: {
+		title: "Ingestion health",
+		description:
+			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, and streams with no arrivals in the window.",
+		sql: `SELECT active_hosts, quiet_hosts, empty_streams
+			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
+				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
+				(SELECT countIf(events = 0) AS empty_streams FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
+	},
+	attribution: {
+		title: "Spend attribution",
+		description:
+			"The window's spend on sessions naming a PR or quest, the unclaimed rest, and sessions whose spend is a lower bound.",
+		sql: `SELECT 100 * sum(attributed_spend) / nullIf(sum(spend), 0) AS attributed_pct,
+			sum(attributed_spend) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd,
+			sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
+	},
+	ingestion: {
+		title: "Stream freshness",
+		description:
+			"Each stream's latest arrival and its arrivals in the window, empty streams first. App repositories count those admitted now.",
+		sql: `SELECT stream, latest_at, dateDiff('second', latest_at, now64(3)) / 3600 AS age_hours, events
+			FROM ui_ingestion_health WHERE ${WINDOW} ORDER BY events = 0 DESC, stream`,
+	},
+	coverage: {
+		title: "Host coverage",
+		description:
+			"What each host seen in the last 30 days sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived or names the backfill's placeholder host. Historical imports fall outside every window.",
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
+			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 	milestones: {
 		title: "Milestone progress",
@@ -151,6 +181,36 @@ export const queries = {
 		sql: `SELECT repository, number, title, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd,
 			total_usd_complete, pr_url FROM ui_pr_cost WHERE ${REPO} ORDER BY total_usd DESC, repository, number`,
 	},
+	lifecycleStages: {
+		title: "PR lifecycle stages",
+		description:
+			"Median and 90th percentile of each stage over PRs merged in the window, counting only PRs where it was observed. Stages after total overlap the sequential ones.",
+		sql: `SELECT stage, count(ms) AS prs, quantileExact(0.5)(ms) AS median_ms, quantileExact(0.9)(ms) AS p90_ms
+			FROM ui_pr_lifecycle
+			ARRAY JOIN ['claim', 'implement', 'review', 'post-review', 'merge queue', 'total', 'iterating', 'decision wait',
+				'person wait', 'agent queue wait'] AS stage,
+				[claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, iterate_ms, decision_wait_ms,
+				person_wait_ms, queue_wait_ms] AS ms, range(1, 11) AS i
+			WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
+			GROUP BY i, stage ORDER BY i`,
+	},
+	lifecycle: {
+		title: "Lifecycle per merged PR",
+		description: "PRs merged in the window, slowest first. Select a PR's number for its PR Detail dashboard.",
+		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms,
+			iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
+			FROM ui_pr_lifecycle WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
+			ORDER BY total_ms DESC NULLS LAST, repository, number`,
+	},
+	rulesSpend: {
+		title: "Spend per PR by Quest build",
+		description:
+			"Lifetime, by each session's Quest build (rules_version), newest first. Select a build to compare builds for the selected repository on Bugs & Follow-ups.",
+		sql: `SELECT rules_version, min(first_seen) AS first_used, sum(spent_prs) AS prs, sum(spend_usd) AS total_usd,
+			total_usd / nullIf(prs, 0) AS per_pr_usd, (sum(incomplete_sessions) = 0)::Bool AS total_usd_complete,
+			total_usd_complete AS per_pr_usd_complete
+			FROM ui_rules_deltas WHERE ${REPO} GROUP BY rules_version ORDER BY first_used DESC NULLS LAST, rules_version`,
+	},
 	prReviews: {
 		title: "PR review rounds",
 		sql: `SELECT repository, number, head, run, seat, harness, model, effort, round, score, findings, pr_url
@@ -190,6 +250,36 @@ export const queries = {
 			FROM ui_bugs WHERE ${WINDOW} AND ${REPO}
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
+	dismissalEscapes: {
+		title: "PR escapes after a dismissal",
+		description:
+			"Lifetime. Each finding a tiebreaker dismissed on a PR beside each bug later found in that PR. A breakage names its culprit PR, not a finding, so each row is a candidate to inspect, not a proven false dismissal.",
+		sql: `SELECT found_at, repository, number, seat, raising_model, peer_model, tiebreaker_model, path, title, found,
+			finder_reviewer, escaped_7d, pr_url, fix_url FROM ui_tiebreaker_escapes WHERE found_at IS NOT NULL AND ${REPO}
+			ORDER BY found_at DESC, repository, number, round_id, finding`,
+	},
+	dismissalModels: {
+		title: "PR escapes after a dismissal by seat and model",
+		description:
+			"Lifetime. Of PRs where a tiebreaker dismissed a finding, those landed at least seven days ago and those with a bug found within seven days of landing.",
+		sql: `SELECT seat, peer_model, tiebreaker_model, uniqExact(repository, number, head, run, round_id, finding) AS dismissals,
+			uniqExact(repository, number) AS prs, uniqExactIf((repository, number), mature) AS mature_prs,
+			uniqExactIf((repository, number), escaped_7d) AS escaped_prs, 100 * escaped_prs / nullIf(mature_prs, 0) AS escape_pct
+			FROM ui_tiebreaker_escapes WHERE ${REPO} GROUP BY seat, peer_model, tiebreaker_model
+			ORDER BY dismissals DESC, seat, peer_model, tiebreaker_model`,
+	},
+	rulesDeltas: {
+		title: "Comparison across Quest builds (rules_version)",
+		description:
+			"Lifetime, newest build first. A landed PR counts under its latest writing session's build, review rounds and finding outcomes under their run's, and spend under each session's. Escape rates use PRs landed at least seven days ago.",
+		sql: `SELECT rules_version, min(first_seen) AS first_used, sum(merged_prs) AS merged, sum(mature_prs) AS merged_7d,
+			sum(escaped_prs) AS escaped_7d, 100 * escaped_7d / nullIf(merged_7d, 0) AS escape_pct,
+			sum(reviewed_prs) AS reviewed, sum(rounds) / nullIf(reviewed, 0) AS rounds_per_pr, sum(settled) AS settled_findings,
+			100 * sum(refuted) / nullIf(settled_findings, 0) AS refuted_pct,
+			sum(spend_usd) / nullIf(sum(spent_prs), 0) AS spend_per_pr_usd,
+			(sum(incomplete_sessions) = 0)::Bool AS spend_per_pr_usd_complete
+			FROM ui_rules_deltas WHERE ${REPO} GROUP BY rules_version ORDER BY first_used DESC NULLS LAST, rules_version`,
+	},
 	prSpend: {
 		title: "Lifetime cost",
 		sql: `SELECT spend_usd, fix_usd, total_usd, spend_usd_complete, fix_usd_complete, total_usd_complete, quest, pr_url
@@ -214,6 +304,20 @@ export const queries = {
 		description:
 			"Each review run's disputes as sent: findings the writer or a peer seat refuted, and any tiebreaker ruling.",
 		sql: `SELECT head, run, tier, outcome, disputes FROM ui_pr_disputes WHERE ${PR} ORDER BY ingested_at DESC, head, run`,
+	},
+	prLifecycle: {
+		title: "Lifecycle waterfall",
+		description:
+			"Sequential stages from the first implementing session to the merge: claim to opening, opening to the first review, the reviewer seats' span, review to the merge queue (iteration and decisions), and the queue. An unobserved stage is missing.",
+		sql: `SELECT concat('#', toString(number)) AS pr, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms
+			FROM ui_pr_lifecycle WHERE ${PR}`,
+	},
+	prWaits: {
+		title: "Lifecycle instants and overlapping waits",
+		description:
+			"Iteration, decision answer waits, and agents' person and merge-queue waits overlap the stages and each other.",
+		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms, iterate_ms,
+			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
 		title: "Culprits and fixes",
