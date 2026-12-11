@@ -42,9 +42,6 @@ const PORTABLE: SkillDir = ".agents/skills";
  */
 export const ATTRIBUTES_LINE = "quest/**/*.md merge=quest";
 
-/** The line older versions wrote, which also routed binary files to the driver; init narrows it, uninstall removes it. */
-export const LEGACY_ATTRIBUTES_LINE = "quest/** merge=quest";
-
 /** The quest tree's root, with the project's goal or a placeholder for it. */
 export function questReadme(goal?: string): string {
 	return `# Quests\n\n## Goal\n\n${goal?.trim() || "What this project is working toward."}\n`;
@@ -141,8 +138,7 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 		[".gitattributes", ATTRIBUTES_LINE, ATTRIBUTES_LINE],
 	] as const) {
 		const existing = repo.stat(path) === "file" ? repo.read(path) : "";
-		const upgraded = path === ".gitattributes" ? upgradeAttributes(existing) : existing;
-		const content = appendLine(upgraded, marker, line) ?? (upgraded === existing ? null : upgraded);
+		const content = appendLine(existing, marker, line);
 		if (content !== null) changes.push({ path, content });
 	}
 	return changes;
@@ -243,23 +239,6 @@ export function lines(content: string): string[] {
 	const out = content.split(/\r?\n/);
 	if (out[out.length - 1] === "") out.pop();
 	return out;
-}
-
-/**
- * `.gitattributes` content with `merge=quest` moved off each older `quest/**` line onto `ATTRIBUTES_LINE` in its
- * place, so binaries leave the driver while the line's other attributes, such as `-text`, keep covering them.
- */
-function upgradeAttributes(content: string): string {
-	const eol = newline(content);
-	return content
-		.split(eol)
-		.flatMap((line) => {
-			const [pattern, ...attributes] = line.trim().split(/\s+/);
-			if (!/^\/?quest\/\*\*$/.test(pattern!) || !attributes.includes("merge=quest")) return [line];
-			const rest = attributes.filter((attribute) => attribute !== "merge=quest");
-			return rest.length === 0 ? [ATTRIBUTES_LINE] : [[pattern, ...rest].join(" "), ATTRIBUTES_LINE];
-		})
-		.join(eol);
 }
 
 /**

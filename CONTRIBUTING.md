@@ -21,21 +21,13 @@ For automatic shell loading, install direnv and approve this checkout with
 `flake.lock` pins Bun and the developer tools; `bun.lock` pins the
 dependencies. `packageManager` in `package.json` names the same Bun for CI
 runners without Nix, and `nix flake check` fails when the two disagree. Without
-Nix, install Git and [mise](https://mise.jdx.dev/) and use the locked tools.
+Nix, install Git, that Bun, and the developer tools the dev shell in
+`flake.nix` names yourself, then run `bun install --frozen-lockfile`,
+`bun run check`, and `bun run test`.
 
-```sh
-mise install --locked
-mise exec -- bun install --frozen-lockfile
-mise exec -- bun run check
-mise exec -- bun run test
-```
-
-On Unix, the cancellation tests also require GNU `time` on `PATH`.
-The lock covers Linux x64 and arm64, macOS arm64, and Windows x64. Use the Nix
+On Unix, the cancellation tests also require GNU `time` on `PATH`. Use the Nix
 shell for checks that need ClickHouse, nixfmt, or Nix itself and for the
-commit-pinned token-max used by `quest usage`. After a flake
-tool pin changes, run `bun run --silent quest mise` in `nix develop` and commit
-both mise files. The merge queue checks for drift with cached Nix inputs.
+commit-pinned token-max used by `quest usage`.
 
 `nix build` builds the package; `nix run -- --help` runs it. `nix flake check`
 builds the Nix package and validates the repository's quest tree.

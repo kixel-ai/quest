@@ -366,14 +366,12 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs and
-opted-in managed configs with what its binary ships, reporting missing,
-outdated, or retired stubs and drifted or stale managed configs, so an upgrade
-that changes a skill or shared config asks for `quest init`. A job that
-checks a PR with a binary built from the base passes `--no-stubs`, since that
-binary's skills would reject a PR that changes a stub, its managed-config templates one that updates
-shared configs, and its manifest parser a `quest.toml` in a format it predates;
-with it, managed configs and `quest.toml` go unchecked,
+`quest check` also compares the repository's skill stubs with what its binary
+ships, reporting missing, outdated, or retired stubs, so an upgrade that
+changes a skill asks for `quest init`. A job that checks a PR with a binary
+built from the base passes `--no-stubs`, since that binary's skills would
+reject a PR that changes a stub, and its manifest parser a `quest.toml` in a
+format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
@@ -433,8 +431,8 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
-older `quest/** merge=quest` line, and registers it in the clone's git config,
+routes `quest/**/*.md` through a merge driver in `.gitattributes` and
+registers it in the clone's git config,
 so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
@@ -466,8 +464,8 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-A driver an older `quest` registered is replaced with the current one by the
-next `quest` command; any other configured driver is preserved.
+The next `quest` command registers the driver when no config sets one; a driver
+already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
 finished, which `quest check` then flags. `quest check --fix` drops every
@@ -1841,27 +1839,6 @@ kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
 forward, kills at the second.
 
-## Sync mise with the Nix dev shell
-
-```sh
-quest mise                             # sync mise.toml and mise.lock
-quest mise --check                     # verify both files with cached Nix inputs
-quest mise --no-lock                   # sync only mise.toml
-quest mise --shell tools --platform linux-x64,macos-arm64
-```
-
-`quest mise` evaluates the named dev shell for the current Nix system and
-replaces `[tools]` in the root `mise.toml`. Quest classifies every named shell
-package centrally and fails when a package is unclassified. Git, mise, and
-Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
-
-Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
-provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
-and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
-platforms for the repository, or pass `--platform` for one sync or check. Mise
-skips platforms an upstream release does not provide. `--check` verifies the
-pins and requires downloads for mapped tools with known platform support.
-
 ## Run CI tests from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
@@ -2532,7 +2509,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of `quest`,
-  `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
@@ -2603,35 +2580,6 @@ onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
 run = 'prettier --write "${@:-.}"'
 nix = false
 ```
-
-## Bootstrap and keep shared configs in sync
-
-`quest new <directory>` bootstraps a fresh repository wired directly to
-`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
-`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
-with starter manifests for `--rust`, `--ts`, and `--python`, and runs
-`quest init --configs`:
-
-```sh
-quest new my-project --rust --ts
-```
-
-`quest init --configs` (pass `--force` to adopt existing hand-written files)
-writes Quest-managed shared configs auto-detected from root manifests
-(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
-`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
-configs), refusing files git ignores and naming every hand-written file
-`--force` would replace. Once opted in, plain `quest init` keeps them in sync across `quest`
-upgrades and `quest check` fails if any managed file drifts or becomes stale.
-
-`quest lint` checks managed config drift, repo-owned config invariants
-(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
-`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
-hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
-fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
-`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
-tracked `[patch]` overrides; justify a Rust exception inline with
-`// quest-lint: allow <reason>` on or above its line).
 
 ## Route work by size
 
