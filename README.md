@@ -2373,13 +2373,14 @@ a release tag's commit, never a branch:
   which only the `post` jobs hold by default, so no task can mint a token.
   Setting `no-cache: false` opts macOS into Kixel Quest's remote task cache
   (when `quest.toml` sets `[repo] task_cache`): protected `main`, `nightly`,
-  and `stable` pushes and schedules run macOS in a separate job with
+  and `stable` pushes and schedules run macOS in a separate `macos-cache` job with
   `id-token: write` (stripped from task subprocesses by `quest test`, though
   same-user code on macOS can still read it from an ancestor process, so code
   merged to those branches and its dependencies can mint a token there), while
   Windows, `merge_group`, and uncached runs keep `contents: read` only, and
-  those other cache-enabled macOS runs read the remote cache without recording
-  passes on disk. A
+  those other cache-enabled macOS runs record no passes on disk and read the
+  remote cache only in public repositories, since they hold neither an OIDC token
+  nor `QUEST_TASK_CACHE_TOKEN`. A
   `post` job never fails the run, and re-running one alone posts nothing, since
   its token covers only its own attempt. Without `base` it runs every task
   (`--all`).
