@@ -10,7 +10,7 @@ Found by [kixel-ai/quest#1690](https://github.com/kixel-ai/quest/pull/1690), who
 
 The test puts a `#!/bin/sh` script named `ssh` first on `PATH`. Windows does not run it, so `readRemoteState` reaches the real `ssh`, which fails with `Could not resolve hostname box`.
 
-- `readRemoteState` in `packages/cli/src/routing.ts` runs `spawnSync("ssh", ...)` without a shell, so a `.cmd` shim on `PATH` is not found either. Give the test a stand-in that call resolves on Windows, or pass the test its own process call, keeping the same assertions on every OS.
+- `readRemoteState` in `packages/cli/src/routing.ts` runs `spawnSync("ssh", ...)` without a shell, so a `.cmd` shim on `PATH` is not found either (and the fake `ssh` script also relies on POSIX `sh` and `base64`). Inject a TS process-runner stub or give the test a stand-in that avoids POSIX shell dependencies on Windows, keeping the same assertions on every OS.
 - Verification: the test on native Windows, plus `just check` and `just test` on Linux.
 
 ## Hosts
