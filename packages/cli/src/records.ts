@@ -7,7 +7,6 @@ import {
 	type SessionWait,
 	branchQuest,
 } from "@kixel-ai/quest-core/core";
-import { type CallLine, sessionGroup, shellGroups } from "./calls";
 import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
@@ -55,8 +54,6 @@ export interface RecordInput {
 	classifiers: Set<string>;
 	/** The waits and gate runs logged on this host, which only its own sessions (host null) are given. */
 	waits: LoggedWait[];
-	/** The shell calls sampled on this host, likewise. */
-	calls: CallLine[];
 	/** The sessions to build records for; by default, those on a PR. Every session still counts for lineage. */
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
@@ -166,10 +163,6 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
-	// Keep an overlapping group that closed in this window, even if another session started it earlier.
-	const groups = shellGroups(input.calls).filter((group) =>
-		group.calls.some(({ call }) => Date.parse(call.end) >= input.since),
-	);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
 		const { pulls, via } = pullsOf(s);
@@ -230,12 +223,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			waits: timed,
 			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
-			shell:
-				s.host === null && s.id !== null
-					? groups.flatMap((g) => sessionGroup(g, id(s.harness, s.id!)) ?? [])
-					: s.host === null
-						? []
-						: null,
+			// Quest samples no shell calls; the field holds older senders' measurements.
+			shell: null,
 			split: null,
 			routing: input.routing?.(s) ?? null,
 			rulesVersion: input.rulesVersion?.(s) ?? "unknown",

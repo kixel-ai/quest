@@ -435,6 +435,14 @@ describe("postedEntries", () => {
 		const posts = (command: string) =>
 			claude(call("Write", { file_path: "/w/.tmp/pr.md", content: body("one") }), call("Bash", { command }));
 		expect(posts(`gh pr edit 7 --body "$(cat .tmp/pr.md)"`)).toEqual([[7, ["one"]]]);
+		expect(posts(`gh pr edit 7 --body "$(cat .tmp/pr.md)" --title "$(git log -1 --format=%s)"`)).toEqual([
+			[7, ["one"]],
+		]);
+		expect(posts(`gh pr edit 7 --title "$(git log -1 --format=%s)" --body "$(cat .tmp/pr.md)"`)).toEqual([
+			[7, ["one"]],
+		]);
+		expect(posts(`gh pr edit 7 --body "$(git log -1 --format=%B)"`)).toEqual([]);
+		expect(posts(`gh pr edit 7 --body "$(cat .tmp/a.md .tmp/b.md)"`)).toEqual([]);
 		expect(posts("gh pr edit 7 -F - < .tmp/pr.md")).toEqual([[7, ["one"]]]);
 		expect(posts("cat .tmp/pr.md | gh pr edit 7 -F -")).toEqual([[7, ["one"]]]);
 		expect(posts("gh pr -R acme/proj edit 7 \\\n  --body-file .tmp/pr.md")).toEqual([[7, ["one"]]]);

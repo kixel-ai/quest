@@ -8,12 +8,12 @@ Non-goals: weakening Linux `agy` confinement, allowing file-based `antigravity-o
 
 ## Plan
 
-Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1602](https://github.com/kixel-ai/quest/issues/1602)): ✅ plan in `m1` on macOS, following [Confine read-only agy on macOS with a native Seatbelt profile](/quest/m1/agy-macos-seatbelt.md) ([kixel-ai/quest#1594](https://github.com/kixel-ai/quest/pull/1594)).
+Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1602](https://github.com/kixel-ai/quest/issues/1602)): ✅ plan in `m1` on macOS, following the macOS Seatbelt profile from [kixel-ai/quest#1594](https://github.com/kixel-ai/quest/pull/1594).
 
 Implementation notes:
 
-- First verify on a signed-in macOS host (keychain login, no `antigravity-oauth-token` file) that `agy` and `/usr/bin/security` still resolve the login keychain when `HOME` points to a fresh per-turn directory containing only `Library/Application Support/antigravity/credential-user-scope`. If keychain auth cannot work under redirected `HOME`, stop and keep the existing confinement/fallback rather than weakening isolation.
-- In the macOS Seatbelt profile and `agy` runner introduced by [the macOS Seatbelt quest](/quest/m1/agy-macos-seatbelt.md):
+- First verify on a signed-in macOS host (keychain login, no `antigravity-oauth-token` file) that `agy` and `/usr/bin/security` still resolve the login keychain when `HOME` points to a fresh per-turn directory containing only `Library/Application Support/antigravity/credential-user-scope`. `/usr/bin/security` finds the login keychain through `HOME` (found in [kixel-ai/quest#1594](https://github.com/kixel-ai/quest/pull/1594)): a fresh home without `Library/Keychains` leaves agy logged out, while a link to the real `~/Library/Keychains` signs it in. If keychain auth cannot work under redirected `HOME`, stop and keep the existing confinement/fallback rather than weakening isolation.
+- In the macOS Seatbelt profile and `agy` runner (`packages/cli/src/seatbelt.ts`):
   - Create a per-turn temporary home directory inside the turn's scratch area, copy only the minimal `Library/Application Support/antigravity/credential-user-scope` file (never copying `~/.gemini` config, `mcp_config.json`, conversation state, or token files), and pass that directory as `HOME` to confined macOS `agy` invocations.
   - Narrow the Seatbelt profile so `agy` can read and write only its per-turn state directory under that temporary `HOME`, removing read/write grants to the real user's `~/.gemini` state and config paths.
   - Clean up the per-turn home directory when the turn ends.
@@ -23,10 +23,6 @@ Implementation notes:
 ## Hosts
 
 - macos
-
-## Required
-
-- [Confine read-only agy on macOS with a native Seatbelt profile](/quest/m1/agy-macos-seatbelt.md) - introduces the macOS Seatbelt profile this isolates further
 
 ## Closes
 

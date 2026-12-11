@@ -59,7 +59,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
           INSTALL_METHOD: ${{ matrix.method }}
           INSTALL_TARGET: ${{ matrix.target }}
-        run: bash scripts/install-check.sh "$INSTALL_METHOD" "$INSTALL_TARGET"
+        run: bash scripts/release/install-check.sh "$INSTALL_METHOD" "$INSTALL_TARGET"
 
   windows:
     name: install (${{ matrix.target }}, ${{ matrix.method }})
@@ -100,4 +100,4 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
           INSTALL_METHOD: ${{ matrix.method }}
           INSTALL_TARGET: ${{ matrix.target }}
-        run: ./scripts/install-check.ps1 -Method $env:INSTALL_METHOD -Target $env:INSTALL_TARGET -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY
+        run: ./scripts/release/install-check.ps1 -Method $env:INSTALL_METHOD -Target $env:INSTALL_TARGET -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY

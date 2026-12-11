@@ -5,7 +5,7 @@
 # such as the package test's, are not this process tree's, so they are left out). Run from the repository root inside its
 # dev shell:
 #
-#   nix develop --command bash scripts/phase-bench.sh   # TRIALS=5 by default
+#   nix develop --command bash scripts/bench/phase-bench.sh   # TRIALS=5 by default
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)

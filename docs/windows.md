@@ -110,12 +110,14 @@ queue's land daemon still runs on Linux or macOS.
 
 ## Update or remove
 
-Run `quest records install` to start uploading queued agent session records. It
-starts the per-user sender now and at each logon through Windows Task Scheduler.
-For a mise pin, run `mise exec -- quest records install` from the pinned checkout
-so the task runs the selected `quest.exe` at logon. Rerun the install command
-after an upgrade. Run `quest records uninstall` to stop the sender before
-replacing or removing the executable.
+Agent hooks queue session records and start `quest records flush` in the
+background, so no service or scheduled task runs. Run `quest records flush`
+yourself to send the queue. A release before `quest records flush` ran a
+scheduled task named `Quest Records <SID>`; after upgrading such a host, run
+`quest records install`, which now only removes that task, or before
+upgrading run `quest records uninstall` with that release, or delete the task with
+`Unregister-ScheduledTask -TaskName 'Quest Records <SID>'`, giving the user's
+SID.
 
 For mise, update or remove the Quest entry where you installed it, in the
 repository or in the global mise config. For an archive install, stop active
@@ -134,7 +136,7 @@ A source build needs [Bun](https://bun.sh), and the checks also need
 [just](https://just.systems), [jq](https://jqlang.org), and Git for Windows' Bash.
 From the checkout, run `just install` first, then `just check`, which runs
 `bun run check`, and `just test`, which also runs `bun run test`, `bun run build`, and
-`bun scripts/lifecycle-check.mjs dist/quest.js dev`: the native suite's tests in
+`bun scripts/release/lifecycle-check.ts dist/quest.js dev`: the native suite's tests in
 `quest.toml`, which stand in for the Nix gate on Windows. Each runs only when the
 branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing

@@ -4,8 +4,9 @@ import { parser } from "@kixel-ai/quest-protocol/parse";
 import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "@kixel-ai/quest-protocol/task-cache";
 import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 
-// An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
-// and agent admission waits it logged, and what caching saved it. Names, counters, and task input digests only: no
+// An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, and what
+// caching saved it. Hardware specs, resource rollups, and cache scrapes stay in the body for hosts on an older `quest`;
+// a current sender posts a minimal spec and none of the others. Names, counters, and task input digests only: no
 // command arguments, paths, or other text that could carry a secret. A digest is a SHA-256 over a unit's inputs, which
 // include its keyed variables by value, so it identifies those inputs without revealing them.
 
@@ -33,30 +34,6 @@ export const HOST_METRICS_LIMITS = {
 /** The workload groups a host's cgroups roll up into. */
 export const WORKLOAD_GROUPS = ["gated", "worktree", "nix", "sender", "agents", "ci", "land", "other"] as const;
 export type WorkloadGroup = (typeof WORKLOAD_GROUPS)[number];
-
-/** The groups `config.json`'s `telemetry.cgroupGroups` may name cgroup path prefixes for. */
-export const CONFIGURED_GROUPS = ["land", "ci", "agents", "nix"] as const;
-export type ConfiguredGroup = (typeof CONFIGURED_GROUPS)[number];
-
-/** Cgroup path prefixes, relative to the cgroup2 mount and starting with `/`, by the group they attribute to. */
-export type CgroupPrefixes = Partial<Record<ConfiguredGroup, string[]>>;
-
-const USER_BACKGROUND = /^\/user\.slice\/user-\d+\.slice\/user@\d+\.service\/background\.slice$/;
-
-/**
- * The group a cgroup v2 path (relative to the mount, such as `/system.slice/nix-daemon.service`) starts, or null when it
- * starts none and so belongs to its parent's. Configured prefixes win over the built-in rules, which match only the
- * cgroups Quest creates and standard systemd units; the root starts `other`.
- */
-export function classifyCgroup(path: string, prefixes: CgroupPrefixes = {}): WorkloadGroup | null {
-	for (const group of CONFIGURED_GROUPS)
-		if (prefixes[group]?.some((prefix) => path === prefix || path.startsWith(prefix))) return group;
-	if (path.includes("/quest-gate-") || USER_BACKGROUND.test(path)) return "gated";
-	if (path.includes("/quest-worktree-")) return "worktree";
-	if (path.endsWith("/nix-daemon.service")) return "nix";
-	if (path.endsWith("/quest-records.service")) return "sender";
-	return path === "/" ? "other" : null;
-}
 
 /** A host's hardware, null where its OS does not say. */
 export interface HostSpec {
@@ -159,6 +136,9 @@ export interface HostRollup {
 export const WAIT_REASONS = ["load", "memory", "queue"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
+/** Whole milliseconds a gate run waited for admission, each counted toward exactly one reason. */
+export type GateWaited = Record<WaitReason, number>;
+
 export const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
 export type GateContext = (typeof GATE_CONTEXTS)[number];
 
@@ -223,6 +203,8 @@ export type HostGateRun = {
 	admitted: string | null;
 	end: string;
 	waitReason: WaitReason | null;
+	/** Its wait split by reason, summing to `admitted ?? end` less `start`; omitted, never null, where unknown. */
+	waited?: GateWaited;
 	exit: number;
 	cancelled: boolean;
 } & CommandMetrics &
@@ -302,10 +284,10 @@ export interface CacheSavingsSummary {
 	cargoBaselines?: CargoBaseline[];
 }
 
-/** The configured local caches whose `/metrics` the sender scrapes. */
+/** The local caches whose `/metrics` an older sender scraped. */
 export const SCRAPE_SOURCES = ["mbx", "nix"] as const;
 
-/** One configured cache's counters as deltas over `[start, end]`, as `cache-savings/` logs it; null for a counter either scrape lacked. */
+/** One cache's counters as deltas over `[start, end]`, as an older sender scraped them; null for a counter either scrape lacked. */
 export interface CacheScrapeDelta {
 	kind: "scrape";
 	source: (typeof SCRAPE_SOURCES)[number];
@@ -579,9 +561,15 @@ function checks(now: number) {
 		"cancelled",
 		...COMMAND_METRICS,
 	];
+	const gateWaited = (v: unknown): GateWaited => {
+		const w = object(v, WAIT_REASONS, "a gate run's waited");
+		return Object.fromEntries(
+			WAIT_REASONS.map((reason) => [reason, whole(w[reason], `a gate run's waited ${reason}`)]),
+		) as GateWaited;
+	};
 	const gateRun = (v: unknown): HostGateRun => {
 		if (!isObject(v)) return fail("a gate run is not an object");
-		const g = object(v, [...GATE_KEYS, ...callerKeys(v)], "a gate run");
+		const g = object(v, [...GATE_KEYS, ...callerKeys(v), ...("waited" in v ? ["waited"] : [])], "a gate run");
 		if (g.kind !== "gate") fail("a gate run's kind is not gate");
 		const command = typeof g.command === "string" && isCommandName(g.command) ? g.command : null;
 		if (command === null) fail("a gate run's command is not a program name");
@@ -610,6 +598,7 @@ function checks(now: number) {
 			admitted,
 			end,
 			waitReason: maybe(g.waitReason, (r, f) => oneOf(r, WAIT_REASONS, f), "a gate run's waitReason"),
+			...(g.waited !== undefined && { waited: gateWaited(g.waited) }),
 			exit: exit as number,
 			cancelled: flag(g.cancelled, "a gate run's cancelled"),
 			...metrics,
@@ -798,7 +787,7 @@ function checks(now: number) {
 }
 
 /** One line of the `host-runs/` or `cache-savings/` logs. */
-export type HostLogEntry = HostGateRun | HostAdmitWait | CacheSavingsSummary | CacheScrapeDelta;
+export type HostLogEntry = HostGateRun | HostAdmitWait | CacheSavingsSummary;
 
 /** One logged entry, checked as an upload would check it against `now` (epoch ms), or an error naming what it malforms. */
 export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
@@ -816,8 +805,6 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 			return c.admitWait(value);
 		case "run":
 			return c.cacheRun(value);
-		case "scrape":
-			return c.scrape(value);
 		default:
 			return c.fail("an entry's kind is unknown");
 	}

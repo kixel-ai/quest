@@ -719,13 +719,6 @@ function queue(entries: Admission[]): Admission[] {
 	return entries.filter((entry) => entry.queued !== undefined).sort((a, b) => rank(a) - rank(b));
 }
 
-/** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
-export function gateCounts(host: Host): { running: number; queued: number } {
-	const entries = live(host, host.ledger(), host.now());
-	const queued = entries.filter((entry) => entry.queued !== undefined).length;
-	return { running: entries.length - queued, queued };
-}
-
 /** Remove entry `id` from the ledger, if it is still there. */
 export function release(host: Host, id: string): void {
 	for (let ledger = host.ledger(); ledger.admissions.some((entry) => entry.id === id); ledger = host.ledger())

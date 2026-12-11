@@ -76,7 +76,6 @@ import { SEVERITIES, savedTiebreaks } from "./review";
 import { stateDirectory } from "./send";
 import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
-import { type CallLine, readCalls } from "./calls";
 import { type PostedReview, type PostedReviews, type ReviewCell, readPostedReviews } from "./posted-reviews";
 import type { QueryDependencies } from "./query";
 
@@ -369,8 +368,6 @@ export interface UsageDependencies extends ClaimDependencies {
 	sessions(since: Date, ssh: string[]): Session[] | null;
 	/** The waits logged on this host that ended since an instant, epoch ms. */
 	waits(since: number): LoggedWait[];
-	/** The shell calls sampled on this host around an instant, epoch ms (see `readCalls`). */
-	calls(since: number): CallLine[];
 	/**
 	 * What `quest` routed a session for, as the host that ran it kept it (`host` null for this one), read once
 	 * {@link started} has loaded the requested hosts; by default, none.
@@ -1386,8 +1383,6 @@ export interface RecordSources {
 	pulls: Pull[];
 	/** The waits logged on this host. */
 	waits: LoggedWait[];
-	/** The shell calls sampled on this host. */
-	calls: CallLine[];
 	/** The sessions to build records for; by default, those on a PR. */
 	emit?: Set<Session>;
 	/** The window's start, epoch ms. */
@@ -1409,8 +1404,7 @@ export interface RecordSources {
  * reviewers and classifier.
  */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, rulesVersion, started } =
-		sources;
+	const { repository, sessions, evidence, pulls, waits, emit, since, pins, routing, rulesVersion, started } = sources;
 	const posted = sources.posted ?? new Map<number, PostedReview>();
 	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
 	// version cannot parse.
@@ -1432,7 +1426,6 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		reviewers,
 		classifiers,
 		waits,
-		calls,
 		emit,
 		since,
 		routing,
@@ -2128,7 +2121,7 @@ interface DecisionReport {
 }
 
 /**
- * The decisions this host's sessions of `records` asked since the window opened, each as the sender first sent it
+ * The decisions this host's sessions of `records` asked since the window opened, each as a flush first sent it
  * where it has, else with its PR's body at the answer and an `unknown` rules version, since the quest a past session
  * ran is not known here.
  */
@@ -2260,7 +2253,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			evidence: exported,
 			pulls: all,
 			waits: deps.waits(since),
-			calls: deps.calls(since),
 			since,
 			posted,
 			routing: (s) => (s.id === null ? null : (deps.routing?.(s.harness, s.id, s.host) ?? null)),
@@ -2282,7 +2274,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		for (const row of allRows) sessionWriters(row);
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
-		// as the sender sends them.
+		// as a flush sends them.
 		const known = owners(exported, started);
 		const planned = narrowed
 			? []
@@ -2297,7 +2289,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						evidence: exported,
 						pulls: all,
 						waits: [],
-						calls: [],
 						emit: new Set(planned),
 						since,
 						started,
@@ -2708,7 +2699,6 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 		query: { env: process.env, fetch },
 		sessions: runTokenMax,
 		waits: (since) => readWaits(since),
-		calls: (since) => readCalls(since),
 		routing: (harness, session, host = null) =>
 			host === null
 				? readRouting(process.env, harness, session)

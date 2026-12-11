@@ -1,6 +1,6 @@
 ---
 description: Use to adversarially review a PR's committed branch locally and mark it ready. Not for queueing merges or settling open decisions.
-guide: Creation, Execution, Contributors, Summaries, Questions
+guide: Creation, Execution, PR hygiene, Contributors, Summaries, Questions
 ---
 
 Review the PR (argument or current branch) locally and mark it ready. If its body still has unfinished work or open decisions, offer `/quest-iterate` first. Run every build, test, and check (including `just` recipes and `quest test`, which gate their own tasks) with `QUEST_GATE_STAGE=finish` in its environment, as in `QUEST_GATE_STAGE=finish quest gate <command>`, so PR work starts ahead of new quests.

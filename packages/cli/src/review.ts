@@ -92,6 +92,7 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
+import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -678,14 +679,14 @@ export interface ReviewDependencies {
 	 */
 	contributor?: (root: string, base: string, branch: string) => Promise<Contributor | null>;
 	/**
-	 * Queues a session for the record sender, as the stop hook does an interactive one, since no hook runs in a
+	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
 }
 
 /**
- * A session `quest review` started, for the record sender: its checkout, its first instant, epoch ms, and the PR
+ * A session `quest review` started, for a records flush: its checkout, its first instant, epoch ms, and the PR
  * branch and role it worked in, which the sender cannot infer from a review checkout or a record not yet written.
  */
 export interface Started {
@@ -953,7 +954,7 @@ interface Session {
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
-	/** The instant, epoch ms, before its latest round's turn, so the record sender reads all of it. */
+	/** The instant, epoch ms, before its latest round's turn, so a records flush reads all of it. */
 	started: number;
 	/**
 	 * Each round's head, merge base, the level that seated it, whether `--harness` ran it alone, findings, and optional
@@ -1053,6 +1054,8 @@ interface Turn {
 	 * instead of the checkout.
 	 */
 	workspace?: { dir: string; cwd: string };
+	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
+	sandbox?: string;
 }
 
 interface Reply {
@@ -1093,6 +1096,8 @@ interface Asker {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	/** The Seatbelt profile that keeps the CLI's run in `dir`, where this host needs one. */
+	sandbox?(dir: string, env: NodeJS.ProcessEnv): string | undefined;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1503,8 +1508,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 				dir,
 				env,
 				"",
-				undefined,
-				signal,
+				{ signal },
 			);
 		const unavailable = (reason: string) =>
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
@@ -1743,6 +1747,9 @@ const AGY_AGENT = "quest-advisor";
 /** The settings file in a turn's directory, which holds its deny rules. */
 const AGY_SETTINGS = "settings.json";
 
+/** The reply's schema in a turn's directory. */
+const AGY_SCHEMA = "schema.json";
+
 /**
  * Where, under the home directory, CLIs and tools keep a login or key, denied even before one exists: the rules hold
  * only what a turn's start lists, so a sign-in while the turn runs, as to Codex, would otherwise be readable where
@@ -1779,10 +1786,59 @@ export function beside(root: string, later: string[] = []): string[] {
 	const outside = (path: string) => !through.includes(path) && path !== root && !path.startsWith(`${root}/`);
 	const listed = through.flatMap((dir) => {
 		const names = entries(dir);
-		caseSensitive(dir, names);
+		// Seatbelt denies a read by the path it resolves to, however it is spelled.
+		if (!SEATBELT) caseSensitive(dir, names);
 		return names.map((name) => join(dir, name));
 	});
 	return [...new Set([...listed, ...later].filter(outside))].sort();
+}
+
+/**
+ * Whether agy runs under Seatbelt, as on macOS, whose default volume matches names case-insensitively: its rules then
+ * keep agy's reads to the turn's directory and agy's own files, whatever spelling a read uses.
+ */
+const SEATBELT = process.platform === "darwin";
+
+/** The home directory agy keeps its state under, resolved. */
+function agyHome(env: NodeJS.ProcessEnv): string {
+	if (!env.HOME || !existsSync(env.HOME))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			"agy cannot be confined without HOME, under which it keeps its state",
+		);
+	return realpathSync(env.HOME);
+}
+
+/**
+ * Refuse a host where Seatbelt cannot confine agy: one without `sandbox-exec`, or where agy keeps its login in a file,
+ * as when signed in over ssh with the keychain locked, since agy must read that file and a read of it under another
+ * spelling passes agy's rules, so the sandbox denies it.
+ */
+function seatbelt(env: NodeJS.ProcessEnv): void {
+	if (!existsSync(SANDBOX_EXEC))
+		throw new ReviewerUnavailableError("agy", "not supported", `agy cannot be confined without ${SANDBOX_EXEC}`);
+	const token = agyToken(agyHome(env));
+	if (existsSync(token))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			`agy keeps its login in ${token}, which its file tool could read under another spelling of the path; ` +
+				"sign in to agy where the login keychain is unlocked, as in a desktop session, and remove that file",
+		);
+}
+
+/** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
+function agySandbox(dir: string, env: NodeJS.ProcessEnv): string | undefined {
+	if (!SEATBELT) return undefined;
+	const program = installed("agy", env);
+	let programs: ReturnType<typeof agyPrograms>;
+	try {
+		programs = agyPrograms(program, env);
+	} catch (error) {
+		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
+	}
+	return agyProfile({ programs, turn: dir, home: agyHome(env) });
 }
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
@@ -1830,7 +1886,7 @@ function caseSensitive(dir: string, names: string[]): void {
 			"agy",
 			"not supported",
 			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
-				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
+				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux, or on macOS, where Seatbelt confines it`,
 		);
 	}
 }
@@ -1989,20 +2045,24 @@ function agyAgent(context: Context): string {
  * would otherwise load, and whose files its permission checks would refuse to read without approval, which print mode
  * cannot give, so permissions are skipped and the agent's tool list and `agySettings` bound it. The turn's directory
  * holds an {@link exported} head beside the workspace, so no configuration it plants lies under the workspace. The
- * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux.
+ * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
+ * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, flags: string[]): Turn {
+export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
 	const files: Record<string, string> = {
 		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
 		...headList(context),
 	};
 	// Created last, since a turn that is never run leaves its directory behind.
 	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
+	let sandbox: string | undefined;
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env);
 		exported(context, dir);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
@@ -2027,11 +2087,12 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
-			...flags,
+			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
 		workspace: { dir, cwd: join(dir, "workspace") },
+		sandbox,
 	};
 }
 
@@ -2108,14 +2169,16 @@ const agy: Asker = {
 	supported: (dir, env) => {
 		agyVersion(dir, env);
 		beside(dir);
+		if (SEATBELT) seatbelt(env);
 	},
+	sandbox: agySandbox,
 	login: "agy",
 	credentials: [],
 	routeCredentials: [],
 	connection: [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
+	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2239,11 +2302,11 @@ async function run(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
-	reader?: Reader,
-	signal?: AbortSignal,
+	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
 ): Promise<{ code: number; stderr: string }> {
 	signal?.throwIfAborted();
-	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
 	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
 	// which Bun reports as one or the other depending on the platform.
 	let child: ReturnType<typeof spawnPiped<Blob>>;
@@ -2420,7 +2483,11 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, env, "", reader, signal);
+			const { code, stderr } = await run(reviewer.status, dir, env, "", {
+				reader,
+				signal,
+				sandbox: reviewer.sandbox?.(dir, env),
+			});
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2490,7 +2557,11 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	let ran: { code: number; stderr: string };
 	try {
 		const at = call.workspace?.cwd ?? cwd;
-		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, reader, cli.signal);
+		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
+			reader,
+			signal: cli.signal,
+			sandbox: call.sandbox,
+		});
 	} catch (error) {
 		// A sibling's failure cancelled this turn, which may have spent tokens in the session it had opened.
 		if (cli.signal?.aborted) {
@@ -3511,7 +3582,7 @@ interface Classifying {
 	changed: string[];
 	dir: string;
 	env: NodeJS.ProcessEnv;
-	/** Queues the classifier's session for the record sender. */
+	/** Queues the classifier's session for a records flush. */
 	queued: (session: Spent) => void;
 	signal?: AbortSignal;
 	saved?: State["classified"];
@@ -4507,7 +4578,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for the record sender and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -5010,7 +5081,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	};
 
 	const usage: Usage[] = [];
-	// Every round runs in a fresh CLI session, queued for the record sender whatever its turns end in, since each spent
+	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();

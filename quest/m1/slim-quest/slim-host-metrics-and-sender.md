@@ -1,25 +1,27 @@
-# [L] Delete CLI host/cache metrics and replace sender daemon with one-shot quest records flush
+# [M] Contract the host-metrics wire to gate runs and cache savings once every sender has upgraded
 
 ## Goal
 
-Delete the CLI's built-in OS `/proc`/`/sys`/PSI/cgroup/OOM host-metrics collector (`packages/cli/src/host-metrics.ts`, 1,127 LOC), local Prometheus cache scraper (`packages/cli/src/cache-metrics.ts`, 186 LOC), and per-tool-call cgroup CPU profiler (`packages/cli/src/calls.ts`, 350 LOC; `shell-exits.ts`, 83 LOC), replacing host and cache infrastructure monitoring with standard `prometheus-node-exporter` + `grafana-alloy` provisioning in host configuration. Replace the resident `quest records sender` daemon and cross-OS service installers (`packages/cli/src/service.ts`, 300 LOC; `packages/cli/src/service-windows.ts`, 193 LOC; `quest records install`/`uninstall`) across Linux, macOS, and Windows with a single uniform one-shot `quest records flush` command invoked detached from `Stop`/`SessionEnd` hooks (plus a simple host OS timer for hourly heartbeats/quota), while preserving default-off consent for retained `host_gate_runs` and `cache_savings` records and plain-CLI Windows support.
+Strip the hardware `spec`, `rollups`, and `cacheScrapes` schemas from `POST /ingest/host-metrics` (`packages/core/src/core/host-metrics.ts`) and the server's `host_metrics` ingest (`packages/server/src/host-metrics.ts`), keeping only what `host_gate_runs`, `host_admit_waits`, and `cache_savings` need, now that `quest records flush` posts a minimal `spec` with empty `rollups` and `cacheScrapes` and host OS metrics come from `prometheus-node-exporter` + `grafana-alloy`.
 
-Non-goals: deleting Quest-application-level telemetry (`sessions`, `review_runs`, `decisions`, `transcripts`, `quota_samples`, `heartbeats`, `host_gate_runs`, or `quest test` `cache_savings`), deleting `packages/cli/src/job.ts` or `packages/cli/src/program.ts` (kept for `quest gate`, `quest review`, and `quest test --no-nix` on Windows), or modifying `packages/cache`'s `/tasks/*` cache-event telemetry.
+Non-goals: changing the retained gate-run, admission-wait, or cache-savings entries, or `packages/cache`'s `/tasks/*` telemetry.
 
 ## Plan
 
-Decided 2026-12-10 (maintainer, `/quest-plan` feature audit and PR review tiebreaker recommendation):
-- ✅ Move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, deleting `host-metrics.ts`, `cache-metrics.ts`, and `calls.ts` (~2,560 LOC) (rejected: dropping `calls.ts` only; keeping all in CLI). Supersedes `quest/m1/host-metrics/` and draft PR [kixel-ai/quest#1748](https://github.com/kixel-ai/quest/pull/1748)'s fleet host-metrics sender additions.
-- ✅ Adopt one-shot `quest records flush` across Linux, macOS, and Windows, deleting `packages/cli/src/service.ts` (300 LOC of systemd/launchd unit generation), `packages/cli/src/service-windows.ts` (193 LOC of inline C# Task Scheduler XML), `quest records install`/`uninstall`, and `send.ts`'s resident daemon sleep/restart loop (~500+ extra LOC), so every OS shares one flushing path and native Windows stays plain CLI only (rejected: keeping the resident sender daemon and `service.ts` on Linux/macOS; dropping native Windows completely).
+Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, and ✅ replace the resident sender with one-shot `quest records flush`. The CLI side shipped in [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824); the `server-skew` check (expand before contract) kept the wire whole there, since a server refusing `spec`, `rollups`, or `cacheScrapes` would refuse every older sender's upload.
 
-Implementation notes:
-- **Delete OS/Prometheus/per-call collectors:** delete `packages/cli/src/host-metrics.ts`, `packages/cli/src/cache-metrics.ts`, `packages/cli/src/calls.ts`, and `packages/cli/src/shell-exits.ts`, and remove `PostToolUse`/`PostToolUseFailure` shell-call cgroup sampling from `packages/cli/src/hooks.ts`. Strip OS/hardware/PSI/disk/net/cgroup-sampling and Prometheus-scrape schemas from `packages/core/src/core/host-metrics.ts`, keeping only the slim schemas needed by `host_gate_runs` and `cache_savings`.
-- **Preserve consent for retained gate and cache telemetry:** keep a default-off consent toggle in `quest setup` (`packages/cli/src/telemetry-config.ts`, keeping `--host-metrics`/`--no-host-metrics` or a scoped replacement, and preserving immediate local log purge on opt-out) so `host_gate_runs` (`gate.ts`) and `cache_savings` (`test.ts`, [cache-savings-digest](/quest/m1/cache-savings-digest/README.md)) still respect explicit default-off opt-in on non-TTY and TTY hosts alike.
-- **Replace resident sender daemon with one-shot `quest records flush`:**
-  - Delete `packages/cli/src/service.ts`, `packages/cli/src/service-windows.ts`, and the `quest records install`/`uninstall`/`sender` subcommands in `packages/cli/src/main.ts`.
-  - Replace `packages/cli/src/send.ts`'s resident loop with a single-pass `quest records flush` command that flushes pending sessions, reviews, decisions, transcripts, gate runs, cache savings, and (when due) GitHub quota and host heartbeat pings, then exits cleanly.
-  - Invoke `quest records flush` detached from `Stop`/`SessionEnd` hooks in `packages/cli/src/hooks.ts` (under a non-blocking lock so concurrent hook exits coalesce instead of piling up), and keep `docs/windows.md` focused on plain foreground CLI usage (`check`, `unblocked`, `waiting`, `start`, `status`, `review`, `test --no-nix`, `records flush`).
-- Keep `packages/cli/src/job.ts` and `packages/cli/src/program.ts` intact for `quest gate`, `quest review`, and `quest test --no-nix`.
-- Update `packages/server` ingest tests (`server-skew`) compatibly so the server keeps accepting historical `host_metrics` payloads while the CLI stops emitting OS/Prometheus/call metrics, and delete obsolete tests (`test/host-metrics.test.ts`, `test/calls.test.ts`, `test/service.test.ts`).
-- Cross-repo host provisioning (`prometheus-node-exporter` + `grafana-alloy` and OS timer calling `quest records flush` on always-on hosts) tracked in [kixel-ai/dotfiles#876](https://github.com/kixel-ai/dotfiles/issues/876) and [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878).
-- Verification: `just check`, `just test`, `server-skew`, and Windows nightly suite pass.
+- Expand first: let the server take an upload without `spec`, `rollups`, and `cacheScrapes`, carrying the `os` and `arch` its `cache_savings` rows need at the top level, and list the dropped fields under `Unsent` in `packages/server/test/wire.ts`.
+- Then switch `packages/cli/src/host-logs.ts` to the slim body, and once every sender posts it, delete the spec, rollup, and scrape parsers, `WORKLOAD_GROUPS`, `HostRollup`, and the server's `host_metrics` rows, views, and dashboard queries that read them (`packages/server/migrations/`, `packages/server/dashboards/queries.ts`).
+- Read what the slim senders no longer send as unknown, not zero (decided 2026-12-11 on [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824)): session records carry `shell: null`, yet `packages/web/src/workflow.ts`'s workflow query turns a null `$.shell` into no conflict merges, unlike its guarded `pushed`, so give `merges` the same null guard and remove the shell-call views (`ui_shell_exits` in `0023_ui_views.sql`, `v_shell_cpu`). Point `ui_ingestion_health` and `ui_host_coverage` (`packages/server/migrations/0032_ingestion_health.sql`) at `host_gate_runs` and `cache_savings` instead of `host_metrics`, and set their staleness (`STALE_MINUTES` in `packages/server/src/health.ts`) for hosts that report only when a session stops or their hourly timer fires.
+- Check before contracting: `quest query "SELECT max(reported_at) FROM host_metrics"` shows no rollup reported in the past week.
+- Verification: `just check`, `just test`, and `server-skew` pass.
+
+## Scheduled
+
+- 2027-01-11 - leaves a month for hosts to upgrade to a `quest` that posts no rollups
+
+## Related
+
+- [kixel-ai/dotfiles#876](https://github.com/kixel-ai/dotfiles/issues/876) - host `prometheus-node-exporter` + `grafana-alloy` provisioning
+- [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878) - hourly OS timer running `quest records flush` on always-on hosts
+- [Remove deprecated quest records install self-teardown shim](/quest/m1/slim-quest/drop-records-install-shim.md) - removes the transition teardown `quest records install` once hosts upgrade

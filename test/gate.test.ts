@@ -33,7 +33,6 @@ import {
 	direct,
 	fileHost,
 	gate,
-	gateCounts,
 	group,
 	hold,
 	inside,
@@ -190,7 +189,7 @@ test("commands fill the budgets at once, and the next caller starts within a pol
 	const third = await admitted(limits, host, events, { charge });
 	expect(events).toEqual(["queue", `sleep ${POLL_MS}`]);
 	expect(third.waited).toEqual({ queue: POLL_MS, memory: 0 });
-	expect(gateCounts(host)).toEqual({ running: 2, queued: 0 });
+	expect(host.ledger().admissions.map((entry) => entry.id)).toEqual([expect.not.stringMatching(first.id), third.id]);
 });
 
 test("a command's charge frees as soon as its gate ends, however recently it was admitted", async () => {
@@ -228,7 +227,6 @@ test("a gate whose start is unknown keeps its admission by refreshing it while i
 		if (++refreshes === 2) expect(host.publish(host.ledger(), [])).toBe(true);
 		if (refreshes === 4) {
 			expect(host.ledger().admissions).toEqual([{ ...build, seen: (3 * REFRESH_MS) / 2 }]);
-			expect(gateCounts(host)).toEqual({ running: 1, queued: 0 });
 			// Its command ends and its gate releases it just as the sleep resolves: nothing puts it back.
 			release(host, build.id);
 			stop.abort();
@@ -1834,7 +1832,7 @@ describe("the Windows job stub", () => {
 
 test("the checkout's Bun config hands a gated command no .env files from its directory", () => {
 	// `bun run quest` reads bunfig.toml, which turns Bun's `.env` loading off. The built CLIs opt out
-	// in their shebang and compile flags, which scripts/lifecycle-check.sh covers.
+	// in their shebang and compile flags, which scripts/release/lifecycle-check.sh covers.
 	const dir = tempDir();
 	for (const file of [".env", ".env.development", ".env.local"]) writeFileSync(join(dir, file), "LEAK=1\n");
 	const script = "process.stdout.write(JSON.stringify(process.env))";

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measure `quest test`'s own overhead on a warm task cache. Run inside `nix develop`.
 #
-#   scripts/test-bench.sh same|fresh [runs] [quest test arguments]
+#   scripts/bench/test-bench.sh same|fresh [runs] [quest test arguments]
 #
 # Runs `quest test --tier gate --all` (or the given arguments) with this checkout's CLI once to warm the task cache,
 # then `runs` more times (default 5), printing each run's wall time and the CPU (user + system) of its whole process

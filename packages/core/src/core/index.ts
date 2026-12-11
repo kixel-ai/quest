@@ -181,7 +181,16 @@ export {
 	breakageKey,
 	parseBreakage,
 } from "./breakage";
-export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeWord } from "./command";
+export {
+	COMMAND_LIMIT,
+	type Runs,
+	type SimpleCommand,
+	argvName,
+	commandName,
+	isCommandName,
+	recipeWord,
+	simpleCommands,
+} from "./command";
 export {
 	ARMS,
 	type Arm,
@@ -286,17 +295,16 @@ export {
 	parseQuota,
 } from "./quota";
 export {
-	CONFIGURED_GROUPS,
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,
 	type CargoBaseline,
-	type CgroupPrefixes,
 	type CommandMetrics,
 	type GroupUsage,
 	HOST_HARNESSES,
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostAdmitWait,
+	type GateWaited,
 	type HostGateRun,
 	type LoggedGateRun,
 	type HostLogEntry,
@@ -310,7 +318,6 @@ export {
 	type WaitReason,
 	WORKLOAD_GROUPS,
 	type WorkloadGroup,
-	classifyCgroup,
 	emptyHostMetrics,
 	freshHostMetrics,
 	parseHostLogEntry,

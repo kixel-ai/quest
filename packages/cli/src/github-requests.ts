@@ -175,14 +175,14 @@ export function countGitHubRequests(
 	}) as typeof globalThis.fetch;
 }
 
-/** Read the completed clock hour before the sample time in epoch milliseconds. */
-export function previousGitHubRequests(
+/** Read clock hour `hour` (counted from the epoch), once it has completed, at `now`, epoch ms. */
+export function gitHubRequests(
 	env: NodeJS.ProcessEnv,
-	at: number,
+	hour: number,
+	now: number,
 ): { requests: number; partial?: true } | undefined {
 	const dir = directory(env);
-	const hour = Math.floor(at / REQUEST_HOUR) - 1;
-	const started = observe(dir, at);
+	const started = observe(dir, now);
 	const bytes = statSync(join(dir, String(hour)), { throwIfNoEntry: false })?.size ?? 0;
 	const requests = Math.min(bytes, QUOTA_REQUEST_LIMIT);
 	if (started <= hour * REQUEST_HOUR) return { requests };

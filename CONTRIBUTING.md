@@ -58,7 +58,7 @@ schedule (06:17 UTC) and a manual run on `main` compare `main` with the latest
 published release, and cut the next one when that range changes what ships, so
 a day's merges become one release and a day with none cuts nothing. A push to
 `main` cuts no release; an urgent fix ships early once it merges, with
-`gh workflow run release.yml --ref main`. `scripts/release-plan.sh` judges the
+`gh workflow run release.yml --ref main`. `scripts/release/release-plan.ts` judges the
 range: everything the binaries and the flake package build from, every file
 Release publishes, and the workflows that build and check them. Pull requests
 don't run Release, and a failed run on `main` only emails, as GitHub does by
