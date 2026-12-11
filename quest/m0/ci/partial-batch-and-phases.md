@@ -19,7 +19,7 @@ Implementation design (`packages/core/src/core/manifest.ts`, `packages/cli/src/t
    - Parse optional `phase` on `[tests.<name>]` (default `"main"`; reject unknown values with a clear manifest error). Reject a `fast` task that declares `after` pointing to a `main` task (setup steps remain valid prerequisites).
    - Add `--no-phases` to `quest test` so `pr`/`gate` callers can explicitly run both phases even when a `fast` task fails (preserving `--fail-fast` with its existing meaning in `main.ts:466`).
    - On `pr` and `gate` tiers (unless `--no-phases` is set), schedule selected `fast` tasks (and their required setup steps) first; if any `fast` task fails, report failures and skip launching `main` tasks. On `nightly`, `release-gate`, and `weekly` tiers, ignore phase gating and run all selected tasks normally.
-   - Never mix `fast` task inputs into `main` task digests.
+   - The phase barrier adds no implicit digest dependency between `fast` and `main` tasks (explicit `after = [...]` edges continue contributing prerequisite digests as before).
    - Mark `quest`'s own sub-5s checks (`format`, `tsc`, `tsc-server`, `tsc-core`, `tsc-github`, `tsc-cache`, `quest-check`, `quest-check-mise`, `actionlint`, `shellcheck`) as `phase = "fast"` in `quest.toml`.
 2. **Per-package caching on partial `workspace = "js"` failure:**
    - When a `workspace = "js"` task runs multiple packages and exits non-zero, publish cache entries strictly for packages proven to have exited 0 cleanly on unchanged inputs (e.g. via per-package execution/exit attribution), never caching packages that were cancelled, skipped, or affected by mid-run mutations.
