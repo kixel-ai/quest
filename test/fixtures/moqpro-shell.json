@@ -137,6 +137,12 @@
 		"version": "9.0.2"
 	},
 	{
+		"pname": "garage"
+	},
+	{
+		"pname": "postgresql"
+	},
+	{
 		"pname": "cmake",
 		"version": "4.4.4"
 	},

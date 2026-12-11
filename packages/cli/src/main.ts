@@ -455,7 +455,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				'--report. Repositories that set [repo] task_cache = "public" or "private" in quest.toml check Kixel Quest ' +
 				"after a disk miss. Protected GitHub Actions pushes and schedules on main, nightly, and stable publish " +
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
-				"lookups; public lookups also work anonymously). --no-cache bypasses both caches. " +
+				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
+				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"--no-cache bypasses both caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
 				"environments) and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +

@@ -2,15 +2,14 @@
 # Measures what gate-tier fail-fast phases save on a run whose format check fails: `quest test --tier gate --all
 # --no-cache` on a throwaway worktree of HEAD with one misformatted file, with and without `--no-phases`, each with and
 # without `--fail-fast`, printing wall and CPU seconds (user + sys of every task the run waited on; Nix daemon builds,
-# such as the package test's, are not this process tree's, so they are left out). Marks quest's own sub-5s checks
-# `phase = "fast"` in the copy when quest.toml does not already. Run from the repository root inside its dev shell:
+# such as the package test's, are not this process tree's, so they are left out). Run from the repository root inside its
+# dev shell:
 #
 #   nix develop --command bash scripts/phase-bench.sh   # TRIALS=5 by default
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 work="$root/.tmp/phase-bench"
-fast=(format tsc tsc-server tsc-core tsc-github tsc-cache quest-check quest-check-mise actionlint shellcheck)
 
 cleanup() { git -C "$root" worktree remove --force "$work" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -19,13 +18,6 @@ git -C "$root" worktree add --quiet --detach "$work" HEAD
 cd "$work"
 bun install --frozen-lockfile >/dev/null
 
-for name in "${fast[@]}"; do
-    # The line after the table's header, unless the table already sets a phase.
-    if ! awk -v t="[tests.$name]" '$0 == t { found = 1; next } /^\[/ { found = 0 } found && /^phase *=/ { hit = 1 } END { exit !hit }' quest.toml; then
-        awk -v t="[tests.$name]" '{ print } $0 == t { print "phase = \"fast\"" }' quest.toml >quest.toml.new
-        mv quest.toml.new quest.toml
-    fi
-done
 # The broken format check: two spaces Prettier would collapse.
 printf 'export const  misformatted = 1;\n' >packages/core/src/core/misformatted.ts
 
