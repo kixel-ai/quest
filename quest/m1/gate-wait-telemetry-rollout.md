@@ -2,7 +2,7 @@
 
 ## Goal
 
-Confirm the visibility server is deployed with the `HostGateRun` per-reason wait duration fields from [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md) (and its ClickHouse migration applied) before [gate-wait-telemetry.md](/quest/m1/gate-wait-telemetry.md) emits them from `packages/cli`.
+Confirm the visibility server is deployed with the optional `HostGateRun.waited` per-reason split from https://github.com/kixel-ai/quest/pull/1838 (and its `0034_gate_waited.sql` ClickHouse migration applied) before [gate-wait-telemetry.md](/quest/m1/gate-wait-telemetry.md) emits them from `packages/cli`.
 
 ## Plan
 
@@ -10,8 +10,4 @@ Split 2026-12-10 from [gate-wait-telemetry.md](/quest/m1/gate-wait-telemetry.md)
 
 ## Waiting
 
-- Host configuration: apply the ClickHouse migration and deploy `packages/server` built from a commit containing [gate-wait-telemetry-server.md](/quest/m1/gate-wait-telemetry-server.md); verify via `quest query` that the new columns exist on `host_gate_runs`.
-
-## Required
-
-- [Accept per-reason gate wait durations in HostGateRun server ingest](/quest/m1/gate-wait-telemetry-server.md) - ships the server ingest and migration this verifies
+- Host configuration: apply the ClickHouse migration and deploy `packages/server` built from a commit containing https://github.com/kixel-ai/quest/pull/1838; verify via `quest query` that `waited_load_ms`, `waited_memory_ms`, and `waited_queue_ms` exist on `host_gate_runs`.
