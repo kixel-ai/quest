@@ -38,10 +38,6 @@ Implementation design (`packages/cli/src/test.ts`, `packages/cli/src/task-cache.
    - Unit tests covering: pre-key hit skipping `nix path-info --derivation` on a dirty non-Nix edit; invalidation on edits to `flake.nix`, `flake.lock`, `[repo] shell` files, or `rust-toolchain.toml`; invalidation on absent-to-present tracked transitions (`git add` of a newly created `rust-toolchain.toml` or `pyproject.toml`, and `git add` of a new `[repo] shell` file); no `affectedTasks` fan-out from `mkFlake`'s root-probe files; worktree isolation across distinct checkouts; fallback and refresh when a cached `drvPath` disappears or opt-out/non-default Nix env flags are set; and loud failure when a flake reads or `pathExists`-probes a repo file outside `shellPatterns(repo)` and `mkFlake`'s probes.
    - Measure before/after wall and CPU time on repeated dirty-tree `quest test` invocations (unchanged routes, non-Nix edit, and imported Nix input edit) and record the numbers in PR `## Validation`.
 
-## Required
-
-- [Eliminate quest test hashing, parsing, and worktree env-cache overhead](/quest/m0/ci/test-engine-overhead.md) - refactors `devShell()` / `cachedShellEnvironment()` and tree scanning in `test.ts` and `task-cache.ts` that this builds on
-
 ## Closes
 
 - [#1802](https://github.com/kixel-ai/quest/issues/1802)

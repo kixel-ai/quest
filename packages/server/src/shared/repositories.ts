@@ -127,6 +127,16 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 	if (members.length > 0) await insert(db, "app_repositories", members);
 }
 
+/** Whether any App installation under an internal owner admits the repository with GitHub ID `id`. */
+export async function admitted(db: Connection, id: number): Promise<boolean> {
+	const found = await rows(
+		db,
+		"SELECT 1 FROM app_repositories FINAL WHERE repository_id = {id:UInt64} AND admitted LIMIT 1",
+		{ param_id: String(id) },
+	);
+	return found.length > 0;
+}
+
 /** Seeds of the App's repositories, one at a time. */
 interface Tracker {
 	/** Seed now, after any seed already running, failing as it fails. */
