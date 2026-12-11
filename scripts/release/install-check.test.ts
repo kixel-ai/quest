@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { makeTemp } from "../../test/temp";
+import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";
 
 const SCRIPT = fileURLToPath(new URL("install-check.sh", import.meta.url));
@@ -96,7 +96,7 @@ describe.skipIf(process.platform === "win32")("install-check", () => {
 
 	beforeEach(() => {
 		// By its real path, since the mise mock compares it with $PWD, and macOS's TMPDIR is a symlink.
-		const work = makeTemp("install-check-");
+		const work = scratchDir("install-check-");
 		const bin = join(work, "bin");
 		tmp = join(work, "tmp");
 		log = join(work, "log");

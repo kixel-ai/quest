@@ -102,7 +102,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 [tests.test-scripts]
 tier = "gate"
 paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
-inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
+inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = "bun test --timeout 300000 ./scripts/"
 
 # test/rules.test.ts reads docs/context.md, test/skills.test.ts the installed skill stubs, and test/server-migrations.test.ts
@@ -175,7 +175,7 @@ run = "bun --no-env-file tsc -p packages/cache"
 tier = "gate"
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
-inputs = ["test/preload.ts", "test/state.ts", "test/teardown.ts", "test/temp.ts", "test/budget.ts"]
+inputs = ["test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one

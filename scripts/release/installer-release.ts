@@ -16,9 +16,9 @@ export function render(repository: string, tag: string, lastIntelTag: string): s
 		throw new Error(`Invalid Intel release tag: ${lastIntelTag}`);
 	// Replacer functions, so a `$` in a value is never read as a replacement pattern.
 	return readFileSync(new URL("installer.sh", import.meta.url), "utf8")
-		.replace("@REPOSITORY@", () => repository)
-		.replace("@TAG@", () => tag)
-		.replace("@LAST_INTEL_TAG@", () => lastIntelTag);
+		.replaceAll("@REPOSITORY@", () => repository)
+		.replaceAll("@TAG@", () => tag)
+		.replaceAll("@LAST_INTEL_TAG@", () => lastIntelTag);
 }
 
 if (import.meta.main) {

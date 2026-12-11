@@ -1,13 +1,12 @@
-// Offline regressions for Release's plan: what ships, and the next version. The tests after the first share one
-// repository whose history each extends, so they run in order.
+// Offline regressions for Release's plan: what ships, and the next version, each `next` test in a fresh repository.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 
-import { makeTemp } from "../../test/temp";
+import { scratchDir } from "../../test/state";
 import { run } from "../shell";
 import { type Bump, next, ships } from "./release-plan";
 
@@ -62,8 +61,8 @@ describe("next", () => {
 		return `${version} ${release}`;
 	};
 
-	beforeAll(() => {
-		repo = makeTemp("release-plan-");
+	beforeEach(() => {
+		repo = scratchDir("release-plan-");
 		git("init", "--quiet");
 		git("config", "user.name", "test");
 		git("config", "user.email", "test@example.com");
@@ -156,13 +155,14 @@ describe("next", () => {
 }
 `,
 			);
+		commit("README.md", "docs: start");
 		lock("1.0.0", "1.0.0");
 		git("add", "bun.lock");
 		git("commit", "--quiet", "-m", "build: lock the workspace");
 		// With nothing released, any lockfile counts.
-		expect(plan("", "HEAD")).toBe("2.0.1 true");
+		expect(plan("", "HEAD")).toBe("0.0.1 true");
 		git("tag", "v2.0.1");
-		mkdirSync(join(repo, "packages/web"));
+		mkdirSync(join(repo, "packages/web"), { recursive: true });
 		writeFileSync(join(repo, "packages/web/package.json"), "{}\n");
 		lock("1.1.0", "1.0.0");
 		git("add", "packages/web/package.json", "bun.lock");
@@ -186,15 +186,16 @@ describe("next", () => {
 				process.execPath,
 				["--no-env-file", fileURLToPath(new URL("release-plan.ts", import.meta.url)), ...args],
 				process.env,
-				{
-					cwd: repo,
-				},
+				{ cwd: repo },
 			);
-		expect(cli("next", "v2.0.1", "HEAD", "minor")).toMatchObject({
+		commit("packages/cli/src/a.ts", "feat: ship");
+		git("tag", "v1.0.0");
+		commit("README.md", "docs: after");
+		expect(cli("next", "v1.0.0", "HEAD", "minor")).toMatchObject({
 			status: 0,
-			stdout: "version=2.1.0\nrelease=true\n",
+			stdout: "version=1.1.0\nrelease=false\n",
 		});
-		expect(cli("next", "", "HEAD")).toMatchObject({ status: 0, stdout: "version=2.0.2\nrelease=true\n" });
+		expect(cli("next", "", "HEAD")).toMatchObject({ status: 0, stdout: "version=1.0.1\nrelease=true\n" });
 		for (const args of [
 			[],
 			["ships"],

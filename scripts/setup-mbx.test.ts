@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { makeTemp } from "../test/temp";
+import { scratchDir } from "../test/state";
 import { mock, run } from "./shell";
 
 const CONFIGURE = fileURLToPath(new URL("../.github/actions/setup-mbx/configure.sh", import.meta.url));
@@ -95,7 +95,7 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 	};
 
 	beforeEach(() => {
-		work = makeTemp("setup-mbx-");
+		work = scratchDir("setup-mbx-");
 		mkdirSync(join(work, "bin"));
 		mock(join(work, "bin"), "curl", CURL);
 		path = `${join(work, "bin")}:${process.env.PATH}`;

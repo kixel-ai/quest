@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { makeTemp } from "../../test/temp";
+import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";
 import { render } from "./installer-release";
 
@@ -56,7 +56,7 @@ describe.skipIf(process.platform === "win32")("installer", () => {
 	};
 
 	beforeEach(() => {
-		work = makeTemp("installer-");
+		work = scratchDir("installer-");
 		release = join(work, "release");
 		installed = join(work, "install");
 		const bin = join(work, "bin");
