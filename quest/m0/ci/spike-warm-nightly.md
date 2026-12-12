@@ -19,10 +19,6 @@ Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI rede
 
 Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in `moq-dev/moq` or `kixel-ai/rind` showing warm Nix, `mbx`, and remote task-cache hits on unchanged crates/tasks.
 
-## Required
-
-- [Eliminate per-package JS workspace discovery and input-digest overhead in quest test](/quest/m0/ci/js-workspace-cache-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq` warm JS check/test reruns
-
 ## Related
 
 - [Nightly batch](/quest/m0/ci/nightly-batch.md) - rolls out the validated warm hosted nightly pattern
