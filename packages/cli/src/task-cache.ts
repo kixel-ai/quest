@@ -15,10 +15,11 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
@@ -399,28 +400,120 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
-/** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
+/**
+ * The directories that relative path inputs in a flake lock name, such as an in-tree submodule's flake, or null when
+ * the lock names one no copy of the checkout reproduces: absolute, outside the checkout, or relative to another input.
+ */
+function pathInputs(lock: Buffer): string[] | null {
+	type Node = { locked?: { type?: unknown; path?: unknown }; parent?: unknown } | null;
+	let nodes: Record<string, Node>;
+	try {
+		nodes = (JSON.parse(lock.toString()) as { nodes?: Record<string, Node> } | null)?.nodes ?? {};
+	} catch {
+		// The live evaluation every miss runs first rejects it before anything is cached.
+		return [];
+	}
+	const inputs: string[] = [];
+	for (const node of Object.values(nodes)) {
+		if (node?.locked?.type !== "path") continue;
+		const { path } = node.locked;
+		if (typeof path !== "string" || !Array.isArray(node.parent) || node.parent.length > 0) return null;
+		const input = posix.normalize(path).replace(/\/$/, "");
+		if (posix.isAbsolute(input) || input === "." || input === ".." || input.startsWith("../")) return null;
+		inputs.push(input);
+	}
+	return inputs;
+}
+
+/**
+ * Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership: the files `patterns`
+ * name and the root names mkFlake probes, plus every tracked file of each submodule a path input or pattern names.
+ */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
 	const present = new Map<string, "file" | "directory">();
-	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
-		if (!path) continue;
+	const tracked = new Map<string, string>();
+	for (const line of git(top, ["ls-files", "-z", "--stage"]).split("\0"))
+		if (line) tracked.set(line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf(" ")));
+	const submodules = new Set<string>();
+	for (const [path, mode] of tracked) {
 		const root = path.split("/", 1)[0]!;
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
 		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
+		if (mode === "160000") {
+			if (include) submodules.add(path);
+			if (SHELL_PROBES.has(root)) present.set(root, "directory");
+			continue;
+		}
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links or try to reproduce submodules in the filtered tree.
+		// Don't follow links in the filtered tree.
 		if (!info.isFile() || realpathSync(full) !== full) return null;
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
-	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
-	return { files, present };
+	const inputs = pathInputs(files.get("flake.lock")!.bytes);
+	if (inputs === null) return null;
+	for (const input of inputs) {
+		const parts = input.split("/");
+		const holder = parts.map((_, index) => parts.slice(0, index + 1).join("/")).find((path) => tracked.has(path));
+		// A path input outside any submodule, or behind a tracked link, keeps evaluation live.
+		if (holder === undefined || tracked.get(holder) !== "160000") return null;
+		submodules.add(holder);
+	}
+	// While the checkout's own tracked files match its commit, Nix fetches that commit's submodules rather than their
+	// working trees, and its evaluation cache already serves a repeated lookup.
+	if (submodules.size > 0 && !git(top, ["diff", "--name-only", "HEAD", "--ignore-submodules=all"])) return null;
+	const snapshot: TreeFile[] = [];
+	for (const submodule of submodules) {
+		const dir = join(top, submodule);
+		// Git would list the parent's files from an uninitialized submodule's empty directory.
+		if (!existsSync(join(dir, ".git"))) return null;
+		for (const file of treeFiles(dir).files) {
+			// Git flakes, submodules included, leave untracked files out.
+			if (file.untracked) continue;
+			if (file.mode === "160000") return null;
+			if (file.mode === "120000") {
+				const target = readlinkSync(join(dir, file.path), "utf8");
+				const resolved = posix.join(posix.dirname(file.path), target);
+				if (posix.isAbsolute(target) || resolved === ".." || resolved.startsWith("../")) return null;
+			}
+			snapshot.push({ ...file, path: `${submodule}/${file.path}` });
+		}
+	}
+	return { files, present, snapshot };
+}
+
+/** The id Git gives a blob of `bytes`, in the object format of `oid`. */
+function blobId(bytes: Buffer, oid: string): string {
+	return createHash(oid.length === 64 ? "sha256" : "sha1")
+		.update(`blob ${bytes.length}\0`)
+		.update(bytes)
+		.digest("hex");
+}
+
+/**
+ * Copy `file` from the checkout `top` into `dir` if its bytes still have the id its key recorded, returning false
+ * when an edit since has changed or removed it.
+ */
+function copySnapshotFile(top: string, dir: string, { path, mode, oid }: TreeFile): boolean {
+	const full = join(top, path);
+	let bytes: Buffer;
+	try {
+		bytes = mode === "120000" ? Buffer.from(readlinkSync(full)) : readFileSync(full);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== undefined) return false;
+		throw error;
+	}
+	if (blobId(bytes, oid) !== oid) return false;
+	const dest = join(dir, path);
+	mkdirSync(dirname(dest), { recursive: true });
+	if (mode === "120000") symlinkSync(bytes.toString(), dest);
+	else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+	return true;
 }
 
 /**
@@ -457,9 +550,9 @@ export async function cachedDevShell(
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
-	const { files, present } = inputs;
+	const { files, present, snapshot } = inputs;
 	const key = digest({
-		version: 1,
+		version: 2,
 		top,
 		nix: canonicalPath(nix),
 		system: nixSystem(),
@@ -471,6 +564,8 @@ export async function cachedDevShell(
 			executable,
 			createHash("sha256").update(bytes).digest("hex"),
 		]),
+		// Each submodule's whole tracked tree, so membership keys any existence check inside it.
+		snapshot: snapshot.map(fileKey),
 	});
 	const cache = diskCache(
 		privateCacheDirectory(env, "dev-shell-drv", "quest test trusts the dev shell it identifies"),
@@ -495,6 +590,8 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
+		// An edit since the key was read leaves no snapshot to check or cache, so this lookup stays live.
+		if (!snapshot.every((file) => copySnapshotFile(top, dir, file))) return drv;
 		let filtered: string;
 		try {
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
@@ -511,6 +608,7 @@ export async function cachedDevShell(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+	// The snapshot keys every submodule file, so only existence checks in the pattern-filtered files stay live.
 	if (![...files].some(([path, { bytes }]) => customProbe(path, bytes))) await cache.set(key, drv);
 	return drv;
 }
