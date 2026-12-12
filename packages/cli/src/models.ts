@@ -54,8 +54,8 @@ const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "cla
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [sonnet("high"), astra("medium"), neon("medium")],
 	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("high"), astra("high"), neon("high")],
-	L: [astra("high"), opus("high"), neon("high")],
+	M: [opus("high"), astra("medium"), neon("high")],
+	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
 
@@ -184,22 +184,10 @@ export interface WriterCohort {
  */
 export const COHORTS: readonly WriterCohort[] = [
 	{
-		cohort: "m-writer-effort",
+		cohort: "m-backup-writer",
 		size: "M",
-		shareB: 128,
-		arms: { A: WRITERS.M[0]!, B: opus("medium") },
-	},
-	{
-		cohort: "l-backup-writer",
-		size: "L",
 		shareB: 64,
-		arms: { A: WRITERS.L[0]!, B: WRITERS.L[1]! },
-	},
-	{
-		cohort: "xl-backup-writer",
-		size: "XL",
-		shareB: 64,
-		arms: { A: WRITERS.XL[0]!, B: WRITERS.XL[1]! },
+		arms: { A: WRITERS.M[0]!, B: WRITERS.M[1]! },
 	},
 ];
 
