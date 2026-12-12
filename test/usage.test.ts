@@ -1295,6 +1295,7 @@ describe("usage", () => {
 					clone_url: "https://github.com/acme/proj.git",
 					ssh_url: "git@github.com:acme/proj.git",
 					fork: false,
+					private: false,
 				});
 			// A transferred repository: GitHub redirects its former name to the current one.
 			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });

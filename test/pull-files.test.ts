@@ -77,6 +77,7 @@ describe("quest pr list in a fork on GitHub", () => {
 			default_branch: "main",
 			clone_url: `https://github.com/${full}.git`,
 			ssh_url: `git@github.com:${full}.git`,
+			private: false,
 			fork: false,
 			...extra,
 		};

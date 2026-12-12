@@ -422,3 +422,40 @@ test("ingest receives both count and sample as POST with the host token", async 
 	await quotaPass(deps);
 	expect(posts.map((p) => p.samples.length).sort()).toEqual([0, 2]);
 });
+
+test("a security advisory or a private fork of a public repository is counted without naming it", async () => {
+	const h = host();
+	const answers = [
+		Response.json([], { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
+			{ full_name: "me/quest-ghsa-xxxx", private: true, fork: true, parent: { private: false } },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
+			{ full_name: "me/private", private: true, fork: false },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+	];
+	const count = countGitHubRequests(
+		(async () => answers.shift()!) as unknown as typeof fetch,
+		h.env,
+		h.deps.now,
+		(warning) => {
+			throw new Error(warning);
+		},
+	);
+	attributeGitHubRequests("advisories");
+	await count("https://api.github.com/repos/kixel-ai/quest/security-advisories?state=draft");
+	const metadata = await count("https://api.github.com/repos/me/quest-ghsa-xxxx");
+	// The caller still reads the whole answer.
+	expect(((await metadata.json()) as { private: boolean }).private).toBe(true);
+	await count("https://api.github.com/repos/me/quest-ghsa-xxxx/pulls/1");
+	await count("https://api.github.com/repos/me/private");
+	attributeGitHubRequests("-");
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe("....");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
+		"advisories\tGET :private\t200 core\n".repeat(3) + "advisories\tGET /repos/me/private\t200 core\n",
+	);
+});

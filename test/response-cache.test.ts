@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -301,5 +310,60 @@ describe("disk cache", () => {
 		writeFileSync(join(path, key(1)), "{not json");
 		expect(await cache.get(key(1))).toBeUndefined();
 		expect(readdirSync(path)).toEqual([]);
+	});
+});
+
+describe("sensitive reads", () => {
+	/** How many answers `path` keeps. */
+	const kept = (path: string) =>
+		existsSync(path) ? readdirSync(path).filter((name) => !name.endsWith(".tmp")).length : 0;
+	const metadata = (name: string, visibility: { private: boolean; parent?: boolean }) => ({
+		full_name: name,
+		private: visibility.private,
+		fork: visibility.parent !== undefined,
+		...(visibility.parent === undefined
+			? {}
+			: { parent: { full_name: "public/project", private: visibility.parent } }),
+	});
+
+	test("a security advisory read is never kept", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json([], { etag: '"a"' }),
+			json([], { etag: '"a"' }),
+		]);
+		await github.request("/repos/public/advised/security-advisories?state=draft");
+		await github.request("/repos/public/advised/security-advisories?state=draft");
+		expect(sent).toEqual([null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test("a private fork of a public repository is never kept, nor any read of it after", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json(metadata("me/Advisory-ghsa", { private: true, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await github.request("/repos/me/advisory-ghsa", { ttl: METADATA_TTL });
+		await github.request("/repos/me/advisory-ghsa/pulls/1");
+		await github.request("/repos/ME/Advisory-ghsa/pulls/1");
+		expect(sent).toEqual([null, null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test.each([
+		{ name: "me/private-own", visibility: { private: true } },
+		{ name: "me/private-of-private", visibility: { private: true, parent: true } },
+		{ name: "me/public-of-public", visibility: { private: false, parent: false } },
+	])("$name is kept as before", async ({ name, visibility }) => {
+		const path = directory();
+		const { github } = client(diskResponseCache(path), [
+			json(metadata(name, visibility), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await github.request(`/repos/${name}`);
+		await github.request(`/repos/${name}/pulls/1`);
+		expect(kept(path)).toBe(2);
 	});
 });

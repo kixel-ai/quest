@@ -28,3 +28,6 @@ export const INGEST = {
 
 /** The kind of post an `/ingest/*` endpoint takes. */
 export type IngestKind = keyof typeof INGEST;
+
+/** The ingest endpoint answering `GET` with `{"repositories": ["owner/repo", ...]}`, the lowercase names it covers. */
+export const INGEST_REPOSITORIES = "/ingest/repositories";

@@ -164,6 +164,52 @@ export interface RequestOptions {
  */
 export const METADATA_TTL = 15 * 60_000;
 
+/**
+ * Lowercase `owner/repo` names seen this process to be private forks of public parents, such as a security advisory's
+ * temporary fork. Their answers are never kept on disk nor named in request logs.
+ */
+const isolatedRepositories = new Set<string>();
+
+/** The lowercase `owner/repo` a REST path under `/repos/` names, or null. */
+function pathRepository(pathname: string): string | null {
+	const [, root, owner, repo] = pathname.split("/");
+	if (root !== "repos" || !owner || !repo) return null;
+	return `${decodeURIComponent(owner)}/${decodeURIComponent(repo)}`.toLowerCase();
+}
+
+/**
+ * Whether a GitHub answer at `url` must stay off disk and out of request logs: a security advisory read, a read of a
+ * repository known private with a public parent, or that repository's own metadata `body`, which it then remembers for
+ * the rest of the process.
+ */
+export function sensitive(url: URL, body?: string): boolean {
+	if (url.origin !== API) return false;
+	if (url.pathname.split("/").includes("security-advisories")) return true;
+	const named = pathRepository(url.pathname);
+	if (named === null) return false;
+	if (isolatedRepositories.has(named)) return true;
+	if (body === undefined || url.pathname.split("/").length !== 4) return false;
+	let info: unknown;
+	try {
+		info = JSON.parse(body);
+	} catch {
+		return false;
+	}
+	if (typeof info !== "object" || info === null) return false;
+	const { private: hidden, fork, parent, full_name } = info as Record<string, unknown>;
+	const isolated =
+		hidden === true &&
+		fork === true &&
+		typeof parent === "object" &&
+		parent !== null &&
+		(parent as Record<string, unknown>).private === false;
+	if (!isolated) return false;
+	isolatedRepositories.add(named);
+	// A renamed repository answers under its current name too.
+	if (typeof full_name === "string") isolatedRepositories.add(full_name.toLowerCase());
+	return true;
+}
+
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
 	return (
@@ -262,10 +308,13 @@ export class GitHubReader {
 		const repeat = options.repeat ?? (await this.repeatable(url, options, started));
 		const accept = options.accept ?? "application/vnd.github+json";
 		const get = options.body === undefined && options.method === undefined;
-		const cache = get ? this.cache : undefined;
+		// A sensitive answer is neither served from nor kept on disk.
+		const cache = get && !sensitive(url) ? this.cache : undefined;
 		const digest = options.read === "digest";
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
-		const cached = key === undefined ? undefined : await this.cached(() => cache!.get(key));
+		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
+		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
+		const cached = stored && sensitive(url, stored.body) ? undefined : stored;
 		if (cached && options.ttl !== undefined) {
 			const age = this.deps.now() - cached.cachedAt;
 			// A clock set back leaves an age below zero, which proves nothing about freshness.
@@ -327,7 +376,7 @@ export class GitHubReader {
 						key !== undefined &&
 						status === 200 &&
 						etag &&
-						(digest || settled(response, url, read.text))
+						(digest || (settled(response, url, read.text) && !sensitive(url, read.text)))
 					)
 						await this.cached(() =>
 							cache!.set(key, {

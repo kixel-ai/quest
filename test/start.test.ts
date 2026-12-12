@@ -122,6 +122,7 @@ class FakeGitHub {
 			full_name: name,
 			clone_url: `https://github.com/${name}.git`,
 			ssh_url: `git@github.com:${name}.git`,
+			private: false,
 			...extra,
 		});
 	}
@@ -132,7 +133,7 @@ class FakeGitHub {
 		this.repo(name, {
 			fork: true,
 			default_branch: "main",
-			parent: { owner: { login: owner }, name: repo, default_branch: "main" },
+			parent: { owner: { login: owner }, name: repo, default_branch: "main", private: false },
 		});
 	}
 

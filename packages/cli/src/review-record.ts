@@ -307,7 +307,7 @@ async function openPull(
 			number: number;
 			/** The PR's base branch. */
 			base: string;
-			/** Whether the PR is the head fork's own, found there when its upstream has none. */
+			/** Whether the PR is a fork's own: the head fork's, found there when its upstream has none, or a private fork's of a public parent, which never reaches that parent. */
 			fork: boolean;
 			/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
 			canPush: boolean | null;
@@ -359,7 +359,7 @@ async function openPull(
 	let pull = own ?? (held.length === 1 ? held[0] : undefined);
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
 	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
-	let fork = false;
+	let onHead = false;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
 	const fetchesHead = same(github.fetched, head);
 	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
@@ -368,7 +368,7 @@ async function openPull(
 		);
 		if (pull !== undefined) {
 			repository = head;
-			fork = true;
+			onHead = true;
 		}
 	}
 	if (pull === undefined)
@@ -405,11 +405,12 @@ async function openPull(
 	return {
 		url: pull.url,
 		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
-		repositoryId: fork ? github.headId : github.repositoryId,
+		repositoryId: onHead ? github.headId : github.repositoryId,
 		number: pull.number,
 		base,
-		fork,
-		canPush: fork ? github.headPush : github.push,
+		// A private fork of a public parent works only on itself, so it is handled as a fork's own PR.
+		fork: onHead || github.isolated,
+		canPush: onHead ? github.headPush : github.push,
 		reader: github.client,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
