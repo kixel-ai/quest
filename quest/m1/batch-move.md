@@ -12,7 +12,7 @@ Decided 2026-12-11 (maintainer, `/quest-import` on [kixel-ai/quest#1842](https:/
 
 - ✅ **Single-snapshot batch move**: validate the full batch up front (one `sources(root)` read and one `claims()` lookup across all moving quests and descendants), rewrite all links in one pass against the original-to-final map, apply the `git mv` operations and edited files, run self-holding cleanup and plain-text mention detection once, and validate the resulting tree with `quest check` once at the end.
 
-Decided 2026-12-12 (maintainer, `/quest-run`): ✅ `quest mv <src>... <dest-dir>`, matching `git mv` for moving many quests or epics into one existing destination directory while single `<from> <to>` renames stay unchanged (rejected: `--stdin` pairs, a new input syntax with escaping rules; both forms, a second input form to document and test).
+Decided 2026-12-12 (maintainer, `/quest-run`): ✅ `quest mv <src>... <dest-dir>`, matching `git mv` for moving many quests or epics into one existing destination directory; with two arguments, an existing directory as the last one also moves the source into it, and anything else stays a `<from> <to>` rename (rejected: `--stdin` pairs, a new input syntax with escaping rules; both forms, a second input form to document and test).
 
 Implementation guidance:
 
@@ -23,7 +23,7 @@ Implementation guidance:
   - Run one `claims(root, "origin", allMovingBranches, deps)` lookup for the union of all moving quest documents and descendants; refuse the whole batch if any is claimed, leaving the working tree and index untouched.
   - Apply `git mv` for each planned move (creating parent directories as needed), write and stage rewritten documents once via `write()`, run self-holding `Required` cleanup (`remove(..., () => false)`) once over the post-move tree without redundant reads, run plain-text `mentions()` in one combined `git grep` pass across the moved source paths, and run `findings(root)` (`quest check`) once at the end.
 - **`packages/cli/src/main.ts` and `README.md`**:
-  - Update `mv` argument parsing, `--help`, and `README.md` examples to match the settled CLI shape while keeping single `<from> <to>` moves working identically.
+  - Update `mv` argument parsing, `--help`, and `README.md` examples to match the settled CLI shape: with 3+ arguments the last must be an existing directory; with 2, an existing directory destination receives the source, and any other destination is a rename as today.
 - **Tests and measurement (`test/move.test.ts`)**:
   - Cover cross-linked batches (quests linking each other, epic moves, fragment links), self-holding `Required` cleanup, single-call claim lookup verification, and atomicity on a bad final entry (missing source, existing destination, overlapping move, or claimed descendant) leaving every file and the git index unchanged.
   - Measure before and after on a large synthetic batch (e.g., ~850-quest tree moving ~80 quests) and record the numbers in PR `## Validation`.
