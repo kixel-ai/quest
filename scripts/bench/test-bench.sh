@@ -12,11 +12,14 @@
 #   fresh  Every run tests a new detached worktree of HEAD, as an agent's worktree or `quest land watch`'s fix
 #          checkout is, outside its dev shell, which no run captured before.
 #
-# Compare two builds by running this script from a checkout of each, alternating.
+# Compare two builds by running this script from a checkout of each, alternating. Set BENCH_TARGET to another
+# repository's checkout, such as a downstream's, to test it with this checkout's CLI instead; for `same`, run inside that
+# checkout's dev shell.
 set -euo pipefail
 
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$root"
+target=$(git -C "${BENCH_TARGET:-$root}" rev-parse --show-toplevel)
 mode=${1:-}
 [[ $mode == same || $mode == fresh ]] || {
     echo "usage: $0 same|fresh [runs] [quest test arguments]" >&2
@@ -30,7 +33,7 @@ if ((${#args[@]} == 0)); then args=(--tier gate --all); fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/quest-test-bench.XXXXXX")
 cleanup() {
     for tree in "$work"/tree.*; do
-        [[ ! -d $tree ]] || git -C "$root" worktree remove --force "$tree"
+        [[ ! -d $tree ]] || git -C "$target" worktree remove --force "$tree"
     done
     rm -rf "$work"
 }
@@ -44,12 +47,12 @@ mv -f "$root/.tmp/shim/quest.$$" "$root/.tmp/shim/quest"
 export PATH=$root/.tmp/shim:$PATH
 log=$work/log
 
-tree=$root
-if [[ $mode == same ]]; then export QUEST_DEV_SHELL=$root; else unset QUEST_DEV_SHELL; fi
+tree=$target
+if [[ $mode == same ]]; then export QUEST_DEV_SHELL=$target; else unset QUEST_DEV_SHELL; fi
 prepare() {
     [[ $mode == fresh ]] || return 0
     tree=$work/tree.$1
-    git -C "$root" worktree add --quiet --detach "$tree" HEAD
+    git -C "$target" worktree add --quiet --detach "$tree" HEAD
     (cd "$tree" && bun install --frozen-lockfile >/dev/null)
 }
 run() { bun --no-env-file "$root/packages/cli/src/bin.ts" --root "$tree" test "${args[@]}" >/dev/null 2>"$log"; }
