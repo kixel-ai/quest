@@ -814,6 +814,28 @@ Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
 
+### List unpublished security advisories with `quest advisories`
+
+`quest advisories [--remote <name>] [--json]` lists the draft and triage
+security advisories of the GitHub repository a remote (default `origin`) names,
+with each temporary private fork's open PRs, read straight from GitHub on your
+token. It only reads, and caches, logs, counts, and sends nothing: no response
+cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+so a pasted listing leaks no details, and never feeds private-fork PRs into
+`/quest-run` or `quest review`.
+
+```sh
+quest advisories
+quest advisories --json
+```
+
+GitHub shows unpublished advisories only to administrators, security managers,
+and advisory collaborators, and answers anyone else with an empty list, so an
+empty result reads `0 draft/triage advisories visible to this token`. A 403 or
+404 on the listing fails with exit 1, naming the `repository_advisories:read`
+permission, instead of reporting none; a fork whose PRs GitHub refuses reads
+`pulls unavailable` rather than 0 PRs.
+
 ## Own a pull request
 
 Before pushing to an existing PR, a session runs `quest iterate` to check
