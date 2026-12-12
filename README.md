@@ -1828,15 +1828,17 @@ the `justfile`.
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
 stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
-cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
-shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
+dev_shell = "rust"
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
+tags = ["check"]                  # optional labels for quest test --tag
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1852,6 +1854,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
@@ -1870,6 +1873,7 @@ release_gate = false              # signal only: runs nightly, never holds a rel
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
+dev_shell = "rust"
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
 ```
@@ -1881,6 +1885,7 @@ quest test --tier gate --no-phases         # start main-phase tests without wait
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
+quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
@@ -1896,7 +1901,12 @@ depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. A test
+can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
+`--tag` filters the selection (including `--only`) to tests matching any
+requested tag, then adds their prerequisites even if untagged. Repeat
+`--tag` to match more labels. Each tag must appear on at least one test in
+`quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
@@ -1925,16 +1935,29 @@ dependencies can be direct or through other tasks. Its `inputs`, less its
 after only other setup steps. Tests and setup steps share one name space, so
 each `after` entry names one. In this section, a task is either.
 
+Tests and setup steps can set `dev_shell = "rust"` to run in
+`devShells.<system>.rust`. Use a single attribute name starting with a letter
+or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
+`nix develop` shell. A missing named shell fails the run. Tasks with
+`nix = false` cannot set `dev_shell`.
+
+Each task's digest includes its own shell derivation and the digests of its
+`after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
+unless that task also depends on a step using the Rust shell. `[repo] shell`
+still selects every Nix task when the flake's inputs change.
+
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it, otherwise in the dev shell's environment [the cache](#cached-passes) captured, over the
-caller's whole environment, as `nix develop` would run it, and through `nix develop --command` when the run
-captured none or the shell can only be entered live. The dev shell names the repository it was entered for by setting
+repository's `flake.nix`, a regular file, and runs in the task's selected
+shell. An uncached task runs directly when `quest test` is already inside
+that shell. Otherwise it uses the environment [the cache](#cached-passes)
+captured for that shell over the caller's whole environment. When there is
+no reusable capture, including with `--no-cache`, each such task starts
+its own `nix develop --command`. The shell names the checkout by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
-the repository's dev shell (all but its name and outputs), reusing
+the task's `dev_shell` (all but its name and outputs), reusing
 [the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
@@ -1986,7 +2009,7 @@ null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
@@ -2041,7 +2064,17 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-When the cache has no entry for the dev shell's derivation, `quest test`
+List files the dev shells read in `[repo] shell`. Quest already includes
+`flake.nix`, `flake.lock`, and for derivation lookup, the root files
+`mkFlake` probes. It checks that those tracked inputs alone reproduce each
+shell before reusing its derivation in this checkout. If the check fails,
+declare missing inputs or avoid embedding the whole flake in the shell.
+Without a tracked lockfile, or with local path inputs or custom existence
+probes, Quest can keep evaluation live.
+
+Quest evaluates each distinct shell needed for a digest once per run. The
+run's shell evaluation and capture times sum the work across those shells.
+When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2067,7 +2100,7 @@ shim changes. A capture that exports live-only variables, or receives an inline
 `NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
 whose hook exports live-only variables is marked so later runs capture it that
 way at once.
-`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+`--no-cache` bypasses all caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
@@ -2103,7 +2136,7 @@ runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
+- the derivation of the task's `dev_shell`, from `nix path-info --derivation`
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
@@ -2113,14 +2146,16 @@ The digest a pass is recorded under covers:
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
-- the Git ids of the files it reads: its `paths` and `inputs`, or every file
+- the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
 
 A modified or untracked file counts as its own bytes, unfiltered, as does a
 clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
-agent's worktree, counts as nothing.
+agent's worktree, counts as nothing. Git flakes omit untracked files, so
+`git add` on a new file or `git rm --cached` changes the digest even when
+the file's bytes stay the same.
 A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
 filed under the old contents: the run `lstat`s each file Git listed as it
@@ -2239,32 +2274,44 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out; sanitized non-secret dev-shell
-environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+most 256 MiB, least recently used first out. Shell derivation paths and
+sanitized environment deltas live beside them in `dev-shell-drv` and
+`dev-shell-env`, at most 16 MiB each. A cached pass is trusted as if the task ran, so these directories
 are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
 digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
-replays its reports and warms the disk cache. `--no-local-cache` reads and
-writes neither disk directory and uses the remote cache for reads only. A
+replays its reports and warms the disk cache. `--no-local-cache` skips
+all disk caches and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
 read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
 when no token is configured locally.
 
-`QUEST_TASK_CACHE_URL` points lookups and uploads at another cache server
-speaking the same `/tasks/lookup` and `/tasks/upload` protocol, such as one on
-loopback or the tailnet, in place of `https://kixel.quest`. It must use HTTPS,
+To share passes across accounts or hosts, start one server with a dedicated
+directory and two files, each holding a different random base64url token.
+
+```sh
+quest cache serve --listen 127.0.0.1:8080 --dir ~/.cache/quest/served-tasks \
+  --read-token-file /run/secrets/cache-read --write-token-file /run/secrets/cache-write
+```
+
+Use a direct loopback or Tailscale IP in `--listen` and set
+`QUEST_TASK_CACHE_URL` on clients to the URL the server prints. Both files are required
+outside loopback. Tokens apply to all repositories on this server. It keeps
+the most recently used passes up to `--max-bytes` (256 MiB by default).
+A pass larger than that budget is evicted immediately. SIGINT, SIGTERM and
+SIGHUP drain uploads before exit.
+
+`QUEST_TASK_CACHE_URL` replaces `https://kixel.quest`. It must use HTTPS,
 or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
-`fd7a:115c:a1e0::/48`). That server gets only its own tokens:
-`QUEST_TASK_CACHE_URL_TOKEN` to look up, or `QUEST_TASK_CACHE_URL_WRITE_TOKEN`
-to look up and upload each pass the run records (never under
-`--no-local-cache`); without one, a public repository looks up anonymously and a
-private one skips it. Give a write token only to accounts that never run code no
-one reviewed. A hit may name a URL below the server's base, fetched with its token, or a
-presigned Kixel Quest storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
+`fd7a:115c:a1e0::/48`). Use `QUEST_TASK_CACHE_URL_TOKEN` for reads or
+`QUEST_TASK_CACHE_URL_WRITE_TOKEN` to read and upload passes. `--no-local-cache`
+disables uploads. Without a token, public repositories read anonymously and
+private ones skip the lookup. Give a write token only to accounts that never
+run unreviewed code. Only the configured server gets its token. A presigned
+Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 `https://kixel.quest`, is looked up read-only for what the first server misses,
 and its hits are not copied back. A fallback other than Kixel Quest gets no
 token, so it serves only public repositories, anonymously.
@@ -2283,12 +2330,14 @@ that a public repository whose owner Kixel Quest does not serve (as on a fork)
 logs one skip line, misses remotely for the rest of the run, and uploads
 nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
-both caches. A host's merge queue keeps its passes under its runner's own user,
+all caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
 also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
+List each task shell in `[repo] cache` to publish it, for example
+`cache = ["devShells.default", "devShells.js", "devShells.lint"]`.
 `quest cache push` builds the flake outputs `[repo] cache` lists, each named
 without its system (`devShells.default` builds
 `devShells.<system>.default`, through `nix develop --profile` so the closure
@@ -2302,6 +2351,10 @@ Given store paths instead (`quest cache push /nix/store/...`), it builds
 nothing and publishes their closures: outputs the job built itself, such as
 with `--override-input` or from a flake outside the repository root, which
 `[repo] cache` cannot name. The job keeps each one rooted until the push ends.
+
+Run the job directly in the repository's `.github/workflows/nix-cache.yml`.
+The cache checks that both the caller and the job come from that file at the
+run's ref.
 
 ```yaml
 jobs:
@@ -2515,6 +2568,13 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
+- `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
+  language presets, and `devShells.lint` for the shell, Nix, TOML and
+  GitHub linters and formatters. Each includes Git, `util-linux` on Linux
+  and the checkout marker. Rust also runs the mbx hook. Interactive tools,
+  the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
+  A `perSystem.devShells` entry can replace a preset or add a shell.
+  To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
@@ -2868,9 +2928,12 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round; until an attested `--accept` settles it, even with no
-finding left open, a later run of the same diff that cross-checks nothing keeps
-it. A cross-check that fails or replies unusably disputes nothing, leaving its
+whatever its round. On the same diff the lock requires an attested `--accept`,
+with one exception. After a contributor edits the PR body, a two-seat review
+with no open findings retires a hand-back if it required no redesign and the
+raising seats explicitly marked every disputed high or irreversible finding
+on that body fixed. A code ruling, a refutation, or `--new` cannot clear it.
+A cross-check that fails or replies unusably disputes nothing, leaving its
 peer's findings open. A `--harness` run alone has no peer to check against.
 Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
@@ -4497,9 +4560,14 @@ subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument, so Bash permission rules matching the
-command's prefix, such as `Bash(quest review *)`, still match it; a pinned quest
-older than the hook rejects the argument on the latter two, so bump the pin.
+hidden `--claude-session` argument. The hook cannot see the `PATH` Bash will use,
+so a bare `quest` call also gets a `quest hook --pin` prefix, which the hook's own
+Quest runs inside Bash. If the Nix pin Bash resolves lacks the argument for that
+command, the call fails and names the pin: run the current Quest by full path,
+such as `~/.nix-profile/bin/quest review`, or update the pin with
+`nix flake update quest` and reload the dev shell. The prefix means a Bash
+permission rule such as `Bash(quest review *)` needs fresh approval for a bare
+`quest`, while a full-path call keeps matching.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

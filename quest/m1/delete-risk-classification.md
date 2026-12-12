@@ -8,7 +8,7 @@ Non-goals: weakening external-contributor security passes (`#1036`, `#1629`), dr
 
 ## Plan
 
-Decided 2026-12-10 (maintainer, during the `/quest-import` triage interview while discussing PR-body security passes and `RISK.md`; no separate GitHub issue to close, as [#1753](https://github.com/kixel-ai/quest/issues/1753) stays closed by [fork-handoff-no-body-reminder.md](/quest/m0/fork-handoff-no-body-reminder.md), and this quest supersedes the deleted `quest/m1/risk-classifier-value-readout.md` and `quest/m0/telemetry/posted-override.md`):
+Decided 2026-12-10 (maintainer, during the `/quest-import` triage interview while discussing PR-body security passes and `RISK.md`; no separate GitHub issue to close, and this quest supersedes the deleted `quest/m1/risk-classifier-value-readout.md` and `quest/m0/telemetry/posted-override.md`):
 
 - ✅ Delete `RISK.md` and `low`/`medium`/`high` risk classification directly rather than waiting on `risk-classifier-value-readout.md` (the 2026-11-28 audit already showed Haiku's risk tier added no significant escape signal once PR size was known, `p ≈ 0.3` over 775 PRs, and every review level already seats two cross-family reviewers; rejected: keeping risk classification until the readout finishes).
 

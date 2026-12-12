@@ -19,7 +19,11 @@ The site's `deploy` workflow releases `packages/web`. The cache rollout has its 
 
 Public Nix clients use `https://nix.kixel.quest` with the public signing key. Private clients use `https://nix.kixel.quest/private` and trust the public signing key and the signing keys for the accounts their token covers. Put the token in the Nix `netrc-file` as `machine nix.kixel.quest login quest password <token>`. A bearer header works too. The private cache checks only the accounts that list the token's digest, in the order `kixel-ai`, `kixelated`, `moq-dev`, followed by the public release and CI buckets. An object held only by an account outside the token's scope is a cache miss.
 
-OIDC authorizes `/push/{missing,upload,narinfo,refresh}` for protected `main`, `stable`, and tag runs started by `push`, `schedule`, `workflow_dispatch`, or `release`. A public repository writes public buckets. A private or internal repository sends `"cache": "private"`, and the Worker selects `nix-private-<owner>` from the signed repository name and owner ID checked against `GITHUB_OWNER_IDS`. Its missing-path and conflict checks consult that account's bucket and the public buckets. A protected non-`v*` tag also needs active rulesets that restrict both creating and updating it.
+Only the repository's own `.github/workflows/nix-cache.yml` may use `/push/{missing,upload,narinfo,refresh}`. Both OIDC claims `workflow_ref` and `job_workflow_ref` must match `<owner>/<repo>/.github/workflows/nix-cache.yml@<ref>` for the signed repository and full ref. Only the owner and repository names are case-insensitive.
+
+The run must start on protected `main`, `stable`, or a protected tag via `push`, `schedule`, `workflow_dispatch`, or `release`. A protected non-`v*` tag also needs active rulesets that restrict both creating and updating it.
+
+Public repositories write only to `public-ci` on branches and only to `public-release` on tags. Only `public-ci` supports refresh. A private or internal repository sends `"cache": "private"`, and the Worker selects `nix-private-<owner>` from the signed repository name and owner ID checked against `GITHUB_OWNER_IDS`. Its missing-path and conflict checks consult that account's bucket and the public buckets.
 
 Public GitHub Actions jobs use `POST https://kixel.quest/mbx/credentials` with their OIDC token as a bearer credential. Only protected `main` push or schedule runs receive read-write mbx credentials. All other public runs, including `stable`, receive read-only credentials.
 

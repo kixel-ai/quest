@@ -4,7 +4,7 @@
 
 Measure the residual per-run CPU and wall-clock overhead of `quest gate` and `quest test` after `gate-overhead`, `test-engine-overhead`, and `gate-slot-pool` land, and record an evidence-backed go/no-go decision on whether a persistent compiled-Bun `quest daemon` (and optional warm DB/browser service pools) earns its architectural complexity.
 
-Non-goals: implementing `quest daemon` or warm service pools in this quest, or hosting the loopback/tailnet HTTP task cache inside a daemon (already decoupled into standalone [Serve the loopback and tailnet HTTP task cache via quest cache serve](/quest/m0/ci/task-cache-serve.md) in `m0`).
+Non-goals: implementing `quest daemon` or warm service pools in this quest, or hosting the loopback/tailnet HTTP task cache inside a daemon. `quest cache serve` runs independently.
 
 ## Plan
 

@@ -503,6 +503,7 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			session: "tiebreak",
 			verdict: "dismiss",
 			irreversible: false,
+			closed: true,
 			reason: "The lock at src/b.ts:1 serializes them.",
 		},
 	};
@@ -617,6 +618,35 @@ test("a carried run lands with no rounds, naming the reviewed head it carries", 
 		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
 	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
 	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
+});
+
+test("a run that sets no risk tier lands with its risk columns empty", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 12,
+		head: sha(12),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "passed",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-5",
+				effort: "high",
+				seat: "pick",
+				session: "r12",
+				round: 1,
+				score: 9,
+				rationale: "ready",
+				findings: [],
+			},
+		],
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select(
+			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",
+		),
+	).toEqual([{ tier: "", classified: "", risk_reason: "", risk_file: null, classifier_session: null }]);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {

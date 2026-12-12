@@ -12,11 +12,13 @@ import {
 	DIRTY,
 	type WorkspaceUnit,
 	applyShellEnvironmentDelta,
+	cachedDevShell,
 	cargoConfigs,
 	cargoWorkspace,
 	devShellEnvCache,
 	devShellEnvKey,
 	diffShellEnvironment,
+	fileKey,
 	inputFiles,
 	isSensitiveOrEphemeralEnv,
 	nixSystem,
@@ -134,7 +136,7 @@ function files(): string {
 	return dir;
 }
 
-test.if(posix)("a checkout's files hash the same committed, modified, or untracked", () => {
+test.if(posix)("only untracked files get a tag alongside their working-tree blob in task digests", () => {
 	const untracked = files();
 	const committed = files();
 	execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
@@ -146,7 +148,10 @@ test.if(posix)("a checkout's files hash the same committed, modified, or untrack
 		"100755 run.sh",
 		"100644 src/a.rs",
 	]);
-	expect(treeFiles(untracked).files).toEqual(clean);
+	expect(clean.map(fileKey)).toEqual(clean.map(({ path, mode, oid }) => [path, mode, oid]));
+	expect(treeFiles(untracked).files.map(fileKey)).toEqual(
+		clean.map(({ path, mode, oid }) => [path, mode, oid, "untracked"]),
+	);
 
 	// A modification counts as it is, and a deleted file is gone.
 	writeFileSync(join(committed, "src", "a.rs"), "fn b() {}\n");
@@ -158,7 +163,7 @@ test.if(posix)("a checkout's files hash the same committed, modified, or untrack
 	expect(modified.find(({ path }) => path === "src/a.rs")!.oid).not.toBe(
 		clean.find(({ path }) => path === "src/a.rs")!.oid,
 	);
-	expect(treeFiles(untracked).files).toEqual(modified);
+	expect(treeFiles(untracked).files).toEqual(modified.map((file) => ({ ...file, untracked: true })));
 });
 
 test("a crate's closure takes every kind of its own dependencies, and only what its dependencies build with", () => {
@@ -557,6 +562,49 @@ test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(nixSystem("linux", "x64")).toBe("x86_64-linux");
 	expect(nixSystem("darwin", "arm64")).toBe("aarch64-darwin");
 	expect(() => nixSystem("win32", "x64")).toThrow("not x64 win32");
+});
+
+test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and executable modes", async () => {
+	const top = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", top, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	writeFileSync(nix, '#!/bin/sh\necho "$DRV"\n', { mode: 0o755 });
+	const patterns = ["flake.nix", "flake.lock", "nix/"];
+	let previous = "";
+	let generation = 0;
+	const lookup = async (miss: boolean, path: string) => {
+		// A live evaluation returns a distinct store path. A hit must still return the previous one.
+		const drv = join(bin, ++generation + ".drv");
+		writeFileSync(drv, "");
+		const env = { XDG_CACHE_HOME: bin, DRV: drv };
+		expect(await cachedDevShell({ top, nix, name: "default", env, patterns, useCache: true }), path).toBe(
+			miss ? drv : previous,
+		);
+		if (miss) previous = drv;
+	};
+	mkdirSync(join(top, "nix"));
+	mkdirSync(join(top, ".github"));
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix"]) writeFileSync(join(top, path), "{}");
+	git("add", "-A");
+	await lookup(true, "initial");
+	for (const path of ["rust-toolchain.toml", "pyproject.toml", ".github/test", "nix/extra.nix"]) {
+		writeFileSync(join(top, path), "added");
+		await lookup(false, path);
+		git("add", path);
+		await lookup(true, path);
+	}
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix", "rust-toolchain.toml"]) {
+		writeFileSync(join(top, path), "edited");
+		await lookup(true, path);
+	}
+	chmodSync(join(top, "nix/tool.nix"), 0o755);
+	await lookup(true, "executable");
+	git("rm", "--cached", "nix/extra.nix");
+	await lookup(true, "untracked again");
+	rmSync(previous);
+	await lookup(true, "collected");
+	await lookup(false, "refreshed");
 });
 
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {

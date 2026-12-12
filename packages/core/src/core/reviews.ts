@@ -72,6 +72,8 @@ export interface PostedRuling extends PostedModel {
 	verdict: RulingVerdict;
 	/** Whether the finding, if real, is a loss nothing undoes, which only the maintainer may dismiss. */
 	irreversible: boolean;
+	/** Whether the ruling closed the finding as refuted. A dismissal can be advisory. */
+	closed?: boolean;
 	reason: string;
 }
 
@@ -118,7 +120,8 @@ interface RunFields {
 	head: string;
 	/** The base branch, and the merge base the run diffed the head from. */
 	base: { ref: string; sha: string };
-	risk: PostedRisk;
+	/** Absent from a run whose `quest` sets no risk tier. */
+	risk?: PostedRisk;
 	outcome: RunOutcome;
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
@@ -254,7 +257,11 @@ function postedDispute(value: unknown): PostedDispute {
 	if (value.ruling !== null) {
 		const r = value.ruling;
 		if (!isObject(r)) return fail("a dispute's ruling");
-		exact(r, ["harness", "model", "effort", "session", "verdict", "irreversible", "reason"], "a dispute's ruling");
+		exact(
+			r,
+			["harness", "model", "effort", "session", "verdict", "irreversible", "closed", "reason"],
+			"a dispute's ruling",
+		);
 		ruling = {
 			...postedModel(r, "a dispute's ruling"),
 			session: text(r.session, "a dispute's ruling session"),
@@ -262,6 +269,7 @@ function postedDispute(value: unknown): PostedDispute {
 			irreversible: flag(r.irreversible, "a dispute's ruling irreversibility"),
 			reason: text(r.reason, "a dispute's ruling reason"),
 		};
+		if (r.closed !== undefined) ruling.closed = flag(r.closed, "a dispute's ruling closure");
 	}
 	if (writer === null && peer === null) fail("a dispute names no refutation");
 	// The tiebreaker rules only on what a peer's cross-check refuted.
@@ -372,13 +380,13 @@ function reviewRun(value: unknown): ReviewRun {
 		number: pull(value.number, "a run's number"),
 		head: sha(value.head, "a run's head"),
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
-		risk: postedRisk(value.risk),
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
-	if (fields.outcome === "passed with no local reviewer" && fields.risk.tier !== "low")
+	if (fields.outcome === "passed with no local reviewer" && fields.risk?.tier !== "low")
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };

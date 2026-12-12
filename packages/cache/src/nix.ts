@@ -19,7 +19,7 @@
 // holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
 // closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
 // copying a path's NAR and narinfo onto themselves once either was uploaded over a week ago, which B2 stores as new
-// uploads. Public repositories write the public buckets,
+// uploads. Public tags write the release bucket, public branches write the CI bucket,
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
@@ -73,6 +73,8 @@ const PUSH_LIMIT = 1024 * 1024;
 
 /** The most store path hashes one refresh or missing query names. */
 const HASH_LIMIT = 1000;
+
+const PUBLISHER = ".github/workflows/nix-cache.yml";
 
 /** Events that may write. `pull_request_target` and `workflow_run` can act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
@@ -439,15 +441,15 @@ function resume(
 	});
 }
 
-/** A verified push: the job's claims and the caches it may write. */
+/** A verified push: the job's repository, its write destination, and the public buckets to check for existing paths. */
 interface Pusher {
 	repository: string;
 	publicBuckets: PublicBuckets;
-	targets: readonly Bucket[];
+	target: Bucket;
 }
 
 /**
- * Verifies the push's OIDC token and passes its JSON body and allowed buckets to `handle`.
+ * Verifies the push's OIDC token and passes its JSON body and bucket selection to `handle`.
  */
 async function push(
 	request: Request,
@@ -458,12 +460,26 @@ async function push(
 ): Promise<Response> {
 	const claims = await oidc.verify(request.headers.get("Authorization") ?? undefined);
 	if (claims instanceof Response) return claims;
+	// A reusable workflow must satisfy the same restriction as its caller.
+	const repository = claims.repository.toLowerCase();
+	for (const workflow of [claims.workflowRef, claims.jobWorkflowRef]) {
+		if (
+			workflow === undefined ||
+			workflow.slice(0, repository.length).toLowerCase() !== repository ||
+			workflow.slice(repository.length) !== `/${PUBLISHER}@${claims.ref}`
+		) {
+			return json(
+				{ error: `Only ${claims.repository}/${PUBLISHER} at ${claims.ref} may push to the Nix cache.` },
+				403,
+			);
+		}
+	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
 	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
 	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
 	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
-	const tag = !release && claims.ref.startsWith("refs/tags/");
-	const ref = claims.ref === "refs/heads/main" || claims.ref === "refs/heads/stable" || release || tag;
+	const tag = claims.ref.startsWith("refs/tags/");
+	const ref = claims.ref === "refs/heads/main" || claims.ref === "refs/heads/stable" || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
 			{
@@ -481,9 +497,11 @@ async function push(
 		writer: retrying(bucket.writer),
 	});
 	const pushBuckets: PublicBuckets = [retried(publicBuckets[0]), retried(publicBuckets[1])];
-	const targets =
-		claims.visibility === "public" ? pushBuckets : allowed.privateBucket && [retried(allowed.privateBucket)];
-	if (targets === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
+	const target =
+		claims.visibility === "public"
+			? pushBuckets[tag ? 0 : 1]
+			: allowed.privateBucket && retried(allowed.privateBucket);
+	if (target === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
 	const length = Number(declared);
@@ -491,7 +509,7 @@ async function push(
 		const status = declared === null ? 411 : 413;
 		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
 	}
-	if (tag) {
+	if (tag && !release) {
 		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
 		let guarded: boolean;
 		try {
@@ -523,7 +541,7 @@ async function push(
 		return json({ error: "Not a JSON object." }, 400);
 	try {
 		return await handle(
-			{ repository: claims.repository, publicBuckets: pushBuckets, targets },
+			{ repository: claims.repository, publicBuckets: pushBuckets, target },
 			body as Record<string, unknown>,
 			now,
 		);
@@ -539,15 +557,10 @@ function target(pusher: Pusher, body: Record<string, unknown>): Bucket | Respons
 	if (cache !== "public-release" && cache !== "public-ci" && cache !== "private") {
 		return json({ error: 'Expected "cache": "public-release", "public-ci", or "private".' }, 400);
 	}
-	return (
-		pusher.targets.find((bucket) => bucket.kind === cache) ??
-		json(
-			{
-				error: `${pusher.repository} may push only to ${pusher.targets.map((bucket) => bucket.kind).join(" or ")}.`,
-			},
-			403,
-		)
-	);
+	if (cache !== pusher.target.kind) {
+		return json({ error: `${pusher.repository} may push only to ${pusher.target.kind}.` }, 403);
+	}
+	return pusher.target;
 }
 
 /**
@@ -735,9 +748,9 @@ async function touch(b2: AwsClient, cache: Bucket, key: string): Promise<boolean
  */
 async function refresh(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
 	const [release, ci] = pusher.publicBuckets;
-	if (!pusher.targets.includes(ci)) {
+	if (pusher.target !== ci) {
 		return json(
-			{ error: `${pusher.repository} may push only to ${pusher.targets[0]?.name}, which keeps every path.` },
+			{ error: `${pusher.repository} may push only to ${pusher.target.name}, which keeps every path.` },
 			403,
 		);
 	}

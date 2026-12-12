@@ -65,6 +65,7 @@ nix = false
 		kind: "test",
 		tier: "pr",
 		phase: "main",
+		tags: [],
 		run: "just lint",
 		after: [],
 		paths: null,
@@ -75,6 +76,7 @@ nix = false
 		os: ["linux", "macos"],
 		capabilities: [],
 		nix: true,
+		devShell: "default",
 		workspace: null,
 		excludeUnits: [],
 		// test runs after it, and a reused pass would restore none of its files.
@@ -102,6 +104,31 @@ nix = false
 	});
 	// Without Nix a task runs everywhere by default.
 	expect(parsed.tasks[2]!.os).toEqual(["linux", "macos", "windows"]);
+	expect(parsed.tasks[2]!.devShell).toBeNull();
+});
+
+test("dev_shell names one flake attribute on a Nix test or setup step", () => {
+	const parsed = manifest(`
+[setup.build]
+run = "build"
+dev_shell = "_rust-1"
+[tests.test]
+tier = "gate"
+after = ["build"]
+run = "test"
+dev_shell = "js"
+`);
+	expect(Object.fromEntries(parsed.tasks.map((task) => [task.name, task.devShell]))).toEqual({
+		build: "_rust-1",
+		test: "js",
+	});
+	for (const value of ["", "js.test", "js#test", "js task", "1", true])
+		expect(problems(`[setup.a]\nrun="x"\ndev_shell=${JSON.stringify(value)}`)).toEqual([
+			expect.stringContaining("[setup.a] dev_shell:"),
+		]);
+	expect(problems('[tests.a]\ntier="pr"\nrun="x"\nnix=false\ndev_shell="default"')).toEqual([
+		expect.stringContaining("[tests.a] dev_shell:"),
+	]);
 });
 
 test("a Nix task's pass is cached unless another task runs after it or it says otherwise; never one without Nix", () => {
@@ -181,7 +208,7 @@ test("a workspace test runs its selected units at once, so per-unit metrics are 
 	// The lockfile and root manifest pick a JS workspace task though its paths leave them out; its units' digests
 	// then tell which changed.
 	const picked = (changed: string[]) =>
-		pickTasks(js, { tier: "pr", only: null, changed, os: ["linux"] }).map(({ name }) => name);
+		pickTasks(js, { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map(({ name }) => name);
 	expect(picked(["bun.lock"])).toEqual(["t"]);
 	expect(picked(["package.json"])).toEqual(["t"]);
 	expect(picked(["Cargo.lock"])).toEqual([]);
@@ -361,7 +388,7 @@ run = "bench"
 `;
 
 const pick = (overrides: Partial<TaskPick>): string[] =>
-	pickTasks(manifest(tasks), { tier: "pr", only: null, changed: [], os: ["linux"], ...overrides }).map(
+	pickTasks(manifest(tasks), { tier: "pr", only: null, tags: null, changed: [], os: ["linux"], ...overrides }).map(
 		(task) => task.name,
 	);
 
@@ -406,7 +433,7 @@ after = ["build"]
 paths = ["sibling/"]
 `);
 	const selected = (changed: string[]) =>
-		pickTasks(chain, { tier: "gate", only: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(chain, { tier: "gate", only: null, tags: null, changed, os: ["linux"] }).map((task) => task.name);
 	expect(selected(["schema/config.json"])).toEqual(["build", "bundle", "verify", "sibling"]);
 	expect(selected(["README.md"])).toEqual([]);
 	expect(selected(["test/verify.ts"])).toEqual(["build", "bundle", "verify"]);
@@ -462,11 +489,16 @@ run = "gen"
 inputs = ["schema/"]
 `;
 	const selected = (changed: string[]) =>
-		pickTasks(manifest(shelled), { tier: "pr", only: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(shelled), { tier: "pr", only: null, tags: null, changed, os: ["linux"] }).map(
+			(task) => task.name,
+		);
 	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
 	expect(selected(["other/flake.nix"])).toEqual([]);
+	expect(selected(["package.json", "Cargo.toml", "pyproject.toml", "rust-toolchain.toml", ".github/test"])).toEqual(
+		[],
+	);
 	expect(selected(["src/a"])).toEqual(["check", "host", "gen", "generated"]);
 });
 
@@ -474,6 +506,76 @@ test("a task runs only for the operating systems it lists", () => {
 	expect(pick({ tier: "gate", changed: null, os: ["macos"] })).toEqual(["build", "test", "lint", "docs"]);
 	expect(pick({ tier: "gate", changed: ["src/a.ts"], os: ["macos"] })).toEqual(["build", "test", "lint"]);
 	expect(pick({ tier: "gate", changed: null, os: ["windows"] })).toEqual([]);
+});
+
+test("tags keep only the picked tests carrying any of them, before adding what they run after", () => {
+	const tagged = manifest(`
+[tests.lint]
+tier = "pr"
+tags = ["check"]
+run = "lint"
+paths = ["src/"]
+
+[tests.unit]
+tier = "pr"
+tags = ["test", "slow"]
+run = "unit"
+after = ["build"]
+paths = ["src/"]
+
+[tests.build]
+tier = "pr"
+run = "build"
+paths = ["build/"]
+
+[tests.e2e]
+tier = "gate"
+tags = ["test"]
+run = "e2e"
+`);
+	const picked = (over: Partial<TaskPick>) =>
+		pickTasks(tagged, { tier: "pr", only: null, tags: null, changed: ["src/a"], os: ["linux"], ...over }).map(
+			(task) => task.name,
+		);
+	expect(picked({})).toEqual(["lint", "build", "unit"]);
+	expect(picked({ tags: ["check"] })).toEqual(["lint"]);
+	// The untagged build still runs, as unit's prerequisite.
+	expect(picked({ tags: ["test"] })).toEqual(["build", "unit"]);
+	expect(picked({ tags: ["check", "slow"] })).toEqual(["lint", "build", "unit"]);
+	expect(picked({ tier: "gate", tags: ["test"] })).toEqual(["build", "unit", "e2e"]);
+	expect(picked({ tags: ["test"], only: ["lint", "e2e"] })).toEqual(["e2e"]);
+	expect(() => picked({ tags: ["chek"] })).toThrow("quest.toml: no test is tagged chek");
+});
+
+test("tags are a non-empty list of distinct labels on a test, never a setup step", () => {
+	expect(
+		problems(`
+[tests.a]
+tier = "pr"
+run = "a"
+tags = []
+
+[tests.b]
+tier = "pr"
+run = "b"
+tags = ["x", "x", "not a tag"]
+
+[tests.c]
+tier = "pr"
+run = "c"
+tags = "check"
+
+[setup.d]
+run = "d"
+tags = ["check"]
+`),
+	).toEqual([
+		"quest.toml: [tests.a] tags: expected at least one tag",
+		"quest.toml: [tests.b] tags: `not a tag`: expected letters, digits, `_`, `.`, or `-`",
+		"quest.toml: [tests.b] tags: `x` is listed twice",
+		"quest.toml: [tests.c] tags: expected a list of strings",
+		"quest.toml: [setup.d]: unknown key `tags`",
+	]);
 });
 
 test("only runs the named tasks whatever their tier or the change, with what they run after", () => {
@@ -543,7 +645,7 @@ test("tests and setup steps share one name space, and a setup step runs after on
 
 test("a setup step runs only for the tests after it, and its inputs select only them", () => {
 	const selected = (changed: string[] | null, tier: TaskPick["tier"] = "pr") =>
-		pickTasks(manifest(setups), { tier, only: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(setups), { tier, only: null, tags: null, changed, os: ["linux"] }).map((task) => task.name);
 	// types runs after assets, so check, which runs after types, inherits both steps' inputs; unit is a gate test.
 	expect(selected(["assets/logo.svg"])).toEqual(["assets", "types", "check"]);
 	expect(selected(["assets/logo.svg"], "gate")).toEqual(["assets", "types", "check", "unit"]);
@@ -559,7 +661,7 @@ test("a setup step runs only for the tests after it, and its inputs select only 
 	expect(selected(["lint/a.ts"])).toEqual(["lint"]);
 	// --only may name a step.
 	expect(
-		pickTasks(manifest(setups), { tier: "pr", only: ["types"], changed: [], os: ["linux"] }).map(
+		pickTasks(manifest(setups), { tier: "pr", only: ["types"], tags: null, changed: [], os: ["linux"] }).map(
 			(task) => task.name,
 		),
 	).toEqual(["assets", "types"]);
@@ -634,7 +736,7 @@ after = ["corpus"]
 `);
 
 const byTier = (tier: TaskPick["tier"]) =>
-	pickTasks(tiers, { tier, only: null, changed: null, os: ["linux"] }).map((task) => task.name);
+	pickTasks(tiers, { tier, only: null, tags: null, changed: null, os: ["linux"] }).map((task) => task.name);
 
 test("a weekly run runs only weekly tests, with what they run after, and no other tier's run includes them", () => {
 	expect(byTier("pr")).toEqual(["lint"]);
