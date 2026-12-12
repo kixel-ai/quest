@@ -2324,6 +2324,10 @@ nothing and publishes their closures: outputs the job built itself, such as
 with `--override-input` or from a flake outside the repository root, which
 `[repo] cache` cannot name. The job keeps each one rooted until the push ends.
 
+Run the job directly in the repository's `.github/workflows/nix-cache.yml`.
+The cache checks that both the caller and the job come from that file at the
+run's ref.
+
 ```yaml
 jobs:
   cache:
