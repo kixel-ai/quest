@@ -339,18 +339,46 @@ export async function openDrafts(root: string, name: string, deps: ClaimDependen
 	}
 }
 
-/** Where a claim lands: the remote, its upstream, and the upstream default branch's tip and quest tree. */
+/**
+ * Where a claim lands: the remote, its upstream, and the upstream default branch's tip and quest tree, which decide
+ * readiness, and the other upstream branch the claim builds on and opens its PR against, when one was chosen.
+ */
 export interface Target extends UpstreamRefs {
 	remote: string;
 	up: Upstream;
 	tree: Snapshot;
+	/** The non-default upstream branch, such as a release branch, and its fetched tip; `null` builds on the default branch. */
+	onto: { branch: string; tip: string } | null;
 }
 
-/** The target for claims pushed to `remote`, read from the fetched upstream default branch. */
-export async function target(root: string, remote: string, deps: ClaimDependencies): Promise<Target> {
+/**
+ * The target for claims pushed to `remote`, read from the fetched upstream default branch, building on the upstream
+ * branch `onto` when given, which must exist.
+ */
+export async function target(
+	root: string,
+	remote: string,
+	deps: ClaimDependencies,
+	onto: string | null = null,
+): Promise<Target> {
 	const up = await upstream(root, requireRemote(root, remote), deps);
 	const refs = upstreamRefs(root, up.git);
-	return { remote, up, ...refs, tree: snapshot(root, refs.base, deps.warn) };
+	const tree = snapshot(root, refs.base, deps.warn);
+	return {
+		remote,
+		up,
+		...refs,
+		tree,
+		onto: onto === null ? null : { branch: onto, tip: upstreamTip(root, up.git, onto) },
+	};
+}
+
+/** The tip of `branch` on `remote` (a name or URL), fetched so it can be built on; fails when there is no such branch. */
+export function upstreamTip(root: string, remote: string, branch: string): string {
+	const tip = listRemote(root, remote, [`refs/heads/${branch}`]).get(`refs/heads/${branch}`);
+	if (tip === undefined) throw new Error(`${remote} has no branch ${branch}`);
+	ensure(root, remote, tip);
+	return tip;
 }
 
 /** What the upstream holds, read with one `ls-remote`. */

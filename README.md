@@ -322,8 +322,20 @@ deletes them; the claim's PR deletes them instead. It still refuses while any
 `Maintainer` item remains, decision, action, PC step, or prose: only the
 maintainer settles those, by deleting them on the default branch.
 
+`--base <branch>` builds the claim commit on that upstream branch instead, such
+as a release or `stable` branch, and opens the draft PR against it, failing when
+the upstream has no such branch. Readiness, the claim's branch, and the claim
+check still come from the default branch, so a quest is claimed once whichever
+branch it targets. Once that PR merges, delete the quest on the default branch
+in a deletion-only PR linking it.
+
+```sh
+quest start --base stable quest/m2/port-fix.md
+```
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit. Once work is on the branch, hand
+only while the tip is still an empty commit on the default branch, or on the
+`--base` branch when given. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
