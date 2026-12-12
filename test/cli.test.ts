@@ -290,7 +290,7 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "advice")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\ncodex\tgpt-6.2-astra\txhigh\n",
+		stdout: "agy\tgemini-4-neon\thigh\ncodex\tgpt-6.3-astra\txhigh\nclaude\tclaude-fable-5-2\thigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
