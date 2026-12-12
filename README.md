@@ -144,7 +144,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2829,7 +2829,7 @@ finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
 names each reviewer that could not run, such as
-`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
+`too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
@@ -2868,7 +2868,7 @@ writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
-names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
+names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
 a listed model by any spelling too. A `--harness` run keeps the other

@@ -1989,7 +1989,7 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });
 
-test("subscription-effective cost views apply $200/mo multipliers and fall back to API list price", async () => {
+test("subscription-effective cost views apply $200/mo multipliers and leave unlisted models null", async () => {
 	const repo = "sub/cost";
 	await admit(db, repo);
 	const now = Date.now();
@@ -2096,19 +2096,19 @@ test("subscription-effective cost views apply $200/mo multipliers and fall back 
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
 	]);
 
-	// ui_spend and pulse: $66.07 / 66.07 ($1) + $45.94 / 45.94 ($1) + $3 / 1 ($3) = $5.
+	// ui_spend and pulse: $66.07 / 66.07 ($1) + $45.94 / 45.94 ($1) = $2; unlisted-model ($3 API) stays out of sub_spend_usd.
 	const pulse = (await data("pulse", `repo=${encodeURIComponent(repo)}&days=7`)).rows[0]!;
 	expect(pulse.spend_usd).toBeCloseTo(115.01, 2);
-	expect(pulse.sub_spend_usd).toBeCloseTo(5, 2);
+	expect(pulse.sub_spend_usd).toBeCloseTo(2, 2);
 
-	// ui_models: Astra and Opus divide by their $200 multipliers; unlisted falls back to 1x.
+	// ui_models: Astra and Opus divide by their $200 multipliers; unlisted yields null and sorts after mapped models.
 	const modelRows = (await data("models")).rows;
 	const astraModel = modelRows.find((r) => r.role === "reviewing" && r.model === "gpt-6.3-astra" && r.size === "M")!;
 	expect(astraModel.sub_spend_usd).toBeCloseTo(1, 2);
 	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
-	expect(unlistedModel.sub_spend_usd).toBeCloseTo(3, 2);
+	expect(unlistedModel.sub_spend_usd).toBeNull();
 
-	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings).
+	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
 	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
 	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
 	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);
@@ -2116,7 +2116,8 @@ test("subscription-effective cost views apply $200/mo multipliers and fall back 
 	expect(astraRev.sub_per_pr_usd).toBeCloseTo(1, 2);
 	expect(astraRev.sub_per_fix_usd).toBeCloseTo(0.5, 2);
 	const unlistedRev = revRows.find((r) => r.model === "unlisted-model")!;
-	expect(unlistedRev.sub_spend_usd).toBeCloseTo(3, 2);
+	expect(unlistedRev.sub_spend_usd).toBeNull();
+	expect(unlistedRev.sub_per_pr_usd).toBeNull();
 
 	// ui_prompt_cache prices gpt-6.3-astra cache reads at $7.6/1M.
 	const cache = await rows<{ model: string; estimated_savings_usd: number; unpriced_cache_read_tokens: string }>(

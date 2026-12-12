@@ -1,5 +1,6 @@
 -- Effective API-value-per-dollar multipliers on $200/mo subscriptions (Claude Ultra, ChatGPT Pro 20x, Google AI
--- Ultra 20x), from https://mypriors.com/subsidies (2026-12-12). Models not listed fall back to 1.0 (API list price).
+-- Ultra 20x), from https://mypriors.com/subsidies (2026-12-12). Models not listed yield NULL in subscription-effective
+-- views so unmapped historical or pay-as-you-go models never mix API dollars into subscription-dollar sums.
 -- Refresh when a vendor changes $200 plan quotas or preliminary readings (GPT-6.3 Astra, Gemini 4 Neon) mature.
 CREATE OR REPLACE VIEW v_subscription_multipliers AS
 SELECT map(
@@ -34,10 +35,10 @@ WITH (SELECT multipliers FROM v_subscription_multipliers) AS multipliers
 SELECT days, toDate(start) AS day, repository, role, harness, tupleElement(part, 1) AS model,
 	tupleElement(part, 2) AS effort, host, uniqExactState(toString(harness), session) AS sessions_state,
 	sum(tupleElement(part, 3)) AS spend, sumIf(tupleElement(part, 3), attributed) AS attributed_spend,
-	sum(tupleElement(part, 3) / if(mapContains(multipliers, ifNull(tupleElement(part, 1), '')),
-		multipliers[ifNull(tupleElement(part, 1), '')], 1.0)) AS sub_spend,
-	sumIf(tupleElement(part, 3) / if(mapContains(multipliers, ifNull(tupleElement(part, 1), '')),
-		multipliers[ifNull(tupleElement(part, 1), '')], 1.0), attributed) AS attributed_sub_spend,
+	sumOrNullIf(tupleElement(part, 3) / multipliers[ifNull(tupleElement(part, 1), '')],
+		mapContains(multipliers, ifNull(tupleElement(part, 1), ''))) AS sub_spend,
+	sumOrNullIf(tupleElement(part, 3) / multipliers[ifNull(tupleElement(part, 1), '')],
+		attributed AND mapContains(multipliers, ifNull(tupleElement(part, 1), ''))) AS attributed_sub_spend,
 	countIf(i = 1 AND NOT exact) AS incomplete_count, countIf(NOT tupleElement(part, 4)) AS incomplete_parts
 FROM (
 	WITH arrayAll(m -> tupleElement(m, 'complete'), models) AS priced_models,
@@ -63,7 +64,7 @@ COMMENT 'Dashboard: session API list-price and $200 subscription-effective spend
 CREATE OR REPLACE VIEW ui_models AS
 WITH (SELECT multipliers FROM v_subscription_multipliers) AS multipliers
 SELECT size, role, model, effort, sessions, cost AS spend_usd,
-	cost / if(mapContains(multipliers, ifNull(model, '')), multipliers[ifNull(model, '')], 1.0) AS sub_spend_usd,
+	if(mapContains(multipliers, ifNull(model, '')), cost / multipliers[ifNull(model, '')], NULL) AS sub_spend_usd,
 	cost_complete AS spend_usd_complete, reviewed_pulls, rounds_per_pull,
 	first_round_findings_per_pull, merged_7d, escaped_7d, 100 * escaped_rate_7d AS escape_pct
 FROM v_model_cells
@@ -118,7 +119,7 @@ SELECT r.shown AS repository, s.size AS size, r.harness AS harness, r.model AS m
 	countIf(s.session = '' OR NOT s.cost_complete OR (c.reviewer != '' AND NOT c.cost_complete)
 		OR (u.reviewer != '' AND NOT u.cost_complete)) AS incomplete_rounds,
 	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost,
-	cost / if(mapContains(multipliers, r.model), multipliers[r.model], 1.0) AS sub_cost
+	if(mapContains(multipliers, r.model), cost / multipliers[r.model], NULL) AS sub_cost
 FROM rounds AS r LEFT JOIN by_round AS o USING (id, unresolved, number, harness, session, round)
 LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
 LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id

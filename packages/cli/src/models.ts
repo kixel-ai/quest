@@ -94,8 +94,9 @@ export interface Ladder<T extends Model = Model> {
  * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
  * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung. Astra 6.3 is
  * the Codex seat on every level: on $200/mo subscriptions Astra 6.3 gets ~46x API value vs Sol 6.2's ~19x, making
- * Astra medium cheaper than Sol xhigh and Astra high comparable while cutting refuted findings and catching more on
- * large PRs; M upgrades the cheaper Opus seat (medium -> high, ~66x subsidy) before L upgrades Astra (medium -> high).
+ * Astra medium cheaper than Sol xhigh and Astra high comparable (on XL PRs `gpt-6.2-astra high` found 3.96 vs 2.36
+ * fixed findings/PR at 16.8% vs 39.5% refuted against `gpt-6.2-sol xhigh`); M upgrades the cheaper Opus seat
+ * (medium -> high, ~66x subsidy) before L upgrades Astra (medium -> high).
  * Neon and Fable advise but never review: Neon raised few valid findings the other seats missed and its usage is the
  * maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews: most of its
  * findings were refuted, and it is weaker than every other writer.
