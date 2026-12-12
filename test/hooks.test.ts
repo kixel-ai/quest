@@ -216,6 +216,27 @@ test("setup configures Antigravity only where its config directory exists", () =
 		["claude", join(home, "claude", "settings.json")],
 		["agy", join(home, ".gemini", "config", "hooks.json")],
 	]);
+	// T3 Code runs agy with each profile as its Gemini directory, so each profile's config gets the hook too.
+	const profiles = join(home, ".t3", "userdata", "providers", "antigravity");
+	mkdirSync(join(profiles, "b", "config"), { recursive: true });
+	mkdirSync(join(profiles, "a", "config"), { recursive: true });
+	mkdirSync(join(profiles, "unlaunched"));
+	writeFileSync(join(profiles, "stray.json"), "{}");
+	const agy = (env: NodeJS.ProcessEnv) =>
+		targets(env)
+			.filter((target) => target.kind === "agy")
+			.map((target) => target.path);
+	expect(agy(env)).toEqual([
+		join(home, ".gemini", "config", "hooks.json"),
+		join(profiles, "a", "config", "hooks.json"),
+		join(profiles, "b", "config", "hooks.json"),
+	]);
+	const t3Home = join(home, "t3");
+	mkdirSync(join(t3Home, "userdata", "providers", "antigravity", "c", "config"), { recursive: true });
+	expect(agy({ ...env, T3CODE_HOME: t3Home })).toEqual([
+		join(home, ".gemini", "config", "hooks.json"),
+		join(t3Home, "userdata", "providers", "antigravity", "c", "config", "hooks.json"),
+	]);
 	// With no home named, setup stops rather than writing the account's own, where os.homedir() would look.
 	const { HOME: _home, USERPROFILE: _profile, ...homeless } = env;
 	expect(() => targets(homeless)).toThrow(`${process.platform === "win32" ? "USERPROFILE" : "HOME"} is unset`);

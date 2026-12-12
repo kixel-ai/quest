@@ -36,4 +36,5 @@ test("tests run with a temporary home, away from the real one", () => {
 	for (const name of ["HOME", "USERPROFILE"]) expect(REAL_HOMES).not.toContain(process.env[name]);
 	expect(process.env.CODEX_HOME).toBeUndefined();
 	expect(process.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+	expect(process.env.T3CODE_HOME).toBeUndefined();
 });

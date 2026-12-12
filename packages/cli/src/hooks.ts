@@ -12,6 +12,7 @@ import {
 	openSync,
 	readFileSync,
 	readSync,
+	readdirSync,
 	realpathSync,
 	writeFileSync,
 } from "node:fs";
@@ -144,18 +145,32 @@ export interface Target {
 /**
  * The settings `quest setup` configures: Claude Code's always; Codex's
  * `hooks.json` when its home directory exists, in `CODEX_HOME` when set, else
- * `~/.codex`; and Antigravity's `~/.gemini/config/hooks.json` when that
- * directory exists.
+ * `~/.codex`; and Antigravity's `hooks.json` in `~/.gemini/config` and in
+ * each T3 Code Antigravity profile's config directory, where they exist.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
 	const codexHome = env.CODEX_HOME || join(home(env), ".codex");
 	if (existsSync(codexHome))
 		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
-	const agyConfig = join(home(env), ".gemini", "config");
-	if (existsSync(agyConfig))
-		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
+	for (const config of [join(home(env), ".gemini", "config"), ...t3AntigravityConfigs(env)])
+		if (existsSync(config))
+			found.push({ kind: "agy", name: "Antigravity", path: join(config, "hooks.json"), hooks: AGY_HOOKS });
 	return found;
+}
+
+/**
+ * Each T3 Code Antigravity profile's config directory, existing or not. T3 Code runs `agy acp --gemini-dir <profile>`,
+ * so agy reads that profile's `config/hooks.json` rather than `~/.gemini`'s, which T3 Code does not link in.
+ * Profiles live in `providers/antigravity/<profile>` under `$T3CODE_HOME/userdata`, or else `~/.t3/userdata`.
+ */
+function t3AntigravityConfigs(env: NodeJS.ProcessEnv = process.env): string[] {
+	const profiles = join(env.T3CODE_HOME || join(home(env), ".t3"), "userdata", "providers", "antigravity");
+	if (!existsSync(profiles)) return [];
+	return readdirSync(profiles, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => join(profiles, entry.name, "config"))
+		.sort();
 }
 
 /**
