@@ -466,20 +466,6 @@ export const queries = {
 			reason, waits, wait_seconds FROM ui_host_waits WHERE ${WINDOW} AND ${HOST} AND ${REPO}
 			ORDER BY wait_seconds DESC, host, kind, reason, command`,
 	},
-	shellCpu: {
-		title: "Shell group CPU",
-		description:
-			"Overlapping calls share one CPU measurement. Ambiguous historical copies have a separate total that may count the same CPU more than once.",
-		sql: `SELECT host, attribution, groups, recorded_copies, cpu_hours FROM ui_shell_cpu
-			WHERE ${WINDOW} AND ${HOST} ORDER BY host, attribution`,
-	},
-	shellExits: {
-		title: "Shell exit statuses by command",
-		description: "Exit totals cover calls with a status reported by the harness and host metrics enabled.",
-		sql: `SELECT host, ${shown()} AS repository, command, calls, measured_exits,
-			nonzero_exits FROM (SELECT * FROM ui_shell_exits WHERE ${WINDOW} AND ${HOST} AND ${REPO_ID})
-			ORDER BY nonzero_exits DESC, calls DESC, host, command, repository`,
-	},
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
 		description:

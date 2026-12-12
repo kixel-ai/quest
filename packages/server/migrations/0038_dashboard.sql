@@ -2,15 +2,6 @@
 DROP USER IF EXISTS quest_grafana;
 DROP SETTINGS PROFILE IF EXISTS quest_grafana;
 
--- Expand windows separately from v_shell_cpu's own ARRAY JOIN. Inlining both
--- expansions gives them the same internal column name on deployed ClickHouse.
-CREATE OR REPLACE VIEW ui_shell_cpu AS
-SELECT days, host, attribution, count() AS groups, sum(copies) AS recorded_copies,
-	sum(cpu_ms) / 3600000 AS cpu_hours
-FROM v_shell_cpu CROSS JOIN (SELECT arrayJoin([1, 7, 30]) AS days) AS windows
-WHERE start >= now64(3) - toIntervalDay(days) AND start <= now64(3)
-GROUP BY days, host, attribution;
-
 ALTER TABLE app_repositories ADD COLUMN IF NOT EXISTS archived Bool DEFAULT false;
 
 -- A completed listing, even one with no issues, establishes coverage. A newer

@@ -1433,15 +1433,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 					complete: true,
 				},
 			],
-			raw: JSON.stringify({
-				shell: [
-					{
-						cpu: 1,
-						shared: false,
-						calls: [{ command: "hop-cmd", start: iso(at - 500), end: iso(at - 400) }],
-					},
-				],
-			}),
 		});
 	await insert(db, "sessions", [
 		hopSession("hop-a", "kq/hopped", ID.unnamed, now - 2000),
@@ -1449,32 +1440,23 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		hopSession("hop-c", "kq/hopped", ID.hopper, now - 1000),
 		hopSession("hop-d", "kq/hopped", 0, now - 4 * DAY),
 	]);
-	const panel = async (id: "shellExits" | "promptCache", repo?: string) =>
+	const panel = async (repo = "") =>
 		(
-			await rows<{
-				repository: string;
-				command?: string;
-				model?: string;
-				calls?: number;
-				cache_read_tokens?: number;
-			}>(db, queries[id].sql, { ...numbers, ...parameters(new URLSearchParams({ repo: repo ?? "" })) })
+			await rows<{ repository: string; model: string; cache_read_tokens: number }>(db, queries.promptCache.sql, {
+				...numbers,
+				...parameters(new URLSearchParams({ repo })),
+			})
 		)
-			.filter(({ command, model }) => command === "hop-cmd" || model === "hop-model")
-			.map(({ repository, calls, cache_read_tokens }) => ({ repository, count: calls ?? cache_read_tokens }))
+			.filter(({ model }) => model === "hop-model")
+			.map(({ repository, cache_read_tokens }) => ({ repository, count: cache_read_tokens }))
 			.sort((a, b) => a.repository.localeCompare(b.repository));
-	for (const [id, unit] of [
-		["shellExits", 1],
-		["promptCache", 100],
-	] as const) {
-		const all = [
-			{ repository: "kq/hopped", count: unit },
-			{ repository: "kq/hopped (id 0)", count: unit },
-			{ repository: `kq/nobody (id ${ID.unnamed})`, count: 2 * unit },
-		];
-		expect(await panel(id)).toEqual(all);
-		for (const { repository } of all)
-			expect(await panel(id, repository)).toEqual(all.filter((row) => row.repository === repository));
-	}
+	const expectedCache = [
+		{ repository: "kq/hopped", count: 100 },
+		{ repository: "kq/hopped (id 0)", count: 100 },
+		{ repository: `kq/nobody (id ${ID.unnamed})`, count: 200 },
+	];
+	expect(await panel()).toEqual(expectedCache);
+	for (const row of expectedCache) expect(await panel(row.repository)).toEqual([row]);
 
 	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:
 	// one its post's ID does not cover, and one a post by the name's next holder carried with that holder's ID. Each

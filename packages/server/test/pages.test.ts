@@ -37,6 +37,12 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		const { data } = await get("/dashboard/" + name);
 		for (const key of Object.keys(pages[name as keyof typeof pages]))
 			expect(Array.isArray(data[key]), key).toBe(true);
+		if (name === "models") {
+			expect(data.cohorts).toEqual([]);
+			const [coverage] = data.assignmentCoverage as { unknown: string; total: string }[];
+			expect(Number(coverage!.total)).toBeGreaterThan(0);
+			expect(coverage!.unknown).toBe(coverage!.total);
+		}
 		if (name === "overview") {
 			expect(data.expected).toEqual(["absent"]);
 			expect(data.repositories).toHaveLength(4);
@@ -54,10 +60,10 @@ test("every report accepts its named filters and the default window", async () =
 		const result = await get("/reports/" + name + filter);
 		expect(result.rows.length).toBeLessThanOrEqual(100);
 	});
-	const result = await get("/reports/shellCpu?days=7");
+	const result = await get("/reports/hostCommands?days=7");
 	const source = await rows<{ hours: number }>(
 		db,
-		"SELECT sum(cpu_ms)/3600000 hours FROM v_shell_cpu WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)",
+		"SELECT sum(cpu_ms)/3600000 hours FROM host_gate_runs FINAL WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)",
 	);
 	expect(source[0]!.hours).toBeGreaterThan(0);
 	expect(result.rows.reduce((n: number, x: { cpu_hours: number }) => n + x.cpu_hours, 0)).toBeCloseTo(

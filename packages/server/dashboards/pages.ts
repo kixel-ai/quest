@@ -74,6 +74,10 @@ export const pages = {
     FROM ui_reviewers
     GROUP BY ALL
     ORDER BY p DESC`,
+		assignmentCoverage: `SELECT countIf(missing) AS unknown, count() AS total FROM (
+      SELECT repository_id, number, countIf(notEmpty(cohort) AND notEmpty(arm)) = 0 AS missing
+      FROM v_session_pulls WHERE repository_id>0 AND role IN ('implementing','iterating')
+      AND start>=now64(3)-INTERVAL 14 DAY GROUP BY repository_id,number)`,
 		cohorts: `WITH mature AS (SELECT repository_id,number,landed_at FROM v_landed WHERE repository_id>0 AND landed_at <= now64(3)-INTERVAL 7 DAY),
     escaped AS (SELECT DISTINCT b.repository_id AS id,b.culprit AS pr FROM v_breakages b INNER JOIN mature l
     ON b.repository_id=l.repository_id AND b.culprit=l.number WHERE b.at BETWEEN l.landed_at AND l.landed_at+INTERVAL 7 DAY)

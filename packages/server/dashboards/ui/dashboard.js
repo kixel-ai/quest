@@ -758,7 +758,7 @@ function models() {
 							money(x.a) + (x.complete ? "" : " *"),
 							num(x.l),
 							num(x.f),
-							x.d ? `<span class="${x.b ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
+							x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
 						]),
 					)
 				: empty("No matching cells.")) +
@@ -782,25 +782,26 @@ function models() {
 					num(x.f),
 					num(x.b),
 					num(x.n),
-					x.f && x.c != null ? money(x.c / x.f) : "—",
+					x.f > 0 && x.c != null ? money(x.c / x.f) : "—",
 				]),
 			) + note("Lifetime · PRs can have multiple seats. Missing prices are excluded."),
 		);
 	} else if (analysis === "Tests") {
-		let ks = uniq(D.cohorts.map((x) => x.k));
+		const ks = uniq(D.cohorts.map((x) => x.k));
+		const coverage = D.assignmentCoverage[0];
 		body = stack(
 			`<div class="cards">${join(ks, (k) => {
 				let rows = D.cohorts.filter((x) => x.k === k),
 					n = sum(rows, (x) => x.n);
 				return panel(
 					e(k),
-					`<div class="pad divider"><div class="stack">${join(rows, (x) => `<div><div class="split"><b class="${x.a === "A" ? "blue" : "gold"}">Arm ${e(x.a)}</b><span class="mono">${x.n} PRs · ${pct(ratio(x.n, n))}</span></div><div style="padding:9px 0">${meter(ratio(x.n, n), x.a === "A" ? "blue" : "gold")}</div><div class="split"><small>${money(x.c / x.n)} API / PR</small><small>${x.d ? x.b + " / " + x.d + " escapes" : "No mature PRs"}</small></div></div>`)}</div></div>`,
+					`<div class="pad divider"><div class="stack">${join(rows, (x) => `<div><div class="split"><b class="${x.a === "A" ? "blue" : "gold"}">Arm ${e(x.a)}</b><span class="mono">${x.n} PRs · ${pct(ratio(x.n, n))}</span></div><div style="padding:9px 0">${meter(ratio(x.n, n), x.a === "A" ? "blue" : "gold")}</div><div class="split"><small>${money(x.c / x.n)} API / PR</small><small>${x.d > 0 ? x.b + " / " + x.d + " escapes" : "No mature PRs"}</small></div></div>`)}</div></div>`,
 					pill("Observed", "green"),
 				);
 			})}</div>` +
 				(!ks.length ? empty("No writer assignments linked to PRs in this window.") : "") +
 				note(
-					"Linked writing and iteration sessions · trailing 14 days. Distinct PRs per arm, with seven days of follow-up for escapes. Eligibility, overrides and other experiments are not recorded. Costs exclude later fixes.",
+					`Unknown assignment for ${num(coverage.unknown)} of ${num(coverage.total)} linked writer PRs over 14 days. These may include ineligible PRs and are excluded from arm totals. Each arm counts distinct PRs. Escapes use seven days of follow-up. Costs exclude later fixes.`,
 				),
 		);
 	} else {
@@ -1088,7 +1089,7 @@ function performancePage() {
 					n = hits + sum(xs, (x) => x[m]),
 					val = ratio(hits, n),
 					ds = uniq(xs.map((x) => time(x.x)));
-				if (!xs.length)
+				if (!n)
 					return panel(
 						k === "mbx" ? "mbx · server lookups" : "Task cache · host reports",
 						empty("No lookups reported."),

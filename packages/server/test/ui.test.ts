@@ -1057,11 +1057,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		cost: 1,
 		complete: true,
 	};
-	const measured = { command: "git status", start, end, exit: 3 };
-	const identified = { groupId: "a".repeat(64), calls: [measured], cpu: 130, shared: true };
-	const historical = { calls: [{ command: "git diff", start, end }], cpu: 200, shared: true };
-	const older = { ...historical, calls: [{ command: "git diff", start: iso(hour + 1100), end }], cpu: 300 };
-	const record = (session: string, parent: string | null, shell: unknown[], models: unknown[] = []) => ({
+	const record = (session: string, parent: string | null, models: unknown[] = []) => ({
 		harness: "codex",
 		session,
 		parent,
@@ -1077,7 +1073,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		end,
 		waits: [],
 		gated: [],
-		shell,
+		shell: null,
 		split: null,
 		routing: null,
 		rulesVersion: "dev",
@@ -1085,15 +1081,11 @@ test("host uploads, late events and record retries reach the distilled operation
 	const records = {
 		repositoryId: repositoryId(repository),
 		records: [
-			record(sessionId, null, [identified, historical], [model]),
-			record("middle", sessionId, []),
-			record("child", "middle", [
-				{ ...identified, calls: [{ ...measured, start: iso(hour + 1200), exit: null }] },
-				historical,
-				older,
-			]),
-			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
-			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
+			record(sessionId, null, [model]),
+			record("middle", sessionId),
+			record("child", "middle"),
+			record("unrelated", null, [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
 		],
 		breakages: [],
 	};
@@ -1283,26 +1275,6 @@ test("host uploads, late events and record retries reach the distilled operation
 			}),
 		]),
 	);
-	expect((await data("shellCpu", filter)).rows).toEqual([
-		expect.objectContaining({
-			attribution: "deduplicated",
-			groups: 2,
-			recorded_copies: 4,
-			cpu_hours: 330 / 3_600_000,
-		}),
-		expect.objectContaining({
-			attribution: "historical shared (ambiguous)",
-			groups: 2,
-			recorded_copies: 2,
-			cpu_hours: 500 / 3_600_000,
-		}),
-	]);
-	expect((await data("shellExits", filter)).rows[0]).toMatchObject({
-		command: "git status",
-		calls: 2,
-		measured_exits: 1,
-		nonzero_exits: 1,
-	});
 	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
