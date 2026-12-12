@@ -243,10 +243,11 @@ const argv = process.argv.slice(2);
 const stdin = fs.readFileSync(0, "utf8");
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(k)));
 logged({ argv, stdin, env, cwd: process.cwd() });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
+const effort = argv.find((arg) => arg.startsWith("model_reasoning_effort="))?.split("=")[1]?.replace(/^"|"$/g, "");
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
 // Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
@@ -341,7 +342,8 @@ if (argv[1] === "review") {
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	event({ type: "thread.started", thread_id: "thread-classify" });
+	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-classify";
+	event({ type: "thread.started", thread_id: threadId });
 	const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
 	if (failing.includes("codex-rejected")) {
 		event({ type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header" } });
