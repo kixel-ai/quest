@@ -212,6 +212,10 @@
                   }
                 );
                 rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
+                mixed = extra: (fixtureOf rustSrc ({ ts = true; } // extra)).devShells.${system};
+                languages = mixed { };
+                otherRust = mixed { rust.profile = "default"; };
+                otherCli = mixed { overlays = [ (_: _: { gh = pkgs.hello; }) ]; };
                 tsBiomeFixture = fixtureOf tsBiomeSrc {
                   fmt = {
                     settings.formatter.biome.excludes = [ "gen/**" ];
@@ -232,6 +236,18 @@
               assert fixture.checks.${system} ? quest;
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
+              # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.
+              assert languages.js.drvPath == otherRust.js.drvPath;
+              assert languages.rust.drvPath != otherRust.rust.drvPath;
+              assert languages.js.drvPath == otherCli.js.drvPath;
+              assert languages.default.drvPath != otherCli.default.drvPath;
+              assert builtins.elem (pkgs.lib.getName pkgs.shellcheck) (
+                map pkgs.lib.getName languages.lint.nativeBuildInputs
+              );
+              assert builtins.elem "uv" (
+                map pkgs.lib.getName (fixtureOf pySrc { }).devShells.${system}.py.nativeBuildInputs
+              );
+              assert !((fixtureOf rustSrc { rust = false; }).devShells.${system} ? rust);
               # Auto-detection wires language tools and respects explicit overrides.
               assert builtins.elem "rust-minimal" rustNames;
               assert builtins.elem "rust-default" rustDefaultNames;

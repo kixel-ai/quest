@@ -86,6 +86,7 @@ import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
+import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
@@ -150,7 +151,9 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
+	checkPin,
 	hook as handleHook,
+	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
@@ -359,7 +362,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run the tests the repository's quest.toml declares in [tests.<name>] for a tier, and the [setup.<name>] " +
 				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
-				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
+				"nix = false. Both tests and setup steps can select a Nix shell with dev_shell (default: default). " +
+				"A task (a test or a setup step) starts once every task it runs after passed, so " +
 				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Unless given --all or explicit units, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
@@ -441,9 +445,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
-				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
@@ -461,9 +466,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
 				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
-				"--no-cache bypasses both caches. " +
-				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
-				"environments) and uses the remote cache for reads only. " +
+				"--no-cache bypasses all caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
+				"and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
@@ -588,9 +593,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 		});
 
-	program
-		.command("cache")
-		.summary("Publish to Kixel Quest's Nix binary cache")
+	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
+	cache
+		.command("serve")
+		.summary("Serve quest test passes over HTTP on loopback or a tailnet")
+		.description(
+			"Bind directly to a loopback or Tailscale IP and print the URL for QUEST_TASK_CACHE_URL. " +
+				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
+				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
+				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
+				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+		)
+		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
+		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
+		.option(
+			"--max-bytes <bytes>",
+			"Pass size budget, least recently used evicted first",
+			positiveInteger("max-bytes"),
+			256 * 1024 * 1024,
+		)
+		.option("--read-token-file <path>", "Read-only token for QUEST_TASK_CACHE_URL_TOKEN", nonEmpty)
+		.option("--write-token-file <path>", "Read-write token for QUEST_TASK_CACHE_URL_WRITE_TOKEN", nonEmpty)
+		.action((options: CacheOptions) => {
+			settle(serveCache(options, print, warn), () => undefined);
+		});
+	cache
 		.command("push")
 		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
 		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
@@ -602,8 +629,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
 				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
 				"job keeps each one rooted until the push ends.\n\n" +
-				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
-				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Run it directly in the repository's .github/workflows/nix-cache.yml with permissions: id-token: write. " +
+				"It authenticates each request with the job's OIDC token for the audience kixel.quest, failing before " +
+				"it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
 				"the CI cache, which expires a path 30 days after its last upload, and its protected v* tag run, or a tag run " +
 				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
@@ -3550,6 +3578,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
+				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3569,9 +3598,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
 		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
-			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, and --packs name different hooks");
+		.addOption(
+			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
+				.choices(PIN_COMMANDS)
+				.hideHelp(),
+		)
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
+			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
+			if (options.pin) {
+				checkPin(options.pin, { env: process.env, entry: out.entry });
+				return;
+			}
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
@@ -3579,6 +3617,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			out.stdout(
 				handleHook(JSON.parse(readFileSync(0, "utf8")), {
 					env: process.env,
+					entry: out.entry,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,
