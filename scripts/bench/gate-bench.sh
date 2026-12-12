@@ -11,6 +11,10 @@
 #       process tree, so the gate's own cost is gated less bypassed. Gated
 #       callers take priority, which skips the queue and the budgets, so other work
 #       on the host does not add admission polling to the measure.
+#   scripts/bench/gate-bench.sh handoff [runs]
+#       Slot handoff: against a fresh ledger, one caller holds the whole CPU
+#       budget while another queues behind it; the holder releases at a random
+#       moment, and the summary gives how long the queued caller took to start.
 #   scripts/bench/gate-bench.sh gated|ungated <suites> [cpus]
 #       Start <suites> unit test suites at once, each in its own detached
 #       worktree of HEAD, through the gate or bypassing it. `cpus` is a taskset
@@ -37,7 +41,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-    echo "usage: $0 overhead [runs] | $0 parallel [gates] [rounds] | $0 gated|ungated <suites> [cpus]" >&2
+    echo "usage: $0 overhead [runs] | $0 handoff [runs] | $0 parallel [gates] [rounds] | $0 gated|ungated <suites> [cpus]" >&2
     exit 2
 }
 
@@ -69,6 +73,27 @@ overhead() {
             console.log(Math.round(performance.now() - start));
         }')
     echo "runs=$runs $(stats bypass_ms "${bypass[@]}")$(stats admit_ms "${admit[@]}")"
+}
+
+handoff() {
+    local runs=${1:-20} waits=()
+    # shellcheck disable=SC2016 # Bun expands it.
+    mapfile -t waits < <(BENCH_GATE="$root/packages/cli/src/gate.ts" BENCH_WORK="$work" BENCH_RUNS="$runs" bun --eval '
+        const { admit, fileHost, hostLimits, release } = await import(process.env.BENCH_GATE);
+        const limits = hostLimits();
+        // The whole CPU budget and no memory, so only the holder, never the host, keeps the next caller waiting.
+        const charge = { cpu: limits.cpu, memory: 1 };
+        for (let i = 0; i < Number(process.env.BENCH_RUNS); i++) {
+            const host = fileHost(`${process.env.BENCH_WORK}/handoff.${i}`);
+            const held = await admit(limits, host, new AbortController().signal, { charge });
+            let freed = 0;
+            const next = admit(limits, host, new AbortController().signal, { charge }).then(() => performance.now() - freed);
+            await Bun.sleep(300 + Math.random() * 500);
+            freed = performance.now();
+            release(host, held.id);
+            console.log(Math.round(await next));
+        }')
+    echo "runs=$runs $(stats handoff_ms "${waits[@]}")"
 }
 
 parallel() {
@@ -149,6 +174,7 @@ contend() {
 
 case ${1:-} in
     overhead) overhead "${@:2}" ;;
+    handoff) handoff "${@:2}" ;;
     parallel) parallel "${@:2}" ;;
     gated | ungated) contend "$@" ;;
     *) usage ;;
