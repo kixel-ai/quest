@@ -26,7 +26,7 @@ What to check each milestone:
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up quest if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**
-   - Routine weekly/upgrade `just review-sandbox` runs are owned by [review-sandbox-schedule.md](/quest/m1/review-sandbox-schedule.md). Run `just review-sandbox` through `quest gate` here whenever bumping a pinned model ID or checking a new CLI (rechecking [openai/codex#49333](https://github.com/openai/codex/issues/49333), print-mode `statusLine`, and Codex worktree hooks).
+   - `just review-sandbox` runs weekly and on each CLI upgrade from timers on signed-in hosts (host configuration), ending with each CLI's version and status. Run `just review-sandbox` through `quest gate` here whenever bumping a pinned model ID or checking a new CLI (rechecking [openai/codex#49333](https://github.com/openai/codex/issues/49333), print-mode `statusLine`, and Codex worktree hooks).
 4. **Recurrence:**
    - The PR that finishes this run creates the next milestone's run carrying forward updated pins, tallies, and check-first notes.
 
@@ -44,4 +44,3 @@ What to check each milestone:
 - [Read out L Neon backup writer pilot](/quest/m1/l-neon-writer-readout.md) - L backup writer pilot readout
 - [Read out XL Neon backup writer pilot](/quest/m1/xl-neon-writer-readout.md) - XL backup writer pilot readout
 - [Read out pre-start quest advice A/B](/quest/m1/plan-advice-readout.md) - pre-start advice A/B readout
-- [Prepare review-sandbox for scheduled weekly and CLI-upgrade runs](/quest/m1/review-sandbox-schedule.md) - owns recurring `just review-sandbox` host timers

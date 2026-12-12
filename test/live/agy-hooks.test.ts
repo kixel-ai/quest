@@ -19,8 +19,6 @@ import { strippedEnvironment } from "../../packages/cli/src/agent";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
 
-const installed = spawnSync("agy", ["--version"], { encoding: "utf8" }).status === 0;
-
 interface Step {
 	step_type?: string;
 	state?: string;
@@ -33,7 +31,7 @@ afterEach(() => {
 	if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", () => {
+test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
 	scratch = realpathSync(mkdtempSync(join(tmpdir(), "quest-live-agy-hooks-")));
 	const repo = join(scratch, "repo");
 	mkdirSync(repo);
