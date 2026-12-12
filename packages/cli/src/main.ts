@@ -438,9 +438,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
-				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
@@ -458,9 +459,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
 				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
-				"--no-cache bypasses both caches. " +
-				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
-				"environments) and uses the remote cache for reads only. " +
+				"--no-cache bypasses all caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
+				"and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +

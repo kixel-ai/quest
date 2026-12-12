@@ -470,6 +470,9 @@ inputs = ["schema/"]
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
 	expect(selected(["other/flake.nix"])).toEqual([]);
+	expect(selected(["package.json", "Cargo.toml", "pyproject.toml", "rust-toolchain.toml", ".github/test"])).toEqual(
+		[],
+	);
 	expect(selected(["src/a"])).toEqual(["check", "host", "gen", "generated"]);
 });
 

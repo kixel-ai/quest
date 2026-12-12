@@ -22,7 +22,6 @@ Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in
 ## Required
 
 - [Export per-language dev shells from mkFlake and add optional dev_shell key to quest.toml](/quest/m0/ci/per-task-shells.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
-- [Pre-key dev-shell derivation lookup in quest test](/quest/m0/ci/dev-shell-eval-prekey.md) - prioritized ahead of hosted-nightly rollout to unblock `moq-dev/moq.pro` per-route `quest test` calls
 - [Eliminate per-package JS workspace discovery and input-digest overhead in quest test](/quest/m0/ci/js-workspace-cache-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq` warm JS check/test reruns
 
 ## Related
