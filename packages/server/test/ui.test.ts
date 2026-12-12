@@ -16,7 +16,20 @@ import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ALL, type Value, interpolate } from "./grafana";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
 const STREAMS = [
@@ -60,6 +73,7 @@ async function data(id: QueryId, query = "") {
 		host: ALL,
 		milestone: ALL,
 		state: ALL,
+		cell: ALL,
 		...Object.fromEntries(new URLSearchParams(query)),
 	};
 	const response = await send(grafana, interpolate(queries[id].sql, variables), {
@@ -111,7 +125,7 @@ afterAll(async () => {
 test("every panel's query handles an empty store", async () => {
 	// The totals are one row each, each daily count chart lists the window's 8 dates (7 days back to today), and stream
 	// freshness lists every stream.
-	const totals = ["pulse", "health", "attribution"];
+	const totals = ["pulse", "health", "attribution", "prCoverageTotals"];
 	const filled = ["spend", "escapes", "rework", "queue"];
 	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
 		const result = await data(
@@ -464,7 +478,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("models")).rows).toContainEqual(
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
-	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
+	// The retired shadow seat stays out of reviewer ROI.
+	expect((await data("reviewers", filter)).rows).toEqual([]);
 	for (const id of ["prCost", "questCost"] as const)
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
 	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
@@ -551,6 +566,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		round({ repository, number: 3, session: "partial", model }),
 		round({ repository, number: 3, session: "missing", model }),
 	]);
+	await insert(db, "review_findings", [finding({ repository, number: 2, session: "partial" })]);
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);

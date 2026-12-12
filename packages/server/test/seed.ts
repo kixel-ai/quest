@@ -141,6 +141,25 @@ export function round(fields: Record<string, unknown>): Record<string, unknown> 
 	});
 }
 
+export function finding(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		number: 1,
+		harness: "codex",
+		session: "r",
+		round: 1,
+		note: false,
+		finding: 1,
+		path: "src/a.ts",
+		line_start: 1,
+		line_end: null,
+		severity: "medium",
+		title: "A finding",
+		body: null,
+		...fields,
+	};
+}
+
 export function reviewRun(fields: Record<string, unknown>): Record<string, unknown> {
 	return identified({
 		repository: "kixel-ai/quest",

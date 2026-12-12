@@ -3978,7 +3978,12 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. A query may read the raw
+their price is complete), and `v_session_pulls`. The Cost & Routing dashboard's
+routing panels read one row per PR from `ui_writer_pulls` (the writer that ran,
+lifetime cost with later fixes, hand-backs, and mature 7- and 28-day escapes),
+`ui_reviewer_pulls` (each reviewer seat's cost, finding outcomes, unique
+catches, and missed escapes), `ui_experiment_pulls` (each PR's A/B arm), and
+`ui_pr_coverage` (each landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 The `transcripts` table holds the session transcripts hosts upload, one line

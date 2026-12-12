@@ -12,6 +12,7 @@ import {
 	row,
 	stats,
 	table,
+	xy,
 } from "./grafana";
 import { MILESTONE_ORDER, shown } from "./queries";
 
@@ -19,6 +20,15 @@ import { MILESTONE_ORDER, shown } from "./queries";
 export const UID_PREFIX = "quest-";
 /** PR Detail's UID, which PR rows link to. */
 export const PR_DETAIL = "quest-pr";
+
+/** Cost & Routing's UID, whose cell rows link to the PRs behind them. */
+const COST = "quest-cost";
+
+/** Lists a routing cell's PRs in the PRs behind a cell table, for the selected repository. */
+const cellPulls: Link = {
+	title: "PRs behind this cell",
+	url: `/d/${COST}?var-cell=\${__data.fields.cell}&\${repo:queryparam}`,
+};
 
 /** Bugs & Follow-ups' UID, which Quest build rows link to. */
 const QUALITY = "quest-quality";
@@ -85,9 +95,10 @@ const overview = dashboard({
 });
 
 const cost = dashboard({
-	uid: "quest-cost",
+	uid: COST,
 	title: "Cost & Routing",
-	description: "Spend, model quality, reviewer returns, lifetime quest and PR cost, PR lifecycles, and Quest builds.",
+	description:
+		"Spend, the writer frontier, reviewer ROI, A/B cohorts, PR coverage, lifetime quest and PR cost, PR lifecycles, and Quest builds.",
 	variables: [
 		repo(
 			"SELECT repository FROM ui_spend WHERE days = 30",
@@ -96,6 +107,13 @@ const cost = dashboard({
 		),
 		days,
 		customVariable("dimension", "Spend dimension", ["repository", "role", "harness", "model", "effort", "host"]),
+		queryVariable(
+			"cell",
+			"Cell",
+			`SELECT cell FROM (SELECT repository, cell FROM ui_writer_pulls UNION DISTINCT SELECT repository, cell FROM ui_reviewer_pulls
+				UNION DISTINCT SELECT repository, cell FROM ui_experiment_pulls)
+				WHERE $__conditionalAll(repository = \${repo:sqlstring}, $repo) GROUP BY cell ORDER BY cell`,
+		),
 	],
 	drafts: [
 		chart("spend", { w: 12, h: 9 }, { unit: "currencyUSD", bars: true, right: { incomplete_sessions: "none" } }),
@@ -105,7 +123,31 @@ const cost = dashboard({
 			{ unit: "currencyUSD", bars: true, hidden: ["sessions", "incomplete_costs"] },
 		),
 		table("models", { w: 24, h: 10 }),
-		table("reviewers", { w: 24, h: 9 }),
+		row("Writer frontier"),
+		xy(
+			"writerEscapes",
+			{ w: 12, h: 9 },
+			{ unit: "percent", x: { field: "mean_usd", unit: "currencyUSD" }, hidden: ["prs"] },
+		),
+		xy(
+			"writerFindings",
+			{ w: 12, h: 9 },
+			{ unit: "none", x: { field: "mean_usd", unit: "currencyUSD" }, hidden: ["prs"] },
+		),
+		table("writers", { w: 24, h: 10 }, { prs: cellPulls }),
+		row("Reviewer ROI"),
+		xy(
+			"reviewerRoi",
+			{ w: 8, h: 10 },
+			{ unit: "none", x: { field: "per_pr_usd", unit: "currencyUSD" }, hidden: ["prs"] },
+		),
+		table("reviewers", { w: 16, h: 10 }, { prs: cellPulls }),
+		row("A/B cohorts and coverage"),
+		table("experiments", { w: 24, h: 8 }, { prs: cellPulls }),
+		stats("prCoverageTotals", { w: 8, h: 8 }),
+		table("prCoverage", { w: 16, h: 8 }),
+		table("cellPulls", { w: 24, h: 10 }, { title: prDetail }),
+		row("Lifetime cost and lifecycles"),
 		table("questCost", { w: 12, h: 10 }),
 		table("prCost", { w: 12, h: 10 }, { title: prDetail }),
 		bars("lifecycleStages", { w: 12, h: 10 }, { unit: "ms", hidden: ["prs"] }),

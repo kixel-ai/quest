@@ -22,5 +22,5 @@ Implementation design (`packages/core/src/core/risk.ts`, `packages/core/src/gith
 2. **Telemetry & server compatibility (expand-before-contract):**
    - Keep existing ClickHouse historical columns/views readable for past `risk_tier` rows while making `risk` / `classifier` optional or omitted in new `review_runs` payloads (retiring `quest/m0/telemetry/posted-override.md` and scoping `insight/` dashboards to historical `risk_tier` rows only) so `server-skew` passes cleanly.
 3. **Cross-quest alignment, docs, skills, and tests:**
-   - [Adversarial breaker](/quest/m1/adversarial-breaker/README.md) eligibility is aligned to PR size (`L`-`XL`) rather than `tier === "high"`, and [insight/routing-view.md](/quest/m1/insight/routing-view.md), [model-check.md](/quest/m1/model-check.md), and [review-range.md](/quest/m2/review-range.md) drop live risk-tier / classifier scope.
+   - [Adversarial breaker](/quest/m1/adversarial-breaker/README.md) eligibility is aligned to PR size (`L`-`XL`) rather than `tier === "high"`, and [model-check.md](/quest/m1/model-check.md), and [review-range.md](/quest/m2/review-range.md) drop live risk-tier / classifier scope.
    - Update `assets/AGENTS.md`, `assets/skills/{review,merge,iterate,run}.md`, `CONTRIBUTING.md`, and `README.md` to remove `RISK.md` and `low`/`medium`/`high` tier references, and prune obsolete risk-classifier tests.

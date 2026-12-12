@@ -134,7 +134,7 @@ test("Quest build rows open Bugs & Follow-ups for the selected repository", () =
 	expect(links.map((link) => link.url)).toEqual(["/d/quest-quality?${repo:queryparam}"]);
 });
 
-test("open PR, PR cost, lifecycle, and dismissal escape rows link to PR Detail", () => {
+test("open PR, PR cost, lifecycle, dismissal escape, and cell rows link to PR Detail", () => {
 	const linked = dashboards.flatMap((d) =>
 		panels(d.panels).filter((p) =>
 			JSON.stringify(p.fieldConfig?.overrides ?? []).includes(`/d/${PR_DETAIL}?var-repo=`),
@@ -146,7 +146,21 @@ test("open PR, PR cost, lifecycle, and dismissal escape rows link to PR Detail",
 		"Open pull requests",
 		"PR escapes after a dismissal",
 		"PR review rounds",
+		"PRs behind a cell",
 	]);
+});
+
+test("writer, reviewer and A/B rows list their PRs, and XY charts read their x field first", () => {
+	const cost = dashboards.find((d) => d.uid === "quest-cost")!;
+	const linked = panels(cost.panels).filter((p) =>
+		JSON.stringify(p.fieldConfig?.overrides ?? []).includes("var-cell="),
+	);
+	expect(linked.map((p) => p.title).sort()).toEqual(["A/B cohorts", "Reviewer ROI", "Writer frontier"]);
+	// Grafana maps an XY chart's first numeric field to x, so each query selects its label, then x.
+	for (const panel of panels(cost.panels).filter((p) => p.type === "xychart")) {
+		const x = panel.fieldConfig!.overrides.find((o) => o.properties.some((p) => p.value === "currencyUSD"))!;
+		expect(panel.targets![0]!.rawSql, panel.title).toStartWith(`SELECT cell, ${x.matcher.options},`);
+	}
 });
 
 test("the interpolation drops a filter for All, quotes values, and parses nested macro arguments", () => {
