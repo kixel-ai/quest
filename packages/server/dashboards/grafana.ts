@@ -74,7 +74,7 @@ export interface GridPos {
 
 export interface Panel {
 	id: number;
-	type: "table" | "timeseries" | "barchart" | "stat" | "row";
+	type: "table" | "timeseries" | "barchart" | "xychart" | "stat" | "row";
 	title: string;
 	description?: string;
 	gridPos: GridPos;
@@ -210,6 +210,13 @@ function tableOverrides(): Override[] {
 			matcher: { id: "byName", options: "size" },
 			properties: [
 				{ id: "mappings", value: [colors(SIZE_COLORS)] },
+				{ id: "custom.cellOptions", value: { type: "color-text" } },
+			],
+		},
+		{
+			matcher: { id: "byName", options: "thin" },
+			properties: [
+				{ id: "mappings", value: [colors({ true: "orange" })] },
 				{ id: "custom.cellOptions", value: { type: "color-text" } },
 			],
 		},
@@ -356,6 +363,44 @@ export function bars(id: QueryId, size: { w: number; h: number }, options: BarOp
 			groupWidth: 0.7,
 			barWidth: 0.9,
 			xTickLabelRotation: 0,
+			legend: { displayMode: "list", placement: "bottom", showLegend: true },
+			tooltip: { mode: "multi" },
+		},
+	};
+}
+
+/** XY options: the y fields' unit, the x field and its unit, and fields left off the plot. */
+export interface XyOptions {
+	unit: string;
+	x: { field: string; unit: string };
+	hidden?: string[];
+}
+
+/**
+ * Points, one per row, labeled by the query's first, text column: its first numeric field, `x`, across, and each
+ * other numeric field a series up, as Grafana's automatic mapping reads them.
+ */
+export function xy(id: QueryId, size: { w: number; h: number }, options: XyOptions): Draft {
+	return {
+		...size,
+		type: "xychart",
+		title: query(id).title,
+		description: query(id).description,
+		datasource: DATASOURCE,
+		targets: [target(id, "table")],
+		fieldConfig: {
+			defaults: { unit: options.unit, custom: { show: "points" } },
+			overrides: [
+				{
+					matcher: { id: "byName", options: options.x.field },
+					properties: [{ id: "unit", value: options.x.unit }],
+				},
+				...(options.hidden ?? []).map(hide),
+			],
+		},
+		options: {
+			mapping: "auto",
+			series: [{}],
 			legend: { displayMode: "list", placement: "bottom", showLegend: true },
 			tooltip: { mode: "multi" },
 		},

@@ -12,6 +12,8 @@ const FILL = `ORDER BY day WITH FILL FROM toDate(now64(3) - toIntervalDay(${DAYS
 const REPO = "$__conditionalAll(repository = ${repo:sqlstring}, $repo)";
 const HOST = "$__conditionalAll(host = ${host:sqlstring}, $host)";
 const MILESTONE = "$__conditionalAll(milestone = ${milestone:sqlstring}, $milestone)";
+/** The cell `$cell` selects, as the routing views name their writer, reviewer and A/B cells. */
+const CELL = "$__conditionalAll(cell = ${cell:sqlstring}, $cell)";
 const STATE = "$__conditionalAll(state = ${state:sqlstring}, $state)";
 /** One PR, which PR Detail's `$repo` and `$pr` always name. */
 const PR = "repository = ${repo:sqlstring} AND number = toUInt32OrZero(${pr:sqlstring})";
@@ -45,6 +47,75 @@ const jobTrend = (fields: string) => `SELECT hour, repository, workflow, job, ${
 	FROM ui_ci_trend WHERE ${WINDOW} AND ${REPO} ORDER BY hour, repository, workflow, job`;
 const REGRESSION_NOTE =
 	"Runs, failures, resources and Nix counts cover every attempt; wall times cover successful attempts only. Regressions count attempts, including failed and cancelled ones, whose wall or CPU time exceeded twice the median of the preceding week's successes, or that built Nix paths locally after a median of zero, once at least three prior successes report that metric.";
+
+/** A cell with fewer PRs than this reads as thin: still shown, and marked. */
+export const THIN = 10;
+/** The standard normal quantiles behind every 95% interval and the A/B targets' 80% power. */
+const Z = 1.959964;
+const Z_POWER = 0.841621;
+/** The escape rates the A/B targets size each arm to tell apart: a 10% baseline against a 15% treatment. */
+const BASE_ESCAPE = 0.1;
+const DETECTED_ESCAPE = 0.15;
+/** Recent merges per day set an arm's ETA from the last two weeks of landings. */
+const RATE_DAYS = 14;
+
+/** `hits` of `n` as a percentage, and its 95% Wilson interval's bounds; null without a sample. */
+function rate(hits: string, n: string, name: string) {
+	const p = `(${hits}) / (${n})`;
+	const center = `(${p} + ${Z * Z} / (2 * (${n})))`;
+	const spread = `${Z} * sqrt(${p} * (1 - ${p}) / (${n}) + ${Z * Z} / (4 * pow(${n}, 2)))`;
+	const bound = (sign: "-" | "+") =>
+		`if(${n} = 0, NULL, 100 * (${center} ${sign} ${spread}) / (1 + ${Z * Z} / (${n})))`;
+	return `if(${n} = 0, NULL, 100 * ${p}) AS ${name}_pct, ${bound("-")} AS ${name}_low_pct, ${bound("+")} AS ${name}_high_pct`;
+}
+
+/** Half the 95% normal interval on the mean landed cost per merged PR; null under two merged PRs. */
+const MARGIN = `if(merged_prs < 2, NULL, ${Z} * stddevSampIf(total_cost, landed_at IS NOT NULL) / sqrt(merged_prs))`;
+
+/** The mean landed cost per merged PR with its 95% normal interval and median, over rows `landed_at` marks merged. */
+const MERGED_COST = `countIf(landed_at IS NOT NULL) AS merged_prs,
+	if(merged_prs = 0, NULL, avgIf(total_cost, landed_at IS NOT NULL)) AS mean_usd,
+	mean_usd - ${MARGIN} AS mean_low_usd, mean_usd + ${MARGIN} AS mean_high_usd,
+	if(merged_prs = 0, NULL, quantileExactIf(0.5)(total_cost, landed_at IS NOT NULL)) AS median_usd,
+	(countIf(landed_at IS NOT NULL AND NOT total_cost_complete) = 0)::Bool AS mean_usd_complete,
+	mean_usd_complete AS mean_low_usd_complete, mean_usd_complete AS mean_high_usd_complete,
+	mean_usd_complete AS median_usd_complete`;
+
+/** Mature 7- and 28-day escape rates with their Wilson intervals. */
+const ESCAPES = `countIf(mature_7d) AS merged_7d, countIf(escaped_7d) AS escaped_7d, ${rate("escaped_7d", "merged_7d", "escape_7d")},
+	countIf(mature_28d) AS merged_28d, countIf(escaped_28d) AS escaped_28d, ${rate("escaped_28d", "merged_28d", "escape_28d")}`;
+
+/** Each writer cell's quality and cost over its PRs, lifetime, from ui_writer_pulls. */
+const WRITERS = `SELECT cell, size, harness, model, effort, count() AS prs, ${MERGED_COST},
+	if(countIf(reviewed) = 0, NULL, avgIf(first_round_findings, reviewed)) AS first_round_findings_per_pr,
+	if(countIf(reviewed) = 0, NULL, avgIf(rounds, reviewed)) AS rounds_per_pr,
+	100 * countIf(handed_back) / prs AS hand_back_pct, 100 * countIf(fell_through) / prs AS fall_through_pct, ${ESCAPES},
+	(prs < ${THIN})::Bool AS thin
+	FROM ui_writer_pulls WHERE ${REPO} GROUP BY cell, size, harness, model, effort`;
+
+/** Each reviewer seat cell's returns over the PRs it reviewed, lifetime, from ui_reviewer_pulls. */
+const REVIEWERS = `SELECT cell, size, harness, model, effort, seat, count() AS prs, sum(cost) AS spend_usd,
+	spend_usd / prs AS per_pr_usd, sum(findings) / prs AS findings_per_pr, sum(fixed) AS fixed_findings,
+	fixed_findings / prs AS fixed_per_pr, sum(fixed + refuted + deferred) AS settled_findings,
+	100 * fixed_findings / nullIf(settled_findings, 0) AS fixed_pct, 100 * sum(refuted) / nullIf(settled_findings, 0) AS refuted_pct,
+	sum(open) AS open_findings, sum(superseded) AS superseded_findings, countIf(wrong_approach) AS wrong_approach_prs,
+	sum(unique_fixed) AS unique_catches, unique_catches / prs AS unique_per_pr, sum(missed_bugs) AS missed_bugs,
+	missed_bugs / prs AS missed_per_pr, spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
+	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete, spend_usd_complete AS per_pr_usd_complete,
+	spend_usd_complete AS per_fix_usd_complete, (prs < ${THIN})::Bool AS thin
+	FROM ui_reviewer_pulls WHERE ${REPO} GROUP BY cell, size, harness, model, effort, seat`;
+
+/**
+ * The merged PRs an arm needs, mature, to tell a ${BASE_ESCAPE * 100}% escape rate from ${DETECTED_ESCAPE * 100}% against
+ * its peer arm at 5% significance and 80% power, given its share of the draw in 256ths (the peer holding the rest).
+ */
+function target(share: string) {
+	const k = `((256 - ${share}) / ${share})`;
+	const pooled = `((${BASE_ESCAPE} + ${k} * ${DETECTED_ESCAPE}) / (1 + ${k}))`;
+	const spread = (p: number) => `${p} * (1 - ${p})`;
+	return `toUInt64(ceil(pow(${Z} * sqrt(${pooled} * (1 - ${pooled}) * (1 + 1 / ${k}))
+		+ ${Z_POWER} * sqrt(${spread(BASE_ESCAPE)} + ${spread(DETECTED_ESCAPE)} / ${k}), 2) / pow(${DETECTED_ESCAPE} - ${BASE_ESCAPE}, 2)))`;
+}
 
 /** One panel's text and SQL. */
 export interface Query {
@@ -164,19 +235,81 @@ export const queries = {
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
 			FROM ui_models ORDER BY spend_usd DESC, size, role, model, effort`,
 	},
-	reviewers: {
-		title: "Reviewer returns by seat",
+	writerEscapes: {
+		title: "Writer cost against escapes, hand-backs and fall-throughs",
 		description:
-			"Lifetime. Each reviewer session's cost is split over its recorded rounds. Outcome rates use settled findings.",
-		sql: `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
-			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
-			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
-			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
-			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
-			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
-			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
-			FROM ui_reviewers WHERE ${REPO} GROUP BY size, harness, model, effort, seat
-			ORDER BY size, harness, model, effort, seat`,
+			"Lifetime, one point per writer cell: mean cost per merged PR, its later fixes included, against the percentage of mature merged PRs with an escape within 7 and 28 days and of PRs handed back or whose first writer fell past a routed entry. The writer table lists each cell's PR counts and intervals.",
+		sql: `SELECT cell, mean_usd, escape_7d_pct, escape_28d_pct, hand_back_pct, fall_through_pct, prs
+			FROM (${WRITERS}) WHERE mean_usd IS NOT NULL ORDER BY cell`,
+	},
+	writerFindings: {
+		title: "Writer cost against first-round findings and review rounds",
+		description:
+			"Lifetime, one point per writer cell: mean cost per merged PR against first-round findings and review rounds per reviewed PR.",
+		sql: `SELECT cell, mean_usd, first_round_findings_per_pr, rounds_per_pr, prs
+			FROM (${WRITERS}) WHERE mean_usd IS NOT NULL ORDER BY cell`,
+	},
+	writers: {
+		title: "Writer frontier",
+		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Thin cells have under ${THIN} PRs. Select a cell's PR count to list its PRs.`,
+		sql: `${WRITERS} ORDER BY size, harness, model, effort`,
+	},
+	reviewerRoi: {
+		title: "Reviewer cost against catches",
+		description:
+			"Lifetime, one point per reviewer seat cell: spend per PR reviewed against findings, fixed findings, unique catches, and missed escaped bugs per PR.",
+		sql: `SELECT cell, per_pr_usd, findings_per_pr, fixed_per_pr, unique_per_pr, missed_per_pr, prs
+			FROM (${REVIEWERS}) ORDER BY cell`,
+	},
+	reviewers: {
+		title: "Reviewer ROI",
+		description: `Lifetime, by the model and effort that ran each seat and the PR's quest size. Spend splits each reviewing session, its sub-agents included, over its rounds. Fixed and refuted rates are of settled findings (fixed, refuted or deferred); superseded and still-open findings count apart. Wrong approach counts PRs it scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed; missed bugs are escaped bugs later found in its PRs. Thin cells have under ${THIN} PRs. Select a cell's PR count to list its PRs.`,
+		sql: `${REVIEWERS} ORDER BY size, harness, model, effort, seat`,
+	},
+	experiments: {
+		title: "A/B cohorts",
+		description: `Lifetime, by cohort, arm, and the writer that ran (plan-advice arms by their draw alone). Target PRs are the mature merged PRs an arm needs to tell a ${BASE_ESCAPE * 100}% 7-day escape rate from ${DETECTED_ESCAPE * 100}% against its peer at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the last ${RATE_DAYS} days' merge rate. Thin rows have under ${THIN} PRs. Select a row's PR count to list its PRs.`,
+		sql: `SELECT cell, cohort, arm, model, effort, count() AS prs, ${MERGED_COST}, ${ESCAPES},
+			${target("any(share)")} AS target_prs, countIf(landed_at >= now64(3) - toIntervalDay(${RATE_DAYS})) / ${RATE_DAYS} AS merged_per_day,
+			multiIf(target_prs IS NULL OR target_prs = 0, NULL,
+				merged_prs >= target_prs, arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[target_prs] + INTERVAL 7 DAY,
+				merged_per_day = 0, NULL,
+				now64(3) + toIntervalSecond(toInt64(86400 * (greatest(target_prs, merged_prs) - merged_prs) / merged_per_day)) + INTERVAL 7 DAY)
+				AS eta_at,
+			(prs < ${THIN})::Bool AS thin
+			FROM ui_experiment_pulls WHERE ${REPO} GROUP BY cell, cohort, arm, model, effort
+			ORDER BY cohort, arm, model, effort`,
+	},
+	prCoverageTotals: {
+		title: "Merged PR coverage",
+		description:
+			"PRs landed in the window, the share with any session on record, and the share whose recorded spend is complete.",
+		sql: `SELECT uniqExact(repository, number) AS merged_prs,
+			100 * uniqExactIf((repository, number), host != '(no sessions)') / nullIf(merged_prs, 0) AS measured_pct,
+			100 * (merged_prs - uniqExactIf((repository, number), NOT complete)) / nullIf(merged_prs, 0) AS complete_pct
+			FROM ui_pr_coverage WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}`,
+	},
+	prCoverage: {
+		title: "Merged PR coverage by host",
+		description:
+			"PRs landed in the window by each host that uploaded a session on them, and those no session names. A PR several hosts worked on counts under each; incomplete PRs have spend that is only a lower bound.",
+		sql: `SELECT host, uniqExact(repository, number) AS prs,
+			100 * prs / nullIf((SELECT uniqExact(repository, number) FROM ui_pr_coverage
+				WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}), 0) AS merged_pct,
+			uniqExactIf((repository, number), complete) AS complete_prs, prs - complete_prs AS incomplete_prs,
+			sum(sessions) AS sessions
+			FROM ui_pr_coverage WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
+			GROUP BY host ORDER BY host = '(no sessions)' DESC, prs DESC, host`,
+	},
+	cellPulls: {
+		title: "PRs behind a cell",
+		description:
+			"The PRs behind the selected writer, reviewer or A/B cell, newest landing first. Spend is the PR's lifetime cost for writers and arms, and the seat's own for reviewers. Select a PR's title for its PR Detail dashboard.",
+		sql: `SELECT cell, repository, number, title, landed_at, spend_usd, pr_url FROM (
+				SELECT cell, repository, number, title, landed_at, total_cost AS spend_usd, pr_url FROM ui_writer_pulls
+				UNION ALL SELECT cell, repository, number, title, merged_at, cost, pr_url FROM ui_reviewer_pulls
+				UNION ALL SELECT cell, repository, number, title, landed_at, total_cost, pr_url FROM ui_experiment_pulls
+			) WHERE ${CELL} AND ${REPO} ORDER BY cell, landed_at DESC NULLS FIRST, repository, number LIMIT 1000`,
 	},
 	questCost: {
 		title: "Lifetime cost per quest",
