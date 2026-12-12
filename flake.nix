@@ -122,13 +122,6 @@
           manifest = pkgs.lib.importJSON ./package.json;
           # package.json's packageManager pins Bun for CI runners without Nix.
           bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
-          # Worker tests and Wrangler require Node. Gate cancellation tests need GNU time.
-          testTools = [
-            pkgs.nodejs_24
-            pkgs.time
-          ];
-          # ClickHouse resolves the local zone here on runners without /usr/share/zoneinfo.
-          serverEnv.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
         in
         {
           # The dev shell's: `quest resolve` for the merge driver; `just` and `bun run quest` run the checkout.
@@ -138,35 +131,20 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          devShells.format = pkgs.mkShell {
-            inputsFrom = [ self.devShells.${system}.js ];
-            packages = [
-              pkgs.shfmt
-              pkgs.nixfmt
-            ];
-          };
-          devShells.test = pkgs.mkShell {
-            inputsFrom = [ self.devShells.${system}.js ];
-            # Gate cancellation runs Just recipes. The setup-mbx tests parse responses with jq.
-            packages = testTools ++ [
-              pkgs.just
-              pkgs.jq
-            ];
-          };
-          devShells.server = pkgs.mkShell {
-            inputsFrom = [ self.devShells.${system}.js ];
-            packages = [
-              pkgs.nodejs_24
-              pkgs.clickhouse
-            ];
-            env = serverEnv;
-          };
-          shell.packages = testTools ++ [
+          shell.packages = with pkgs; [
+            # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
+            # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
+            nodejs_24
             # Exports and prices `quest usage`'s sessions.
             token-max.packages.${system}.default
-            pkgs.clickhouse
+            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+            time
+            # The visibility server's database, which packages/server's tests start a throwaway copy of.
+            clickhouse
           ];
-          shell.env = serverEnv;
+          # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
+          # have no /usr/share/zoneinfo.
+          shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
             # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
             package =
@@ -238,14 +216,6 @@
                 languages = mixed { };
                 otherRust = mixed { rust.profile = "default"; };
                 otherCli = mixed { overlays = [ (_: _: { gh = pkgs.hello; }) ]; };
-                ci = builtins.fromTOML (builtins.readFile ./quest.toml);
-                published =
-                  task:
-                  let
-                    name = task.dev_shell or "default";
-                  in
-                  !(task.nix or true)
-                  || (self.devShells.${system} ? ${name} && builtins.elem "devShells.${name}" ci.repo.cache);
                 tsBiomeFixture = fixtureOf tsBiomeSrc {
                   fmt = {
                     settings.formatter.biome.excludes = [ "gen/**" ];
@@ -264,7 +234,6 @@
                   }).devShells.${system}.default.nativeBuildInputs;
               in
               assert fixture.checks.${system} ? quest;
-              assert builtins.all published (builtins.attrValues (ci.tests // ci.setup));
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
               # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.

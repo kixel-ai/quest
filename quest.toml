@@ -12,11 +12,10 @@ invalidate_all = ["bunfig.toml"]
 # shell's derivation rather than those files, so an edit that leaves the shell alone reuses its passes.
 shell = ["nix/"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
-cache = ["devShells.default", "devShells.js", "devShells.test", "devShells.format", "devShells.lint", "devShells.server"]
+cache = ["devShells.default"]
 
 # Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
-dev_shell = "format"
 tier = "gate"
 phase = "fast"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
@@ -36,7 +35,6 @@ listed '*.nix' | xargs -0 nixfmt --check
 """
 
 [tests.tsc]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "scripts/**/*.ts", "tsconfig.json"]
@@ -45,7 +43,6 @@ run = "bun run tsc"
 
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/protocol/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts", "test/teardown.ts", "test/temp.ts"]
@@ -54,7 +51,6 @@ run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
 [tests.tsc-core]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
@@ -63,7 +59,6 @@ run = "bun run tsc -p packages/core/src/core"
 
 # The protocol shared with the cache Worker, held to Worker types like the core's readers.
 [tests.tsc-protocol]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/protocol/", "tsconfig.json"]
@@ -71,7 +66,6 @@ inputs = ["package.json", "bun.lock"]
 run = "bun run tsc -p packages/protocol"
 
 [tests.tsc-github]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/core/", "packages/protocol/", "tsconfig.json"]
@@ -81,7 +75,6 @@ run = "bun run tsc -p packages/core/src/github"
 # This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
 [tests.quest-check]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 run = """
@@ -90,7 +83,6 @@ bun run --silent quest --root examples/export check
 """
 
 [tests.actionlint]
-dev_shell = "lint"
 tier = "gate"
 phase = "fast"
 paths = [".github/"]
@@ -100,7 +92,6 @@ zizmor --offline .github
 """
 
 [tests.shellcheck]
-dev_shell = "lint"
 tier = "gate"
 phase = "fast"
 paths = ["scripts/*/*.sh", ".github/actions/*/*.sh"]
@@ -110,7 +101,6 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 # root suite so an edit to either runs only these. As in scripts/test.ts, the CPU budget bounds a test and the wall
 # timeout only catches a hang.
 [tests.test-scripts]
-dev_shell = "test"
 tier = "gate"
 paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
 inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
@@ -119,7 +109,6 @@ run = "bun test --timeout 300000 ./scripts/"
 # test/rules.test.ts reads docs/context.md, test/skills.test.ts the installed skill stubs, and test/server-migrations.test.ts
 # the server's migrations; the rest of the suite runs the CLI from the workspace packages and assets/.
 [tests.test]
-dev_shell = "test"
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 inputs = ["package.json", "bun.lock", "quest.toml"]
@@ -127,7 +116,6 @@ run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]
-dev_shell = "js"
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
@@ -139,7 +127,6 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 # `bun run compile` runs in the ignored dist/, where `bun build --compile` stages its `.*.bun-build` temporary file in
 # the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tests.lifecycle-bin]
-dev_shell = "js"
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
@@ -160,7 +147,6 @@ run = "nix build --no-link --print-build-logs .#quest"
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
 [tests.server-skew]
-dev_shell = "js"
 tier = "gate"
 paths = ["packages/core/", "packages/protocol/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
 inputs = ["package.json", "bun.lock"]
@@ -168,12 +154,10 @@ cache = false
 run = "bun --no-env-file packages/server/scripts/check-skew.ts"
 
 [setup.cache-types]
-dev_shell = "test"
 inputs = ["package.json", "bun.lock", "packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json", "packages/cache/package.json"]
 run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js types --env-file /dev/null"
 
 [tests.tsc-cache]
-dev_shell = "js"
 tier = "gate"
 phase = "fast"
 paths = ["packages/cache/", "packages/protocol/"]
@@ -187,7 +171,6 @@ run = "bun --no-env-file tsc -p packages/cache"
 # the Worker, whose suites run after its generated assets, stay out. Bun's test preload, which bunfig.toml names, is no
 # source's import.
 [tests.test-packages]
-dev_shell = "server"
 tier = "gate"
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
