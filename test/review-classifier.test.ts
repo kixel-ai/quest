@@ -292,7 +292,7 @@ fakes(
 		git(s.repo, "commit", "-qam", "a third constant");
 		const named = await quest("--root", s.repo, "review", "--effort", "high", "--responses", responses);
 		expect(named.code, named.stderr).toBe(0);
-		expect(named.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
+		expect(named.stdout).toContain("\nreviewer codex gpt-6.3-astra high\n");
 		expect(seconds(named.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
 	},
 );
@@ -382,9 +382,9 @@ fakes(
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
 			expect(low.stdout).not.toContain("\nclass ");
-			// S low is level XS: Sol and Opus at medium run locally and pass the head.
+			// S low is level XS: Astra low and Opus medium run locally and pass the head.
 			expect(reviewersOf(low.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol medium",
+				"reviewer codex gpt-6.3-astra low",
 				"reviewer claude claude-opus-5-5 medium second",
 			]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
@@ -406,7 +406,7 @@ fakes(
 					classifier: { harness: "claude", effort: "low" },
 				},
 				rounds: [
-					{ harness: "codex", model: "gpt-6.2-sol", effort: "medium", seat: "pick", round: 1 },
+					{ harness: "codex", model: "gpt-6.3-astra", effort: "low", seat: "pick", round: 1 },
 					{ harness: "claude", model: "claude-opus-5-5", effort: "medium", seat: "second", round: 1 },
 				],
 			});
@@ -427,12 +427,12 @@ fakes(
 				{ ...attested, state: "success" },
 			]);
 
-			// The maintainer holds it high: S high is level M (Sol xhigh + Opus medium).
+			// The maintainer holds it high: S high is level M (Astra medium + Opus high).
 			const held = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
 			expect(held.code, held.stderr).toBe(0);
 			expect(held.stdout).toContain("\nrisk high It ships tonight.\noverridden low by the maintainer\n");
-			expect(held.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
-			expect(held.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
+			expect(held.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
+			expect(held.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 			// The maintainer's tier is posted, beside the classifier's own, with both seats' rounds.
 			const [overridden] = writes.posts.at(-1)!.runs;
 			expect(overridden!.risk).toMatchObject({ tier: "high", reason: "It ships tonight.", classified: "low" });
@@ -529,8 +529,8 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		expect(alone.stdout).toContain(
 			"record skipped: no open PR from feature into main from acme or with a head this checkout holds: https://github.com/acme/widget/pull/13\n",
 		);
-		// Its size went unread: no size picks the default, M (M low = level S: Sol high rather than XS low's medium).
-		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
+		// Its size went unread: no size picks the default, M (M low = level S: Astra medium rather than XS low's low).
+		expect(alone.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
 		expect(stranger.body).toBe("Stranger.\n\n## Models\n\n- Size: XS\n");
 
 		pulls.push(pull);

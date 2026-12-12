@@ -25,5 +25,5 @@ Added 2026-12-10 (maintainer, `/quest-plan` backlog audit) so every active A/B i
 
 ## Related
 
-- [Read out M's Opus writer-effort trial](/quest/m1/m-writer-effort-readout.md) - sibling writer cohort readout
+- [Read out M backup writer pilot](/quest/m1/m-backup-writer-readout.md) - sibling writer cohort readout
 - [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/models.ts` tables

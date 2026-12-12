@@ -81,17 +81,17 @@ test("each package's closure holds its workspace dependencies, less their dev-de
 	const byName = Object.fromEntries(workspace.packages.map((each) => [each.name, each]));
 	expect(workspace.packages.map(({ name }) => name)).toEqual(["@s/a", "b", "c"]);
 	expect(byName["@s/a"]!.dirs).toEqual(["packages/a"]);
-	expect(byName["@s/a"]!.packages).toEqual(["left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	expect(byName["@s/a"]!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
 	// b's dev-dependency is its own, with what vitest depends on.
 	expect(byName.b!.dirs).toEqual(["packages/a", "packages/b"]);
 	expect(byName.b!.packages).toEqual([
-		"left-pad@1.0.0 sha512-left-pad@1.0.0",
-		"tinyspy@2.0.0 sha512-tinyspy@2.0.0",
-		"vitest@5.0.0 sha512-vitest@5.0.0",
+		"left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0",
+		"tinyspy\0tinyspy@2.0.0 sha512-tinyspy@2.0.0",
+		"vitest\0vitest@5.0.0 sha512-vitest@5.0.0",
 	]);
 	// c loads b and, through it, a, but not b's dev-dependency.
 	expect(byName.c!.dirs).toEqual(["packages/a", "packages/b", "packages/c"]);
-	expect(byName.c!.packages).toEqual(["left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	expect(byName.c!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
 	expect(byName.c!.local).toEqual(["packages/c/bench"]);
 	expect(workspace.dirs).toContain("packages/a/bench");
 });
@@ -103,8 +103,8 @@ test("a package resolves the version nested under its own name, so bumping it le
 	};
 	const nested = { "left-pad": { resolution: "left-pad@1.0.0" }, "b/left-pad": { resolution: "left-pad@2.0.0" } };
 	const [a, b] = discover(jsFiles(members, nested)).packages;
-	expect(a!.packages).toEqual(["left-pad@1.0.0 sha512-left-pad@1.0.0"]);
-	expect(b!.packages).toEqual(["left-pad@2.0.0 sha512-left-pad@2.0.0"]);
+	expect(a!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	expect(b!.packages).toEqual(["b/left-pad\0left-pad@2.0.0 sha512-left-pad@2.0.0"]);
 });
 
 test("unit_inputs follows only the matching owner's runtime resolutions, scoped to one task", () => {
@@ -144,7 +144,7 @@ test("the root package's dependencies, which Bun hoists, are in every package's 
 			devDependencies: { typescript: "7.0.0" },
 		},
 	);
-	expect(discover(files).packages[0]!.packages).toEqual(["typescript@7.0.0 sha512-typescript@7.0.0"]);
+	expect(discover(files).packages[0]!.packages).toEqual(["typescript\0typescript@7.0.0 sha512-typescript@7.0.0"]);
 });
 
 test("workspaces list literal directories and globs, and refuse patterns they cannot read", () => {
@@ -215,7 +215,7 @@ test("a package reads the files its sources name outside its tree, and the sourc
 	expect(byName.cli!.dirs).toEqual(["packages/cli"]);
 	// A package whose source it reaches loads its own lock packages, which count for the reader too.
 	expect(byName.server!.reads).toContain("packages/cli/src/main.ts");
-	expect(byName.server!.packages).toEqual(["commander@1.0.0 sha512-commander@1.0.0"]);
+	expect(byName.server!.packages).toEqual(["commander\0commander@1.0.0 sha512-commander@1.0.0"]);
 	expect(byName.other!.reads).toEqual([]);
 
 	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
@@ -305,7 +305,7 @@ test("a git lock entry's dependencies, which it lists before its hash, join the 
 	lock.packages.foo = ["foo@github:org/foo#abc", { dependencies: { lodash: "^4" } }, "org-foo-abc"];
 	files["bun.lock"] = JSON.stringify(lock);
 	expect(discover(files).packages[0]!.packages).toEqual([
-		"foo@github:org/foo#abc org-foo-abc",
-		"lodash@4.0.0 sha512-lodash@4.0.0",
+		"foo\0foo@github:org/foo#abc org-foo-abc",
+		"lodash\0lodash@4.0.0 sha512-lodash@4.0.0",
 	]);
 });

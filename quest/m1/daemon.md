@@ -15,3 +15,7 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker rulings
   - If residual `quest` wrapper/scan/admission overhead stays material (>250 ms median warm `quest test` overhead, >5% host CPU in `quest` wrapper/scan overhead, or >50 ms median slot handoff), open a `/quest-plan` PR for a compiled-Bun `quest daemon` sharing the authoritative file ledger across pinned `quest` versions (plus optional service pools if integration-test startup dominates).
   - Otherwise, record the measurements in the PR and close this quest with no daemon follow-up.
 
+## Required
+
+- [Wake queued quest gate callers via ledger directory watch](/quest/m0/gate-ledger-watch.md) - removes the 250 ms poll handoff latency before measuring the 50 ms go/no-go bar
+
