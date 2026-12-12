@@ -114,13 +114,15 @@ export function unwrap(
 	return { argv: rest, worktree, nix };
 }
 
+/** The options of `quest gate` (and the global `--root`) that take a value. */
+const GATE_VALUES = ["--root", "--metrics-out", "--timeout", "--tmpfs"];
+
 /** The first argument owned by the executable in `quest gate`. */
 export function gateBoundary(args: string[], index: number): number {
 	for (;;) {
 		const arg = args[index];
-		if (arg === "--root" || arg === "--metrics-out" || arg === "--timeout") index += 2;
-		else if (arg?.startsWith("--root=") || arg?.startsWith("--metrics-out=") || arg?.startsWith("--timeout="))
-			index++;
+		const option = GATE_VALUES.find((name) => arg === name || arg?.startsWith(`${name}=`));
+		if (option !== undefined) index += arg === option ? 2 : 1;
 		else return index;
 	}
 }

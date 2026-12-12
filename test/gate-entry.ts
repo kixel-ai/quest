@@ -5,6 +5,7 @@
 import { join } from "node:path";
 
 import { fileHost, gate } from "../packages/cli/src/gate";
+import { tmpfsSize } from "../packages/cli/src/gate-tmpfs";
 import { main } from "../packages/cli/src/main";
 
 const argv = process.argv.slice(2);
@@ -12,8 +13,15 @@ if (argv[0] === "gate") {
 	const state = process.env.XDG_STATE_HOME;
 	if (state === undefined) throw new Error("gate-entry needs XDG_STATE_HOME for its ledger");
 	const host = { ...fileHost(join(state, "ledger")), memory: () => Infinity, pressure: () => 0 };
-	const metricsOut = argv[1] === "--metrics-out" ? argv[2] : undefined;
-	process.exitCode = await gate(argv.slice(metricsOut === undefined ? 1 : 3), { host, metricsOut });
+	// Leading `--metrics-out <path>` and `--tmpfs <size>`, as the CLI takes them.
+	const options: { host: typeof host; metricsOut?: string; tmpfs?: number } = { host };
+	let index = 1;
+	for (; ; index += 2) {
+		if (argv[index] === "--metrics-out") options.metricsOut = argv[index + 1];
+		else if (argv[index] === "--tmpfs") options.tmpfs = tmpfsSize(argv[index + 1]!);
+		else break;
+	}
+	process.exitCode = await gate(argv.slice(index), options);
 } else {
 	process.exitCode = await main(argv, {
 		stdout: (text) => void process.stdout.write(text),
