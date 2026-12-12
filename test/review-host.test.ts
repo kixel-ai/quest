@@ -85,27 +85,58 @@ fakes("a named reviewer reviews a bare repository's commit range offline, leavin
 	expect(git(bare, "worktree", "list", "--porcelain")).toBe(`worktree ${bare}\nbare`);
 });
 
-fakes("a range review fails loudly on a commit the repository lacks, and on a reviewer it does not name", async () => {
-	const { bare, home } = mirror("claude");
-	const before = files(home);
+fakes(
+	"a range review fails loudly on a commit the repository lacks, an empty range, and a reviewer it does not name",
+	async () => {
+		const { s, bare, home } = mirror("claude");
+		const before = files(home);
 
-	const missing = await quest("--root", bare, "review", "--head", "nope", "--base", "main", ...REVIEWER);
-	expect(missing.code).toBe(2);
-	expect(missing.stderr).toBe(
-		`error: --head nope names no commit in ${bare}; fetch it first, since the review reads no remote\n`,
-	);
+		const missing = await quest("--root", bare, "review", "--head", "nope", "--base", "main", ...REVIEWER);
+		expect(missing.code).toBe(2);
+		expect(missing.stderr).toBe(
+			`error: --head nope names no commit in ${bare}; fetch it first, since the review reads no remote\n`,
+		);
 
-	const unnamed = await quest("--root", bare, "review", "--head", "feature", "--base", "main", "--harness", "claude");
-	expect(unnamed.code).toBe(2);
-	expect(unnamed.stderr).toContain(
-		"--head needs --base naming the base commit, and --harness, --model, and --effort",
-	);
+		const head = git(bare, "rev-parse", "feature");
+		const nothing = await quest("--root", bare, "review", "--head", "main", "--base", "feature", ...REVIEWER);
+		expect(nothing.code).toBe(2);
+		expect(nothing.stderr).toBe(
+			`error: ${head} already holds ${git(bare, "rev-parse", "main")}, so the range has no change\n`,
+		);
+		expect(s.calls()).toEqual([]);
 
-	const extra = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--new");
-	expect(extra.code).toBe(2);
-	expect(extra.stderr).toContain("so it takes only --base, --harness, --model, --effort, and --json");
-	expect(files(home)).toEqual(before);
-});
+		const unnamed = await quest(
+			"--root",
+			bare,
+			"review",
+			"--head",
+			"feature",
+			"--base",
+			"main",
+			"--harness",
+			"claude",
+		);
+		expect(unnamed.code).toBe(2);
+		expect(unnamed.stderr).toContain(
+			"--head needs --base naming the base commit, and --harness, --model, and --effort",
+		);
+
+		const extra = await quest(
+			"--root",
+			bare,
+			"review",
+			"--head",
+			"feature",
+			"--base",
+			"main",
+			...REVIEWER,
+			"--new",
+		);
+		expect(extra.code).toBe(2);
+		expect(extra.stderr).toContain("so it takes only --base, --harness, --model, --effort, and --json");
+		expect(files(home)).toEqual(before);
+	},
+);
 
 fakes("a range reviewer at its usage limit prints its reset as a field", async () => {
 	const { bare, home } = mirror("claude");

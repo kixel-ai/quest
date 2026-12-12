@@ -157,6 +157,8 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 	} catch {
 		throw new ReviewInputError(`${head} shares no history with ${base}`);
 	}
+	// A reviewer would spend a session finding nothing, as when the base was given for the head.
+	if (mergeBase === head) throw new ReviewInputError(`${base} already holds ${head}, so the range has no change`);
 	const empty = emptyTree(root);
 	const change: Change = { base, mergeBase, head, empty };
 	const changed = git(root, [
