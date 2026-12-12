@@ -1671,11 +1671,11 @@ holds its charge until it exits, and waiting commands check again every
 quarter second.
 
 On Linux, available memory includes reclaimable host and cgroup file cache and is bounded
-by the remaining budget of each enclosing memory cgroup and of the user manager's
-`background.slice`, so a slice at its `memory.high` or `memory.max` holds the
-next command. The slice has no cgroup until a command first runs in it, as after
-login; the gate then reads its cap from `systemctl --user show`, so the first
-build is bounded too, and fails on an answer it cannot read. Windows reports
+by the cgroups enclosing the command. A new scope shares the user manager's
+`background.slice` and its ancestors. Only a command that stays in the caller's
+cgroup shares that cgroup's private limits. Before the first command starts,
+the slice may have no cgroup. The gate then reads its cap from
+`systemctl --user show` and fails on an answer it cannot read. Windows reports
 available memory directly. On macOS the gate reads `vm_stat`, counting file
 cache and purgeable memory as available, as Activity Monitor does.
 
@@ -4170,10 +4170,11 @@ an agent adds no gated work until its first build, and three quarters of those
 that build at all reach it by then. On macOS, with no such agent, the next one
 starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent `start` or `resume` runs stops
 counting when its turn ends. On Linux, where the gate runs commands in the
-user's `background.slice`, that slice counts too, so a slice at its cap holds
-agents back however much memory the host has free. The gate's admissions
-and queue do not hold agents back: an agent mostly waits on its model, and its
-builds wait their turn in the gate.
+user's `background.slice`, admission uses that slice's budget for the agent's
+builds. A full slice holds agents back even when the host has memory free.
+The coordinator's private scope cap does not constrain those builds. The gate's
+admissions and queue do not hold agents back. An agent mostly waits on its
+model, and its builds wait their turn in the gate.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.

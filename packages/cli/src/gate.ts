@@ -8,7 +8,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	createReadStream,
-	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
@@ -246,10 +245,9 @@ function sliceCap(shown: string): number {
 }
 
 /**
- * Count reclaimable host cache and the headroom of every enclosing memory cgroup. With `uid`,
- * a command that runs in that user's `background.slice` also counts the slice's headroom, so a
- * slice at its cap reads as full however much the host and the caller's own cgroups have free.
- * Its cap bounds `total` too, so a command's budget (see `hostLimits`) fits under it.
+ * Bound host RAM and available memory by the command's cgroup and its ancestors. With `uid`,
+ * the command gets a new scope in that user's `background.slice`, so the caller's own scope
+ * limits neither the command's budget nor the headroom shared with other gated commands.
  */
 export function linuxMemory({
 	proc = "/proc",
@@ -305,22 +303,16 @@ export function linuxMemory({
 		}
 		return own;
 	};
-	const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
-	bound(resolve(cgroups), path);
-	// The slice need not enclose the caller, as for a login session outside the user manager.
-	if (uid !== undefined && existsSync(join(cgroups, "cgroup.controllers"))) {
-		const slice = slicePath(uid);
-		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
-		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
-		// unread (see `showSlice`). Nothing runs in it then, so its cap is all its headroom. Once
-		// it exists its files answer. A walk from a slice that does not exist still reads its
-		// ancestors' limits.
-		if (!bound(resolve(cgroups), slice)) {
-			const cap = sliceCap(show(uid));
-			total = Math.min(total, cap);
-			available = Math.min(available, cap);
-		}
+	if (uid === undefined) {
+		const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
+		if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
+		bound(resolve(cgroups), path);
+	} else if (!bound(resolve(cgroups), slicePath(uid))) {
+		// Before the first scope starts, or after the last exits, the slice may have no cgroup.
+		// The walk still counts its ancestors. The empty slice has its full configured cap free.
+		const cap = sliceCap(show(uid));
+		total = Math.min(total, cap);
+		available = Math.min(available, cap);
 	}
 	return { total, available };
 }
