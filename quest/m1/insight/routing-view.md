@@ -6,7 +6,7 @@ Extend the built-in **Models** dashboard (`packages/server/dashboards/`, which a
 
 - **Writers:** mean cost per merged PR (all sessions plus later fix PRs via `v_pr_cost`) with median and a lightweight SQL dispersion bound (e.g. normal/t or Wilson interval for rates, IQR/stddev for cost—no ClickHouse bootstrap resampling), plotted against first-round findings/PR, review rounds, hand-backs, fall-throughs, and mature 7- and 28-day escape rates (using an explicit maturity window rather than restricting mature escapes to `$days` `1, 7, 30`).
 - **Unified Reviewer ROI (single home; deduplicated from `operator-decisions-and-convergence.md`):** per seat model/effort and quest size (keeping any historical `risk_tier` breakdowns strictly read-only for past rows once [delete-risk-classification.md](/quest/m1/delete-risk-classification.md) lands), show dollar spend, PRs reviewed, findings/PR, fixed vs refuted rate (reading `v_finding_outcomes`, excluding `superseded` from numerators/denominators, keeping unobserved open findings separate), wrong-approach catches (scores 0-3), unique catches vs the peer seat on the same heads, and escaped bugs missed (from `v_escaped_bugs` including maintainer corrections).
-- **Active A/B cohorts:** tally each live experiment arm (`m-backup-writer`, `plan-advice`) with current mature sample size, PRs needed for its target MDE, and projected ETA at current merge rate—counted by the model/effort that actually ran (`#1014`).
+- **Active A/B cohorts:** use the originally assigned arm for mature sample counts, PRs needed for the target MDE and projected ETA at the current merge rate. A fallback stays in its assigned arm. Show the model and effort that ran separately.
 - **Coverage:** share of merged PRs with measured session spend vs missing/unattributed data by host.
 
 Every cell shows its PR count, links to the PRs behind it, and stays visible when thin (marked thin).
@@ -26,7 +26,7 @@ Settled measurement rules:
 - Read finding outcomes from `v_finding_outcomes` (explicit verdict outranks supersession; exclude `superseded` from precision/ROI numerators and denominators; report unobserved open findings separately; require explicit `fixed` to count a fix).
 - Keep all ClickHouse views flat and readable as `quest_ro` (`packages/server/migrations/`), with scatter plots and companion tables in `packages/server/dashboards/`.
 
-Tests: seeded ClickHouse dashboard tests in `packages/server/test/` verifying writer cell cost-plus-fixes attribution, mature 7d/28d escape windows (young PRs excluded), unified Reviewer ROI (`v_finding_outcomes` supersession handling, unique catches, wrong-approach 0-3 catches, missed escapes), active cohort sample/ETA tallies, and host coverage breakdown.
+Tests: seeded ClickHouse dashboard tests in `packages/server/test/` verifying writer cell cost-plus-fixes attribution, mature 7d/28d escape windows (young PRs excluded), unified Reviewer ROI (`v_finding_outcomes` supersession handling, unique catches, wrong-approach 0-3 catches, missed escapes), cohort counts and ETA with a fallback and an unknown assignment, and host coverage breakdown.
 
 ## Related
 
