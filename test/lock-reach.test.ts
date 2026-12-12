@@ -304,6 +304,18 @@ test("a bun.lock change reaches the packages whose locked closure it changes, th
 	expect(jsReach(base, jsFiles(more, LOCK))).toEqual(["e"]);
 });
 
+test("two nested resolutions swapping owners reach the package loading both, though its versions stay the same", () => {
+	const members = { "packages/a": { name: "a", dependencies: { foo: "^1.0.0", bar: "^1.0.0" } } };
+	const lock = (fooX: string, barX: string) => ({
+		foo: { resolution: "foo@1.0.0", dependencies: { x: "*" } },
+		bar: { resolution: "bar@1.0.0", dependencies: { x: "*" } },
+		"foo/x": { resolution: fooX },
+		"bar/x": { resolution: barX },
+	});
+	const base = jsFiles(members, lock("x@1.0.0", "x@2.0.0"));
+	expect(jsReach(base, jsFiles(members, lock("x@2.0.0", "x@1.0.0")))).toEqual(["a"]);
+});
+
 test("a bun.lock change reaches every package where its base is missing or unreadable or differs outside its packages", () => {
 	const base = jsFiles(MEMBERS, LOCK);
 	const head = jsFiles(MEMBERS, { ...LOCK, "is-odd": { resolution: "is-odd@1.0.1" } });

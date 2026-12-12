@@ -231,7 +231,10 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		visit(name, fields);
 		return seen;
 	};
-	/** Each lock entry, `name@version integrity`, the dependencies of `from` resolve to, recursively. */
+	/**
+	 * Each lock entry the dependencies of `from` resolve to, recursively, as its key and `name@version integrity`,
+	 * `\0`-joined. The key names the package it is nested under, so two nested resolutions swapping owners still differ.
+	 */
 	const resolved = new Set<string>();
 	const resolve = (
 		scope: string[],
@@ -392,7 +395,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
 			reads: [...reads].sort(),
-			packages: [...new Set(external(loads).map((each) => each.slice(each.indexOf("\0") + 1)))].sort(),
+			packages: external(loads).sort(),
 			unlisted: [],
 		};
 	});
@@ -416,7 +419,6 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 					if (from === undefined || loads.has(from)) continue;
 					for (const dep of internal(from, RUNTIME)) loads.set(dep, RUNTIME);
 				}
-				// Keep lock keys alongside versions so a resolution moving between two owners changes the digest.
 				if (loads.size > 0) extra.set(name, external(loads));
 			}
 			if (extra.size === 0) return packages;
@@ -424,7 +426,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 				const locks = member.units.flatMap((name) => extra.get(name) ?? []);
 				return locks.length === 0
 					? member
-					: { ...member, packages: [...member.packages, ...new Set(locks)].sort() };
+					: { ...member, packages: [...new Set([...member.packages, ...locks])].sort() };
 			});
 		},
 	};
