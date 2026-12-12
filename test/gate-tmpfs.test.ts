@@ -157,7 +157,7 @@ const gid = process.getgid?.();
 test.if(linux)("a gated command runs on its own tmpfs of the cap as the caller", async () => {
 	const script =
 		'T=$QUEST_GATE_TMPFS; touch "$T/f" && id -u && id -g && stat -f -c %T "$T" && ' +
-		'stat -c "%u %g %a" "$T" "$T/f" && df -B1 --output=size "$T" | tail -n 1 && echo "$T"';
+		'stat -c "%u %g %a" "$T" "$T/f" && df -B1 --output=size "$T" | tail -n 1 | tr -d " " && echo "$T"';
 	const { code, stdout, stderr } = await finished(gated(script, "1M"));
 	expect(code, stderr).toBe(0);
 	const lines = stdout.trim().split("\n");
