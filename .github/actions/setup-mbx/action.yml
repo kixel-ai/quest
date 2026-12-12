@@ -27,9 +27,15 @@ inputs:
     default: ""
   mbx-write:
     description: >-
-      With `auth: static`, whether this job publishes its compilations. Only a job whose credentials an Environment
-      scopes to trusted refs passes true; every other job reads.
-    default: "false"
+      With `auth: oidc`, omit to follow Kixel Quest policy or pass false to request a read-only key. With
+      `auth: static`, only a job whose credentials an Environment scopes to trusted refs passes true to publish.
+    default: ""
+  path:
+    description: The repository checkout. Writers need full Git history to seed mbx manifests.
+    default: "."
+  probe-retries:
+    description: How many times mbx doctor may retry transient HTTP failures with jitter (0 to 6).
+    default: "6"
   mbx-version:
     description: The mbx version to install, or empty for the mbx already on PATH, else the latest release.
     default: ""
@@ -53,6 +59,7 @@ runs:
         KEY_ID: ${{ inputs.mbx-access-key-id }}
         SECRET: ${{ inputs.mbx-secret-access-key }}
         WRITE: ${{ inputs.mbx-write }}
+        CHECKOUT_PATH: ${{ inputs.path }}
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: bash "$GITHUB_ACTION_PATH/configure.sh"
 
@@ -71,7 +78,14 @@ runs:
     # out read-only would leave every reader drifting cold. Both fail here. Windows' jq.exe ends lines in CRLF.
     - name: Check the mbx cache
       shell: bash
+      env:
+        MBX_HTTP_RETRIES: ${{ inputs.probe-retries }}
       run: |
+        # Six retries put about 50 seconds of jittered backoff at most between mbx's attempts.
+        case "$MBX_HTTP_RETRIES" in
+          [0-6]) ;;
+          *) echo "::error::probe-retries must be an integer from 0 to 6" >&2; exit 1 ;;
+        esac
         report=$(mbx doctor --json || true)
         remote=$(jq -r '.checks[] | select(.name == "remote") | "\(.severity): \(.detail)"' <<< "$report" | tr -d '\r')
         policy=$(jq -r '.checks[] | select(.name == "policy") | .detail' <<< "$report" | tr -d '\r')

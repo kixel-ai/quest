@@ -16,4 +16,3 @@ Enforce [the Nix push restrictions](https://github.com/kixel-ai/quest/pull/1862)
 
 - [Alias nix.moq.dev onto nix.kixel.quest after moq-dev/moq migrates](/quest/m2/nix-cache.md) - `moq-dev/moq` folds its Nix publishers into `.github/workflows/nix-cache.yml` when adopting OIDC
 - [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - shares `packages/cache` Nix push admission and manual Worker deploys
-- [Add write: false, shallow-writer refusal, and probe retries to setup-mbx](/quest/m0/ci/setup-mbx-guards.md) - related OIDC tightening on the `mbx` surface

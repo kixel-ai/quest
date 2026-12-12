@@ -25,7 +25,7 @@ The run must start on protected `main`, `stable`, or a protected tag via `push`,
 
 Public repositories write only to `public-ci` on branches and only to `public-release` on tags. Only `public-ci` supports refresh. A private or internal repository sends `"cache": "private"`, and the Worker selects `nix-private-<owner>` from the signed repository name and owner ID checked against `GITHUB_OWNER_IDS`. Its missing-path and conflict checks consult that account's bucket and the public buckets.
 
-Public GitHub Actions jobs use `POST https://kixel.quest/mbx/credentials` with their OIDC token as a bearer credential. Only protected `main` push or schedule runs receive read-write mbx credentials. All other public runs, including `stable`, receive read-only credentials.
+Public GitHub Actions jobs use `POST https://kixel.quest/mbx/credentials` with their OIDC token as a bearer credential. With no body or `{}`, only protected `main` push or schedule runs receive read-write mbx credentials. All other public runs, including `stable`, receive read-only credentials. Send `{"mode":"read-only"}` to omit B2's `writeFiles` capability even on protected `main`. The Worker rejects other modes. Deploy it before writers start passing `mbx-write: false` to setup-mbx, which refuses a write key in response.
 
 ## Task results
 

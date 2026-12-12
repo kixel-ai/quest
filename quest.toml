@@ -102,7 +102,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 # timeout only catches a hang.
 [tests.test-scripts]
 tier = "gate"
-paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
+paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = "bun test --timeout 300000 ./scripts/"
 

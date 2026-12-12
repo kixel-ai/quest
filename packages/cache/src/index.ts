@@ -1,7 +1,7 @@
 import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { allowedOwner, job, nixCredential, orgsFor } from "./auth";
+import { allowedOwner, nixCredential, orgsFor } from "./auth";
 import { rulesets } from "./github";
 import { mint } from "./mbx";
 import * as nix from "./nix";
@@ -18,16 +18,8 @@ app.onError((error, c) => {
 });
 app.notFound(() => json({ error: "Not Found" }, 404));
 
-app.post("/mbx/credentials", async (c) => {
-	const now = Date.now();
-	const who = await job(c.env, c.req.header("Authorization"));
-	if (who instanceof Response) return who;
-	if (who.claims.visibility !== "public")
-		return json({ error: "Only public repositories read the shared mbx cache." }, 403);
-	return json(await mint(c.env, who.claims, now));
-});
-
 for (const [path, limit, handle] of [
+	["/mbx/credentials", 1024, mint],
 	["/tasks/lookup", TASK_LOOKUP_BODY_LIMIT, tasks.lookup],
 	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
 ] as const) {
