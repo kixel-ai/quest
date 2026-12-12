@@ -641,7 +641,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		});
 		const dir = join(common, "quest", "advise", "schema");
 		mkdirSync(dir, { recursive: true });
-		// The diff files a Codex or Claude advisor reads, kept out of the checkout.
+		// The diff files the Codex advisor reads, kept out of the checkout.
 		const scratch = mkdtempSync(join(dir, "diffs-"));
 		try {
 			return await runAdvice({
@@ -732,7 +732,7 @@ export async function adviseQuest(options: AdviseQuestOptions, deps: AdviseQuest
 			size: level,
 			...(question !== undefined && { question }),
 		});
-		// Ensure non-agy fallback advisors (Claude/Codex) read the exact pinned base commit, not a dirty or diverged checkout.
+		// Codex needs a clean checkout of the pinned base commit.
 		const atBase =
 			git(root, ["rev-parse", "HEAD"]) === base.sha && git(root, ["status", "--porcelain"]).trim() === "";
 		let baseTree: string | undefined;

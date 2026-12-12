@@ -148,7 +148,7 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	// Without Claude Code no level fills its Claude seat, so Codex reviews alone.
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
-	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
+	expect(result.stdout).toContain("classifier codex gpt-6.3-astra low thread-classify\n");
 	const call = s.calls().find((each) => each.argv[1] === "--json")!;
 	expect(call.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 	expect(call.argv).toContain('model_reasoning_effort="low"');
@@ -189,7 +189,7 @@ for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) 
 	fakes(`a classifier whose turn fails (${failing}) passes the turn to the next`, async () => {
 		const passed = await classifyFailing(failing);
 		expect(passed.code, passed.stderr).toBe(0);
-		expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
+		expect(passed.stdout).toContain("classifier codex gpt-6.3-astra low thread-classify\n");
 	});
 }
 
@@ -221,7 +221,7 @@ fakes("classifiers that all reply unusably make a usage error", async () => {
 	const unusable = await classifyFailing("claude-unusable,codex-unusable");
 	expect(unusable.code).toBe(2);
 	expect(unusable.stderr).toBe(
-		"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
+		"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.3-astra: the classifier's reply is not JSON\n",
 	);
 });
 
@@ -229,7 +229,7 @@ fakes("a question no model answers usably throws with what each reply took", asy
 	const s = setup();
 	const entries = [
 		{ harness: "claude" as const, model: "claude-haiku-5-5", effort: "low" },
-		{ harness: "codex" as const, model: "gpt-6.2-sol", effort: "low" },
+		{ harness: "codex" as const, model: "gpt-6.3-astra", effort: "low" },
 	];
 	const error = await ask(entries, {
 		cwd: s.repo,

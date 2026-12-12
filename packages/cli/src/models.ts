@@ -34,12 +34,10 @@ export interface ReviewModel extends Model {
 /** The size of a PR with neither a quest nor `--size`. */
 export const DEFAULT_SIZE: Size = "M";
 
-const sol = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.2-sol", effort });
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
-const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
  * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude leads XS-M (Opus/Sonnet carry a
@@ -48,8 +46,7 @@ const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "cla
  * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
  * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
  * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
- * low, which misses too much. No size writes with Fable, which costs several times as much and draws on a limit a
- * subscription caps at half the weekly one.
+ * low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [sonnet("high"), astra("medium"), neon("medium")],
@@ -93,14 +90,9 @@ export interface Ladder<T extends Model = Model> {
 
 /**
  * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
- * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung. Astra 6.3 is
- * the Codex seat on every level: on $200/mo subscriptions Astra 6.3 gets ~46x API value vs Sol 6.2's ~19x, making
- * Astra medium cheaper than Sol xhigh and Astra high comparable (on XL PRs `gpt-6.2-astra high` found 3.96 vs 2.36
- * fixed findings/PR at 16.8% vs 39.5% refuted against `gpt-6.2-sol xhigh`); M upgrades the cheaper Opus seat
- * (medium -> high, ~66x subsidy) before L upgrades Astra (medium -> high).
- * Neon and Fable advise but never review: Neon raised few valid findings the other seats missed and its usage is the
- * maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews: most of its
- * findings were refuted, and it is weaker than every other writer.
+ * with no fallback, so either one unable to run is an outage.
+ * M upgrades the cheaper Opus seat before L upgrades Astra. Neon raised few valid findings the other seats
+ * missed, and most of Sonnet's findings were refuted.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [astra("low"), opus("medium")] },
@@ -148,18 +140,18 @@ export const ARM_NAMES: readonly Arm[] = ["A", "B"];
  */
 export const CLASSIFIERS: readonly ReviewModel[] = [
 	{ harness: "claude", model: "claude-haiku-5-5", effort: "low" },
-	sol("low"),
+	astra("low"),
 ];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable("medium")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
- * logged out, at its usage limit, or unable to run sandboxed on this host. Neon, then Astra one effort step above it,
- * then Fable at Neon's effort; no model runs at low. Small levels ask for less thought than M and up, which cost more
- * to get wrong. A tiebreak none can run is an outage, so no disputed finding goes unruled.
+ * logged out, at its usage limit, or unable to run sandboxed on this host.
+ * Astra runs one effort step above Neon. Both raise effort at M, where mistakes cost more.
+ * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
