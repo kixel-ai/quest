@@ -297,10 +297,6 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		].find((each) => sources.has(each));
 	};
 
-	/**
-	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
-	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
-	 */
 	/** Each source file's literals `pattern` matches, read and matched once however many packages reach the file. */
 	const literals = new Map<RegExp, Map<string, string[]>>();
 	const literalsOf = (file: string, pattern: RegExp): string[] => {
@@ -312,6 +308,10 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		return found;
 	};
 
+	/**
+	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
+	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
+	 */
 	const scan = (dir: string, seeds: string[]): { reads: Set<string>; reached: Set<string> } => {
 		const reads = new Set<string>();
 		const reached = new Set<string>();
