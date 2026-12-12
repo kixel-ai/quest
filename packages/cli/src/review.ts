@@ -92,7 +92,7 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
-import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
+import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -1051,6 +1051,12 @@ interface CodexGateway {
 /** Codex uses either its OpenAI provider with a gateway URL or a custom provider. */
 type CodexRoute = { gateway: CodexGateway; provider?: never } | { provider: Provider; gateway?: never };
 
+/** A Seatbelt profile and what it adds to the environment of the CLI it confines. */
+interface Sandbox {
+	profile: string;
+	env: NodeJS.ProcessEnv;
+}
+
 interface Turn {
 	argv: string[];
 	stdin: string;
@@ -1102,8 +1108,8 @@ interface Asker {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
-	/** The Seatbelt profile that keeps the CLI's run in `dir`, where this host needs one. */
-	sandbox?(dir: string, env: NodeJS.ProcessEnv): string | undefined;
+	/** The Seatbelt profile that keeps the CLI's run in `dir`, and the environment it runs in, where this host needs one. */
+	sandbox?(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1756,6 +1762,9 @@ const AGY_SETTINGS = "settings.json";
 /** The reply's schema in a turn's directory. */
 const AGY_SCHEMA = "schema.json";
 
+/** The home directory in a turn's directory that agy runs on under Seatbelt. */
+const AGY_HOME = "home";
+
 /**
  * Where, under the home directory, CLIs and tools keep a login or key, denied even before one exists: the rules hold
  * only what a turn's start lists, so a sign-in while the turn runs, as to Codex, would otherwise be readable where
@@ -1806,7 +1815,7 @@ export function beside(root: string, later: string[] = []): string[] {
 const SEATBELT = process.platform === "darwin";
 
 /** The home directory agy keeps its state under, resolved. */
-function agyHome(env: NodeJS.ProcessEnv): string {
+function userHome(env: NodeJS.ProcessEnv): string {
 	if (!env.HOME || !existsSync(env.HOME))
 		throw new ReviewerUnavailableError(
 			"agy",
@@ -1824,7 +1833,7 @@ function agyHome(env: NodeJS.ProcessEnv): string {
 function seatbelt(env: NodeJS.ProcessEnv): void {
 	if (!existsSync(SANDBOX_EXEC))
 		throw new ReviewerUnavailableError("agy", "not supported", `agy cannot be confined without ${SANDBOX_EXEC}`);
-	const token = agyToken(agyHome(env));
+	const token = agyToken(userHome(env));
 	if (existsSync(token))
 		throw new ReviewerUnavailableError(
 			"agy",
@@ -1834,8 +1843,11 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
 		);
 }
 
-/** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
-function agySandbox(dir: string, env: NodeJS.ProcessEnv): string | undefined {
+/**
+ * The Seatbelt profile that keeps an agy run in `dir`, run on a home of its own in `dir` so that none of the user's agy
+ * state or configuration is readable; none off macOS, where agy's rules alone hold.
+ */
+function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
 	if (!SEATBELT) return undefined;
 	const program = installed("agy", env);
 	let programs: ReturnType<typeof agyPrograms>;
@@ -1844,7 +1856,9 @@ function agySandbox(dir: string, env: NodeJS.ProcessEnv): string | undefined {
 	} catch (error) {
 		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
 	}
-	return agyProfile({ programs, turn: dir, home: agyHome(env) });
+	const home = join(dir, AGY_HOME);
+	agyHome(userHome(env), home);
+	return { profile: agyProfile({ programs, turn: dir, home }), env: { HOME: home } };
 }
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
@@ -2064,7 +2078,7 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
-	let sandbox: string | undefined;
+	let sandbox: Sandbox | undefined;
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
@@ -2096,9 +2110,9 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
-		env: {},
+		env: sandbox?.env ?? {},
 		workspace: { dir, cwd: join(dir, "workspace") },
-		sandbox,
+		sandbox: sandbox?.profile,
 	};
 }
 
@@ -2162,8 +2176,8 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and configuration directory, where
- * it keeps its login when no keyring holds it, as over ssh; the reviewer agent keeps the user's customizations out,
+ * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and, off macOS, configuration
+ * directory, where it keeps its login when no keyring holds it, as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out,
  * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
  * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
@@ -2489,10 +2503,11 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, env, "", {
+			const sandbox = reviewer.sandbox?.(dir, env);
+			const { code, stderr } = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
 				reader,
 				signal,
-				sandbox: reviewer.sandbox?.(dir, env),
+				sandbox: sandbox?.profile,
 			});
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but

@@ -1,10 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "../packages/cli/src/seatbelt";
+import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "../packages/cli/src/seatbelt";
 import { which } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 
@@ -13,34 +22,54 @@ const BASH = "/bin/bash";
 
 const macos = test.if(process.platform === "darwin" && existsSync(SANDBOX_EXEC));
 
-/** A turn's directory, a home holding agy's state, its login file, and a secret beside them, each holding its name. */
+/**
+ * A turn's directory holding the run's own home, made from a user's home that holds agy's state, configuration, login
+ * file, login scope, and keychain, and a secret beside them, each holding its name.
+ */
 function layout() {
 	const root = tempDir();
 	const turn = join(root, "turn");
-	const home = join(root, "home");
-	const state = join(home, ".gemini", "antigravity-cli");
-	mkdirSync(join(turn, "head"), { recursive: true });
-	mkdirSync(state, { recursive: true });
+	const user = join(root, "user");
+	const home = join(turn, "home");
+	const state = join(user, ".gemini", "antigravity-cli");
+	const scope = join(user, "Library", "Application Support", "antigravity");
+	for (const dir of [
+		join(turn, "head"),
+		state,
+		join(user, ".gemini", "config"),
+		scope,
+		join(user, "Library", "Keychains"),
+	])
+		mkdirSync(dir, { recursive: true });
 	const files = {
 		inside: join(turn, "head", "lib.ts"),
-		state: join(state, "installation_id"),
-		token: agyToken(home),
+		summaries: join(state, "conversation_summaries.db"),
+		mcp: join(user, ".gemini", "config", "mcp_config.json"),
+		token: agyToken(user),
+		credential: join(user, ".gemini", "oauth_creds.json"),
+		scope: join(scope, "credential-user-scope"),
+		keychain: join(user, "Library", "Keychains", "login.keychain-db"),
 		secret: join(root, "secret.txt"),
-		credential: join(home, ".gemini", "oauth_creds.json"),
 	};
 	for (const [name, path] of Object.entries(files)) writeFileSync(path, `${name}\n`);
+	agyHome(user, home);
 	// A link the export could hold, pointing out of the turn.
 	symlinkSync(files.secret, join(turn, "head", "link"));
-	return { root, turn, home, files };
+	return { root, turn, user, home, files };
 }
 
-/** `script` run by bash with `args`, under the profile for `turn` and `home` unless `open`. */
+/** `script` run by bash with `args` on the run's own home, under the profile for `turn` and `home` unless `open`. */
 function shell(at: ReturnType<typeof layout>, script: string, args: string[], open = false) {
 	const argv = ["--noprofile", "--norc", "-c", script, "bash", ...args];
 	const command = open
 		? { file: BASH, args: argv }
 		: confined(agyProfile({ programs: [BASH], turn: at.turn, home: at.home }), BASH, argv);
-	const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
+	const ran = spawnSync(command.file, command.args, {
+		cwd: at.turn,
+		env: { ...process.env, HOME: at.home },
+		encoding: "utf8",
+		timeout: 30_000,
+	});
 	return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
 }
 
@@ -51,35 +80,43 @@ const swapped = (path: string) =>
 	[...path].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
 
 test("the profile quotes paths as SBPL strings and refuses a control character", () => {
-	const at = { programs: ['/opt/a"b\\c/agy'] as [string], turn: "/t", home: "/h" };
+	const at = { programs: ['/opt/a"b\\c/agy'] as [string], turn: "/t", home: "/t/home" };
 	expect(agyProfile(at)).toContain('(subpath "/opt/a\\"b\\\\c/agy")');
 	expect(() => agyProfile({ ...at, turn: "/t\nx" })).toThrow("control character");
-	// The login file's denial follows the state directory's allowance, since Seatbelt's last matching rule wins.
-	const profile = agyProfile(at);
-	expect(profile.lastIndexOf("(deny file-read* file-write* (literal")).toBeGreaterThan(
-		profile.lastIndexOf('(subpath "/h/.gemini/antigravity-cli")'),
-	);
 });
 
-macos("Seatbelt lets agy read only the turn's directory and its own state, however a path is spelled", () => {
+test("the run's home holds a copy of the login's scope and a link to the keychains, and nothing else of the user's", () => {
 	const at = layout();
+	const scope = join(at.home, "Library", "Application Support", "antigravity", "credential-user-scope");
+	expect(lstatSync(scope).isFile()).toBe(true);
+	expect(readFileSync(scope, "utf8")).toBe("scope\n");
+	expect(readlinkSync(join(at.home, "Library", "Keychains"))).toBe(join(at.user, "Library", "Keychains"));
+	expect(existsSync(join(at.home, ".gemini"))).toBe(false);
+});
+
+macos("Seatbelt lets agy read only the turn's directory and its own home, however a path is spelled", () => {
+	const at = layout();
+	// agy's state, configuration, and login under the user's own home.
+	const user = [at.files.summaries, at.files.mcp, at.files.token, at.files.credential, at.files.scope];
 	// Unconfined, each read succeeds, so a denial below is the sandbox's.
-	for (const path of [at.files.secret, at.files.token, at.files.credential, join(at.turn, "head", "link")])
+	for (const path of [at.files.secret, ...user, at.files.keychain, join(at.turn, "head", "link")])
 		expect(shell(at, READ, [path], true).code).toBe(0);
 	const insensitive = existsSync(swapped(at.files.secret));
 	expect(shell(at, READ, [at.files.inside])).toMatchObject({ code: 0, out: "inside" });
-	expect(shell(at, READ, [at.files.state])).toMatchObject({ code: 0, out: "state" });
+	const scope = join(at.home, "Library", "Application Support", "antigravity", "credential-user-scope");
+	expect(shell(at, READ, [scope])).toMatchObject({ code: 0, out: "scope" });
 	const outside = [
 		at.files.secret,
-		at.files.token,
-		at.files.credential,
+		...user,
+		// Through the home's link to the keychains, which only the unconfined keychain helper reads.
+		join(at.home, "Library", "Keychains", "login.keychain-db"),
 		// Through a symlink in the export, and by climbing out of it.
 		join(at.turn, "head", "link"),
 		join(at.turn, "head", "..", "..", "secret.txt"),
 		// The data volume's firmlink, which leads to the same file from under /System.
 		`/System/Volumes/Data${at.files.secret}`,
 		// Spellings agy's own rules miss on a case-insensitive volume, which reach the same files.
-		...(insensitive ? [swapped(at.files.secret), swapped(at.files.token), swapped(at.files.credential)] : []),
+		...(insensitive ? [at.files.secret, ...user].map(swapped) : []),
 	];
 	for (const path of outside) {
 		const read = shell(at, READ, [path]);
@@ -90,16 +127,17 @@ macos("Seatbelt lets agy read only the turn's directory and its own state, howev
 	if (insensitive) expect(shell(at, READ, [swapped(at.files.inside)])).toMatchObject({ code: 0, out: "inside" });
 });
 
-macos("Seatbelt lets agy write only its own state, start no other program, and connect only to HTTPS", () => {
+macos("Seatbelt lets agy write only its own home, start no other program, and connect only to HTTPS", () => {
 	const at = layout();
 	const WRITE = 'printf x > "$1"';
-	expect(shell(at, WRITE, [join(at.home, ".gemini", "antigravity-cli", "log")]).code).toBe(0);
+	expect(shell(at, WRITE, [join(at.home, "log")]).code).toBe(0);
 	for (const path of [
 		join(at.turn, "new"),
 		at.files.inside,
 		join(at.root, "new"),
-		at.files.token,
-		swapped(at.files.token),
+		at.files.summaries,
+		swapped(at.files.summaries),
+		join(at.home, "Library", "Keychains", "new"),
 	]) {
 		const write = shell(at, WRITE, [path]);
 		expect(write.code, path).not.toBe(0);

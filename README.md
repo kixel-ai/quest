@@ -3380,11 +3380,14 @@ variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
-on macOS it also runs under a Seatbelt (`sandbox-exec`) profile that lets it
-read only that directory, the system's libraries, its own install (under Nix,
-its store closure, from which its wrapper starts the real binary), state, and
-configuration, whatever spelling a path uses (any file's existence and size stay
-visible); write only its state; start no program outside its install but `/usr/sbin/scutil`, confined,
+on macOS it also runs on a home of its own in that directory, holding only a
+copy of its login's scope and a link to your keychains, so none of your agy
+state or configuration (conversation summaries, `mcp_config.json`) reaches it,
+under a Seatbelt (`sandbox-exec`) profile that lets it
+read only that directory, the system's libraries, and its own install (under Nix,
+its store closure, from which its wrapper starts the real binary), whatever
+spelling a path uses (any file's existence and size stay visible); write only
+that home, which goes with the turn, as does its transcript; start no program outside its install but `/usr/sbin/scutil`, confined,
 to read the proxy settings, and the keychain helper `/usr/bin/security`, which
 runs unconfined to read its login;
 and connect only
