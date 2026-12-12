@@ -184,14 +184,15 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		members.set(name, { dir, manifest });
 	}
 
-	const owner = (path: string): string | undefined => {
-		let found: string | undefined;
-		for (const [name, { dir }] of members)
-			if (path.startsWith(`${dir}/`) && (found === undefined || dir.length > members.get(found)!.dir.length))
-				found = name;
-		return found;
-	};
 	const byDir = new Map([...members].map(([name, { dir }]) => [dir, name]));
+	/** The package whose directory most closely holds `path`. */
+	const owner = (path: string): string | undefined => {
+		for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+			const name = byDir.get(path.slice(0, at));
+			if (name !== undefined) return name;
+		}
+		return undefined;
+	};
 	/**
 	 * The workspace package that `from`'s dependency `dep`, declared as `spec`, links: by name, or by the path a
 	 * `workspace:` spec names, which installs it under the alias `dep`. Undefined for a lock package.
@@ -255,16 +256,19 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 			resolve(names, meta.peerDependencies ?? {}, false, entry[0]);
 		}
 	};
+	for (const field of DEPENDENCIES)
+		resolve(
+			[],
+			root[field] ?? {},
+			field !== "optionalDependencies" && field !== "peerDependencies",
+			"the root package",
+		);
+	/** The root's hoisted lock entries, resolved once, which every package's closure starts from. */
+	const hoisted = [...resolved];
 	/** The lock entries each workspace package loads through the given fields, plus the root's hoisted ones. */
 	const external = (loads: Map<string, readonly (typeof DEPENDENCIES)[number][]>): string[] => {
 		resolved.clear();
-		for (const field of DEPENDENCIES)
-			resolve(
-				[],
-				root[field] ?? {},
-				field !== "optionalDependencies" && field !== "peerDependencies",
-				"the root package",
-			);
+		for (const each of hoisted) resolved.add(each);
 		for (const [name, fields] of loads)
 			for (const field of fields)
 				resolve(
@@ -293,6 +297,17 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		].find((each) => sources.has(each));
 	};
 
+	/** Each source file's literals `pattern` matches, read and matched once however many packages reach the file. */
+	const literals = new Map<RegExp, Map<string, string[]>>();
+	const literalsOf = (file: string, pattern: RegExp): string[] => {
+		let byFile = literals.get(pattern);
+		if (byFile === undefined) literals.set(pattern, (byFile = new Map()));
+		let found = byFile.get(file);
+		if (found === undefined)
+			byFile.set(file, (found = [...read(file).matchAll(pattern)].map(([, literal]) => literal!)));
+		return found;
+	};
+
 	/**
 	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
 	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
@@ -305,8 +320,8 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		const followed = new Set<string>();
 		while (queue.length > 0) {
 			const { file, pattern } = queue.pop()!;
-			for (const [, literal] of read(file).matchAll(pattern)) {
-				const path = posix.normalize(posix.join(posix.dirname(file), literal!)).replace(/\/$/, "");
+			for (const literal of literalsOf(file, pattern)) {
+				const path = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, "");
 				// Outside the repository, the repository or an ancestor of the package, the package itself, or an
 				// installed package, which the lockfile covers.
 				if (

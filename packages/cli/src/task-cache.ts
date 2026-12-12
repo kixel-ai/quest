@@ -1151,6 +1151,49 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	};
 }
 
+/** Bits of what a task's own patterns say of a path, the same for each of its units. */
+const INVALIDATES = 1;
+const INPUT = 2;
+const EXCLUDED = 4;
+const SELECTED = 8;
+
+/**
+ * Each task's patterns evaluated once per path, which every unit of a workspace task asks of every file: keyed by the
+ * task and the `invalidate_all` list it was evaluated with. Both are keyed by identity, as a parsed manifest is never
+ * mutated; a caller passing a fresh copy of `invalidate_all` for each unit stays correct but loses the reuse.
+ */
+const taskMatches = new WeakMap<ManifestTask, { invalidateAll: string[]; paths: Map<string, number> }>();
+
+function taskFlags(task: ManifestTask, invalidateAll: string[]): (path: string) => number {
+	let memo = taskMatches.get(task);
+	if (memo?.invalidateAll !== invalidateAll) {
+		memo = { invalidateAll, paths: new Map() };
+		taskMatches.set(task, memo);
+	}
+	const { paths } = memo;
+	return (path) => {
+		let flags = paths.get(path);
+		if (flags === undefined) {
+			flags =
+				(invalidateAll.some((pattern) => matches(pattern, path)) ? INVALIDATES : 0) |
+				(task.inputs.some((pattern) => matches(pattern, path)) ? INPUT : 0) |
+				(task.exclude.some((pattern) => matches(pattern, path)) ? EXCLUDED : 0) |
+				(task.paths?.some((pattern) => matches(pattern, path)) ? SELECTED : 0);
+			paths.set(path, flags);
+		}
+		return flags;
+	};
+}
+
+/** The longest of `path`'s proper ancestor directories in `dirs`, or undefined. */
+function longestAncestor(dirs: ReadonlySet<string>, path: string): string | undefined {
+	for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+		const dir = path.slice(0, at);
+		if (dirs.has(dir)) return dir;
+	}
+	return undefined;
+}
+
 /**
  * Whether `task` reads the file at `path`, of Git mode `mode`, where `unit` names the crate or package of a workspace
  * task's unit: what its digest hashes, and, for a changed path, what selects the unit.
@@ -1160,45 +1203,46 @@ export function reads(
 	invalidateAll: string[],
 	unit: WorkspaceUnit | null,
 ): (path: string, mode: string) => boolean {
-	const inputs =
-		unit === null
-			? task.inputs
-			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
-	const owner = (path: string): string | undefined => {
-		let found: string | undefined;
-		for (const dir of unit!.dirs)
-			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
-				found = dir;
-		return found;
-	};
-	const own = (path: string, mode: string): boolean => {
-		if (inputs.some((pattern) => matches(pattern, path))) return true;
-		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
-		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
-		const { dirs, local, reads } = unit.member;
+	const flagsOf = taskFlags(task, invalidateAll);
+	if (unit === null)
+		return (path) => {
+			const flags = flagsOf(path);
+			return (
+				(flags & INVALIDATES) !== 0 ||
+				((flags & EXCLUDED) === 0 && ((flags & (INPUT | SELECTED)) !== 0 || task.paths === null))
+			);
+		};
+	const unitInputs = unit.member.units.flatMap((name) => task.unitInputs[name] ?? []);
+	const all = new Set(unit.dirs);
+	const { dirs, local, reads } = unit.member;
+	const owned = new Set([...dirs, ...local]);
+	const named = new Set(reads);
+	const shared = WORKSPACE_SHARED[unit.kind] as readonly string[];
+	const locks = WORKSPACE_LOCKS[unit.kind] as readonly string[];
+	const own = (path: string, mode: string, flags: number): boolean => {
+		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
+		if (shared.includes(path)) return true;
 		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
 		if (
 			mode === "160000" &&
 			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
 		)
 			return true;
-		const dir = owner(path);
-		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
+		// The member owning it, with `""` for a root package.
+		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
+		if (dir !== undefined && owned.has(dir)) return true;
 		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
 		// directory they name, or an import's file, which the source names without its extension.
-		const stem = path.replace(/\.[^./]*$/, "");
-		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
+		if (named.has(path) || named.has(path.replace(/\.[^./]*$/, "")) || longestAncestor(named, path) !== undefined)
+			return true;
 		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
 		// configuration. Workspace manifests and lockfiles have their own place in the cache key.
-		return (
-			(dir === undefined || dir === "") &&
-			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
-			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
-		);
+		return (dir === undefined || dir === "") && !locks.includes(path) && (flags & SELECTED) !== 0;
 	};
-	return (path, mode) =>
-		invalidateAll.some((pattern) => matches(pattern, path)) ||
-		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
+	return (path, mode) => {
+		const flags = flagsOf(path);
+		return (flags & INVALIDATES) !== 0 || ((flags & EXCLUDED) === 0 && own(path, mode, flags));
+	};
 }
 
 /** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */
