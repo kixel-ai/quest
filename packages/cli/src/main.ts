@@ -2291,7 +2291,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	program
 		.command("sync-tree <repository>")
 		.description(
-			"Seed ClickHouse with a repository's quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its GitHub App and ClickHouse environment.",
+			"Seed ClickHouse with open issues, the quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its ClickHouse environment and GitHub App with Issues read access.",
 		)
 		.action((repository: string) => {
 			settle(

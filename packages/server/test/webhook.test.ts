@@ -5,6 +5,7 @@ import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfi
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
+import { seedIssues } from "../src/shared/issues";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
@@ -803,4 +804,34 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 		"POST /app/hook/deliveries/4/attempts",
 	]);
 	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
+});
+
+test("signed issue deliveries update seeded repositories through label changes and transfers", async () => {
+	const repository = { id: repositoryId("org/first"), full_name: "org/first" };
+	const next = { id: repositoryId("org/second"), full_name: "org/second" };
+	const began = "2026-01-01T00:00:00Z";
+	for (const repo of [repository, next]) await seedIssues(db, repo.id, began, []);
+	const issue = { number: 3, title: "Fix a bug", state: "open", labels: [{ name: "Bug" }], updated_at: began };
+	const open = () => rows(db, "SELECT number,labels FROM ui_open_issues ORDER BY number");
+	const sendIssue = async (action: string, second: number, edits: object = {}, changes?: object) => {
+		const bytes = Buffer.from(
+			JSON.stringify({
+				repository,
+				action,
+				issue: { ...issue, ...edits, updated_at: new Date(Date.parse(began) + second * 1000).toISOString() },
+				changes,
+			}),
+		);
+		expect((await deliver("issues", bytes, "issue-" + second)).status).toBe(204);
+	};
+	await sendIssue("opened", 1);
+	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
+	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
+	expect(await open()).toEqual([{ number: 3, labels: ["quest"] }]);
+	await sendIssue("closed", 3, { state: "closed" });
+	expect(await open()).toEqual([]);
+	await sendIssue("reopened", 4);
+	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
+	await sendIssue("transferred", 5, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
+	expect(await open()).toEqual([{ number: 7, labels: ["bug"] }]);
 });

@@ -3995,7 +3995,25 @@ table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree, open PRs, and upstream claim refs that did not land.
+tree, open issues, open PRs, and upstream claim refs that did not land. Enable Issues read permission
+and issue events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
+import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
+
+### Engineering dashboard
+
+Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Without them the
+dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
+The browser never needs a SQL token. Keep the Access policy separate from machine routes.
+
+Overview compares complete UTC days and shows current repository status. Select a count for details,
+or open Quest log for milestones. Watch shows PR waits and recent session records. Pipeline distinguishes
+fresh queue polls from inferred membership. Models shows cost and quality by role, size and effort.
+Performance separates host samples, sender heartbeats, GitHub limits and cache sources. Sources lists
+ingestion times and the searchable ClickHouse catalog. Detailed reports run on demand.
+
+While visible, the page refreshes every minute and pauses in an open detail drawer.
+The dashboard migration removes the old database account. Coordinate the package upgrade with removal
+of external dashboard provisioning and take a database backup before upgrading.
 
 ### Correcting indexed breakages
 
