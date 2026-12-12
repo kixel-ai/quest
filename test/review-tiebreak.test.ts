@@ -326,16 +326,43 @@ for (const reason of ["--new", "unchanged body", "refuted", "code", "redesign"] 
 	});
 }
 
-fakes("a new cross-check cannot replace a pending redesign with a clean ruling", async () => {
-	const ruling = { verdict: "uphold", redesign: { needed: true, reason: "Change the approach." } };
-	const { pull, respond } = await contributorDispute([BODY], ruling);
-	pull.body = "Fixes rounding.";
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "New issue.", findings: [MEDIUM] }));
-	stubEnv("FAKE_TIEBREAK", JSON.stringify({ verdict: "dismiss" }));
-	const second = await respond();
-	expect(second.code, second.stderr).toBe(0);
-	expect(JSON.parse(second.stdout).next).toContain("redesign: Change the approach.");
-});
+for (const needed of [false, true]) {
+	fakes(`a new medium dismissal leaves only a redesign pending (redesign: ${needed})`, async () => {
+		const ruling = { verdict: "uphold", redesign: { needed, reason: "Change the approach." } };
+		const { pull, respond } = await contributorDispute([BODY], ruling);
+		pull.body = "Fixes rounding.";
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "New issue.", findings: [MEDIUM] }));
+		stubEnv("FAKE_TIEBREAK", JSON.stringify({ verdict: "dismiss" }));
+		const second = await respond();
+		expect(second.code, second.stderr).toBe(0);
+		expect(JSON.parse(second.stdout).next).toContain(needed ? "redesign: Change the approach." : "next done");
+	});
+}
+
+for (const carried of [false, true]) {
+	fakes(
+		`a third round settles a body dispute through ${carried ? "a repeated dispute" : "an unrelated finding"}`,
+		async () => {
+			const { pull, respond } = await contributorDispute();
+			pull.body = "Fixes some cases.";
+			if (carried) stubEnv("FAKE_DISPOSITION", "open");
+			else stubEnv("FAKE_CROSS", "{}");
+			stubEnv(
+				"FAKE_REPLY",
+				JSON.stringify({ score: 7, rationale: "Needs work.", findings: [carried ? BODY : MEDIUM] }),
+			);
+			const second = await respond();
+			expect(second.code, second.stderr).toBe(0);
+			expect(JSON.parse(second.stdout).next).toStartWith("next decide");
+			pull.body = "Fixes rounding.";
+			stubEnv("FAKE_DISPOSITION", "fixed");
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Clean.", findings: [] }));
+			const third = await respond();
+			expect(third.code, third.stderr).toBe(0);
+			expect(JSON.parse(third.stdout).next).toStartWith("next done");
+		},
+	);
+}
 
 agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted hand-back", async () => {
 	const { s, github, second, responses } = await twoRounds(MEDIUM, {

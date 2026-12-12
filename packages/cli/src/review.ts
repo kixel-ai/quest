@@ -898,6 +898,11 @@ export async function savedReview(
 	return { level, rounds: parts.join("\n\n") };
 }
 
+interface SavedTiebreak extends Tiebreak {
+	/** Body findings still needing fixes, by current response number. Absent when only --accept can settle it. */
+	outstanding?: number[];
+}
+
 /**
  * A branch's review sessions, one per reviewer, kept in the clone's common Git directory so every worktree
  * resumes them. They are in the order the last run reported them, which numbers their findings.
@@ -926,7 +931,7 @@ interface State {
 	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
 	checkpoint?: Checkpoint;
 	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
-	tiebreaks?: Tiebreak[];
+	tiebreaks?: SavedTiebreak[];
 }
 
 /**
@@ -3497,6 +3502,8 @@ export function parseState(value: unknown): State {
 						typeof each.mergeBase === "string" &&
 						(each.body === undefined || typeof each.body === "string") &&
 						(each.retired === undefined || each.retired === true) &&
+						(each.outstanding === undefined ||
+							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
 						Array.isArray(each.rulings),
 				))) &&
 		(state.history === undefined ||
@@ -4358,15 +4365,22 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				options.responses,
 			)
 		: undefined;
-	if (tiebreak !== undefined) {
-		tiebreaks.push(tiebreak);
-		done = done.map((each, r) => closeRuled(each, tiebreak, r));
-	} else if (paired) {
-		// A paired run skips cross-check only when no finding remains open.
-		const latest = tiebreaks.at(-1);
-		if (latest && holdsDiff(latest) && fixedBody(latest, given.body, seats, ran)) latest.retired = true;
+	if (tiebreak !== undefined) done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	const rounds = done.map((each) => each.round);
+	if (reviewed) {
+		for (const prior of tiebreaks) {
+			if (!prior.outstanding) continue;
+			if (!paired || options.fresh || !holdsDiff(prior)) delete prior.outstanding;
+			else reconcile(prior, given.body, rounds);
+		}
 	}
-	const holding = tiebreaks.filter(holdsDiff).at(-1) ?? tiebreak;
+	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
+	const heldBack = tiebreaks.filter(holdsDiff).at(-1);
+	let holding = tiebreak;
+	if (heldBack) {
+		const { outstanding: _, ...ruling } = heldBack;
+		holding = ruling;
+	}
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
@@ -4396,7 +4410,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const rounds = done.map((each) => each.round);
 	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
 	const gate: Checkpoint = {
 		...checkpoint,
@@ -4490,19 +4503,33 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/** Only an explicit fix by each raising seat can retire a hand-back without changing the diff. */
-function fixedBody(prior: Tiebreak, body: string | null, seats: Seat[], rounds: Round[]): boolean {
-	const original = prior.body;
-	if (prior.redesign.needed || body === null || original === undefined || body === original) return false;
-	return prior.rulings.filter(needsDecision).every((ruling) => {
-		const { session } = seats[ruling.round]!;
-		const round = rounds[ruling.round]!;
-		if (ruling.file !== "PR body" || round.unchanged || session?.given.body !== original) return false;
-		// Rulings number raw findings within a seat. Replies settle just the open ones, in that order.
-		const index = openIndexed(session.last).findIndex((each) => each.index + 1 === ruling.finding);
-		const settled = round.earlier?.findings[index];
-		return settled?.disposition === "fixed" && settled.file === ruling.file && settled.title === ruling.title;
-	});
+/** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
+function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
+	if (!tiebreak.decide || !tiebreak.body || tiebreak.redesign.needed) return tiebreak;
+	const disputed = tiebreak.rulings.filter(needsDecision);
+	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
+	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
+	const outstanding = disputed.map((each) => open.indexOf(findingId(each.round, each.finding - 1)) + 1);
+	return { ...tiebreak, outstanding };
+}
+
+/** Follow a disputed finding across body edits until its seat verifies a fix. Losing its trail leaves it locked. */
+function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): void {
+	const open = rounds.flatMap(openFindings);
+	const answers = rounds.flatMap((each) => (each.unchanged ? [] : (each.earlier?.findings ?? [])));
+	const remaining: number[] = [];
+	for (const number of prior.outstanding!) {
+		const answer = answers.find((each) => each.number === number);
+		if (answer?.disposition === "fixed" && body !== null && body !== prior.body) continue;
+		const carried = open.findIndex((each) => each.carries === number && each.file === "PR body");
+		if (carried < 0) {
+			delete prior.outstanding;
+			return;
+		}
+		remaining.push(carried + 1);
+	}
+	prior.outstanding = remaining;
+	if (!remaining.length && !open.length && body !== null && body !== prior.body) prior.retired = true;
 }
 
 /** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
