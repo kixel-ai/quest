@@ -144,7 +144,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2673,15 +2673,15 @@ nix = false
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
 writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
-Sol behind that:
+Astra behind that:
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` high |
+| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.3-astra` high |
+| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.3-astra` xhigh |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for quests with `## Role` naming
@@ -2712,7 +2712,7 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
-codex	gpt-6.2-sol	xhigh
+codex	gpt-6.3-astra	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
@@ -2793,11 +2793,11 @@ fallback, the same for every repository:
 
 | Level | `(size, risk)` | Codex | Claude Code |
 |---|---|---|---|
-| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
-| `S` | `XS high`, `S medium`, `M low` | `gpt-6.2-sol` high | `claude-opus-5-5` medium |
-| `M` | `S high`, `M medium`, `L low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` medium |
-| `L` | `M high`, `L medium`, `XL low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` high |
-| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` xhigh |
+| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
+| `M` | `S high`, `M medium`, `L low` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
+| `L` | `M high`, `L medium`, `XL low` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
+| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
 
 Only Codex and Claude Code review, each rung stronger than the one below, and
 no level runs Opus at `low`.
@@ -2829,7 +2829,7 @@ finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
 names each reviewer that could not run, such as
-`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
+`too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
@@ -2868,7 +2868,7 @@ writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
-names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
+names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
 a listed model by any spelling too. A `--harness` run keeps the other

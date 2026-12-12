@@ -57,10 +57,10 @@ export const queries = {
 	pulse: {
 		title: "Cross-repository pulse",
 		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
-		sql: `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
+		sql: `SELECT merged_prs, spend_usd, sub_spend_usd, incomplete_sessions, escaped_bugs,
 			prs_waiting + quests_waiting AS open_waiting_items
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${WINDOW} AND ${REPO}) AS m,
-				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
+				(SELECT sum(spend) AS spend_usd, sumOrNull(sub_spend) AS sub_spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${WINDOW} AND ${REPO}) AS b,
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
 				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE ${REPO}) AS q`,
@@ -159,20 +159,23 @@ export const queries = {
 	},
 	models: {
 		title: "Model quality and cost",
-		description: "Lifetime across repositories. Escape rates use PRs that have had seven days to mature.",
-		sql: `SELECT size, role, model, effort, sessions, spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
+		description:
+			"Lifetime across repositories. Escape rates use PRs that have had seven days to mature; sub_spend_usd estimates $200/mo subscription-effective spend.",
+		sql: `SELECT size, role, model, effort, sessions, spend_usd, sub_spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
-			FROM ui_models ORDER BY spend_usd DESC, size, role, model, effort`,
+			FROM ui_models ORDER BY sub_spend_usd DESC NULLS LAST, spend_usd DESC, size, role, model, effort`,
 	},
 	reviewers: {
 		title: "Reviewer returns by seat",
 		description:
-			"Lifetime. Each reviewer session's cost is split over its recorded rounds. Outcome rates use settled findings.",
+			"Lifetime. Each reviewer session's cost is split over its recorded rounds; sub_*_usd estimates $200/mo subscription-effective spend. Outcome rates use settled findings.",
 		sql: `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
 			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
 			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
 			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
 			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
+			sumOrNull(sub_cost) AS sub_spend_usd, sub_spend_usd / prs AS sub_per_pr_usd,
+			sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
 			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
 			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
 			FROM ui_reviewers WHERE ${REPO} GROUP BY size, harness, model, effort, seat
