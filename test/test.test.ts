@@ -1711,7 +1711,11 @@ test.if(posix)(
 
 test.if(posix)("dev-shell lookup verifies and keys tracked relative path inputs, including submodules", async () => {
 	const lock = (path: string) => JSON.stringify({ nodes: { dep: { parent: [], locked: { type: "path", path } } } });
-	const dir = repository({ ...shellFiles, "flake.lock": lock("./dep") });
+	const dir = repository({
+		...shellFiles,
+		"quest.toml": shellFiles["quest.toml"].replace('"nix/"', '"dep/"'),
+		"flake.lock": lock("./dep"),
+	});
 	const inner = repository({ "tool.nix": "1" });
 	execFileSync("git", ["-C", dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "dep"]);
 	const { calls } = shellLookup();
@@ -1724,7 +1728,12 @@ test.if(posix)("dev-shell lookup verifies and keys tracked relative path inputs,
 		expect(await lookup()).toBe(2);
 		expect(await lookup()).toBe(0);
 	}
-	write(dir, { "flake.lock": lock("./src") });
+	write(dir, { "flake.nix": "different store path" });
+	for (const extra of [{ STUB_PROBE: "src/a" }, { STUB_READ: "src/a" }]) {
+		expect(await calls(dir, extra)).toBe(2);
+		expect(await calls(dir, extra)).toBe(2);
+	}
+	write(dir, { "flake.lock": lock("./src"), "quest.toml": shellFiles["quest.toml"] });
 	expect(await calls(dir, { STUB_READ: "src/a" })).toBe(2);
 	expect(await calls(dir)).toBe(0);
 	write(dir, { "src/a": "changed" });

@@ -250,7 +250,7 @@ function workingTree(top: string, trackedPath?: string): Tree {
 		const tab = line.indexOf("\t");
 		const [mode, oid, stage] = line.slice(2, tab).split(" ");
 		const path = line.slice(tab + 1);
-		stamps.set(path, stamp(top, path));
+		if (!trackedPath) stamps.set(path, stamp(top, path));
 		// A conflicted path holds its sides in stages 1 to 3; its working-tree file is what a task reads.
 		if (stage === "0") files.set(path, { path, mode: mode!, oid: oid! });
 		else dirty.add(path);
@@ -413,7 +413,7 @@ const SHELL_PROBES = new Set([
 ]);
 
 /** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
-function shellPaths(top: string, lock: string) {
+function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 	const paths = new Map<string, TreeFile>();
 	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
 	const { nodes } = JSON.parse(lock) as {
@@ -428,17 +428,14 @@ function shellPaths(top: string, lock: string) {
 		const dir = relative(top, full);
 		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
 			return null;
-		let entries = workingTree(top, dir).files;
-		let prefix = "";
-		if (entries.length === 1 && entries[0]!.mode === "160000" && entries[0]!.path === dir) {
-			if (!existsSync(join(full, ".git"))) return null;
-			entries = workingTree(full, ".").files;
-			prefix = dir + "/";
-		}
+		const submodule = gitlinks.has(dir);
+		if (submodule && !existsSync(join(full, ".git"))) return null;
+		const entries = submodule ? workingTree(full, ".").files : workingTree(top, dir).files;
+		if (submodule) gitlinks.set(dir, false);
 		if (!entries.length) return null;
 		for (const file of entries) {
 			if (file.mode === "160000") return null;
-			const name = prefix + file.path;
+			const name = submodule ? `${dir}/${file.path}` : file.path;
 			paths.set(name, { ...file, path: name });
 		}
 	}
@@ -449,22 +446,30 @@ function shellPaths(top: string, lock: string) {
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
 	const present = new Map<string, "file" | "directory">();
-	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
-		if (!path) continue;
+	// A declared gitlink must be covered by a relative input before we can reproduce it.
+	const gitlinks = new Map<string, boolean>();
+	for (const entry of git(top, ["ls-files", "--stage", "-z"]).split("\0")) {
+		if (!entry) continue;
+		const path = entry.slice(entry.indexOf("\t") + 1);
 		const root = path.split("/", 1)[0]!;
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
+		if (entry.startsWith("160000 ")) {
+			gitlinks.set(path, include || SHELL_PROBES.has(root));
+			continue;
+		}
 		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links or try to reproduce submodules in the filtered tree.
+		// Don't follow links in the filtered tree.
 		if (!info.isFile() || realpathSync(full) !== full) return null;
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString());
+	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString(), gitlinks);
+	if ([...gitlinks.values()].includes(true)) return null;
 	return paths && { files, present, paths };
 }
 
@@ -554,10 +559,13 @@ export async function cachedDevShell(
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
 			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
 		} catch (error) {
+			if (paths.size) return drv;
 			throw new Error(
 				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
 			);
 		}
+		// A relative input can embed its parent store path, which changes when the snapshot omits files.
+		if (filtered !== drv && paths.size) return drv;
 		if (filtered !== drv)
 			throw new Error(
 				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
