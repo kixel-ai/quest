@@ -6,7 +6,7 @@ Enforce [the Nix push restrictions](https://github.com/kixel-ai/quest/pull/1862)
 
 ## Waiting
 
-- Maintainer (action): After the code merges, use the Cloudflare account with deployment access to run `wrangler versions upload` from `packages/cache` on updated `main`, then `wrangler versions deploy <version-id>@100%` for `kixel-quest-cache`. Confirm `X-Cache-Worker-Version` on `https://nix.kixel.quest/nix-cache-info` matches the uploaded ID and a subsequent [nix-cache.yml run](https://github.com/kixel-ai/quest/actions/workflows/nix-cache.yml) publishes successfully. Delete this quest once verified.
+- Maintainer (action): After the code merges, use the Cloudflare account with deployment access to run `wrangler versions upload` from `packages/cache` on updated `main`, then `wrangler versions deploy <version-id>@100%` for `kixel-quest-cache`. Confirm `X-Cache-Worker-Version` on `https://nix.kixel.quest/nix-cache-info` matches the uploaded ID and subsequent `nix-cache.yml` runs publish successfully in [Quest](https://github.com/kixel-ai/quest/actions/workflows/nix-cache.yml), [rust2](https://github.com/kixel-ai/rust2/actions/workflows/nix-cache.yml), and the private `moq-dev` publisher. Delete this quest once verified.
 
 ## Closes
 

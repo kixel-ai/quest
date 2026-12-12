@@ -573,8 +573,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
 				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
 				"job keeps each one rooted until the push ends.\n\n" +
-				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
-				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Run it directly in the repository's .github/workflows/nix-cache.yml with permissions: id-token: write. " +
+				"It authenticates each request with the job's OIDC token for the audience kixel.quest, failing before " +
+				"it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
 				"the CI cache, which expires a path 30 days after its last upload, and its protected v* tag run, or a tag run " +
 				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
