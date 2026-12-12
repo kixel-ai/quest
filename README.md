@@ -4625,7 +4625,10 @@ config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
-and the `quest` hook in `~/.gemini/config/hooks.json` when that directory exists.
+and the `quest` hook in `~/.gemini/config/hooks.json` and in each T3 Code
+Antigravity profile's `config/hooks.json` (under
+`$T3CODE_HOME/userdata/providers/antigravity/`, or `~/.t3/userdata/...`) when
+that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It

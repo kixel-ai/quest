@@ -3481,7 +3481,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Configure your own Claude Code settings for quest work, in $CLAUDE_CONFIG_DIR/settings.json or else " +
 				"~/.claude/settings.json, Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
-				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json when that directory exists, " +
+				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json and each T3 Code Antigravity profile's " +
+				"$T3CODE_HOME/userdata/providers/antigravity/<profile>/config/hooks.json (T3CODE_HOME defaulting to ~/.t3) " +
+				"where that config directory exists, " +
 				"keeping every other setting and hook. ~ is $HOME, or %USERPROFILE% on Windows; with it unset, setup " +
 				"fails rather than guess. Touches no repository.\n\n" +
 				`Sets Claude Code's env.BASH_MAX_TIMEOUT_MS and env.BASH_DEFAULT_TIMEOUT_MS to ${BASH_MAX_TIMEOUT_MS}, so a ` +

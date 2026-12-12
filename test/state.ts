@@ -33,6 +33,7 @@ function isolate(root: string): void {
 	process.env.USERPROFILE = join(root, "home");
 	delete process.env.CLAUDE_CONFIG_DIR;
 	delete process.env.CODEX_HOME;
+	delete process.env.T3CODE_HOME;
 }
 
 // Removed by the process's end, with the rest of the run's parent.
