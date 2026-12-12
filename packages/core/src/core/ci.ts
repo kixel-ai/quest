@@ -33,6 +33,8 @@ const JOB_METRICS = [
 	"nixSubstitutedPaths",
 	"nixDownloadedBytes",
 ] as const;
+// Times may be fractional, as cgroups count microseconds; byte and path counts stay whole.
+const TIMES = new Set<string>(["cpuMs", "psiCpuMs", "psiMemoryMs", "psiIoMs"]);
 
 /** A named stage within a job, with only the resources measured for that stage. */
 export interface CiStage extends Partial<Record<(typeof STAGE_METRICS)[number], number>> {
@@ -101,7 +103,7 @@ export interface CiUpload {
 	benchmarks: CiBenchmark[];
 }
 
-const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
+const { fail, isObject, text, count, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
 
 const name = (value: unknown, field: string): string => {
 	const found = text(value, field);
@@ -116,7 +118,7 @@ const finite = (value: unknown, field: string): number =>
 
 function metrics<K extends string>(value: Record<string, unknown>, keys: readonly K[]) {
 	const parsed: Partial<Record<K, number>> = {};
-	for (const key of keys) if (key in value) parsed[key] = whole(value[key], key);
+	for (const key of keys) if (key in value) parsed[key] = (TIMES.has(key) ? count : whole)(value[key], key);
 	return parsed;
 }
 

@@ -273,11 +273,24 @@ describe("missing wire modules", () => {
 
 test("server-first job metrics, stages and snapshots parse strictly without changing sender payloads", () => {
 	const [ci] = CANONICAL.ci;
-	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 0 } as const;
-	const job = { ...ci, run: { ...ci.run, psiCpuMs: 0, nixBuiltPaths: 0 }, stages: [stage] };
+	// cgroups count microseconds, so times keep their fraction while counts stay whole.
+	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 1.5 } as const;
+	const job = { ...ci, run: { ...ci.run, cpuMs: 1.001, psiCpuMs: 0.5, nixBuiltPaths: 0 }, stages: [stage] };
 	expect(PARSERS.ci(job)).toEqual(job);
-	for (const changes of [{ wallMs: -1 }, { cpuMs: 1.5 }, { status: "unknown" }, { name: "" }, { extra: true }])
+	for (const changes of [
+		{ wallMs: -1 },
+		{ wallMs: 1.5 },
+		{ cpuMs: -0.5 },
+		{ cpuMs: Infinity },
+		{ nixBuiltPaths: 1.5 },
+		{ peakMemoryBytes: 0.5 },
+		{ status: "unknown" },
+		{ name: "" },
+		{ extra: true },
+	])
 		expect(() => PARSERS.ci({ ...job, stages: [{ ...stage, ...changes }] })).toThrow();
+	for (const changes of [{ psiIoMs: -1 }, { ioReadBytes: 0.5 }, { nixDownloadedBytes: 1.5 }])
+		expect(() => PARSERS.ci({ ...job, run: { ...job.run, ...changes } })).toThrow();
 	expect(() => PARSERS.ci({ ...job, stages: [stage, stage] })).toThrow();
 	expect(() => PARSERS.ci({ ...job, run: { ...job.run, psiCpuMs: null } })).toThrow();
 	const entry = { number: 1, state: "queued", enqueuedAt: event.at } as const;

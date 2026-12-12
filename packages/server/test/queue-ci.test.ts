@@ -181,39 +181,49 @@ test("wait and build percentiles follow the observed prior state across the wind
 	}
 });
 
+const ciRun = (
+	job: string,
+	minutes: number,
+	wallMs: number,
+	run: Record<string, unknown> = {},
+	stages?: unknown[],
+) => ({
+	run: {
+		...CANONICAL.ci[0].run,
+		repository,
+		job,
+		runId: minutes,
+		startedAt: ago(minutes),
+		endedAt: iso(now - minutes * minute + wallMs),
+		...run,
+	},
+	tests: [],
+	benchmarks: [],
+	...(stages && { stages }),
+});
+
 test("CI summaries distinguish missing measurements and compare each job and stage to its own preceding week", async () => {
 	const resources = {
 		cpuMs: 3600000,
 		peakMemoryBytes: 200,
 		ioReadBytes: 3,
 		ioWriteBytes: 4,
-		psiCpuMs: 5,
+		psiCpuMs: 5.25,
 		psiMemoryMs: 6,
 		psiIoMs: 7,
 		nixBuiltPaths: 0,
 		nixSubstitutedPaths: 9,
 		nixDownloadedBytes: 10,
 	};
-	const sample = (job: string, minutes: number, wallMs: number, metrics: Record<string, number>) => ({
-		run: {
-			...CANONICAL.ci[0].run,
-			repository,
-			job,
-			runId: minutes,
-			startedAt: ago(minutes),
-			endedAt: iso(now - minutes * minute + wallMs),
-			...metrics,
-		},
-		tests: [],
-		benchmarks: [],
-		stages: [
-			{ name: "compile", status: "success", wallMs, cpuMs: 100, peakMemoryBytes: 20, nixBuiltPaths: 0 },
+	const sample = (job: string, minutes: number, wallMs: number, metrics: Record<string, number>) =>
+		ciRun(job, minutes, wallMs, metrics, [
+			{ name: "compile", status: "success", wallMs, cpuMs: 100.5, peakMemoryBytes: 20, nixBuiltPaths: 0 },
 			{ name: "link", status: "failure", wallMs: 50 },
-		],
-	});
+		]);
 	for (const job of ["wall", "cpu", "builds", "normal", "legacy"]) {
 		await post("ci", sample(job, 8 * 24 * 60, 100000, { ...resources, cpuMs: 100000000, nixBuiltPaths: 80 }));
-		if (job !== "legacy") await post("ci", sample(job, 2 * 24 * 60, 1000, resources));
+		if (job !== "legacy")
+			for (const days of [2, 3, 4]) await post("ci", sample(job, days * 24 * 60, 1000, resources));
 		const run = sample(
 			job,
 			90,
@@ -225,12 +235,12 @@ test("CI summaries distinguish missing measurements and compare each job and sta
 		await post("ci", run);
 		await post("ci", run);
 	}
-	expect(await read("SELECT job, runs, anomaly FROM ui_ci_runs WHERE days = 1 ORDER BY job")).toEqual([
-		{ job: "builds", runs: 1, anomaly: true },
-		{ job: "cpu", runs: 1, anomaly: true },
-		{ job: "legacy", runs: 1, anomaly: false },
-		{ job: "normal", runs: 1, anomaly: false },
-		{ job: "wall", runs: 1, anomaly: true },
+	expect(await read("SELECT job, runs, regressions FROM ui_ci_runs WHERE days = 1 ORDER BY job")).toEqual([
+		{ job: "builds", runs: 1, regressions: 1 },
+		{ job: "cpu", runs: 1, regressions: 1 },
+		{ job: "legacy", runs: 1, regressions: 0 },
+		{ job: "normal", runs: 1, regressions: 0 },
+		{ job: "wall", runs: 1, regressions: 1 },
 	]);
 	expect(
 		await read(`SELECT mean_wall_ms, p50_wall_ms, p95_wall_ms, max_wall_ms, cpu_hours, peak_memory_bytes,
@@ -238,27 +248,27 @@ test("CI summaries distinguish missing measurements and compare each job and sta
 		nix_downloaded_bytes FROM ui_ci_runs WHERE days=7 AND job='normal'`),
 	).toEqual([
 		{
-			mean_wall_ms: 1500,
-			p50_wall_ms: 1500,
-			p95_wall_ms: 1950,
+			mean_wall_ms: 1250,
+			p50_wall_ms: 1000,
+			p95_wall_ms: expect.closeTo(1850, 6),
 			max_wall_ms: 2000,
-			cpu_hours: 2,
+			cpu_hours: 4,
 			peak_memory_bytes: 200,
-			io_read_bytes: 6,
-			io_write_bytes: 8,
-			psi_cpu_ms: 10,
-			psi_memory_ms: 12,
-			psi_io_ms: 14,
+			io_read_bytes: 12,
+			io_write_bytes: 16,
+			psi_cpu_ms: 21,
+			psi_memory_ms: 24,
+			psi_io_ms: 28,
 			nix_built_paths: 0,
-			nix_substituted_paths: 18,
-			nix_downloaded_bytes: 20,
+			nix_substituted_paths: 36,
+			nix_downloaded_bytes: 40,
 		},
 	]);
 	expect(await read("SELECT cpu_hours,nix_built_paths FROM ui_ci_runs WHERE days=1 AND job='legacy'")).toEqual([
 		{ cpu_hours: null, nix_built_paths: null },
 	]);
 	expect(
-		await read(`SELECT stage,runs,failures,max_wall_ms,peak_memory_bytes,nix_built_paths,anomaly
+		await read(`SELECT stage,runs,failures,max_wall_ms,round(cpu_hours * 3600000, 3) AS cpu_ms,peak_memory_bytes,nix_built_paths,regressions
 		FROM ui_ci_stages WHERE days=1 AND job='wall' ORDER BY stage`),
 	).toEqual([
 		{
@@ -266,18 +276,98 @@ test("CI summaries distinguish missing measurements and compare each job and sta
 			runs: 1,
 			failures: 0,
 			max_wall_ms: 2001,
+			cpu_ms: 100.5,
 			peak_memory_bytes: 20,
 			nix_built_paths: 0,
-			anomaly: true,
+			regressions: 1,
 		},
+		// A stage that never succeeded has no wall times and no baseline to regress from.
 		{
 			stage: "link",
 			runs: 1,
 			failures: 1,
-			max_wall_ms: 50,
+			max_wall_ms: null,
+			cpu_ms: null,
 			peak_memory_bytes: null,
 			nix_built_paths: null,
-			anomaly: false,
+			regressions: 0,
 		},
+	]);
+});
+
+test("baselines and wall times use only successes, yet every attempt is compared once three successes precede it", async () => {
+	const tenMinutes = 10 * minute;
+	const post10 = (job: string, at: number, status = "success", wallMs = tenMinutes) =>
+		post("ci", ciRun(job, at, wallMs, { status, cpuMs: wallMs }));
+	for (const [job, status] of [
+		["cancelled", "cancelled"],
+		["failed", "failure"],
+	] as const) {
+		// Interleave so that an all-attempt median would sit at 30 seconds when the last success starts.
+		for (let i = 0; i < 6; i++) await post10(job, 300 - i, status, 30000);
+		for (let i = 0; i < 4; i++) await post10(job, 200 - i * 10);
+		await post10(job, 60);
+	}
+	for (let i = 0; i < 4; i++) await post10("timeout", 200 - i * 10);
+	await post10("timeout", 60, "cancelled", 2 * tenMinutes + 1);
+	await post10("single", 200);
+	await post10("single", 60, "success", 3 * tenMinutes);
+	await post10("two", 200);
+	await post10("two", 190);
+	await post10("two", 60, "success", 3 * tenMinutes);
+	expect(
+		await read(`SELECT job, runs, failures, regressions, p50_wall_ms, max_wall_ms, cpu_hours FROM ui_ci_runs
+		WHERE days = 1 AND job IN ('cancelled', 'failed', 'timeout', 'single', 'two') ORDER BY job`),
+	).toEqual([
+		{
+			job: "cancelled",
+			runs: 11,
+			failures: 0,
+			regressions: 0,
+			p50_wall_ms: tenMinutes,
+			max_wall_ms: tenMinutes,
+			cpu_hours: 3180000 / 3600000,
+		},
+		{
+			job: "failed",
+			runs: 11,
+			failures: 6,
+			regressions: 0,
+			p50_wall_ms: tenMinutes,
+			max_wall_ms: tenMinutes,
+			cpu_hours: 3180000 / 3600000,
+		},
+		{
+			job: "single",
+			runs: 2,
+			failures: 0,
+			regressions: 0,
+			p50_wall_ms: 2 * tenMinutes,
+			max_wall_ms: 3 * tenMinutes,
+			cpu_hours: 2400000 / 3600000,
+		},
+		{
+			job: "timeout",
+			runs: 5,
+			failures: 0,
+			regressions: 1,
+			p50_wall_ms: tenMinutes,
+			max_wall_ms: tenMinutes,
+			cpu_hours: 3600001 / 3600000,
+		},
+		{
+			job: "two",
+			runs: 3,
+			failures: 0,
+			regressions: 0,
+			p50_wall_ms: tenMinutes,
+			max_wall_ms: 3 * tenMinutes,
+			cpu_hours: 3000000 / 3600000,
+		},
+	]);
+	// Prove the cases above sit just under the gate: one more prior success flags the same run.
+	await post10("two", 180);
+	expect(await read("SELECT regressions FROM ui_ci_runs WHERE days = 1 AND job = 'two'")).toEqual([
+		{ regressions: 1 },
 	]);
 });

@@ -1,12 +1,13 @@
+-- Times are fractional milliseconds, as cgroups count microseconds; byte and path counts stay whole.
 -- Missing measurements stay null: in particular, an uninstrumented build is not a cache hit.
 ALTER TABLE ci_runs
-	ADD COLUMN IF NOT EXISTS cpu_ms Nullable(UInt64),
+	ADD COLUMN IF NOT EXISTS cpu_ms Nullable(Float64),
 	ADD COLUMN IF NOT EXISTS peak_memory_bytes Nullable(UInt64),
 	ADD COLUMN IF NOT EXISTS io_read_bytes Nullable(UInt64),
 	ADD COLUMN IF NOT EXISTS io_write_bytes Nullable(UInt64),
-	ADD COLUMN IF NOT EXISTS psi_cpu_ms Nullable(UInt64),
-	ADD COLUMN IF NOT EXISTS psi_memory_ms Nullable(UInt64),
-	ADD COLUMN IF NOT EXISTS psi_io_ms Nullable(UInt64),
+	ADD COLUMN IF NOT EXISTS psi_cpu_ms Nullable(Float64),
+	ADD COLUMN IF NOT EXISTS psi_memory_ms Nullable(Float64),
+	ADD COLUMN IF NOT EXISTS psi_io_ms Nullable(Float64),
 	ADD COLUMN IF NOT EXISTS nix_built_paths Nullable(UInt64),
 	ADD COLUMN IF NOT EXISTS nix_substituted_paths Nullable(UInt64),
 	ADD COLUMN IF NOT EXISTS nix_downloaded_bytes Nullable(UInt64);
@@ -21,7 +22,7 @@ CREATE TABLE IF NOT EXISTS ci_stages (
 	stage String,
 	status LowCardinality(String),
 	wall_ms UInt64,
-	cpu_ms Nullable(UInt64),
+	cpu_ms Nullable(Float64),
 	peak_memory_bytes Nullable(UInt64),
 	nix_built_paths Nullable(UInt64),
 	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
@@ -79,60 +80,85 @@ GROUP BY days, hour, id, repository, base
 COMMENT 'Queue outcomes and durations by previous state, hourly or daily over 30 days';
 
 -- The first sample in the 30-day window still needs seven days of history. Compare before expanding
--- the windows, excluding the job itself and simultaneous starts from its baseline.
+-- the windows, excluding the job itself and simultaneous starts from its baseline. Baselines and wall
+-- times use successful attempts only, so early cancellations and fast failures cannot drag the median
+-- down, while every attempt is compared because a timeout may end as cancelled. A metric flags only
+-- after three prior successes report it.
 CREATE OR REPLACE VIEW ui_ci_runs AS
-WITH jobs AS (
+WITH baselines AS (
 	SELECT repository, workflow, job, status, started_at, duration_ms, cpu_ms, peak_memory_bytes,
 		io_read_bytes, io_write_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms, nix_built_paths, nix_substituted_paths, nix_downloaded_bytes,
-		duration_ms > 2 * quantileExactInclusiveOrNull(0.5)(duration_ms) OVER prior
-			OR cpu_ms > 2 * quantileExactInclusiveOrNull(0.5)(cpu_ms) OVER prior
-			OR (nix_built_paths > 0 AND quantileExactInclusiveOrNull(0.5)(nix_built_paths) OVER prior = 0) AS regression
+		countIf(status = 'success') OVER prior AS wall_samples,
+		quantileExactInclusiveOrNullIf(0.5)(duration_ms, status = 'success') OVER prior AS wall_median,
+		countIf(cpu_ms IS NOT NULL AND status = 'success') OVER prior AS cpu_samples,
+		quantileExactInclusiveOrNullIf(0.5)(cpu_ms, status = 'success') OVER prior AS cpu_median,
+		countIf(nix_built_paths IS NOT NULL AND status = 'success') OVER prior AS nix_samples,
+		quantileExactInclusiveOrNullIf(0.5)(nix_built_paths, status = 'success') OVER prior AS nix_median
 	FROM ci_runs FINAL
 	WHERE started_at BETWEEN now64(3) - INTERVAL 37 DAY AND now64(3)
 	WINDOW prior AS (PARTITION BY repository, workflow, job ORDER BY toUnixTimestamp64Milli(started_at)
 		RANGE BETWEEN 604800000 PRECEDING AND 1 PRECEDING)
+), jobs AS (
+	SELECT *, (wall_samples >= 3 AND duration_ms > 2 * wall_median)
+		OR (cpu_samples >= 3 AND cpu_ms > 2 * cpu_median)
+		OR (nix_samples >= 3 AND nix_built_paths > 0 AND nix_median = 0) AS regression
+	FROM baselines
 )
 SELECT days, repository, workflow, job, count() AS runs, countIf(status = 'failure') AS failures,
-	avg(duration_ms) AS mean_wall_ms, quantileExactInclusive(0.5)(duration_ms) AS p50_wall_ms,
-	quantileExactInclusive(0.95)(duration_ms) AS p95_wall_ms, max(duration_ms) AS max_wall_ms,
+	avgOrNullIf(duration_ms, status = 'success') AS mean_wall_ms,
+	quantileExactInclusiveOrNullIf(0.5)(duration_ms, status = 'success') AS p50_wall_ms,
+	quantileExactInclusiveOrNullIf(0.95)(duration_ms, status = 'success') AS p95_wall_ms,
+	maxOrNullIf(duration_ms, status = 'success') AS max_wall_ms,
 	sumOrNull(cpu_ms) / 3600000 AS cpu_hours, maxOrNull(peak_memory_bytes) AS peak_memory_bytes,
 	sumOrNull(io_read_bytes) AS io_read_bytes, sumOrNull(io_write_bytes) AS io_write_bytes,
 	sumOrNull(psi_cpu_ms) AS psi_cpu_ms, sumOrNull(psi_memory_ms) AS psi_memory_ms, sumOrNull(psi_io_ms) AS psi_io_ms,
 	sumOrNull(nix_built_paths) AS nix_built_paths, sumOrNull(nix_substituted_paths) AS nix_substituted_paths,
-	sumOrNull(nix_downloaded_bytes) AS nix_downloaded_bytes, toBool(countIf(regression) > 0) AS anomaly
+	sumOrNull(nix_downloaded_bytes) AS nix_downloaded_bytes, countIf(regression) AS regressions
 FROM jobs ARRAY JOIN [1, 7, 30] AS days
 WHERE started_at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, workflow, job
-COMMENT 'Job-scope resources, Nix activity and regressions against the preceding week';
+COMMENT 'Job counts and resources over all attempts, wall times over successes, and regressions against the preceding week';
 
 CREATE OR REPLACE VIEW ui_ci_stages AS
-WITH stages AS (
+WITH baselines AS (
 	SELECT repository, workflow, job, stage, status, started_at, wall_ms, cpu_ms, peak_memory_bytes, nix_built_paths,
-		wall_ms > 2 * quantileExactInclusiveOrNull(0.5)(wall_ms) OVER prior
-			OR cpu_ms > 2 * quantileExactInclusiveOrNull(0.5)(cpu_ms) OVER prior
-			OR (nix_built_paths > 0 AND quantileExactInclusiveOrNull(0.5)(nix_built_paths) OVER prior = 0) AS regression
+		countIf(status = 'success') OVER prior AS wall_samples,
+		quantileExactInclusiveOrNullIf(0.5)(wall_ms, status = 'success') OVER prior AS wall_median,
+		countIf(cpu_ms IS NOT NULL AND status = 'success') OVER prior AS cpu_samples,
+		quantileExactInclusiveOrNullIf(0.5)(cpu_ms, status = 'success') OVER prior AS cpu_median,
+		countIf(nix_built_paths IS NOT NULL AND status = 'success') OVER prior AS nix_samples,
+		quantileExactInclusiveOrNullIf(0.5)(nix_built_paths, status = 'success') OVER prior AS nix_median
 	FROM ci_stages FINAL
 	WHERE started_at BETWEEN now64(3) - INTERVAL 37 DAY AND now64(3)
 	WINDOW prior AS (PARTITION BY repository, workflow, job, stage ORDER BY toUnixTimestamp64Milli(started_at)
 		RANGE BETWEEN 604800000 PRECEDING AND 1 PRECEDING)
+), stages AS (
+	SELECT *, (wall_samples >= 3 AND wall_ms > 2 * wall_median)
+		OR (cpu_samples >= 3 AND cpu_ms > 2 * cpu_median)
+		OR (nix_samples >= 3 AND nix_built_paths > 0 AND nix_median = 0) AS regression
+	FROM baselines
 )
 SELECT days, repository, workflow, job, stage, count() AS runs, countIf(status = 'failure') AS failures,
-	avg(wall_ms) AS mean_wall_ms, quantileExactInclusive(0.5)(wall_ms) AS p50_wall_ms,
-	quantileExactInclusive(0.95)(wall_ms) AS p95_wall_ms, max(wall_ms) AS max_wall_ms,
+	avgOrNullIf(wall_ms, status = 'success') AS mean_wall_ms,
+	quantileExactInclusiveOrNullIf(0.5)(wall_ms, status = 'success') AS p50_wall_ms,
+	quantileExactInclusiveOrNullIf(0.95)(wall_ms, status = 'success') AS p95_wall_ms,
+	maxOrNullIf(wall_ms, status = 'success') AS max_wall_ms,
 	sumOrNull(cpu_ms) / 3600000 AS cpu_hours, maxOrNull(peak_memory_bytes) AS peak_memory_bytes,
-	sumOrNull(nix_built_paths) AS nix_built_paths, toBool(countIf(regression) > 0) AS anomaly
+	sumOrNull(nix_built_paths) AS nix_built_paths, countIf(regression) AS regressions
 FROM stages ARRAY JOIN [1, 7, 30] AS days
 WHERE started_at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, workflow, job, stage
-COMMENT 'CI stage timings and regressions against the same stage in the preceding week';
+COMMENT 'Stage counts and resources over all attempts, wall times over successes, and regressions against the same stage in the preceding week';
 
 -- Bucket the raw jobs independently so neither the chart nor the whole-window table averages percentiles.
 CREATE OR REPLACE VIEW ui_ci_trend AS
 SELECT days, if(days = 30, toStartOfDay(started_at), toStartOfHour(started_at)) AS hour, repository, workflow, job,
-	quantileExactInclusive(0.5)(duration_ms) AS p50_wall_ms, quantileExactInclusive(0.95)(duration_ms) AS p95_wall_ms,
-	max(duration_ms) AS max_wall_ms, sumOrNull(cpu_ms) / 3600000 AS cpu_hours, maxOrNull(peak_memory_bytes) AS peak_memory_bytes,
+	quantileExactInclusiveOrNullIf(0.5)(duration_ms, status = 'success') AS p50_wall_ms,
+	quantileExactInclusiveOrNullIf(0.95)(duration_ms, status = 'success') AS p95_wall_ms,
+	maxOrNullIf(duration_ms, status = 'success') AS max_wall_ms, sumOrNull(cpu_ms) / 3600000 AS cpu_hours,
+	maxOrNull(peak_memory_bytes) AS peak_memory_bytes,
 	sumOrNull(nix_built_paths) AS nix_built_paths, sumOrNull(nix_substituted_paths) AS nix_substituted_paths
 FROM ci_runs FINAL ARRAY JOIN [1, 7, 30] AS days
 WHERE started_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, hour, repository, workflow, job
-COMMENT 'CI trend by job, hourly or daily over 30 days';
+COMMENT 'CI trend by job, hourly or daily over 30 days, with wall times over successes';
