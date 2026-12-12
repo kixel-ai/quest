@@ -86,6 +86,7 @@ import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
+import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
@@ -150,7 +151,9 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
+	checkPin,
 	hook as handleHook,
+	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
@@ -376,7 +379,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
+				"task's units, and --all with it takes every unit. --tag filters the selection (including --only) " +
+				"to tests matching any requested tag. Each tag must appear on at least one test in quest.toml. " +
+				"Quest then adds all prerequisites, including untagged tasks.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -435,10 +440,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
-				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
-				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
+				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
@@ -455,9 +461,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
 				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
-				"--no-cache bypasses both caches. " +
-				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
-				"environments) and uses the remote cache for reads only. " +
+				"--no-cache bypasses all caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
+				"and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
@@ -466,7 +472,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
-				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
+				"{include: [{task, os, tier, tags, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
@@ -474,6 +480,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
+			(value: string, previous: string[]) => [...previous, value],
+			[],
+		)
+		.option(
+			"--tag <tag>",
+			"Keep only the picked tests carrying this tag, or any other --tag given (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)
@@ -499,6 +511,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				tier: TaskTier;
 				all?: boolean;
 				only: string[];
+				tag: string[];
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
@@ -515,6 +528,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						tier: options.tier,
 						all: options.all ?? false,
 						only: options.only.length === 0 ? null : options.only,
+						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
@@ -559,9 +573,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 		});
 
-	program
-		.command("cache")
-		.summary("Publish to Kixel Quest's Nix binary cache")
+	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
+	cache
+		.command("serve")
+		.summary("Serve quest test passes over HTTP on loopback or a tailnet")
+		.description(
+			"Bind directly to a loopback or Tailscale IP and print the URL for QUEST_TASK_CACHE_URL. " +
+				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
+				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
+				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
+				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+		)
+		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
+		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
+		.option(
+			"--max-bytes <bytes>",
+			"Pass size budget, least recently used evicted first",
+			positiveInteger("max-bytes"),
+			256 * 1024 * 1024,
+		)
+		.option("--read-token-file <path>", "Read-only token for QUEST_TASK_CACHE_URL_TOKEN", nonEmpty)
+		.option("--write-token-file <path>", "Read-write token for QUEST_TASK_CACHE_URL_WRITE_TOKEN", nonEmpty)
+		.action((options: CacheOptions) => {
+			settle(serveCache(options, print, warn), () => undefined);
+		});
+	cache
 		.command("push")
 		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
 		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
@@ -573,8 +609,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
 				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
 				"job keeps each one rooted until the push ends.\n\n" +
-				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
-				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Run it directly in the repository's .github/workflows/nix-cache.yml with permissions: id-token: write. " +
+				"It authenticates each request with the job's OIDC token for the audience kixel.quest, failing before " +
+				"it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
 				"the CI cache, which expires a path 30 days after its last upload, and its protected v* tag run, or a tag run " +
 				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
@@ -3521,6 +3558,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
+				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3540,9 +3578,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
 		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
-			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, and --packs name different hooks");
+		.addOption(
+			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
+				.choices(PIN_COMMANDS)
+				.hideHelp(),
+		)
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
+			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
+			if (options.pin) {
+				checkPin(options.pin, { env: process.env, entry: out.entry });
+				return;
+			}
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
@@ -3550,6 +3597,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			out.stdout(
 				handleHook(JSON.parse(readFileSync(0, "utf8")), {
 					env: process.env,
+					entry: out.entry,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,

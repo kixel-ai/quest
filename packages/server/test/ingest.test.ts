@@ -617,6 +617,35 @@ test("a carried run lands with no rounds, naming the reviewed head it carries", 
 	expect(await select("SELECT count() AS n FROM review_rounds FINAL WHERE number = 10")).toEqual([{ n: 0 }]);
 });
 
+test("a run that sets no risk tier lands with its risk columns empty", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 12,
+		head: sha(12),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "passed",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-5",
+				effort: "high",
+				seat: "pick",
+				session: "r12",
+				round: 1,
+				score: 9,
+				rationale: "ready",
+				findings: [],
+			},
+		],
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	expect(
+		await select(
+			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",
+		),
+	).toEqual([{ tier: "", classified: "", risk_reason: "", risk_file: null, classifier_session: null }]);
+});
+
 test("decisions, quota, heartbeats, and queue events land", async () => {
 	const decision = {
 		repository: "kixel-ai/quest",

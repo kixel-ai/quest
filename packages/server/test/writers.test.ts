@@ -277,7 +277,7 @@ test("a renamed repository's PR keeps the writers and reviews posted under its f
 		cohort: null,
 	});
 	const posted = (await readPostedReviews({ owner: "acme", repo: "widget", id: WIDGET }, [9], { env, fetch })).get(9);
-	expect(posted?.risk.tier).toBe("high");
+	expect(posted?.risk?.tier).toBe("high");
 	expect(posted?.reviewers).toEqual([{ harness: "codex", session: "s1" }]);
 	expect(posted?.review.map((seat) => [seat.sessions, seat.tally])).toEqual([
 		[

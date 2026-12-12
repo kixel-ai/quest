@@ -1,4 +1,4 @@
-import { TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
+import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { allowedOwner, nixCredential, orgsFor } from "./auth";
@@ -20,7 +20,7 @@ app.notFound(() => json({ error: "Not Found" }, 404));
 
 for (const [path, limit, handle] of [
 	["/mbx/credentials", 1024, mint],
-	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
+	["/tasks/lookup", TASK_LOOKUP_BODY_LIMIT, tasks.lookup],
 	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
 ] as const) {
 	app.post(

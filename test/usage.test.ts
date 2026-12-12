@@ -2133,8 +2133,8 @@ exec sh -c "$*"
 						classifierHarness: "claude",
 						riskFile: "0123456789ab",
 					}),
-					// #10's posted run stands over its body's record.
-					run(10, { tier: "low", classified: "low" }),
+					// #10's untiered run supersedes the high tier in its body, even in breakage reports.
+					run(10, { tier: "", classified: "", reason: "" }),
 					// #2, a culprit older than the window, was reviewed after posts began.
 					run(2, { tier: "medium", classified: "medium" }),
 				],
@@ -2196,7 +2196,8 @@ exec sh -c "$*"
 			"  risk: high, It moves money.; changed from medium by a reviewer or the maintainer\n",
 		);
 		const ten = report.pulls.find((p) => p.number === 10)!;
-		expect([ten.posted, ten.risk?.tier, ten.review.map((r) => r.score)]).toEqual([true, "low", [10]]);
+		expect([ten.posted, ten.risk, ten.review.map((r) => r.score)]).toEqual([true, null, [10]]);
+		expect(report.breakages.find((b) => b.culprit?.number === 10)!.culprit!.tier).toBeNull();
 		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);
 		// The out-of-window culprit's tier and reviewers come from its posted run, its body's garbled record aside.
 		expect(report.breakages.find((b) => b.culprit?.number === 2)!.culprit).toMatchObject({

@@ -77,6 +77,11 @@ async function token(claims: Record<string, unknown> = {}): Promise<string> {
 	return `${signed}.${base64url(new Uint8Array(signature))}`;
 }
 
+function nixToken(claims: Record<string, unknown> = {}): Promise<string> {
+	const workflow = `${claims.repository ?? scope.repository}/.github/workflows/nix-cache.yml@${claims.ref ?? "refs/heads/main"}`;
+	return token({ workflow_ref: workflow, job_workflow_ref: workflow, ...claims });
+}
+
 async function route(url: string, init?: RequestInit): Promise<Response> {
 	const ctx = createExecutionContext();
 	const request = new Request(url, init) as Request<unknown, IncomingRequestCfProperties>;
@@ -462,10 +467,12 @@ test("Nix slices warm edge hits and refills entries kept without an ETag", async
 test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-uploaded pair as is on refresh", async () => {
 	const upload = { cache: "public-ci", nars: [NAR] };
 	const push = `${NIX}/push`;
-	expect((await post(`${push}/upload`, upload, await token({ repository_owner_id: "999" }))).status).toBe(403);
-	expect((await post(`${push}/upload`, upload, await token({ ref_protected: "false" }))).status).toBe(403);
-	expect((await post(`${push}/upload`, upload, await token({ repository_visibility: "private" }))).status).toBe(403);
-	const answer = await post(`${push}/upload`, upload, await token());
+	expect((await post(`${push}/upload`, upload, await nixToken({ repository_owner_id: "999" }))).status).toBe(403);
+	expect((await post(`${push}/upload`, upload, await nixToken({ ref_protected: "false" }))).status).toBe(403);
+	expect((await post(`${push}/upload`, upload, await nixToken({ repository_visibility: "private" }))).status).toBe(
+		403,
+	);
+	const answer = await post(`${push}/upload`, upload, await nixToken());
 	expect(answer.status).toBe(200);
 	const { uploads } = await answer.json<{
 		uploads: Record<string, { url: string; headers: Record<string, string> }>;
@@ -474,11 +481,11 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-u
 	if (signed === undefined) throw new Error("Nix returned no signed upload");
 	expect(new URL(signed.url).pathname).toBe(`/nix-public-ci/${NAR}`);
 	expect((await fetch(signed.url, { method: "PUT", headers: signed.headers, body: NAR_BODY })).status).toBe(200);
-	expect((await post(`${push}/narinfo`, { cache: upload.cache, narinfos: [narinfo] }, await token())).status).toBe(
+	expect((await post(`${push}/narinfo`, { cache: upload.cache, narinfos: [narinfo] }, await nixToken())).status).toBe(
 		200,
 	);
 	expect(objects.get(`/nix-public-ci/${NARINFO}`)?.body).toContain("Sig: nix.test-1:");
-	const refreshed = await post(`${push}/refresh`, { hashes: [HASH] }, await token());
+	const refreshed = await post(`${push}/refresh`, { hashes: [HASH] }, await nixToken());
 	expect(await refreshed.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
 	// Both were just uploaded, so the lifecycle already keeps them.
 	expect(copied).toEqual([]);
@@ -497,7 +504,7 @@ test.each([
 	async (_, nar, info, copies) => {
 		objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY, modified: nar });
 		objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: info });
-		const res = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token());
+		const res = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await nixToken());
 		expect(await res.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
 		expect(copied).toEqual(copies.map((key) => `/nix-public-ci/${key}`));
 		for (const key of copies) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
@@ -511,7 +518,7 @@ test("Nix refresh answers release-only paths and names paths whose CI NAR or nar
 	objects.set(`/nix-public-release/${other}.narinfo`, { body: "release narinfo" });
 	// A stale narinfo whose NAR the lifecycle already dropped.
 	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
-	const res = await post(push, { hashes: [HASH, other, gone] }, await token());
+	const res = await post(push, { hashes: [HASH, other, gone] }, await nixToken());
 	expect(res.status).toBe(409);
 	expect(await res.json()).toEqual({
 		error: "The cache no longer holds these paths; push them anew.",
@@ -520,11 +527,11 @@ test("Nix refresh answers release-only paths and names paths whose CI NAR or nar
 	expect(copied).toEqual([]);
 	// A fresh narinfo whose NAR is gone, which the probe finds before any copy.
 	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
-	const fresh = await post(push, { hashes: [HASH] }, await token());
+	const fresh = await post(push, { hashes: [HASH] }, await nixToken());
 	expect(await fresh.json()).toMatchObject({ missing: [HASH] });
 	expect(copied).toEqual([]);
 
-	const release = await post(push, { hashes: [other] }, await token());
+	const release = await post(push, { hashes: [other] }, await nixToken());
 	expect(await release.json()).toEqual({ hashes: { [other]: "release" } });
 });
 
@@ -537,9 +544,9 @@ test.each([
 	const foreign = owner === "kixel-ai" ? "/nix-private-moq-dev" : "/nix-private-kixel-ai";
 	const push = `${NIX}/push`;
 	const claims = { repository: `${owner}/build`, repository_visibility: visibility, ref: "refs/heads/stable" };
-	const credential = await token({ ...claims, repository_owner_id: String(env.GITHUB_OWNER_IDS[owner]) });
+	const credential = await nixToken({ ...claims, repository_owner_id: String(env.GITHUB_OWNER_IDS[owner]) });
 	const otherOwner = owner === "kixel-ai" ? "moq-dev" : "kixel-ai";
-	const wrongOwner = await token({ ...claims, repository_owner_id: String(env.GITHUB_OWNER_IDS[otherOwner]) });
+	const wrongOwner = await nixToken({ ...claims, repository_owner_id: String(env.GITHUB_OWNER_IDS[otherOwner]) });
 	expect((await post(`${push}/upload`, { cache: "private", nars: [NAR] }, wrongOwner)).status).toBe(403);
 	expect((await post(`${push}/upload`, { cache: "private-kixel-ai", nars: [NAR] }, credential)).status).toBe(400);
 	objects.set(`${foreign}/${NAR}`, { body: NAR_BODY });
@@ -582,7 +589,7 @@ test.each([
 
 test("Nix names B2's reason when it refuses a NAR check, and a resent batch stores what a failed one left", async () => {
 	const narinfos = { cache: "private", narinfos: [narinfo, narinfo.replace(HASH, "1".repeat(32))] };
-	const oidc = await token({ repository_visibility: "private" });
+	const oidc = await nixToken({ repository_visibility: "private" });
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const bucket = "/nix-private-moq-dev";
 	objects.set(`${bucket}/${NAR}`, { body: NAR_BODY });
@@ -621,7 +628,7 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 			),
 		);
 	const missing = async (hashes: string[]) =>
-		post(`${NIX}/push/missing`, { cache: "public-ci", hashes }, await token());
+		post(`${NIX}/push/missing`, { cache: "public-ci", hashes }, await nixToken());
 	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
 	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
 
@@ -653,7 +660,7 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 	waits = [];
 	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
 	faults.set(`PUT /nix-public-ci/${NAR}`, [new Response(null, { status: 524 })]);
-	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token())).status).toBe(500);
+	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await nixToken())).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 524 to copying ${NAR} onto itself`);
 	fail(`GET /nix-public-release/${NARINFO}`, 503);
 	await route(`${NIX}/${NARINFO}`);
@@ -668,7 +675,7 @@ test.each([
 	"protected stable pushes from %s repositories use the matching Nix bucket",
 	async (visibility, cache, other, bucket) => {
 		const url = `${NIX}/push/upload`;
-		const oidc = await token({ ref: "refs/heads/stable", repository_visibility: visibility });
+		const oidc = await nixToken({ ref: "refs/heads/stable", repository_visibility: visibility });
 		expect((await post(url, { cache: other, nars: [NAR] }, oidc)).status).toBe(403);
 		const response = await post(url, { cache, nars: [NAR] }, oidc);
 		expect(response.status).toBe(200);
@@ -679,6 +686,59 @@ test.each([
 	},
 );
 
+test.each(["workflow_ref", "job_workflow_ref"])("Nix requires the repository's publisher in %s", async (claim) => {
+	const publisher = "moq-dev/open/.github/workflows/nix-cache.yml@refs/heads/main";
+	for (const value of [
+		undefined,
+		[publisher],
+		publisher.replace("nix-cache", "build"),
+		publisher.replace("nix-cache", "Nix-Cache"),
+		publisher.replace("open", "other"),
+		publisher.replace("main", "Main"),
+		publisher.replace("main", "stable"),
+	]) {
+		const oidc = await nixToken({ [claim]: value });
+		const response = await post(`${NIX}/push/upload`, { cache: "public-ci", nars: [NAR] }, oidc);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			error: expect.stringContaining(".github/workflows/nix-cache.yml"),
+		});
+	}
+});
+
+test("Nix refuses other workflows on every push route before looking up tag rules", async () => {
+	const workflow = "kixelated/open/.github/workflows/build.yml@refs/tags/release-v1";
+	const oidc = await token({
+		repository: "kixelated/open",
+		repository_owner_id: String(env.GITHUB_OWNER_IDS.kixelated),
+		ref: "refs/tags/release-v1",
+		workflow_ref: workflow,
+		job_workflow_ref: workflow,
+	});
+	for (const route of ["missing", "upload", "narinfo", "refresh"]) {
+		const response = await post(`${NIX}/push/${route}`, {}, oidc);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			error: expect.stringContaining(".github/workflows/nix-cache.yml"),
+		});
+	}
+	expect(outbound.some((request) => request.includes("api.github.com"))).toBe(false);
+});
+
+test.each([
+	["refs/heads/main", "public-ci", "public-release"],
+	["refs/heads/stable", "public-ci", "public-release"],
+	["refs/tags/v1", "public-release", "public-ci"],
+])("public Nix writes from %s target only %s", async (ref, cache, other) => {
+	const oidc = await nixToken({ ref });
+	const url = `${NIX}/push/upload`;
+	expect((await post(url, { cache, nars: [NAR] }, oidc)).status).toBe(200);
+	expect((await post(url, { cache: other, nars: [NAR] }, oidc)).status).toBe(403);
+	objects.set(`/nix-public-release/${NARINFO}`, { body: narinfo });
+	const refresh = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, oidc);
+	expect(refresh.status).toBe(cache === "public-ci" ? 200 : 403);
+});
+
 test("Nix refuses unprotected stable, untrusted events on stable, and other branches", async () => {
 	const url = `${NIX}/push/upload`;
 	const upload = { cache: "public-ci", nars: [NAR] };
@@ -688,12 +748,12 @@ test("Nix refuses unprotected stable, untrusted events on stable, and other bran
 		{ ref: "refs/heads/release" },
 		{ ref: "refs/heads/feature" },
 	]) {
-		expect((await post(url, upload, await token(claims))).status).toBe(403);
+		expect((await post(url, upload, await nixToken(claims))).status).toBe(403);
 	}
 });
 
 test("non-v Nix tags use the personal account's configured installation and require tag protection", async () => {
-	const oidc = await token({
+	const oidc = await nixToken({
 		repository: "kixelated/open",
 		repository_owner_id: String(env.GITHUB_OWNER_IDS.kixelated),
 		ref: "refs/tags/release-v1",
@@ -730,6 +790,14 @@ test("mbx refuses write requests and malformed restrictions before minting", asy
 	}
 	expect((await post(url, { mode: "x".repeat(2048) }, writer)).status).toBe(413);
 	expect(minting).toEqual([]);
+});
+
+test("mbx and task jobs may run in another workflow", async () => {
+	const workflow = "moq-dev/open/.github/workflows/build.yml@refs/heads/main";
+	const oidc = await token({ workflow_ref: workflow, job_workflow_ref: workflow });
+	expect((await post(`${SITE}/mbx/credentials`, {}, oidc)).status).toBe(200);
+	expect((await post(`${SITE}/tasks/upload`, pass, oidc)).status).toBe(200);
+	expect((await post(`${SITE}/tasks/lookup`, query, oidc)).status).toBe(200);
 });
 
 test("mbx returns scoped read or write keys for public GitHub jobs under the allowed owner ID", async () => {
