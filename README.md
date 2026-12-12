@@ -4483,12 +4483,14 @@ subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument, so Bash permission rules matching the
-command's prefix, such as `Bash(quest review *)`, still match it.
-If bare `quest` on the hook's `PATH` resolves to a Nix pin that lacks the
-argument for that command, the hook blocks the call and names the pin.
-Run the current Quest by full path, such as `~/.nix-profile/bin/quest review`,
-or update the pin with `nix flake update quest` and reload the dev shell.
+hidden `--claude-session` argument. The hook cannot see the `PATH` Bash will use,
+so a bare `quest` call also gets a `quest hook --pin` prefix, which the hook's own
+Quest runs inside Bash. If the Nix pin Bash resolves lacks the argument for that
+command, the call fails and names the pin: run the current Quest by full path,
+such as `~/.nix-profile/bin/quest review`, or update the pin with
+`nix flake update quest` and reload the dev shell. The prefix means a Bash
+permission rule such as `Bash(quest review *)` needs fresh approval for a bare
+`quest`, while a full-path call keeps matching.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

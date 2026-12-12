@@ -150,7 +150,9 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
+	checkPin,
 	hook as handleHook,
+	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
@@ -3521,7 +3523,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
-				"It denies a bare quest call when the Nix pin on PATH lacks --claude-session for that command, naming the pin and how to update it. " +
+				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3541,9 +3543,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
 		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
-			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, and --packs name different hooks");
+		.addOption(
+			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
+				.choices(PIN_COMMANDS)
+				.hideHelp(),
+		)
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
+			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
+			if (options.pin) {
+				checkPin(options.pin, { env: process.env, entry: out.entry });
+				return;
+			}
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;

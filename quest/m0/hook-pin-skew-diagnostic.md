@@ -14,12 +14,6 @@ Triaged 2026-12-10 (`/quest-import` of [#1783](https://github.com/kixel-ai/quest
 - In `packages/cli/src/hooks.ts` (`claudeRoute`), before rewriting a bare `quest` command to append `--claude-session`, detect when the resolved `quest` binary on `PATH` does not match the running hook binary / lacks `--claude-session` support (fast, cached/cheap check without spawning an extra heavy process on matching binaries) and fail loud with a concise pin-skew message naming the resolved binary path, `~/.nix-profile/bin/quest ...`, and `nix flake update quest`.
 - Cover matching binary, older pinned binary on `PATH`, and explicit full-path newer binary in `test/hooks.test.ts`.
 
-## Waiting
-
-- Maintainer: Claude runs `quest hook` on the host PATH, then Bash can load a different dev-shell PATH. With that split, the hook sees itself and the pinned command still rejects `--claude-session`. Where should Quest check the actual executable?
-  - Check inside Bash before invoking the original command (Recommended) - sees the binary Bash will run and keeps session attribution, but a guard before `quest` can require fresh approval for prefix-based Bash permissions.
-  - Have the dev-shell loader report its resolved Quest to the hook - preserves the command prefix but needs loader integration and can miss later PATH changes.
-
 ## Closes
 
 - [#1783](https://github.com/kixel-ai/quest/issues/1783)

@@ -26,7 +26,7 @@ import { languageContext } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
-import { which } from "./program";
+import { questExecutable, which } from "./program";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
@@ -660,9 +660,18 @@ function codexRoute(
 	}
 }
 
-// The Nix package is a Bun bundle. Read its Commander registration without running a PATH program before
-// Claude grants permission. Some pins already accept --claude-session for records route alone.
-function stalePin(deps: HookDependencies, command: string): string | undefined {
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
+/** The commands whose Claude Bash call the hook gives the caller's session. */
+export const PIN_COMMANDS = ["records route", "implementer", "review"] as const;
+
+/**
+ * Fail when the `quest` Bash resolves on PATH is a Nix pin lacking --claude-session for `command`. `quest hook --pin`
+ * runs it inside Bash just before the call, since the hook's PATH can differ from Bash's dev-shell PATH. The Nix
+ * package is a Bun bundle, so its Commander registration is read without running it. Some pins accept the option for
+ * `records route` alone.
+ */
+export function checkPin(command: (typeof PIN_COMMANDS)[number], deps: HookDependencies): void {
 	const path = which("quest", deps.env);
 	if (!path || deps.entry?.some((entry) => existsSync(entry) && realpathSync(entry) === path)) return;
 	const fd = openSync(path, "r");
@@ -672,12 +681,15 @@ function stalePin(deps: HookDependencies, command: string): string | undefined {
 		readSync(fd, header, 0, header.length, 0);
 		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
 		const bundle = readFileSync(fd);
-		const start = bundle.indexOf(`.command("${command}")`);
+		const start = bundle.indexOf(`.command("${command.split(" ").at(-1)}")`);
 		const end = bundle.indexOf(".action(", start);
-		if (start < 0 || end < 0 || !bundle.subarray(start, end).includes("--claude-session <")) return path;
+		if (start >= 0 && end >= 0 && bundle.subarray(start, end).includes("--claude-session <")) return;
 	} finally {
 		closeSync(fd);
 	}
+	throw new Error(
+		`The dev-shell pin ${path} on PATH lacks --claude-session for quest ${command}. Run ~/.nix-profile/bin/quest ${command} ... or update the pin with nix flake update quest.`,
+	);
 }
 
 /**
@@ -696,22 +708,18 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	if (!((group === "records" && action === "route") || group === "implementer" || group === "review"))
 		return undefined;
 
-	// Wrappers such as `bun run --silent quest` can select an entirely different program.
-	if (call.inheritsPath && call.argv[0] === "quest") {
-		const pin = stalePin(deps, group === "records" ? "route" : group);
-		if (pin) {
-			const name = group === "records" ? "records route" : group;
-			return {
-				permissionDecision: "deny",
-				permissionDecisionReason: `The dev-shell pin ${pin} on PATH lacks --claude-session for quest ${name}. Run ~/.nix-profile/bin/quest ${name} ... or update the pin with nix flake update quest.`,
-			};
-		}
-	}
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
+	// Bash's PATH can differ from the hook's, so the call checks the quest it resolves, through this one, first.
+	// Wrappers such as `bun run --silent quest` and an explicit PATH can select an entirely different program.
+	const name = group === "records" ? "records route" : group;
+	const guard =
+		call.inheritsPath && call.argv[0] === "quest"
+			? `${[...questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]), "hook", "--pin", name].map(shellWord).join(" ")} && `
+			: "";
 	return {
 		updatedInput: {
 			...input,
-			command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+			command: `${guard}${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
 		},
 	};
 }
