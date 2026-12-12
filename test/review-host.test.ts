@@ -33,6 +33,8 @@ function mirror(...names: string[]): { s: Setup; bare: string; home: string; fet
 	const home = dirname(s.repo);
 	const bare = join(home, "mirror.git");
 	git(home, "init", "-q", "--bare", "-b", "main", bare);
+	// The push would start Git's background maintenance there, whose lock file comes and goes while the test lists files.
+	git(bare, "config", "receive.autogc", "false");
 	git(s.repo, "push", "-q", bare, "main", "feature");
 	stubEnv("XDG_RUNTIME_DIR", join(home, "run"));
 	only(s, ...names);
