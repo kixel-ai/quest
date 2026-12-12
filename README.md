@@ -2103,8 +2103,9 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
 shell before reusing its derivation in this checkout. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-Without a tracked lockfile, or with local path inputs or custom existence
-probes, Quest can keep evaluation live.
+For relative path inputs rooted in the checkout, Quest includes the tracked
+working files, including edits inside a submodule. External paths, inputs Git
+cannot identify, missing lockfiles and custom existence probes keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.

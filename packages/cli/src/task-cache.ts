@@ -6,6 +6,7 @@ import {
 	type BigIntStats,
 	accessSync,
 	constants,
+	copyFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -15,6 +16,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -220,13 +222,24 @@ export function stamp(top: string, path: string): string | null {
  * before Git compares or hashes it, so an edit after its id was read changes its stamp.
  */
 export function treeFiles(top: string): Tree {
+	return workingTree(top);
+}
+
+function workingTree(top: string, trackedPath?: string): Tree {
+	const scope = trackedPath && trackedPath !== "." ? ["--", `:(literal)${trackedPath}`] : [];
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
 	const untracked: string[] = [];
 	const stamps = new Map<string, string | null>();
 	// One index snapshot. With -t only untracked entries start with "? " and lack stage data.
-	for (const line of list(["ls-files", "-t", "-z", "--stage", "--others", "--exclude-standard"])) {
+	for (const line of list([
+		"ls-files",
+		"-t",
+		"-z",
+		"--stage",
+		...(trackedPath ? scope : ["--others", "--exclude-standard"]),
+	])) {
 		if (line.startsWith("? ")) {
 			const path = line.slice(2);
 			stamps.set(path, stamp(top, path));
@@ -249,7 +262,7 @@ export function treeFiles(top: string): Tree {
 	))
 		dirty.add(path);
 	// A submodule with edits inside it is listed too, rather than passing as its gitlink.
-	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z"])) dirty.add(path);
+	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z", ...scope])) dirty.add(path);
 
 	const regular: TreeFile[] = [];
 	for (const path of dirty) {
@@ -399,6 +412,39 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
+/** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
+function shellPaths(top: string, lock: string) {
+	const paths = new Map<string, TreeFile>();
+	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
+	const { nodes } = JSON.parse(lock) as {
+		nodes?: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }>;
+	};
+	if (!nodes) return null;
+	for (const node of Object.values(nodes)) {
+		if (node.locked?.type !== "path") continue;
+		const path = node.locked.path;
+		if (typeof path !== "string" || !path || isAbsolute(path) || node.parent?.length) return null;
+		const full = resolve(top, path);
+		const dir = relative(top, full);
+		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
+			return null;
+		let entries = workingTree(top, dir).files;
+		let prefix = "";
+		if (entries.length === 1 && entries[0]!.mode === "160000" && entries[0]!.path === dir) {
+			if (!existsSync(join(full, ".git"))) return null;
+			entries = workingTree(full, ".").files;
+			prefix = dir + "/";
+		}
+		if (!entries.length) return null;
+		for (const file of entries) {
+			if (file.mode === "160000") return null;
+			const name = prefix + file.path;
+			paths.set(name, { ...file, path: name });
+		}
+	}
+	return paths;
+}
+
 /** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
@@ -418,9 +464,8 @@ function shellInputs(top: string, patterns: string[]) {
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
-	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
-	return { files, present };
+	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString());
+	return paths && { files, present, paths };
 }
 
 /**
@@ -457,7 +502,7 @@ export async function cachedDevShell(
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
-	const { files, present } = inputs;
+	const { files, present, paths } = inputs;
 	const key = digest({
 		version: 1,
 		top,
@@ -466,6 +511,7 @@ export async function cachedDevShell(
 		output: options.name,
 		patterns,
 		present: [...present],
+		paths: paths.size ? [...paths.values()] : undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -484,7 +530,7 @@ export async function cachedDevShell(
 	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
 	try {
 		for (const [path, kind] of present) {
-			if (files.has(path)) continue;
+			if (files.has(path) || paths.has(path)) continue;
 			if (kind === "directory") mkdirSync(join(dir, path));
 			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
 			// valid TOML and mask a content dependency until a later edit changes a default.
@@ -494,6 +540,14 @@ export async function cachedDevShell(
 			const dest = join(dir, path);
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
+		}
+		for (const { path, mode } of paths.values()) {
+			if (files.has(path)) continue;
+			const dest = join(dir, path);
+			mkdirSync(dirname(dest), { recursive: true });
+			const source = join(top, path);
+			if (mode === "120000") symlinkSync(readlinkSync(source), dest);
+			else copyFileSync(source, dest);
 		}
 		let filtered: string;
 		try {
