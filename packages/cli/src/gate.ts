@@ -44,6 +44,7 @@ import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import { privateTmpfs, type Tmpfs, TMPFS_ENV } from "./gate-tmpfs";
 
 /** Which callers go first among those waiting in the queue: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
@@ -69,6 +70,10 @@ export interface Entry {
 export interface Admission extends Entry, Charge {
 	queued?: Tier;
 	light?: true;
+	/** The cap of the command's private tmpfs, which `memory` includes (see gate-tmpfs.ts). */
+	tmpfs?: number;
+	/** The systemd scope that runs the command, whose cgroup holds its tmpfs pages. */
+	unit?: string;
 }
 
 /** One version of a ledger. Versions only grow; 0 is the empty ledger. */
@@ -91,6 +96,8 @@ export interface Host<T extends Entry = Admission> {
 	 * `background.slice`'s Linux PSI `avg10`, and 0 where the kernel reports none (see `memoryPressure`).
 	 */
 	pressure(): number;
+	/** The bytes of tmpfs held by the command of scope `unit` in the user's `background.slice`; 0 where unknown. */
+	tmpfsUsed(unit: string): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
 	now(): number;
 	/** Whether the process that recorded this entry still runs. */
@@ -521,7 +528,9 @@ function isAdmission(value: unknown): value is Admission {
 		amount(entry.cpu) &&
 		amount(entry.memory) &&
 		(entry.queued === undefined || entry.queued === "finish" || entry.queued === "start") &&
-		(entry.light === undefined || (entry.light === true && entry.queued === undefined))
+		(entry.light === undefined || (entry.light === true && entry.queued === undefined)) &&
+		(entry.tmpfs === undefined || (amount(entry.tmpfs) && entry.tmpfs <= entry.memory!)) &&
+		(entry.unit === undefined || typeof entry.unit === "string")
 	);
 }
 
@@ -651,6 +660,11 @@ function ledgerHost<T extends Entry>(
 					: process.availableMemory(),
 		idleFloor: process.platform !== "darwin",
 		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
+		tmpfsUsed: (unit) =>
+			// A unit name read from the ledger must name a gate scope, never a path out of the slice.
+			uid === undefined || !/^quest-gate-[\w-]+\.scope$/.test(unit)
+				? 0
+				: cgroupStat(join("/sys/fs/cgroup", slicePath(uid), unit), "shmem"),
 		now,
 		running(entry) {
 			const { pid, start } = entry;
@@ -780,6 +794,10 @@ export interface AdmitOptions {
 	tier?: Tier;
 	/** What the command is charged; `coldCharge(limits)` when omitted. */
 	charge?: Charge;
+	/** The cap of the command's private tmpfs, added to its memory charge. */
+	tmpfs?: number;
+	/** The systemd scope the command will run in, through which other callers read how much of its tmpfs it fills. */
+	unit?: string;
 }
 
 /** The sum of `charges`' `key`. */
@@ -845,12 +863,18 @@ export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
-	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits) }: AdmitOptions = {},
+	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits), tmpfs, unit }: AdmitOptions = {},
 ): Promise<{ id: string; admission: Admission; waited: Waited; expires: boolean }> {
 	const id = randomUUID();
 	let admission: Admission | undefined;
 	const waited: Waited = { queue: 0, memory: 0 };
-	const self = { pid: process.pid, start: processStart(process.pid), cpu: charge.cpu, memory: charge.memory };
+	const self = {
+		pid: process.pid,
+		start: processStart(process.pid),
+		cpu: charge.cpu,
+		memory: charge.memory + (tmpfs ?? 0),
+		...(tmpfs !== undefined && { tmpfs, ...(unit !== undefined && { unit }) }),
+	};
 
 	/** One decision against the newest ledger: true once admitted. */
 	const turn = async (): Promise<boolean> => {
@@ -895,17 +919,28 @@ export async function admit(
 		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
 		if (reason === null && (host.idleFloor || !head || admitted.length > 0)) {
-			const reserve = sum(lane === "queue" ? [...ahead, charge] : [charge], "memory");
+			const reserve = sum(lane === "queue" ? [...ahead, self] : [self], "memory");
 			// A light command ends within LIGHT_MS, so its memory may not show for only that long.
-			const ramp = sum(
-				admitted.filter((entry) => entry.at > now - (entry.light ? LIGHT_MS : RAMP_MS)),
-				"memory",
-			);
-			// So does a priority caller, which no admission timeout ends, whatever its recorded peak.
-			const need = head || lane === "priority" ? Math.min(reserve, commandMemory(limits.memory)) : reserve;
+			const ramping = (entry: Admission) => entry.at > now - (entry.light ? LIGHT_MS : RAMP_MS);
+			const ramp = sum(admitted.filter(ramping), "memory");
+			// Past its ramp, a command's tmpfs shows in available memory only as far as it has filled it, so the rest of
+			// its cap stays claimed.
+			const unfilled = admitted
+				.filter((entry) => entry.tmpfs !== undefined && !ramping(entry))
+				.reduce(
+					(total, entry) =>
+						total + Math.max(0, entry.tmpfs! - (entry.unit === undefined ? 0 : host.tmpfsUsed(entry.unit))),
+					0,
+				);
+			// So does a priority caller, which no admission timeout ends, whatever its recorded peak. A tmpfs cap is a
+			// hard claim, so it is never cut.
+			const need =
+				head || lane === "priority"
+					? Math.min(charge.memory, commandMemory(limits.memory)) + (tmpfs ?? 0)
+					: reserve;
 			const available = host.memory();
 			read = host.now();
-			if (available - ramp < need || (lane !== "priority" && !head && host.pressure() >= PRESSURE))
+			if (available - ramp - unfilled < need || (lane !== "priority" && !head && host.pressure() >= PRESSURE))
 				reason = "memory";
 		}
 		if (reason === null) {
@@ -1061,11 +1096,14 @@ function background(unit: string, enclosing: string | null): Measuring {
 		peak = null;
 		let sampler: ReturnType<typeof setInterval> | undefined;
 		let failed = false;
+		// A private tmpfs is charged by its cap on top of the recorded peak, so its pages are left out of the peak.
+		const tmpfs = env[TMPFS_ENV] !== undefined;
 		const sample = (group: string) => {
 			if (failed) return;
 			try {
 				const held = workingSet(group);
-				if (held !== undefined) peak = Math.max(peak ?? 0, held);
+				if (held !== undefined)
+					peak = Math.max(peak ?? 0, tmpfs ? Math.max(0, held - cgroupStat(group, "shmem")) : held);
 			} catch (error) {
 				// The reading only charges later runs, so it never changes how this one ends: leave it unmeasured.
 				failed = true;
@@ -1354,6 +1392,8 @@ export interface GateOptions {
 	timeout?: number;
 	/** The commands' recent run times; this user's when omitted. */
 	runs?: Runs;
+	/** The cap in bytes of a private tmpfs to run the command on (see gate-tmpfs.ts); Linux only. */
+	tmpfs?: number;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -1397,10 +1437,13 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		let failure: unknown;
 		try {
 			const lifetime = gateLifetime(cancel);
+			let tmpfs: Tmpfs | undefined;
 			try {
-				status = await gated(command, options, outermost, cancel, observed, collect, lifetime.start);
+				tmpfs = options.tmpfs === undefined ? undefined : privateTmpfs(options.tmpfs);
+				status = await gated(command, options, outermost, cancel, observed, collect, lifetime.start, tmpfs);
 			} finally {
 				lifetime.close();
+				tmpfs?.close();
 			}
 		} catch (error) {
 			failure = error;
@@ -1488,6 +1531,7 @@ async function gated(
 	observed: Observed,
 	collect: boolean,
 	startDeadline: (timeout: number | undefined) => void,
+	tmpfs: Tmpfs | undefined,
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
 	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
@@ -1508,6 +1552,8 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
+			if (tmpfs !== undefined && tmpfs.size > limits.memory)
+				throw new Error(`--tmpfs ${tmpfs.size} bytes exceeds the ${limits.memory} bytes of usable memory`);
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
 			const { id, admission, waited, expires } = await admit(limits, host, cancel.signal, {
@@ -1515,6 +1561,7 @@ async function gated(
 				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
 				charge: charge(recent, coldCharge(limits)),
+				...(tmpfs !== undefined && { tmpfs: tmpfs.size, unit }),
 			});
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();
@@ -1540,11 +1587,12 @@ async function gated(
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
+	if (tmpfs !== undefined) env[TMPFS_ENV] = tmpfs.path;
 	let result: number;
 	let ran: number | undefined;
 	try {
 		result = await run(
-			command,
+			tmpfs === undefined ? command : tmpfs.wrap(command),
 			env,
 			cancel,
 			// An outermost gate measures every run, which charges the command's next ones.
