@@ -172,7 +172,9 @@ paths = []
 `,
 	);
 	const picked = (path: string) =>
-		pickTasks(parsed, { tier: "pr", only: null, changed: [path], os: ["linux"] }).map(({ name }) => name);
+		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], os: ["linux"] }).map(
+			({ name }) => name,
+		);
 	expect(picked("schemas/a.json")).toEqual(["t", "consumer"]);
 	expect(picked("schemas/old/a.json")).toEqual([]);
 	expect(picked("schemas/a.txt")).toEqual([]);
