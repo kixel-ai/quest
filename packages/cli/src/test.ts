@@ -717,16 +717,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean),
 			)
 		: null;
-	/** The members of a workspace task's workspace, and every directory a file belongs to a member of. */
-	const membersOf = (task: ManifestTask): { members: WorkspaceMember[]; dirs: string[] } => {
-		if (task.workspace === "js") return { members: js!.forTask(task), dirs: js!.dirs };
-		const workspace = workspaces.get(task.devShell)!;
-		return { members: workspace.crates, dirs: workspace.dirs };
-	};
 	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
-		dirs: membersOf(task).dirs,
+		dirs: task.workspace === "js" ? js!.dirs : workspaces.get(task.devShell)!.dirs,
 	});
 	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
 	// change to the manifest or an invalidate_all path, which reaches every task.
@@ -743,7 +737,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
 	const selections = tasks.flatMap<Unit[]>((task) => {
 		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
-		const all = membersOf(task).members;
+		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(task.devShell)!.crates;
 		for (const name of Object.keys(task.unitInputs))
 			if (!all.some((member) => member.name === name))
 				throw new Error(`${MANIFEST_FILE}: ${task.name} unit_inputs names unknown unit ${name}`);
