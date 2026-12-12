@@ -1098,8 +1098,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--cleared claims a waiting quest anyway once you have verified every outside party's wait on it and its epics " +
 				"has cleared; it still refuses while any Maintainer item (a decision, an action, a PC step, or prose) remains, " +
 				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
+				"--base <branch> builds the claim commit on that upstream branch instead, such as a release or stable branch, and " +
+				"opens the draft PR against it, failing when the upstream has no such branch. Readiness, the claim's branch, and " +
+				"the claim check still come from the default branch, so a quest is claimed once whichever branch it targets. " +
+				"Once that PR merges, delete the quest on the default branch in a deletion-only PR linking it.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
-				"while that tip is still an empty commit.\n\n" +
+				"while that tip is still an empty commit on the default branch, or on the --base branch when given.\n\n" +
 				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
 				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
 				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
@@ -1117,10 +1121,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Claim a quest whose only ## Waiting items, on it and its epics, are outside parties' you verified have cleared",
 		)
 		.option("--remote <name>", "Remote to push the claim to", "origin")
-		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string }) => {
+		.option(
+			"--base <branch>",
+			"Upstream branch to build the claim on and open its PR against, instead of the default branch",
+		)
+		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string; base?: string }) => {
+			const onto = options.base ?? null;
 			const deps = claimDependencies();
 			if (options.release) {
-				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps), (released) => {
+				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps, onto), (released) => {
 					print(`deleted ${released.branch}`);
 					for (const url of released.closed) print(`closed ${url}`);
 				});
@@ -1129,7 +1138,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				(async () => {
 					// Readiness comes from the upstream default branch the claim builds on, not the checkout.
-					const at = await target(root(), options.remote, deps);
+					const at = await target(root(), options.remote, deps, onto);
 					const doc = locate(at.tree.docs, path);
 					if (doc === null) throw notUpstream(find(load(root()), path).path);
 					// A malformed tree can hide a blocker, as a misspelled `## Required` does.

@@ -18,6 +18,7 @@ import {
 	remoteBranches,
 	upstream,
 	upstreamRefs,
+	upstreamTip,
 } from "./claims";
 import { agentHeld } from "./agent";
 import { GitError, git } from "./git";
@@ -52,7 +53,7 @@ export function notUpstream(path: string): Refusal {
  */
 export async function startQuest(
 	root: string,
-	{ remote, up, base, branches, tree }: Target,
+	{ remote, up, base, branches, tree, onto }: Target,
 	path: string,
 	title: string,
 	deps: ClaimDependencies,
@@ -62,8 +63,11 @@ export async function startQuest(
 	const { claims, landed } = await held(root, up, [branch], branches);
 	const [claim] = claims;
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
+	// The claim builds on the chosen branch, such as a release, while readiness and the claim ref stay the default branch's.
+	const parent = onto?.tip ?? base;
+	const into = onto?.branch ?? null;
 	// Decided before the push, so a refusal leaves no claim behind.
-	const stale = await staleLocal(root, up, base, branch);
+	const stale = await staleLocal(root, up, parent, into, branch);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
 		throw new Refusal(
@@ -73,9 +77,9 @@ export async function startQuest(
 	const nonce = randomBytes(8).toString("hex");
 	const sha = git(root, [
 		"commit-tree",
-		`${base}^{tree}`,
+		`${parent}^{tree}`,
 		"-p",
-		base,
+		parent,
 		"-m",
 		`chore(quest): claim ${path}`,
 		"-m",
@@ -110,7 +114,7 @@ export async function startQuest(
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.github, remote, path, title, branch, sha);
+		url = await openDraft(root, up.github, remote, path, title, branch, sha, into);
 	}
 
 	let worktree: string | null;
@@ -136,16 +140,23 @@ export async function startQuest(
  * merge leaves the base without the PR's commits, so only the forge says. A tip with commits past a merged
  * PR's head holds work no PR landed, and is refused rather than discarded.
  */
-async function staleLocal(root: string, up: Upstream, base: string, branch: string): Promise<string | null> {
+async function staleLocal(
+	root: string,
+	up: Upstream,
+	base: string,
+	into: string | null,
+	branch: string,
+): Promise<string | null> {
 	const ref = `refs/heads/${branch}`;
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
 	const tip = git(root, ["rev-parse", ref]);
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
 	const github = up.github;
 	if (github === null) return null;
-	// Only landings on the default branch count: a PR merged into another, such as a release, may not have reached it.
+	// Only landings on the branch the claim builds on count: a PR merged into another may not have reached it.
+	const target = into ?? github.defaultBranch;
 	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(
-		({ base: into }) => into === github.defaultBranch,
+		({ base: landed }) => landed === target,
 	);
 	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
 	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
@@ -228,7 +239,14 @@ async function obstructed(
 	const states = await Promise.all(
 		found.map(async ({ tip, name }) => {
 			if (github === null) return `- ${name}: whether it is a merged PR's head is unknown off GitHub`;
-			const url = await mergedPull(github.client, github.repository, github.head, name, tip);
+			const url = await mergedPull(
+				github.client,
+				github.repository,
+				github.head,
+				name,
+				tip,
+				github.defaultBranch,
+			);
 			return `- ${name}: ${url === null ? "not a merged PR's head" : `the head of ${url}, which merged`}`;
 		}),
 	);
@@ -367,6 +385,7 @@ async function openDraft(
 	title: string,
 	branch: string,
 	sha: string,
+	into: string | null,
 ): Promise<string> {
 	const { repository, head, defaultBranch } = hosting;
 	const body = `Claims [${path}](${hosting.link(path)}).`;
@@ -380,7 +399,7 @@ async function openDraft(
 			repository,
 			head,
 			branch,
-			base: defaultBranch,
+			base: into ?? defaultBranch,
 			title: title.replace(/^\[(XS|S|M|L|XL)\] /, ""),
 			body,
 			draft: true,
@@ -435,15 +454,16 @@ export async function releaseQuest(
 	path: string,
 	remote: string,
 	deps: ClaimDependencies,
+	onto: string | null = null,
 ): Promise<Released> {
 	const branch = questBranch(path);
 	const up = await upstream(root, requireRemote(root, remote), deps);
 	const tip = remoteBranches(root, up.push).get(branch);
 	if (!tip) throw new Error(`${remote} has no branch ${branch} to release`);
 	ensure(root, up.push, tip);
-	const { base } = upstreamRefs(root, up.git);
+	const base = onto === null ? upstreamRefs(root, up.git).base : upstreamTip(root, up.git, onto);
 	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
-	// Only the claim itself: one empty commit straight on the default branch, not one following pushed work.
+	// Only the claim itself: one empty commit straight on the branch it builds on, not one following pushed work.
 	const claim =
 		parents.length === 1 &&
 		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&

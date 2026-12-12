@@ -27,7 +27,7 @@ import { type Output, main } from "../packages/cli/src/main";
 import { Refusal, type Repository } from "../packages/core/src/core";
 import { forgeFor } from "../packages/cli/src/forge";
 import { pullModels } from "../packages/cli/src/review-record";
-import { releaseQuest, startQuest } from "../packages/cli/src/start";
+import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
 import { Worktrees } from "../packages/cli/src/worktree";
 import { ago } from "../packages/core/src/github/hold";
 import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
@@ -218,6 +218,7 @@ class FakeGitHub {
 			const pull = this.open(match[1], String(ref), headRepo, {
 				draft: body.draft === true,
 				body: String(body.body),
+				...(body.base === undefined || body.base === "main" ? {} : { into: String(body.base) }),
 			});
 			this.onCreate?.();
 			return json(201, { ...pull, title: body.title, baseRef: body.base });
@@ -297,9 +298,15 @@ function land(work: string, files: Record<string, string | null>): void {
 }
 
 /** Claim `path` from `work` as `quest start` does, reading the upstream tree first. */
-async function start(work: string, github: FakeGitHub, warnings: string[] = [], path = ONE) {
+async function start(
+	work: string,
+	github: FakeGitHub,
+	warnings: string[] = [],
+	path = ONE,
+	onto: string | null = null,
+) {
 	const dependencies = deps(github, warnings);
-	return startQuest(work, await target(work, "origin", dependencies), path, "[S] One", dependencies);
+	return startQuest(work, await target(work, "origin", dependencies, onto), path, "[S] One", dependencies);
 }
 
 /** The branch tip on a bare repository, or "" when it is missing. */
@@ -1654,4 +1661,87 @@ test("ago rounds to minutes, hours, then days", () => {
 	expect(ago(now, now - 60_000)).toBe("1 minute ago");
 	expect(ago(now, now - 3 * 3_600_000)).toBe("3 hours ago");
 	expect(ago(now, now - 3 * 86_400_000)).toBe("3 days ago");
+});
+
+describe("start --base on GitHub", () => {
+	/** An upstream whose `release` branch has a commit main lacks, and main one release lacks, with both tips. */
+	function diverged(): { bare: string; release: string; trunk: string } {
+		const bare = upstream();
+		const scratch = clone(UPSTREAM, { [UPSTREAM]: bare });
+		git(scratch, "switch", "-q", "-c", "release");
+		writeFileSync(join(scratch, "RELEASE"), "release only\n");
+		git(scratch, "add", "RELEASE");
+		git(scratch, "commit", "-q", "-m", "release only");
+		git(scratch, "push", "-q", "origin", "release");
+		git(scratch, "switch", "-q", "main");
+		land(scratch, { TRUNK: "main only\n" });
+		return { bare, release: git(bare, "rev-parse", "release"), trunk: git(bare, "rev-parse", "main") };
+	}
+
+	test("builds the claim on the base branch and opens the draft against it, keeping one claim", async () => {
+		const { bare, release, trunk } = diverged();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const started = await start(work, github, [], ONE, "release");
+
+		// The claim's only parent is the release tip, with its tree, so the PR's diff starts empty and carries no main commit.
+		expect(git(bare, "rev-parse", `${started.sha}^@`)).toBe(release);
+		expect(git(bare, "rev-parse", `${started.sha}^{tree}`)).toBe(git(bare, "rev-parse", `${release}^{tree}`));
+		expect(() => git(bare, "merge-base", "--is-ancestor", trunk, started.sha)).toThrow();
+		expect(github.pulls).toMatchObject([{ base: "example/project", into: "release", draft: true }]);
+		// The quest is linked where it lives, on the default branch.
+		expect(github.pulls[0].body).toBe(`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).`);
+
+		// The same quest cannot be claimed again, for the default branch or the release.
+		const other = clone(UPSTREAM, { [UPSTREAM]: bare });
+		await expect(start(other, github)).rejects.toThrow(Refusal);
+		await expect(start(other, github, [], ONE, "release")).rejects.toThrow(Refusal);
+
+		// Released against the default branch, the claim looks like work on it; against its base, it is released.
+		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
+		expect(await releaseQuest(work, ONE, "origin", deps(github), "release")).toEqual({
+			branch: BRANCH,
+			closed: [started.url],
+		});
+		expect(tip(bare)).toBe("");
+	});
+
+	test("fails on a base branch the upstream lacks before pushing a claim", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		await expect(start(work, github, [], ONE, "nope")).rejects.toThrow("has no branch nope");
+		expect(tip(bare)).toBe("");
+		expect(github.pulls).toEqual([]);
+	});
+
+	test("a fork pushes a base-branch claim to itself, built on the upstream's branch", async () => {
+		const { bare, release } = diverged();
+		const forkBare = upstream();
+		const github = new FakeGitHub();
+		github.fork("me/project");
+		const work = clone(FORK, { [FORK]: forkBare, [UPSTREAM]: bare });
+		const started = await start(work, github, [], ONE, "release");
+		expect(tip(forkBare)).toBe(started.sha);
+		expect(git(forkBare, "rev-parse", `${started.sha}^@`)).toBe(release);
+		expect(tip(bare)).toBe("");
+		expect(github.pulls).toMatchObject([{ into: "release", head: { repo: { full_name: "me/project" } } }]);
+	});
+
+	test("a claim whose PR merged into the base branch still holds while the default branch keeps the quest", async () => {
+		const { bare, release } = diverged();
+		git(bare, "branch", BRANCH, release);
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, release, true).into = "release";
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		await expect(start(work, github)).rejects.toThrow(
+			new Refusal(`${ONE} is held by branch ${BRANCH}, with no open PR`),
+		);
+		expect(tip(bare)).toBe(release);
+
+		// Once the default branch retires the quest, nothing offers it again.
+		git(work, "pull", "-q", "--ff-only", "origin", "main");
+		land(work, { [ONE]: null });
+		await expect(start(work, github)).rejects.toThrow(notUpstream(ONE));
+	});
 });
