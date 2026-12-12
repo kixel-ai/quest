@@ -44,5 +44,4 @@ Implementation guidance:
 
 ## Related
 
-- [Add opt-in read-only quest advisories command](/quest/m1/advisories-command.md) - surfaces draft/triage security advisories and their temporary private-fork PRs
 - [An opted-in host uploads its new sessions' transcripts to its ingest server](/quest/m1/transcript-upload.md) - relies on `destination()` and record enrollment so unserved private forks upload no transcripts

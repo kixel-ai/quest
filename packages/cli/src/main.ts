@@ -90,7 +90,8 @@ import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
-import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
+import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
+import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1565,6 +1566,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((value: string, token: string) => {
 			const { pull, writes } = located(value);
 			settle(writes.release(pull, token), (hold) => print(`released ${hold.label}`));
+		});
+
+	program
+		.command("advisories")
+		.summary("List a repository's draft and triage security advisories and their private forks' open PRs")
+		.description(
+			"Read-only: list the draft and triage GitHub security advisories of the repository --remote names, with " +
+				"each temporary private fork's open PRs, straight from GitHub. Nothing is cached, logged, counted, or " +
+				"sent to Kixel Quest, and advisory summaries and descriptions are left out. Plain output prints a line " +
+				"per advisory (GHSA ID, state, severity, created with age, updated, URL), then its fork line and a pr " +
+				"line per open fork PR (number, draft or ready, updated, URL). GitHub shows unpublished advisories only " +
+				"to administrators, security managers, and advisory collaborators, answering anyone else with none, so " +
+				"an empty result reads 0 draft/triage advisories visible to this token (--json prints []). --json " +
+				"prints a deterministic array of {ghsaId, state, severity, createdAt, updatedAt, url, privateFork}, " +
+				"privateFork null or {repository, url, pulls}, pulls {status: listed, pulls: [{number, url, draft, " +
+				"updatedAt}]} or {status: unavailable, http} when GitHub refuses the fork with a 403 or 404.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
+				"other failures, including a 403 or 404 on the advisory listing, which names the missing " +
+				"repository_advisories:read permission rather than reporting 0 advisories.",
+		)
+		.option("--remote <name>", "Remote naming the GitHub repository", "origin")
+		.option("--json", "Print a deterministic JSON array")
+		.action((options: { remote: string; json?: boolean }) => {
+			settle(
+				(async () => {
+					const remote = readRemote(root(), options.remote);
+					if (remote === null) throw new InputError(`no ${options.remote} remote in ${root()}`);
+					const { repository } = remoteRepository(remote);
+					if (repository === null)
+						throw new InputError(`${options.remote} does not name a github.com repository`);
+					return {
+						repository,
+						found: await advisories(advisoryReader(gitHubToken(), warn), repository),
+					};
+				})(),
+				({ repository, found }) => {
+					if (options.json) print(JSON.stringify(found));
+					else for (const line of advisoryLines(repository, found, Date.now())) print(line);
+				},
+			);
 		});
 
 	const pr = program
