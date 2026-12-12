@@ -3521,6 +3521,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
+				"It denies a bare quest call when the Nix pin on PATH lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3550,6 +3551,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			out.stdout(
 				handleHook(JSON.parse(readFileSync(0, "utf8")), {
 					env: process.env,
+					entry: out.entry,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,

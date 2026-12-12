@@ -1,7 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -546,6 +546,47 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 		updatedInput: { command: `quest --root ${cwd} review --claude-session 'a1'` },
 	});
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
+});
+
+test.skipIf(process.platform === "win32")("Claude's Bash hook diagnoses an older dev-shell pin per command", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const pin = join(tempDir(), "quest");
+	const executable = join(deps.env.PATH, "quest");
+	const shebang = "#!/nix/store/example-bun/bin/bun --no-env-file\n";
+	const old = 'program.command("review").action(review);program.command("implementer").action(implementer);';
+	writeFileSync(pin, shebang + old, { mode: 0o755 });
+	symlinkSync(pin, executable);
+	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
+	const route = (command: string, dir = cwd, entry?: string[]) =>
+		JSON.parse(hook({ ...call, cwd: dir, tool_input: { command } }, { ...deps, entry })).hookSpecificOutput;
+	const rewritten = (command: string, entry?: string[]) =>
+		expect(route(command, cwd, entry)).toEqual({
+			hookEventName: "PreToolUse",
+			updatedInput: { command: `${command} --claude-session 'child'` },
+		});
+	const denied = (command: string, dir = cwd) => {
+		const result = route(command, dir);
+		expect(result.permissionDecision).toBe("deny");
+		expect(result.updatedInput).toBeUndefined();
+		for (const text of [pin, "--claude-session", "~/.nix-profile/bin/quest", "nix flake update quest"])
+			expect(result.permissionDecisionReason).toContain(text);
+	};
+	denied("quest records route");
+	// The running hook already knows its own commands, even through a profile symlink.
+	rewritten("quest review", [executable]);
+	// Some pins accept the hidden option only on records route.
+	const option = '.addOption(new Option("--claude-session <id>"))';
+	const records = `routeCommand(records.command("route"))${option}.action(route);\n`;
+	writeFileSync(pin, shebang + old + records);
+	denied("quest review --base origin/main");
+	denied("quest implementer");
+	denied(`quest --root ${cwd} review`, tempDir());
+	rewritten("quest records route");
+	rewritten("~/.nix-profile/bin/quest review");
+	rewritten("bun run --silent quest implementer");
+	writeFileSync(pin, shebang + `program.command("review")\n${option}.action(review);\n`);
+	rewritten("quest review");
 });
 
 test("Codex's trusted hook saves only a literal route for the calling session", () => {

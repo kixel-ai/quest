@@ -142,17 +142,24 @@ test("Antigravity's shell is checked as Claude Code's", () => {
 test("a standalone command names its unwrapped argv and where its last argument ends", () => {
 	expect(standaloneCommand("quest review --base origin/main 2>&1")).toEqual({
 		argv: ["quest", "review", "--base", "origin/main"],
+		direct: true,
 		end: 31,
 	});
 	expect(standaloneCommand("A=1 bun run --silent quest records route # note")).toEqual({
 		argv: ["quest", "records", "route"],
+		direct: false,
 		end: 40,
 	});
-	expect(standaloneCommand("quest review 'a b'\n")).toEqual({ argv: ["quest", "review", "a b"], end: 18 });
+	expect(standaloneCommand("quest review 'a b'\n")).toEqual({
+		argv: ["quest", "review", "a b"],
+		direct: true,
+		end: 18,
+	});
 	expect(standaloneCommand("quest review; echo")).toBeUndefined();
 	// A substitution runs inside the command, which stays standalone.
 	expect(standaloneCommand('quest --root "$(git rev-parse --show-toplevel)" review')).toEqual({
 		argv: ["quest", "--root", "\0", "review"],
+		direct: true,
 		end: 54,
 	});
 	expect(standaloneCommand("x=$(quest review)")).toBeUndefined();

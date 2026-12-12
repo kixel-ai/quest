@@ -4484,8 +4484,11 @@ queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
 hidden `--claude-session` argument, so Bash permission rules matching the
-command's prefix, such as `Bash(quest review *)`, still match it; a pinned quest
-older than the hook rejects the argument on the latter two, so bump the pin.
+command's prefix, such as `Bash(quest review *)`, still match it.
+If bare `quest` on the hook's `PATH` resolves to a Nix pin that lacks the
+argument for that command, the hook blocks the call and names the pin.
+Run the current Quest by full path, such as `~/.nix-profile/bin/quest review`,
+or update the pin with `nix flake update quest` and reload the dev shell.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
