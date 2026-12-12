@@ -641,7 +641,7 @@ test("a run that sets no risk tier lands with its risk columns empty", async () 
 			},
 		],
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
 	expect(
 		await select(
 			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",
