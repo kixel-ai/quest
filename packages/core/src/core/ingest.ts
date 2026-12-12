@@ -16,9 +16,9 @@ export const INGEST = {
 	quota: { path: "/ingest/quota", limit: 4 * KiB },
 	/** A {@link Heartbeat}: the sessions a host saw end in the last hour. */
 	heartbeats: { path: "/ingest/heartbeats", limit: MiB },
-	/** A {@link CiUpload}: one run attempt's tests and benchmark points. */
+	/** A {@link CiUpload}: one job's measurements, tests and benchmark points. */
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
-	/** A {@link QueueUpload}: the daemon's candidate state changes. */
+	/** A {@link QueueUpload}: the daemon's candidate state changes and live queue. */
 	queue: { path: "/ingest/queue", limit: MiB },
 	/** An opted-in host's hourly samples and buffered events. */
 	"host-metrics": { path: "/ingest/host-metrics", limit: 10 * MiB },

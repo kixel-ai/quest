@@ -22,7 +22,8 @@
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
-// - QUEST_QUEUE_SENDER: the person@host whose queue events can confirm a PR landed; unset, none can
+// - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
+// - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
@@ -34,7 +35,7 @@ import { refEvents } from "./refs";
 import { tracker } from "./shared/repositories";
 import { snapshot } from "./shared/sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
-import { ingestTokens, tokenDigests } from "./auth";
+import { ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { type Connection } from "./shared/clickhouse";
 import { type HealthConfig, STALE_MINUTES, expectedHosts, handleHealth, handleHealthz, staleMinutes } from "./health";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
@@ -108,6 +109,7 @@ if (import.meta.main) {
 	const readonlyPassword = required("CLICKHOUSE_RO_PASSWORD");
 	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
 	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
+	const senders = queueSenders(process.env.QUEST_QUEUE_SENDER ?? "");
 	const taskCacheTokenSetting = "QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256";
 	const taskCacheTokenList = process.env[taskCacheTokenSetting];
 	const taskCacheTokens =
@@ -117,6 +119,10 @@ if (import.meta.main) {
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
 	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
 	if (stale === null) throw new Error("QUEST_HEARTBEAT_STALE_MINUTES is not whole minutes from 1 to 10080");
+	const stall = process.env.QUEST_QUEUE_STALL_MINUTES
+		? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES)
+		: undefined;
+	if (stall === null) throw new Error("QUEST_QUEUE_STALL_MINUTES is not whole minutes from 1 to 10080");
 	const verifyAccess =
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
@@ -169,6 +175,7 @@ if (import.meta.main) {
 			health: {
 				expectedHosts: expected,
 				staleMinutes: stale,
+				queueStallMinutes: stall,
 				redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
 			},
 			query: {
@@ -177,7 +184,7 @@ if (import.meta.main) {
 			},
 			ingest: {
 				db,
-				queueSender: process.env.QUEST_QUEUE_SENDER || undefined,
+				queueSenders: senders,
 				tokens,
 				taskCacheTokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },

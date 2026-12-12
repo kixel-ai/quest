@@ -17,6 +17,20 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
+	// The CI and land senders switch to these fields after the visibility server deploys.
+	ci:
+		| "stages"
+		| "cpuMs"
+		| "peakMemoryBytes"
+		| "ioReadBytes"
+		| "ioWriteBytes"
+		| "psiCpuMs"
+		| "psiMemoryMs"
+		| "psiIoMs"
+		| "nixBuiltPaths"
+		| "nixSubstitutedPaths"
+		| "nixDownloadedBytes";
+	queue: "snapshot";
 	records: "breakerVerdict";
 	reviews: "closed";
 	decisions: "outcome" | "disputes";
@@ -31,6 +45,8 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
+	ci: `stages.status=${string}`;
+	queue: `snapshot.entries.state=${string}`;
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
 	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
 	// The parser refuses a note above low severity.

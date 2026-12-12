@@ -29,8 +29,8 @@ export interface IngestConfig {
 	tokens: IngestToken[];
 	/** Digests authorized for task cache events only. */
 	taskCacheTokens?: Buffer[];
-	/** The `person@host` whose `landed` queue events count as landing evidence; unset, none do. */
-	queueSender?: string;
+	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
+	queueSenders?: ReadonlySet<string>;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
 		verify(token: string): Promise<Claims>;
@@ -52,9 +52,14 @@ interface Post {
 /** Rows any repository may store; the Worker retirement moves records and reviews onto admission. */
 const open = (written: rows.Rows): Post => ({ rows: written, admit: null });
 
-/** Each endpoint's post from its parsed body; `/ingest/ci` may refuse its poster with a reason. */
+/** Each endpoint's post from its parsed body, or the reason it refused the poster. */
 const ENDPOINTS: {
-	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => Post | string;
+	[K in IngestKind]: (
+		body: unknown,
+		poster: K extends "ci" ? Poster : Sender,
+		now: number,
+		queueSenders?: ReadonlySet<string>,
+	) => Post | string;
 } = {
 	records: (body, sender, now) => open(rows.records(PARSERS.records(body), sender, now)),
 	reviews: (body, sender, now) => {
@@ -65,7 +70,15 @@ const ENDPOINTS: {
 	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
 	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
 	heartbeats: (body, sender, now) => open(rows.heartbeat(PARSERS.heartbeats(body), sender, now)),
-	queue: (body, sender) => open(rows.queue(PARSERS.queue(body), sender)),
+	queue: (body, sender, now, queueSenders) => {
+		const upload = PARSERS.queue(body);
+		const trusted = queueSenders?.has(`${sender.person}@${sender.host}`) ?? false;
+		if (upload.snapshot && !trusted) return "only a configured queue sender can post a snapshot";
+		// The poll time wins replacement. Allow the host metrics clock skew, but never pin a queue far into the future.
+		if (upload.snapshot && Date.parse(upload.snapshot.at) > now + 5 * 60_000)
+			throw new Error("the queue snapshot is more than five minutes ahead of the server");
+		return open(rows.queue(upload, sender, trusted));
+	},
 	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
 	transcripts: (body, sender) => {
 		const upload = PARSERS.transcripts(body);
@@ -147,25 +160,8 @@ export async function handleIngest(request: Request, path: string, config: Inges
 			kind === "ci"
 				? ENDPOINTS.ci(value, poster, now)
 				: poster.kind === "token"
-					? ENDPOINTS[kind](value, poster.sender, now)
+					? ENDPOINTS[kind](value, poster.sender, now, config.queueSenders)
 					: "this endpoint takes an ingest token";
-		if (
-			kind === "queue" &&
-			poster.kind === "token" &&
-			typeof parsed !== "string" &&
-			config.queueSender === `${poster.sender.person}@${poster.sender.host}`
-		) {
-			parsed.rows.queue_landings = parsed.rows
-				.queue_events!.filter((e) => e.state === "landed")
-				.map(({ repository, repository_id, base, number, candidate, at }) => ({
-					repository,
-					repository_id,
-					base,
-					number,
-					candidate,
-					at,
-				}));
-		}
 	} catch (error) {
 		// The core parsers throw plain errors naming the malformed field, as JSON.parse does a malformed body.
 		return refuse(400, error instanceof Error ? error.message : String(error));

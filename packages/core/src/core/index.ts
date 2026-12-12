@@ -384,6 +384,7 @@ export {
 	CI_TEST_LIMIT,
 	type CiBenchmark,
 	type CiRun,
+	type CiStage,
 	type CiStatus,
 	type CiTest,
 	type CiUpload,
@@ -401,6 +402,13 @@ export {
 	splitJunit,
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
-export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export {
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
+	type QueueEvent,
+	type QueueSnapshot,
+	type QueueUpload,
+	parseQueue,
+} from "./queue";
 export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

@@ -489,7 +489,27 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		expect.objectContaining({ culprit_url: "https://github.com/kixel-ai/quest/pull/1" }),
 	]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
-		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
+		expect.objectContaining({ landed: 1, dropped: 1 }),
+	]);
+	// The first observed transition was into testing, so its duration has no known previous state.
+	expect((await data("queueWait", filter)).rows).toEqual([]);
+	await insert(db, "queue_events", [
+		{ repository, base: "main", number: 1, candidate: sha(0), state: "queued", at: iso(Date.parse(at) - 3000) },
+		{
+			repository,
+			base: "main",
+			number: 1,
+			candidate: sha(0),
+			state: "landed",
+			at: iso(Date.parse(at) + 5000),
+			duration_ms: 5000,
+		},
+	]);
+	expect((await data("queueWait", filter)).rows).toEqual([
+		expect.objectContaining({ p50_wait_ms: 3000, p95_wait_ms: 3000, max_wait_ms: 3000 }),
+	]);
+	expect((await data("queueBuild", filter)).rows).toEqual([
+		expect.objectContaining({ p50_build_ms: 5000, p95_build_ms: 5000, max_build_ms: 5000 }),
 	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
