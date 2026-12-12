@@ -1180,6 +1180,54 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 	}
 });
 
+fakes("outcomes ingest refuses alone wait for a later post while the run posts again without them", async () => {
+	const s = setup();
+	const own: FakePull[] = [{ number: 5, body: "" }];
+	const up: FakePull[] = [];
+	const writes = onGitHub(s.repo, up, true, own);
+	// Kixel Quest still serves the fork, as the Worker can after the App stops covering it.
+	writes.served.push("acme/widget");
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		up.push({ number: 7, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const worker = globalThis.fetch;
+		const posts: { outcomes: { repository: string }[] }[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+			const post = JSON.parse(String(init?.body)) as (typeof posts)[number];
+			posts.push(post);
+			const outcomes = post.outcomes.filter((each) => each.repository === "acme/widget");
+			return outcomes.length > 0
+				? Response.json({ error: "not admitted here", outcomes }, { status: 422 })
+				: Response.json({ rows: {} });
+		});
+		const upstream = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(upstream.code, upstream.stderr).toBe(0);
+		expect(upstream.stdout).toContain("record https://github.com/upstream/widget/pull/7");
+		expect(posts).toHaveLength(2);
+		const refused = posts[0]!.outcomes;
+		expect(refused.length).toBeGreaterThan(0);
+		expect(posts[1]!.outcomes).toEqual([]);
+		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+			pending?: { repository: string }[];
+		};
+		expect(saved.pending).toEqual(refused);
+		expect(saved.pending).toContainEqual(
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "fixed" }),
+		);
+	} finally {
+		unstubAllGlobals();
+		unstubAllEnvs();
+	}
+});
+
 fakes(
 	"the outcomes a failed post settled reach Kixel Quest with the round's repeat, on the PR that holds them",
 	async () => {

@@ -252,6 +252,9 @@ export {
 	type SeatRole,
 	type Settled,
 	type Severity,
+	type OutcomesRefused,
+	outcomeKey,
+	parseOutcomesRefused,
 	parseReviews,
 	parseWorkerReviews,
 } from "./reviews";

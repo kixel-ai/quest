@@ -10,7 +10,9 @@
 import {
 	INGEST,
 	TASK_CACHE_EVENTS_PATH,
+	type FindingOutcome,
 	type IngestKind,
+	type OutcomesRefused,
 	type RecordUpload,
 	type ReviewUpload,
 } from "@kixel-ai/quest-core/core";
@@ -152,36 +154,47 @@ async function repositories(db: Connection) {
 	return new Map(eligible.map(({ name, repository_id }) => [name, repository_id]));
 }
 
+/** Why a post is refused: whole, for its own repository, or for only these outcomes, which its sender can leave out. */
+type Refusal = { repository: string } | { outcomes: FindingOutcome[] };
+
+/** An outcome's round, whose repository's coverage decides it. */
+type RoundRef = Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">;
+const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harness, r.session, r.round]);
+
 /** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
-async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<string | null> {
-	if (typeof upload === "number") return (await admitted(db, upload)) ? null : String(upload);
+async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Refusal | null> {
+	if (typeof upload === "number") return (await admitted(db, upload)) ? null : { repository: String(upload) };
 	const eligible = await repositories(db);
 	const primary = "runs" in upload ? upload.runs[0] : (upload.records[0] ?? upload.breakages[0]);
 	if (primary) {
 		if (eligible.get(primary.repository) !== upload.repositoryId)
-			return `${primary.repository} (id ${upload.repositoryId})`;
-	} else if (![...eligible.values()].includes(upload.repositoryId)) return String(upload.repositoryId);
-	if (!("outcomes" in upload) || upload.outcomes.length === 0) return null;
-	for (const outcome of upload.outcomes) if (!eligible.has(outcome.repository)) return outcome.repository;
-
-	// v_finding_outcomes attributes an outcome to its posted round first, even after another repository takes
-	// the name. Send just the referenced keys as one external table, so a large post stays out of the URL.
-	const keys = upload.outcomes.map(({ repository, number, harness, session, round }) =>
-		JSON.stringify({ repository, number, harness, session, round }),
-	);
-	const form = new FormData();
-	form.set("refs", new Blob([keys.join("\n")]), "refs.json");
-	const [revoked] = await query<{ repository: string }>(db, form, {
-		refs_format: "JSONEachRow",
-		refs_structure: "repository String, number UInt32, harness String, session String, round UInt16",
-		query: `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
-			SELECT repository FROM review_rounds FINAL
-			WHERE (repository, number, harness, session, round) IN (SELECT * FROM refs)
-			AND if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2))
-				NOT IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted)
-			LIMIT 1`,
-	});
-	return revoked?.repository ?? null;
+			return { repository: `${primary.repository} (id ${upload.repositoryId})` };
+	} else if (![...eligible.values()].includes(upload.repositoryId))
+		return { repository: String(upload.repositoryId) };
+	if (!("outcomes" in upload)) return null;
+	const listed = upload.outcomes.filter((outcome) => eligible.has(outcome.repository));
+	const revoked = new Set<string>();
+	if (listed.length > 0) {
+		// v_finding_outcomes attributes an outcome to its posted round first, even after another repository takes
+		// the name. Send just the referenced keys as one external table, so a large post stays out of the URL.
+		const form = new FormData();
+		const keys = listed.map(({ repository, number, harness, session, round }) =>
+			JSON.stringify({ repository, number, harness, session, round }),
+		);
+		form.set("refs", new Blob([keys.join("\n")]), "refs.json");
+		const rounds = await query<RoundRef>(db, form, {
+			refs_format: "JSONEachRow",
+			refs_structure: "repository String, number UInt32, harness String, session String, round UInt16",
+			query: `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+				SELECT DISTINCT repository, number, harness, session, round FROM review_rounds FINAL
+				WHERE (repository, number, harness, session, round) IN (SELECT * FROM refs)
+				AND if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2))
+					NOT IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted)`,
+		});
+		for (const round of rounds) revoked.add(roundKey(round));
+	}
+	const refused = upload.outcomes.filter((o) => !eligible.has(o.repository) || revoked.has(roundKey(o)));
+	return refused.length > 0 ? { outcomes: refused } : null;
 }
 
 function unavailable(path: string, error: unknown) {
@@ -249,7 +262,19 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	try {
 		if (parsed.admit !== null) {
 			const denied = await checkAdmission(config.db, parsed.admit);
-			if (denied !== null) return refuse(403, `repository ${denied} is not one the Kixel Quest App admits here`);
+			if (denied !== null && "outcomes" in denied) {
+				const named = [...new Set(denied.outcomes.map((o) => o.repository))].join(", ");
+				return json(422, {
+					error: `the Kixel Quest App does not admit the rounds of these outcomes on ${named} here; post again without them`,
+					outcomes: denied.outcomes,
+				} satisfies OutcomesRefused);
+			}
+			// Records and reviews answer 422, which their senders, unlike a 403, do not take for a revoked token.
+			if (denied !== null)
+				return refuse(
+					typeof parsed.admit === "number" ? 403 : 422,
+					`repository ${denied.repository} is not one the Kixel Quest App admits here`,
+				);
 		}
 		for (const [table, values] of Object.entries(parsed.rows)) {
 			counts[table] = values.length;

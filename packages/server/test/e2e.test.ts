@@ -244,9 +244,9 @@ test("records and reviews bind the posted name to its admitted ID", async () => 
 	const records = CANONICAL.records[0];
 	const reviews = CANONICAL.reviews[0];
 	const wrong = repositoryId(other);
-	expect((await post("records", { ...records, repositoryId: wrong }, INGEST_SECRET)).status).toBe(403);
-	expect((await post("records", { ...records, repositoryId: wrong, records: [] }, INGEST_SECRET)).status).toBe(403);
-	expect((await post("reviews", { ...reviews, repositoryId: wrong }, INGEST_SECRET)).status).toBe(403);
+	expect((await post("records", { ...records, repositoryId: wrong }, INGEST_SECRET)).status).toBe(422);
+	expect((await post("records", { ...records, repositoryId: wrong, records: [] }, INGEST_SECRET)).status).toBe(422);
+	expect((await post("reviews", { ...reviews, repositoryId: wrong }, INGEST_SECRET)).status).toBe(422);
 	expect(await read(`SELECT 1 FROM sessions WHERE repository_id = ${wrong}`)).toEqual([]);
 	expect(await read(`SELECT 1 FROM breakage_reports WHERE repository_id = ${wrong}`)).toEqual([]);
 	expect(await read(`SELECT 1 FROM review_runs WHERE repository_id = ${wrong}`)).toEqual([]);
@@ -280,18 +280,39 @@ test("revocation after preflight blocks retries and every outcome before inserti
 	await insert(db, "app_repositories", [
 		{ repository_id: id, installation: 1, admitted: false, at: new Date(NOW).toISOString() },
 	]);
-	expect((await post("records", records, INGEST_SECRET)).status).toBe(403);
-	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(403);
-	expect((await post("reviews", mixed, INGEST_SECRET)).status).toBe(403);
+	// A refusal of the post's own repository is a 422 naming no outcomes, which the records sender retries with
+	// backoff rather than taking for a revoked token as it does a 403.
+	const whole = await post("records", records, INGEST_SECRET);
+	expect({ status: whole.status, body: await whole.json() }).toEqual({
+		status: 422,
+		body: { error: expect.stringContaining(repository) },
+	});
+	const sent = await postIngest(fetch, origin + INGEST.records.path, INGEST_SECRET, records);
+	expect({ status: sent.response?.status, refused: sent.refused }).toEqual({ status: 422, refused: undefined });
+	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(422);
 	expect(await listing()).not.toContain(repository);
+	// Outcomes on an uncovered repository's rounds are refused alone and named, so the sender posts again without them.
+	const refusal = await post("reviews", mixed, INGEST_SECRET);
+	expect({ status: refusal.status, outcomes: ((await refusal.json()) as { outcomes: unknown }).outcomes }).toEqual({
+		status: 422,
+		outcomes: [outcome],
+	});
+	const foreign = { ...outcome, session: "denied", outcome: "superseded" as const };
 	const denied = {
 		...mixed,
 		runs: [{ ...mixed.runs[0], number: 72 }],
-		outcomes: [...CANONICAL.reviews[0].outcomes, { ...outcome, session: "denied", outcome: "superseded" }],
+		outcomes: [...CANONICAL.reviews[0].outcomes, foreign],
 	};
-	expect((await post("reviews", denied, INGEST_SECRET)).status).toBe(403);
-	expect((await post("reviews", { ...denied, runs: [] }, INGEST_SECRET)).status).toBe(403);
+	const deps = { fetch, now: () => NOW, sleep: async () => {} };
+	for (const upload of [denied, { ...denied, runs: [] }]) {
+		const error = await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload).catch((e: unknown) => e);
+		expect((error as { refused: unknown }).refused).toEqual([foreign]);
+	}
 	expect(await read("SELECT 1 FROM review_runs WHERE number = 72")).toEqual([]);
+	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
+	const admitted = { ...denied, outcomes: denied.outcomes.filter((each) => each !== foreign) };
+	expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, admitted)).toBeNull();
+	expect(await read("SELECT 1 AS stored FROM review_runs WHERE number = 72")).toEqual([{ stored: 1 }]);
 	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
 });
 
@@ -317,6 +338,10 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 		runs: [],
 		outcomes: [{ ...review.outcomes[0], repository }],
 	};
-	expect((await post("reviews", late, INGEST_SECRET)).status).toBe(403);
+	const refusal = await post("reviews", late, INGEST_SECRET);
+	expect({ status: refusal.status, outcomes: ((await refusal.json()) as { outcomes: unknown }).outcomes }).toEqual({
+		status: 422,
+		outcomes: late.outcomes,
+	});
 	expect(await read(`SELECT 1 FROM finding_outcomes WHERE repository = '${repository}'`)).toEqual([]);
 });

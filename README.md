@@ -3629,8 +3629,14 @@ With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
 covered by the Kixel Quest App. On every record or review upload, including
 retries, the server checks the repository ID and name and every review
-outcome's repository. If any is outside that coverage or the name and ID
-disagree, it refuses the whole post with HTTP 403 before storing any rows.
+outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
+which senders, unlike a 403, do not read as a revoked token. When the post's
+own repository is outside that coverage or its name and ID disagree, the 422
+refuses it whole: the records sender keeps that repository's records queued
+and backs off only its group. When only some review outcomes are on rounds of
+uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
+and `quest review` keeps them for the branch's next post and posts the run
+again without them.
 
 The CLI still uses Kixel Quest's `GET /forge` for preflight, so records and
 reviews still need this host's `quest login`. A refused or missing sign-in
