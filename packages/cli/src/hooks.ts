@@ -5,7 +5,16 @@
 // hook runs the same command and the handler dispatches on the event, so a new
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
@@ -17,6 +26,7 @@ import { languageContext } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
+import { questExecutable, which } from "./program";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
@@ -377,6 +387,8 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
+	/** The running hook's script and executable, as in the CLI's output dependencies. */
+	entry?: string[];
 	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
 	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
@@ -455,34 +467,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				value.tool_input === null
 			)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
-			const root = questRoot(value.cwd);
-			if (root === null) {
-				// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
-				const updatedInput = deps.codex ? undefined : claudeRoute(value);
-				return updatedInput === undefined
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
+			const respond = (result: object | undefined) =>
+				result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+			if (questRoot(value.cwd) !== null) {
+				const rules = broken({ tool: value.tool_name, input: value.tool_input });
+				if (rules.length)
+					return respond({ permissionDecision: "deny", permissionDecisionReason: rules.join("\n") });
+				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string")
+					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
-			const rules = broken({ tool: value.tool_name, input: value.tool_input });
-			if (rules.length === 0) {
-				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
-					const result = codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env);
-					if (result !== undefined)
-						return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
-				}
-				const updatedInput = deps.codex ? undefined : claudeRoute(value);
-				return updatedInput === undefined
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
-			}
-			const reason = rules.join("\n");
-			return JSON.stringify({
-				hookSpecificOutput: {
-					hookEventName: event,
-					permissionDecision: "deny",
-					permissionDecisionReason: reason,
-				},
-			});
+			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
+			return deps.codex ? "" : respond(claudeRoute(value, deps));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
@@ -665,12 +660,44 @@ function codexRoute(
 	}
 }
 
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
+/** The commands whose Claude Bash call the hook gives the caller's session. */
+export const PIN_COMMANDS = ["records route", "implementer", "review"] as const;
+
+/**
+ * Fail when the `quest` Bash resolves on PATH is a Nix pin lacking --claude-session for `command`. `quest hook --pin`
+ * runs it inside Bash just before the call, since the hook's PATH can differ from Bash's dev-shell PATH. The Nix
+ * package is a Bun bundle, so its Commander registration is read without running it. Some pins accept the option for
+ * `records route` alone.
+ */
+export function checkPin(command: (typeof PIN_COMMANDS)[number], deps: HookDependencies): void {
+	const path = which("quest", deps.env);
+	if (!path || deps.entry?.some((entry) => existsSync(entry) && realpathSync(entry) === path)) return;
+	const fd = openSync(path, "r");
+	try {
+		// nix/package.nix keeps the shebang within 128 bytes. Leave shims and native binaries alone.
+		const header = Buffer.alloc(128);
+		readSync(fd, header, 0, header.length, 0);
+		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
+		const bundle = readFileSync(fd);
+		const start = bundle.indexOf(`.command("${command.split(" ").at(-1)}")`);
+		const end = bundle.indexOf(".action(", start);
+		if (start >= 0 && end >= 0 && bundle.subarray(start, end).includes("--claude-session <")) return;
+	} finally {
+		closeSync(fd);
+	}
+	throw new Error(
+		`The dev-shell pin ${path} on PATH lacks --claude-session for quest ${command}. Run ~/.nix-profile/bin/quest ${command} ... or update the pin with nix flake update quest.`,
+	);
+}
+
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
  * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
  * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
  */
-function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
@@ -682,7 +709,19 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 		return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
+	// Bash's PATH can differ from the hook's, so the call checks the quest it resolves, through this one, first.
+	// Wrappers such as `bun run --silent quest` and an explicit PATH can select an entirely different program.
+	const name = group === "records" ? "records route" : group;
+	const guard =
+		call.inheritsPath && call.argv[0] === "quest"
+			? `${[...questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]), "hook", "--pin", name].map(shellWord).join(" ")} && `
+			: "";
+	return {
+		updatedInput: {
+			...input,
+			command: `${guard}${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+		},
+	};
 }
 
 /**
