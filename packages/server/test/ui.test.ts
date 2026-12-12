@@ -1634,6 +1634,7 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 			session: "t",
 			verdict: "dismiss",
 			irreversible: false,
+			closed: true,
 			reason: "The lock serializes them.",
 		},
 	};

@@ -25,8 +25,8 @@ export interface PostedReview {
 	review: ReviewSummary[];
 	/** Each seat's rounds split by the level that seated them and the model and effort that ran them. */
 	cells: ReviewCell[];
-	/** The latest run's risk. */
-	risk: RecordedRisk;
+	/** The latest run's risk, null when it set no tier. */
+	risk: RecordedRisk | null;
 	/** Every reviewing session the PR's rounds name. */
 	reviewers: PostedSession[];
 	/** Every classifier session its runs name. */
@@ -73,8 +73,9 @@ interface RunRow {
 	head: string;
 	/** Null on a run an older release posted. */
 	level: Size | null;
-	tier: Tier;
-	classified: Tier;
+	/** Null, as is `classified`, on a run that set no tier. */
+	tier: Tier | null;
+	classified: Tier | null;
 	reason: string;
 	riskFile: string | null;
 	classifier: PostedSession | null;
@@ -182,8 +183,8 @@ export const parseRuns = (json: string): RunRow[] =>
 		run: text(field("run"), "run"),
 		head: text(field("head"), "head"),
 		level: field("level") === null ? null : one(SIZES, storedSize(field("level")), "level"),
-		tier: one(TIERS, field("tier"), "tier"),
-		classified: one(TIERS, field("classified"), "classified tier"),
+		tier: field("tier") === "" ? null : one(TIERS, field("tier"), "tier"),
+		classified: field("classified") === "" ? null : one(TIERS, field("classified"), "classified tier"),
 		reason: text(field("reason"), "risk reason"),
 		riskFile: optional(field("riskFile"), "risk file"),
 		classifier: (() => {
@@ -372,17 +373,20 @@ export function postedReviews(runs: RunRow[], rounds: RoundRow[], findings: Find
 		result.set(number, {
 			review,
 			cells,
-			risk: {
-				tier: latest.tier,
-				reason: latest.reason,
-				classified: latest.classified,
-				by: latest.classifier === null ? "paths" : "model",
-				session: latest.classifier?.session ?? null,
-				head: latest.head,
-				// A posted run names only the tier after any override, so a change from the classifier's has no known source.
-				overridden: null,
-				riskFile: latest.riskFile ?? "none",
-			},
+			risk:
+				latest.tier === null || latest.classified === null
+					? null
+					: {
+							tier: latest.tier,
+							reason: latest.reason,
+							classified: latest.classified,
+							by: latest.classifier === null ? "paths" : "model",
+							session: latest.classifier?.session ?? null,
+							head: latest.head,
+							// A posted run names only the tier after any override, so a change from the classifier's has no known source.
+							overridden: null,
+							riskFile: latest.riskFile ?? "none",
+						},
 			reviewers: distinct(posted),
 			classifiers: distinct(own.flatMap((run) => (run.classifier === null ? [] : [run.classifier]))),
 		});

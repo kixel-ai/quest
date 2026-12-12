@@ -74,7 +74,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 					'"title":"Races","body":"Two writers race.","writer":null,',
 					'"peer":{"harness":"claude","model":"claude-opus-5-5","effort":"high","session":"peer","refutation":"A lock holds."},',
 					'"ruling":{"harness":"claude","model":"claude-fable-5-2","effort":"high","session":"tiebreak","verdict":"dismiss",',
-					'"irreversible":false,"reason":"The lock serializes them."}}]'),
+					'"irreversible":false,"closed":true,"reason":"The lock serializes them."}}]'),
 				'[]'),
 			'workstation'
 		FROM numbers(${2 * pulls})`,

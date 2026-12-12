@@ -174,10 +174,17 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {
 	path: string;
+	/** Git flakes omit untracked files even though a shell command can read them. */
+	untracked?: true;
 	/** Git's mode: `100644`, `100755`, `120000` for a symlink, or `160000` for a submodule. */
 	mode: string;
 	/** The blob or commit id Git gives its content, or {@link DIRTY} for a submodule with uncommitted changes. */
 	oid: string;
+}
+
+/** A task digest entry, preserving the original encoding for tracked files. */
+export function fileKey({ path, mode, oid, untracked }: TreeFile): string[] {
+	return untracked ? [path, mode, oid, "untracked"] : [path, mode, oid];
 }
 
 /** The id of a submodule whose working tree holds changes no commit does, which no digest can name. */
@@ -216,21 +223,24 @@ export function treeFiles(top: string): Tree {
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
-	const staged = list(["ls-files", "--stage", "-z"]);
-	const untracked = list(["ls-files", "--others", "--exclude-standard", "-z"]);
+	const untracked: string[] = [];
 	const stamps = new Map<string, string | null>();
-	for (const line of staged) {
+	// One index snapshot. With -t only untracked entries start with "? " and lack stage data.
+	for (const line of list(["ls-files", "-t", "-z", "--stage", "--others", "--exclude-standard"])) {
+		if (line.startsWith("? ")) {
+			const path = line.slice(2);
+			stamps.set(path, stamp(top, path));
+			untracked.push(path);
+			dirty.add(path);
+			continue;
+		}
 		const tab = line.indexOf("\t");
-		const [mode, oid, stage] = line.slice(0, tab).split(" ");
+		const [mode, oid, stage] = line.slice(2, tab).split(" ");
 		const path = line.slice(tab + 1);
 		stamps.set(path, stamp(top, path));
 		// A conflicted path holds its sides in stages 1 to 3; its working-tree file is what a task reads.
 		if (stage === "0") files.set(path, { path, mode: mode!, oid: oid! });
 		else dirty.add(path);
-	}
-	for (const path of untracked) {
-		stamps.set(path, stamp(top, path));
-		dirty.add(path);
 	}
 	const indexed = new Map(files);
 	for (const path of convertedCheckouts(
@@ -268,6 +278,10 @@ export function treeFiles(top: string): Tree {
 		const paths = regular.map((file) => file.path).join("\n");
 		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
 		regular.forEach((file, index) => (file.oid = oids[index]!));
+	}
+	for (const path of untracked) {
+		const file = files.get(path);
+		if (file) file.untracked = true;
 	}
 	return { files: [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), stamps };
 }
