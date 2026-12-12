@@ -123,11 +123,11 @@
         "quest": []
       },
       "locked": {
-        "lastModified": 1796360095,
-        "narHash": "sha256-dKy7YctZQRfIkUmGoCvUd/7FxN85SVdzADq+8d2LcOg=",
+        "lastModified": 1797022571,
+        "narHash": "sha256-TpBMXJI/fR4tMIWwhv6Vij0pWf/MJTHRRlgqWENIFzk=",
         "owner": "kixel-ai",
         "repo": "token-max",
-        "rev": "480ad9b5b29471173d152f1095df0a3fa8dd23cb",
+        "rev": "3d82e1095a47bbb0c3858ab81d269fc4fa9c9f64",
         "type": "github"
       },
       "original": {

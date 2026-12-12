@@ -605,9 +605,14 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out cross-checks. */
-export const at = (calls: Call[], effort: string) =>
-	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
+/** The review turns at `effort` (optionally for one harness), leaving out cross-checks. */
+export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") =>
+	calls.filter(
+		(call) =>
+			effortOf(call) === effort &&
+			!call.stdin.includes("<peer-findings>") &&
+			(!harness || (call.argv[0] === "exec") === (harness === "codex")),
+	);
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 
