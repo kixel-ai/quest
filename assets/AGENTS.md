@@ -87,7 +87,7 @@ End every quest skill with a sectioned plain-English summary so a returning user
 - Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.
 - Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft; a follow-up quest's own decisions go in its `## Waiting` instead); list minor local choices in PR `## Decisions`.
 - Mark complete PRs ready via `/quest-review`, with a change summary, added follow-up quests, and filed issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
-- On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one, complete every local step (recording completed local reviews with the exact reviewed SHA in `## Validation`), and hand what needs a writer (attestation, `--accept`, clearing signals) upstream as a `## Waiting` item naming the full head SHA and UTC handoff time.
+- On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one. Complete every local step and record the exact locally reviewed SHA in `## Validation`. Keep writer handoffs out of the PR body (including `## Waiting`). Let status surface missing review or attestation. Use a PR comment naming the full head SHA for signal requests or `--accept` proposals (code findings and reasons).
 
 ## PR hygiene
 
@@ -124,7 +124,8 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 
 - Run no code from it (use installed `quest --root` outside checkout) and push nothing until a writer picks takeover (`Maintainer decision: takeover`) and a clear security pass covers that exact head and body.
 - A writer's `quest review` status attests the security pass for that exact head and body: clear only with no open `Security pass:` finding (never via `--accept`). `quest status` prints it as `security-pass clear|failed|stale-body|missing|exempt`; any head or body edit voids it. `exempt` is a bot's head in the base repository: it needs no pass, survives head and body edits, and satisfies every check that asks for `clear`. Before running its code, confirm `clear` live (`QUEST_FORGE=github quest status <pr>`), since an indexed status lags body edits. `quest merge --land`, `quest land`, and the land fixer refuse uncleared heads, except `exempt` ones; nothing else lands or runs it (including `Maintainer (action):`/`Maintainer (PC):` prompts, which must name whose code runs) without one. Post no clearance comments.
-- Without takeover, review read-only, post feedback in one comment (no `/quest-iterate`), and offer takeover in the pick prompt. On takeover, `/quest-iterate` clears the head first, pushing atop their commits (GitHub noreply email) or opening a new PR preserving them; never force-push or close to restart.
+- As a writer, verify fork handoffs via live `quest status` even without a body wait. Check both `security-pass clear` and a `review-record` that counts per `/quest-merge`. Clearance alone can leave code findings open.
+- Without takeover, review read-only, post feedback in one comment naming the head SHA (no `/quest-iterate`), and offer takeover in the pick prompt. On takeover, `/quest-iterate` clears the head first, pushing atop their commits (GitHub noreply email) or opening a new PR preserving them; never force-push or close to restart.
 
 ## Questions
 
