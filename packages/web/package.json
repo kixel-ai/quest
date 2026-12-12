@@ -3,12 +3,12 @@
 	"private": true,
 	"type": "module",
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.9",
-		"@cloudflare/vitest-plugin": "1.10.0",
+		"@biomejs/biome": "^2.6.10",
+		"@cloudflare/vitest-plugin": "1.10.3",
 		"@tailwindcss/cli": "4.3.5",
 		"tailwindcss": "4.3.5",
 		"vitest": "^5.1.2",
-		"wrangler": "4.169.0"
+		"wrangler": "4.171.0"
 	},
 	"dependencies": {
 		"@noble/hashes": "2.5.0",
