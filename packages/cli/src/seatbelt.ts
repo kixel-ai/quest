@@ -2,7 +2,7 @@
 // their case as written, so on a case-insensitive volume `/USERS/...` passes a rule naming `/Users`, while Seatbelt
 // matches the path the kernel resolved a file to, whatever spelling, symlink, or `..` reached it.
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { programEnvironment, requireProgram } from "./program";
@@ -25,14 +25,30 @@ const STATE = [".gemini", "antigravity-cli"];
 /** The file in agy's state directory that holds its login where no keychain does, as over ssh. */
 const TOKEN = "antigravity-oauth-token";
 
+/** The file under a home directory naming the scope of agy's keychain login, which agy reads at start. */
+const SCOPE = ["Library", "Application Support", "antigravity", "credential-user-scope"];
+
 /** What a confined agy run may reach, resolved. */
 export interface Confined {
 	/** What agy runs from, from {@link agyPrograms}: the only files the sandbox starts, which it may also read. */
 	programs: [string, ...string[]];
-	/** The turn's directory, which it reads and never writes. */
+	/** The turn's directory, which it reads and never writes but for `home`. */
 	turn: string;
-	/** The user's home directory. */
+	/** The run's own home directory, from {@link agyHome}, inside `turn`: the only place it writes. */
 	home: string;
+}
+
+/**
+ * Make `home`, a new directory, the home of one confined agy run on the login of the user whose home is `user`: it
+ * holds a copy of the login's scope and a link to the user's keychains, which `/usr/bin/security`, running unconfined,
+ * finds through HOME, and none of the user's agy state or configuration, such as conversation summaries or MCP
+ * servers, which a read under another spelling could otherwise reach.
+ */
+export function agyHome(user: string, home: string): void {
+	const scope = join(user, ...SCOPE);
+	mkdirSync(join(home, ...SCOPE.slice(0, -1)), { recursive: true, mode: 0o700 });
+	if (existsSync(scope)) copyFileSync(scope, join(home, ...SCOPE));
+	symlinkSync(join(user, "Library", "Keychains"), join(home, "Library", "Keychains"));
 }
 
 /** `path` resolved past symlinks where it exists, else its resolved parent's, since Seatbelt matches resolved paths. */
@@ -75,25 +91,17 @@ export function agyPrograms(program: string, env: NodeJS.ProcessEnv): [string, .
 	return [first, ...rest];
 }
 
-/** The file holding agy's login under `home`, which no confined run reads. */
+/** The file holding agy's login under `home`, which a confined run never reads, having a home of its own. */
 export const agyToken = (home: string) => resolved(join(home, ...STATE, TOKEN));
 
 /**
  * The Seatbelt profile for one agy run: everything is denied but starting agy's install; reading it, the system's own
- * files, the turn's directory, agy's state, and the configuration and login scope agy reads at start; writing agy's state;
- * local connections to agy's own server; HTTPS, which Seatbelt can bound only by port; and `scutil`, confined too,
- * which agy starts to read the system's proxy settings. The keychain helper runs
- * unconfined, so agy itself never reads the keychain's files, and the login file is denied, since a read of it under
- * another spelling would pass agy's rules.
+ * files, and the turn's directory, which holds the run's own home; writing that home; local connections to agy's own
+ * server; HTTPS, which Seatbelt can bound only by port; and `scutil`, confined too, which agy starts to read the
+ * system's proxy settings. The keychain helper runs unconfined, so agy itself never reads the keychain's files, and
+ * nothing in the user's own home is readable, however a read spells it.
  */
 export function agyProfile(paths: Confined): string {
-	const home = resolved(paths.home);
-	const state = resolved(join(home, ...STATE));
-	const reads = [
-		join(home, ".gemini", "AGENTS.md"),
-		join(home, "Library", "Application Support", "antigravity", "credential-user-scope"),
-		join(home, ".CFUserTextEncoding"),
-	].map(resolved);
 	const programs = paths.programs.map((path) => `(subpath ${quote(resolved(path))})`).join(" ");
 	return `(version 1)
 (deny default)
@@ -121,15 +129,11 @@ export function agyProfile(paths: Confined): string {
   (literal "/dev/urandom")
   (literal "/dev/autofs_nowait")
   (literal "/dev/dtracehelper")
-  (subpath ${quote(resolved(paths.turn))})
-  (subpath ${quote(state)})
-  (subpath ${quote(resolved(join(home, ".gemini", "config")))})
-${reads.map((path) => `  (literal ${quote(path)})`).join("\n")})
+  (subpath ${quote(resolved(paths.turn))}))
 (allow file-write*
   (literal "/dev/null")
   (literal "/dev/dtracehelper")
-  (subpath ${quote(state)}))
-(deny file-read* file-write* (literal ${quote(agyToken(home))}))
+  (subpath ${quote(resolved(paths.home))}))
 (allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound
