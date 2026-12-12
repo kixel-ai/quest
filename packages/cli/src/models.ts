@@ -42,19 +42,19 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's code writers, ranked: Claude first, then Neon high on L and XL (with Sol xhigh behind it), and Sol on
- * XS-M. A spawn or iterate runs the first that can run, falling to the next when its CLI is missing or logged out or
- * it reaches its usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens
- * leads users to cap its compaction window there, barely above an agent's fixed load of prompt, context, and skill.
- * No size runs Opus at low, which misses too much. XL runs Opus at xhigh rather than Fable, which costs several times
- * as much and draws on a limit a subscription caps at half the weekly one.
+ * Each size's code writers, ranked: Claude first, then Codex (Sol on XS-M, Astra on L and XL), then Neon. A spawn or
+ * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
+ * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
+ * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
+ * low, which misses too much. No size writes with Fable, which costs several times as much as Opus and draws on a
+ * limit a subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high"), sol("xhigh")],
-	S: [opus("medium"), sol("high")],
-	M: [opus("high"), sol("xhigh")],
-	L: [opus("high"), neon("high"), sol("xhigh")],
-	XL: [opus("xhigh"), neon("high"), sol("xhigh")],
+	XS: [sonnet("high"), sol("xhigh"), neon("medium")],
+	S: [opus("medium"), sol("high"), neon("medium")],
+	M: [opus("high"), sol("xhigh"), neon("high")],
+	L: [opus("high"), astra("high"), neon("high")],
+	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
 };
 
 /**
@@ -150,10 +150,11 @@ const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable(
 const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
 
 /**
- * The advice ladder: the ranked models for `quest advise` and thinking/planning quests, so the first that
- * can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host.
- * Neon, then Astra one effort step above it, then Fable at Neon's effort; no model runs at low. Small levels ask for less
- * thought than M and up, which cost more to get wrong.
+ * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
+ * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
+ * logged out, at its usage limit, or unable to run sandboxed on this host. Neon, then Astra one effort step above it,
+ * then Fable at Neon's effort; no model runs at low. Small levels ask for less thought than M and up, which cost more
+ * to get wrong. A tiebreak none can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
@@ -161,22 +162,6 @@ export const ADVICE: Record<Size, Ladder> = {
 	M: LARGE,
 	L: LARGE,
 	XL: LARGE,
-};
-
-const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
-const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
-
-/**
- * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
- * first that can run answers. Neon then Fable, never Astra, whose 6.2 rulings were slow and often misled; high effort from
- * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
- */
-export const TIEBREAKER: Record<Size, readonly Model[]> = {
-	XS: SMALL_TIEBREAK,
-	S: SMALL_TIEBREAK,
-	M: SMALL_TIEBREAK,
-	L: LARGE_TIEBREAK,
-	XL: LARGE_TIEBREAK,
 };
 
 /** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
