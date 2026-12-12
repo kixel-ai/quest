@@ -2336,6 +2336,7 @@ test.if(posix)(
 	async () => {
 		const dir = repository({
 			"flake.nix": '{ nixConfig.extra-substituters = [ "https://nix.example.com" ]; }',
+			"flake.lock": "{}",
 			"quest.toml": `[tests.test]\ntier = "pr"\nrun = "echo ran"\n`,
 		});
 		const { state, entry, env } = optedIn();

@@ -2046,7 +2046,8 @@ List files the dev shell reads in `[repo] shell`. Quest already includes
 `mkFlake` probes. It checks that those tracked inputs alone reproduce the
 shell before reusing its derivation in this checkout. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-Custom existence probes can keep evaluation live.
+Without a tracked lockfile, or with local path inputs or custom existence
+probes, Quest can keep evaluation live.
 
 When the cache has no environment for the dev shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
@@ -2246,15 +2247,15 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out; sanitized non-secret dev-shell
-environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+most 256 MiB, least recently used first out. Shell derivation paths and
+sanitized environment deltas live beside them in `dev-shell-drv` and
+`dev-shell-env`, at most 16 MiB each. A cached pass is trusted as if the task ran, so these directories
 are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
 digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
-replays its reports and warms the disk cache. `--no-local-cache` reads and
-writes neither disk directory and uses the remote cache for reads only. A
+replays its reports and warms the disk cache. `--no-local-cache` skips
+all disk caches and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
@@ -2290,7 +2291,7 @@ that a public repository whose owner Kixel Quest does not serve (as on a fork)
 logs one skip line, misses remotely for the rest of the run, and uploads
 nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
-both caches. A host's merge queue keeps its passes under its runner's own user,
+all caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
 also runs code no one reviewed.
 

@@ -397,7 +397,8 @@ function shellInputs(top: string, patterns: string[]) {
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
-	if (!files.has("flake.nix")) return null;
+	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
+	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
 	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
 	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
 	return { files, present };
@@ -416,7 +417,9 @@ function customProbe(path: string, bytes: Buffer): boolean {
 		for (const name of [...SHELL_PROBES, "rust-toolchain.toml"]) source = source.replaceAll(`has "${name}"`, "");
 		if (/\bhas\b/.test(source)) return true;
 	}
-	return /\b(?:pathExists|readDir|readFileType|tryEval)\b/.test(source);
+	return /\b(?:pathExists|readDir|readFileType|tryEval|pathIsDirectory|pathIsRegularFile|pathType|maybeMissing)\b/.test(
+		source,
+	);
 }
 
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
@@ -464,7 +467,9 @@ export async function cachedDevShell(
 		for (const [path, kind] of present) {
 			if (files.has(path)) continue;
 			if (kind === "directory") mkdirSync(join(dir, path));
-			else writeFileSync(join(dir, path), "");
+			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
+			// valid TOML and mask a content dependency until a later edit changes a default.
+			else writeFileSync(join(dir, path), "\0");
 		}
 		for (const [path, { bytes, executable }] of files) {
 			const dest = join(dir, path);
