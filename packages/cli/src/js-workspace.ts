@@ -125,8 +125,7 @@ function expand(pattern: string, manifests: readonly string[]): { dir: string; g
  * following each source file it names from there; and each `bun.lock` package its closure resolves to, the root
  * package's included, since Bun hoists them where every package resolves them. A `bun.lock` that disagrees with a
  * manifest is an error, as `bun install --frozen-lockfile` would find it. With `baseLock`, another revision's `bun.lock`
- * text, each package resolves through it instead, leniently, as the base would have resolved today's manifests: a
- * manifest it disagrees with changed since, which selects its package and dependents anyway.
+ * text, each package resolves through it instead, with the dependencies it declares for each package.
  */
 export function jsWorkspace(top: string, listed: readonly string[], baseLock?: string): JsWorkspace {
 	const read = (path: string): string => readFileSync(join(top, path), "utf8");
@@ -160,13 +159,22 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 	}
 	if (typeof lock?.workspaces !== "object" || typeof lock.packages !== "object")
 		throw new Error("bun.lock has no workspaces and packages; only Bun's text lockfile is read");
+	/** A manifest with its dependencies as `bun.lock` declares them, which for a base's lockfile are the base's. */
+	const declared = (dir: string, manifest: Manifest): Manifest =>
+		baseLock === undefined
+			? manifest
+			: {
+					...manifest,
+					...Object.fromEntries(DEPENDENCIES.map((field) => [field, lock.workspaces[dir]?.[field]])),
+				};
+	Object.assign(root, declared("", root));
 
 	const members = new Map<string, { dir: string; manifest: Manifest }>();
 	for (const dir of ["", ...dirs]) {
-		const manifest = json(dir === "" ? "package.json" : `${dir}/package.json`);
+		const manifest = declared(dir, json(dir === "" ? "package.json" : `${dir}/package.json`));
 		// A glob may match an unnamed manifest, such as a fixture's, which Bun leaves out of the workspace too.
 		if (dir !== "" && found.get(dir) && typeof manifest.name !== "string") continue;
-		// A base lockfile may predate a manifest's change, which selects its package anyway, so it goes unchecked.
+		// A package new since the base, which its lockfile lacks, declares nothing there.
 		const locked = baseLock === undefined ? lock.workspaces[dir] : manifest;
 		const where = dir === "" ? "the root package" : `workspace ${dir}`;
 		if (locked === undefined) throw new Error(`bun.lock lacks ${where}; run bun install`);
@@ -240,7 +248,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 				if (lock.packages[candidate] !== undefined) key = candidate;
 			}
 			if (key === undefined) {
-				if (required && baseLock === undefined)
+				if (required)
 					throw new Error(`bun.lock has no package ${dep}, which ${owner} depends on; run bun install`);
 				continue;
 			}

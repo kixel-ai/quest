@@ -263,10 +263,14 @@ const LOCK = {
 };
 
 /** Which packages a change from `base`'s files to `head`'s reaches through `bun.lock`. */
-function jsReach(base: Record<string, string>, head: Record<string, string> | null): string[] | "all" {
+function jsReach(
+	base: Record<string, string>,
+	head: Record<string, string> | null,
+	unitInputs: Record<string, string[]> = {},
+): string[] | "all" {
 	const { top, listed } = checkout(head ?? base);
 	const workspace = jsWorkspace(top, listed);
-	const task = { unitInputs: {}, exclude: [] };
+	const task = { unitInputs, exclude: [] };
 	return names(
 		lockReach(workspace.forTask(task), bunLockBase(top, listed, base["bun.lock"] ?? null)?.forTask(task) ?? null),
 	);
@@ -288,16 +292,16 @@ test("a bun.lock change reaches the packages whose locked closure it changes, th
 	// no package today resolves an entry that changed.
 	const nested = jsFiles(MEMBERS, { ...LOCK, "d/is-odd": { resolution: "is-odd@1.1.0" } });
 	expect(jsReach(nested, base)).toEqual(["d"]);
-	// A manifest changed with the lockfile resolves leniently through the base, which lacks its new dependency, and
-	// leaves the others alone; the manifest's own change selects its package.
+	// A manifest changed with the lockfile resolves through the dependencies the base declared, and leaves the others
+	// alone.
 	const added = {
 		...MEMBERS,
 		"packages/d": { name: "d", dependencies: { "is-odd": "^1.0.0", "is-even": "^1.0.0" } },
 	};
 	expect(jsReach(base, jsFiles(added, { ...LOCK, "is-even": { resolution: "is-even@1.0.0" } }))).toEqual(["d"]);
-	// A new workspace package, which the base's lockfile lacks, resolves through it all the same; its new files select it.
+	// A new workspace package, which the base declared nothing for.
 	const more = { ...MEMBERS, "packages/e": { name: "e", dependencies: { "left-pad": "^1.0.0" } } };
-	expect(jsReach(base, jsFiles(more, LOCK))).toEqual([]);
+	expect(jsReach(base, jsFiles(more, LOCK))).toEqual(["e"]);
 });
 
 test("a bun.lock change reaches every package where its base is missing or unreadable or differs outside its packages", () => {
@@ -320,4 +324,29 @@ test("a bun.lock change reaches every package where its base is missing or unrea
 	expect(jsReach(base, { ...head, "bun.lock": patched })).toBe("all");
 	const format = head["bun.lock"]!.replace('"lockfileVersion": 1,', '"lockfileVersion": 2,');
 	expect(jsReach(base, { ...head, "bun.lock": format })).toBe("all");
+});
+
+test("a dependency removed from a package another reaches only through unit_inputs reaches that one too", () => {
+	// docs reads lib's sources, and so loads lib's runtime dependencies, without depending on it or reading its manifest.
+	const members = (deps: Record<string, string>) => ({
+		"packages/lib": { name: "lib", dependencies: deps },
+		"packages/docs": { name: "docs" },
+	});
+	const base = { ...jsFiles(members({ "left-pad": "^1.0.0" }), LOCK), "packages/lib/src/index.ts": "" };
+	const head = { ...jsFiles(members({}), LOCK), "packages/lib/src/index.ts": "" };
+	expect(jsReach(base, head, { docs: ["packages/lib/src/**"] })).toEqual(["docs", "lib"]);
+	expect(jsReach(base, head)).toEqual(["lib"]);
+});
+
+test("a Cargo.lock change reaches a crate whose closure the metadata leaves incomplete", () => {
+	// tool declares a path dependency Cargo's metadata lists nowhere, as an optional one a feature enables.
+	const incomplete = (graph: Graph) => {
+		const output = JSON.parse(metadata(graph)) as { packages: { name: string; dependencies?: unknown[] }[] };
+		output.packages.find(({ name }) => name === "tool")!.dependencies = [{ kind: null, path: "/repo/vendored" }];
+		return cargoWorkspace(JSON.stringify(output), "/repo");
+	};
+	const head = bump(GRAPH, "rand", "0.8.5");
+	const workspace = incomplete(head);
+	expect(workspace.crates.find(({ name }) => name === "tool")!.unlisted).toEqual(["vendored"]);
+	expect(names(cargoLockReach(cargoLock(GRAPH), cargoLock(head), workspace))).toEqual(["app", "tool"]);
 });

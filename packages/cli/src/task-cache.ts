@@ -1300,10 +1300,11 @@ function cargoLockEntries(text: string | null): { entries: Map<string, string>; 
 
 /**
  * The crates of `workspace` a change of `Cargo.lock` from `base` to `head`, its text at each (null where missing),
- * reaches: each whose closure holds a package entry added, removed, or changed, or a member whose own entry changed. A
- * removed package reaches its former dependents through the entry that depended on it, which changes too. Every crate
- * where either side is unknown, other tables differ, or a changed entry is a path crate outside the members or a
- * package the resolve graph lacks, since the lockfile and the metadata then disagree.
+ * reaches: each whose closure holds a package entry added, removed, or changed, or a member whose own entry changed, or
+ * that may build a path crate the metadata leaves out. A removed package reaches its former dependents through the
+ * entry that depended on it, which changes too. Every crate where either side is unknown, other tables differ, or a
+ * changed entry is a path crate outside the members or a package the resolve graph lacks, since the lockfile and the
+ * metadata then disagree.
  */
 export function cargoLockReach(base: string | null, head: string | null, workspace: CargoWorkspace): LockReach {
 	const before = cargoLockEntries(base);
@@ -1326,6 +1327,8 @@ export function cargoLockReach(base: string | null, head: string | null, workspa
 			workspace.crates
 				.filter(
 					(crate) =>
+						// A path dependency the metadata leaves out may use any package, which no closure here names.
+						crate.unlisted.length > 0 ||
 						crate.units.some((name) => units.has(name)) ||
 						// Each names a package as `name version source [features]`.
 						crate.packages.some((each) => packages.has(each.slice(0, each.lastIndexOf(" [")))),
