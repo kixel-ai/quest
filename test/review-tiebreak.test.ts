@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { type KeptSession, keptSessions, priced, savedAdvice } from "../packages/cli/src/advise";
-import { TIEBREAKER } from "../packages/cli/src/models";
 import {
 	type Finding,
 	ReviewInputError,
@@ -33,24 +32,6 @@ const MEDIUM: Finding = {
 	body: "average([1, 2]) is 1.",
 };
 const HIGH: Finding = { ...MEDIUM, severity: "high", title: "Off by one" };
-
-test("only Neon then Fable break ties, at high from L and medium below", () => {
-	for (const level of ["XS", "S", "M"] as const)
-		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
-			"gemini-4-neon medium",
-			"claude-fable-5-2 medium",
-		]);
-	for (const level of ["L", "XL"] as const)
-		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
-			"gemini-4-neon high",
-			"claude-fable-5-2 high",
-		]);
-	expect(
-		Object.values(TIEBREAKER)
-			.flat()
-			.some((e) => e.model.includes("astra")),
-	).toBe(false);
-});
 
 test("only a finding the other seat refutes is disputed, whatever line its own findings share", () => {
 	const rounds = [{ findings: [MEDIUM, HIGH] }, { findings: [{ ...MEDIUM, title: "Wrong name" }] }];

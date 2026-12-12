@@ -73,6 +73,7 @@ import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
+	ADVICE,
 	CLASSIFIERS,
 	DEFAULT_SIZE,
 	type Ladder,
@@ -80,7 +81,6 @@ import {
 	REVIEWS,
 	type ReviewModel,
 	type Shift,
-	TIEBREAKER,
 	fill,
 	higher,
 	reviewLevel,
@@ -4749,7 +4749,7 @@ async function crossCheck(
 	const start = Date.now();
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
-		answer = await question(TIEBREAKER[shared.level], {
+		answer = await question(ADVICE[shared.level].models, {
 			schema: TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
