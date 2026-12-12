@@ -1485,6 +1485,49 @@ test.if(posix)("a change reaching a workspace task through a task it runs after 
 	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
 });
 
+test.if(posix)("a Cargo.lock change selects only the crates whose resolved packages it changes", async () => {
+	const lock = (rand: string, extra = "") =>
+		`version = 4\n${extra}\n` +
+		[
+			'name = "a"\nversion = "0.1.0"\ndependencies = ["rand"]',
+			'name = "b"\nversion = "0.1.0"\ndependencies = ["serde"]',
+			'name = "c"\nversion = "0.1.0"\ndependencies = ["a"]',
+			`name = "rand"\nversion = "${rand}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"`,
+			'name = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
+		]
+			.map((entry) => `\n[[package]]\n${entry}\n`)
+			.join("");
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"c/Cargo.toml": "",
+		"Cargo.lock": lock("0.8.0"),
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS"'\nworkspace = "cargo"\n`,
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	const crates = (rand: string) => ({
+		a: { registry: { rand } },
+		b: { registry: { serde: "1.0.0" } },
+		c: { deps: ["a"] },
+	});
+	const go = () => runIn(dir, {}, { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
+
+	// Bumping a's registry package selects a and its dependent c, not b.
+	writeFileSync(file, metadata(dir, crates("0.8.5")));
+	write(dir, { "Cargo.lock": lock("0.8.5") });
+	const bumped = await go();
+	expect(bumped.stderr).toContain("quest: test selects 2 of 3 crates\n");
+	expect(ran(bumped)).toEqual(["test | testing a c"]);
+	// A table outside the packages, such as an unused patch, can change any crate's build.
+	write(dir, { "Cargo.lock": lock("0.8.5", '\n[[patch.unused]]\nname = "x"\nversion = "1.0.0"\n') });
+	expect(ran(await go())).toEqual(["test | testing a b c"]);
+	// So can a lockfile no structured diff reads.
+	write(dir, { "Cargo.lock": "# changed" });
+	expect(ran(await go())).toEqual(["test | testing a b c"]);
+});
+
 test.if(posix)(
 	"a batch's JUnit report is split into each crate's pass, and refused when it names another crate",
 	async () => {
@@ -2911,7 +2954,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-	"a change selects the packages it reaches, --only included, unless --all or bun.lock takes them all, less the excluded ones",
+	"a change selects the packages it reaches, --only included, unless --all takes them all, less the excluded ones",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -2935,12 +2978,43 @@ test.if(posix)(
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "packages/b/src/index.ts": "export {};\n" });
 		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
-		// The lockfile takes every package, whose digests then tell which changed.
+		// The lockfile reaches only the packages whose locked packages it changes, here the excluded b.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect(ran(await runIn(dir))).toEqual(["test | @s/a", "test | c"]);
+		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
 	},
 );
+
+test.if(posix)("a bun.lock change selects only the packages whose locked packages it changes", async () => {
+	const files = (pad: string) =>
+		jsFiles(
+			{
+				"packages/a": { name: "a", dependencies: { "left-pad": "^1.0.0" } },
+				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
+				"packages/d": { name: "d", dependencies: { "is-odd": "^1.0.0" } },
+			},
+			{ "left-pad": { resolution: `left-pad@${pad}` }, "is-odd": { resolution: "is-odd@1.0.0" } },
+		);
+	const dir = repository({
+		"flake.nix": "{}",
+		...files("1.0.0"),
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "$QUEST_UNITS"'\nworkspace = "js"\n`,
+	});
+	// Bumping a's locked package within its range selects a and its dependent c, not d.
+	write(dir, files("1.0.1"));
+	const bumped = await runIn(dir);
+	expect(bumped.stderr).toContain("quest: test selects 2 of 3 packages\n");
+	expect(ran(bumped)).toEqual(["test | a", "test | c"]);
+	// An override, which can change any package's install, selects them all.
+	const text = readFileSync(join(dir, "bun.lock"), "utf8");
+	write(dir, {
+		"bun.lock": text.replace(
+			'"lockfileVersion": 1,',
+			'"lockfileVersion": 1,\n  "overrides": { "is-odd": "1.0.0" },',
+		),
+	});
+	expect(ran(await runIn(dir))).toEqual(["test | a", "test | c", "test | d"]);
+});
 
 test.if(posix)(
 	"a JS batch's JUnit report is split by package directory, under escaped scoped names, and a failed batch caches nothing",

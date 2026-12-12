@@ -1016,6 +1016,8 @@ export interface CargoCrate extends WorkspaceMember {
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
+	/** Each registry or git package the resolve graph holds, by name, version, and source, as `Cargo.lock` names it. */
+	locked: ReadonlySet<string>;
 	/** The root manifest and every local package manifest, relative to the workspace root. */
 	manifests: string[];
 }
@@ -1147,6 +1149,11 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	return {
 		crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)),
 		dirs: [...dirs].sort(),
+		locked: new Set(
+			metadata.packages.flatMap(({ name, version, source }) =>
+				source === null ? [] : [`${name} ${version} ${source}`],
+			),
+		),
 		manifests: [...manifests].sort(),
 	};
 }
@@ -1212,23 +1219,120 @@ export function inputFiles(
 	return files.filter((file) => read(file.path, file.mode));
 }
 
+/** Which of a workspace task's units a change to its lockfile reaches: every one, or those named. */
+export type LockReach = { kind: "all" } | { kind: "units"; names: ReadonlySet<string> };
+
+/** A lockfile change reaching every unit, as when the lockfile's base or format is unknown. */
+export const EVERY_UNIT: LockReach = { kind: "all" };
+
+/** Each workspace kind's lockfile, which selects only the units a `LockReach` names. */
+const LOCKFILE = { cargo: "Cargo.lock", js: "bun.lock" } as const satisfies Record<WorkspaceKind, string>;
+
 /**
  * Whether a change to `changed` can reach `unit`'s tests, through its files, an unlisted path dependency,
- * or a shared workspace input.
+ * a shared workspace input, or its lockfile, which reaches the units `lock` names.
  */
 export function unitSelected(
 	task: ManifestTask,
 	invalidateAll: string[],
 	unit: WorkspaceUnit,
 	changed: readonly string[],
+	lock: LockReach = EVERY_UNIT,
 ): boolean {
 	const read = reads(task, invalidateAll, unit);
 	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
 	const unlisted = (path: string) =>
 		unit.member.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
 		!task.exclude.some((pattern) => matches(pattern, path));
+	const locked = lock.kind === "all" || lock.names.has(unit.member.name);
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
-	return changed.some((path) => workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path));
+	return changed.some(
+		(path) =>
+			(path === LOCKFILE[unit.kind] ? locked : workspaceRoot(unit.kind, path)) ||
+			read(path, "160000") ||
+			unlisted(path),
+	);
+}
+
+/** The units of `head` whose locked packages differ from the same unit's in `base`, or every one without a base. */
+export function lockReach(head: readonly WorkspaceMember[], base: readonly WorkspaceMember[] | null): LockReach {
+	if (base === null) return EVERY_UNIT;
+	const before = new Map(base.map((member) => [member.name, JSON.stringify(member.packages)]));
+	return {
+		kind: "units",
+		names: new Set(
+			head
+				.filter((member) => before.get(member.name) !== JSON.stringify(member.packages))
+				.map(({ name }) => name),
+		),
+	};
+}
+
+/** The `Cargo.lock` formats read structurally, whose `[[package]]` entries are unique by name, version, and source. */
+const CARGO_LOCK_VERSIONS: readonly unknown[] = [3, 4];
+
+/**
+ * Each `[[package]]` entry of a `Cargo.lock`'s text, serialized whole, by name, version, and source, or by name alone
+ * for a path crate, and the rest, its format version included, serialized; null where it is missing, unparsed, or of
+ * an unknown format.
+ */
+function cargoLockEntries(text: string | null): { entries: Map<string, string>; rest: string } | null {
+	if (text === null) return null;
+	let lock: TomlTable;
+	try {
+		lock = parse(text);
+	} catch {
+		return null;
+	}
+	const { package: packages = [], ...rest } = lock;
+	if (!CARGO_LOCK_VERSIONS.includes(rest.version) || !Array.isArray(packages)) return null;
+	const entries = new Map<string, string>();
+	for (const entry of packages) {
+		const { name, version, source } = entry as TomlTable;
+		if (typeof name !== "string" || typeof version !== "string") return null;
+		if (source !== undefined && typeof source !== "string") return null;
+		const key = source === undefined ? name : `${name} ${version} ${source}`;
+		if (entries.has(key)) return null;
+		entries.set(key, JSON.stringify(entry));
+	}
+	return { entries, rest: JSON.stringify(rest) };
+}
+
+/**
+ * The crates of `workspace` a change of `Cargo.lock` from `base` to `head`, its text at each (null where missing),
+ * reaches: each whose closure holds a package entry added, removed, or changed, or a member whose own entry changed. A
+ * removed package reaches its former dependents through the entry that depended on it, which changes too. Every crate
+ * where either side is unknown, other tables differ, or a changed entry is a path crate outside the members or a
+ * package the resolve graph lacks, since the lockfile and the metadata then disagree.
+ */
+export function cargoLockReach(base: string | null, head: string | null, workspace: CargoWorkspace): LockReach {
+	const before = cargoLockEntries(base);
+	const after = cargoLockEntries(head);
+	if (before === null || after === null || before.rest !== after.rest) return EVERY_UNIT;
+	const members = new Set(workspace.crates.map(({ name }) => name));
+	const packages = new Set<string>();
+	const units = new Set<string>();
+	for (const key of new Set([...before.entries.keys(), ...after.entries.keys()])) {
+		if (before.entries.get(key) === after.entries.get(key)) continue;
+		if (!key.includes(" ")) {
+			if (!members.has(key)) return EVERY_UNIT;
+			units.add(key);
+		} else if (after.entries.has(key) && !workspace.locked.has(key)) return EVERY_UNIT;
+		else packages.add(key);
+	}
+	return {
+		kind: "units",
+		names: new Set(
+			workspace.crates
+				.filter(
+					(crate) =>
+						crate.units.some((name) => units.has(name)) ||
+						// Each names a package as `name version source [features]`.
+						crate.packages.some((each) => packages.has(each.slice(0, each.lastIndexOf(" [")))),
+				)
+				.map(({ name }) => name),
+		),
+	};
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */

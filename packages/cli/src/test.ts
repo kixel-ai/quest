@@ -40,7 +40,7 @@ import {
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
 import { GROUP_TREE } from "./gate";
 import { CANCEL_GRACE } from "./gate-lifetime";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram, which } from "./program";
@@ -57,18 +57,22 @@ import {
 	SHELL_LIVE_VARIABLES,
 	SHELL_STABLE_VARIABLES,
 	type Tree,
+	type LockReach,
 	type WorkspaceMember,
 	type WorkspaceUnit,
 	type TreeFile,
 	applyShellEnvironmentDelta,
 	cachedDevShell,
 	cachedShellEnvironment,
+	EVERY_UNIT,
 	cargoConfigs,
+	cargoLockReach,
 	cargoWorkspace,
 	devShell,
 	digest,
 	fileKey,
 	inputFiles,
+	lockReach,
 	shellInstallable,
 	shellVariables,
 	stamp,
@@ -77,7 +81,7 @@ import {
 	unitSelected,
 	unshimmed,
 } from "./task-cache";
-import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { type JsPackage, type JsWorkspace, bunLockBase, jsWorkspace } from "./js-workspace";
 import { type RemoteHit, remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
@@ -711,12 +715,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	// A JS workspace task's units are the packages the root package.json's workspaces list, read from the files Git
 	// lists, as the cache's digests are.
-	const js: JsWorkspace | null = tasks.some((task) => task.workspace === "js")
-		? jsWorkspace(
-				top,
-				git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean),
-			)
+	const listed = tasks.some((task) => task.workspace === "js")
+		? git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean)
 		: null;
+	const js: JsWorkspace | null = listed === null ? null : jsWorkspace(top, listed);
 	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
@@ -735,6 +737,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
+	/** A lockfile's text at the base, or null where it has none. */
+	const atBase = (path: string): string | null => {
+		try {
+			return git(top, ["show", `${base!}:${path}`]);
+		} catch (error) {
+			if (error instanceof GitError) return null;
+			throw error;
+		}
+	};
+	const atHead = (path: string): string | null =>
+		existsSync(join(top, path)) ? readFileSync(join(top, path), "utf8") : null;
+	// A changed lockfile selects only the units whose locked packages it changes, read once for each workspace.
+	const cargoReach = new Map<string | null, LockReach>();
+	let jsBase: JsWorkspace | null | undefined;
+	const lockFor = (task: ManifestTask, members: readonly WorkspaceMember[]): LockReach => {
+		if (task.workspace === "cargo") {
+			if (!changed!.includes("Cargo.lock")) return EVERY_UNIT;
+			let reach = cargoReach.get(task.devShell);
+			if (reach === undefined) {
+				reach = cargoLockReach(atBase("Cargo.lock"), atHead("Cargo.lock"), workspaces.get(task.devShell)!);
+				cargoReach.set(task.devShell, reach);
+			}
+			return reach;
+		}
+		if (!changed!.includes("bun.lock")) return EVERY_UNIT;
+		if (jsBase === undefined) jsBase = bunLockBase(top, listed!, atBase("bun.lock"));
+		return lockReach(members, jsBase?.forTask(task) ?? null);
+	};
 	const selections = tasks.flatMap<Unit[]>((task) => {
 		if (task.workspace === null) return [[{ task, member: null, name: task.name, digest: null }]];
 		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(task.devShell)!.crates;
@@ -750,10 +780,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
-		} else if (!wide && !prerequisites.has(task.name) && !reachedWhole(task))
+		} else if (!wide && !prerequisites.has(task.name) && !reachedWhole(task)) {
+			const lock = lockFor(task, members);
 			selected = members.filter((member) =>
-				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!),
+				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!, lock),
 			);
+		}
 		if (selected.length < members.length) {
 			narrowed.add(task.name);
 			const kind = task.workspace === "cargo" ? "crates" : "packages";

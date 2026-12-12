@@ -124,9 +124,11 @@ function expand(pattern: string, manifests: readonly string[]): { dir: string; g
  * dependency, and what those depend on without their dev-dependencies; the files its sources name outside its tree,
  * following each source file it names from there; and each `bun.lock` package its closure resolves to, the root
  * package's included, since Bun hoists them where every package resolves them. A `bun.lock` that disagrees with a
- * manifest is an error, as `bun install --frozen-lockfile` would find it.
+ * manifest is an error, as `bun install --frozen-lockfile` would find it. With `baseLock`, another revision's `bun.lock`
+ * text, each package resolves through it instead, leniently, as the base would have resolved today's manifests: a
+ * manifest it disagrees with changed since, which selects its package and dependents anyway.
  */
-export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace {
+export function jsWorkspace(top: string, listed: readonly string[], baseLock?: string): JsWorkspace {
 	const read = (path: string): string => readFileSync(join(top, path), "utf8");
 	const json = (path: string): Manifest => {
 		try {
@@ -148,10 +150,11 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		found.set(dir, (found.get(dir) ?? true) && glob);
 	const dirs = [...found.keys()].sort();
 
-	if (!files.includes("bun.lock")) throw new Error('workspace = "js" reads bun.lock, which the repository lacks');
+	if (baseLock === undefined && !files.includes("bun.lock"))
+		throw new Error('workspace = "js" reads bun.lock, which the repository lacks');
 	let lock: Lock;
 	try {
-		lock = parseBunLock(read("bun.lock")) as Lock;
+		lock = parseBunLock(baseLock ?? read("bun.lock")) as Lock;
 	} catch (error) {
 		throw new Error(`cannot read bun.lock: ${(error as Error).message}`);
 	}
@@ -163,7 +166,8 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		const manifest = json(dir === "" ? "package.json" : `${dir}/package.json`);
 		// A glob may match an unnamed manifest, such as a fixture's, which Bun leaves out of the workspace too.
 		if (dir !== "" && found.get(dir) && typeof manifest.name !== "string") continue;
-		const locked = lock.workspaces[dir];
+		// A base lockfile may predate a manifest's change, which selects its package anyway, so it goes unchecked.
+		const locked = baseLock === undefined ? lock.workspaces[dir] : manifest;
 		const where = dir === "" ? "the root package" : `workspace ${dir}`;
 		if (locked === undefined) throw new Error(`bun.lock lacks ${where}; run bun install`);
 		for (const field of DEPENDENCIES) {
@@ -236,7 +240,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 				if (lock.packages[candidate] !== undefined) key = candidate;
 			}
 			if (key === undefined) {
-				if (required)
+				if (required && baseLock === undefined)
 					throw new Error(`bun.lock has no package ${dep}, which ${owner} depends on; run bun install`);
 				continue;
 			}
@@ -416,4 +420,27 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 			});
 		},
 	};
+}
+
+/**
+ * The workspace at `top` resolved through `base`, its `bun.lock` text at the change's base, for telling which packages
+ * a lockfile change reaches; null, reaching every package, where the base has none, or either lockfile does not read or
+ * differs outside its packages and workspaces, as in overrides, patches, or format, which can change any package.
+ */
+export function bunLockBase(top: string, listed: readonly string[], base: string | null): JsWorkspace | null {
+	if (base === null) return null;
+	const rest = (text: string): string => {
+		const {
+			packages: _packages,
+			workspaces: _workspaces,
+			...others
+		} = parseBunLock(text) as Record<string, unknown>;
+		return JSON.stringify(others);
+	};
+	try {
+		if (rest(base) !== rest(readFileSync(join(top, "bun.lock"), "utf8"))) return null;
+		return jsWorkspace(top, listed, base);
+	} catch {
+		return null;
+	}
 }
