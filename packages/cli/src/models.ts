@@ -42,20 +42,21 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude first (Opus/Sonnet carry a ~66x
- * subsidy on Claude Ultra), then Neon high on L and XL (~48x on Google AI Ultra 20x), then Astra 6.3 (~46x on ChatGPT
- * Pro 20x, vs Sol 6.2's ~19x). A spawn or iterate runs the first that can run, falling to the next when its CLI is
- * missing or logged out or it reaches its usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge
- * past 100k input tokens leads users to cap its compaction window there, barely above an agent's fixed load of prompt,
- * context, and skill. No size runs Opus at low, which misses too much. XL runs Opus at xhigh rather than Fable, which
- * costs several times as much and draws on a limit a subscription caps at half the weekly one.
+ * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude leads XS-M (Opus/Sonnet carry a
+ * ~66x subsidy on Claude Ultra) with Astra 6.3 second (~46x on ChatGPT Pro 20x), while Astra 6.3 leads L and XL with
+ * Opus second; Neon sits last as the third-vendor backup on every size (~48x on Google AI Ultra 20x). A spawn or
+ * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
+ * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
+ * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
+ * low, which misses too much. No size writes with Fable, which costs several times as much and draws on a limit a
+ * subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high"), astra("medium")],
-	S: [opus("medium"), astra("medium")],
-	M: [opus("high"), astra("high")],
-	L: [opus("high"), neon("high"), astra("high")],
-	XL: [opus("xhigh"), neon("high"), astra("xhigh")],
+	XS: [sonnet("high"), astra("medium"), neon("medium")],
+	S: [opus("medium"), astra("medium"), neon("medium")],
+	M: [opus("high"), astra("high"), neon("high")],
+	L: [astra("high"), opus("high"), neon("high")],
+	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
 
 /**
@@ -154,10 +155,11 @@ const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable(
 const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
 
 /**
- * The advice ladder: the ranked models for `quest advise` and thinking/planning quests, so the first that
- * can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host.
- * Neon, then Astra one effort step above it, then Fable at Neon's effort; no model runs at low. Small levels ask for less
- * thought than M and up, which cost more to get wrong.
+ * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
+ * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
+ * logged out, at its usage limit, or unable to run sandboxed on this host. Neon, then Astra one effort step above it,
+ * then Fable at Neon's effort; no model runs at low. Small levels ask for less thought than M and up, which cost more
+ * to get wrong. A tiebreak none can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
@@ -165,22 +167,6 @@ export const ADVICE: Record<Size, Ladder> = {
 	M: LARGE,
 	L: LARGE,
 	XL: LARGE,
-};
-
-const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
-const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
-
-/**
- * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
- * first that can run answers. Neon then Fable, never Astra, whose 6.2 rulings were slow and often misled; high effort from
- * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
- */
-export const TIEBREAKER: Record<Size, readonly Model[]> = {
-	XS: SMALL_TIEBREAK,
-	S: SMALL_TIEBREAK,
-	M: SMALL_TIEBREAK,
-	L: LARGE_TIEBREAK,
-	XL: LARGE_TIEBREAK,
 };
 
 /** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
@@ -204,16 +190,16 @@ export const COHORTS: readonly WriterCohort[] = [
 		arms: { A: WRITERS.M[0]!, B: opus("medium") },
 	},
 	{
-		cohort: "l-neon-writer",
+		cohort: "l-backup-writer",
 		size: "L",
 		shareB: 64,
-		arms: { A: WRITERS.L[0]!, B: neon("high") },
+		arms: { A: WRITERS.L[0]!, B: WRITERS.L[1]! },
 	},
 	{
-		cohort: "xl-neon-writer",
+		cohort: "xl-backup-writer",
 		size: "XL",
 		shareB: 64,
-		arms: { A: WRITERS.XL[0]!, B: neon("high") },
+		arms: { A: WRITERS.XL[0]!, B: WRITERS.XL[1]! },
 	},
 ];
 

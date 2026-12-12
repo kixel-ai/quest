@@ -23,6 +23,6 @@ Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effo
 ## Related
 
 - [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L245-L310) - the audit and agreed primary metric
-- [Read out L Neon backup writer pilot](/quest/m1/l-neon-writer-readout.md) - sibling active writer cohort readout
-- [Read out XL Neon backup writer pilot](/quest/m1/xl-neon-writer-readout.md) - sibling active writer cohort readout
+- [Read out L backup writer pilot](/quest/m1/l-backup-writer-readout.md) - sibling active writer cohort readout
+- [Read out XL backup writer pilot](/quest/m1/xl-backup-writer-readout.md) - sibling active writer cohort readout
 - [Read out pre-start quest advice A/B](/quest/m1/plan-advice-readout.md) - sibling active pre-start advice A/B readout

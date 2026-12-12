@@ -10,15 +10,15 @@ Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December 
 
 Current ladders in `packages/cli/src/models.ts` (as of 2026-12-12, calibrated for $200/mo subscriptions):
 
-- **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med; `S`: Opus 5.5 medium → Astra 6.3 med; `M`: Opus 5.5 high → Astra 6.3 high (50/50 `m-writer-effort` A/B with arm B Opus medium); `L`: Opus 5.5 high → Neon high → Astra 6.3 high (75/25 `l-neon-writer` A/B: arm A Opus high first, arm B Neon high first); `XL`: Opus 5.5 xhigh → Neon high → Astra 6.3 xhigh (75/25 `xl-neon-writer` A/B: arm A Opus xhigh first, arm B Neon high first).
+- **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med → Neon med; `S`: Opus 5.5 medium → Astra 6.3 med → Neon med; `M`: Opus 5.5 high → Astra 6.3 high → Neon high (50/50 `m-writer-effort` A/B with arm B Opus medium); `L`: Astra 6.3 high → Opus 5.5 high → Neon high (75/25 `l-backup-writer` A/B: arm A Astra high first, arm B Opus high first); `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high (75/25 `xl-backup-writer` A/B: arm A Astra xhigh first, arm B Opus xhigh first).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med; `S`: Astra 6.3 med + Opus med; `M`: Astra 6.3 med + Opus high; `L`: Astra 6.3 high + Opus high; `XL`: Astra 6.3 xhigh + Opus xhigh.
-- **`ADVICE`:** Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`TIEBREAKER`:** Neon → Fable 5.2 (`XS`-`M` med, `L`-`XL` high). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
+- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
 
 What to check each milestone:
 
 1. **Routing & cohort audit (`quest query` / Grafana Cost & Routing, falling back to `quest usage`):**
    - Pull per-cell writer and reviewer outcomes since the last run from time-filtered ClickHouse views (`v_sessions`, `v_review_rounds`, `v_pr_cost`, and `v_escaped_bugs`), computing **subscription-effective cost** on $200/mo plans by dividing per-model API list-price cost by `v_subscription_multipliers` alongside raw API cost (`v_pr_cost`), first-round findings/PR, review rounds, hand-backs, fall-throughs/outages, and mature 7- and 28-day `## Caused by` escapes (`v_escaped_bugs`). Use Grafana's Cost & Routing panels (`models`: `sub_spend_usd` from `ui_models`; `reviewers`: `sub_spend_usd`, `sub_per_pr_usd`, `sub_per_fix_usd` derived from `ui_reviewers.sub_cost`) for lifetime context only (neither view is time-filtered). Refresh `v_subscription_multipliers` against [mypriors.com/subsidies](https://mypriors.com/subsidies) whenever a vendor changes $200 plan quotas or releases a new model (in particular once GPT-6.3 Astra's preliminary `45.94x` and Gemini 4 Neon's preliminary `48.04x` measurements mature). Attribute every run by the model and effort that actually ran (`#1014`), keep thin cells visible and marked thin, and plot subscription cost vs quality as Mermaid quadrant charts + backing tables in the PR body (dropping retired `advisor-2026-11` and retired Pullfrog/`online` rows).
-   - Review status of active cohorts and cross-link their dedicated readout quests (`m-writer-effort`, `l-neon-writer`, `xl-neon-writer`, `plan-advice`, `tiebreaker-v3-audit`, `adversarial-breaker/readout`).
+   - Review status of active cohorts and cross-link their dedicated readout quests (`m-writer-effort`, `l-backup-writer`, `xl-backup-writer`, `plan-advice`, `tiebreaker-v3-audit`, `adversarial-breaker/readout`).
    - Any proposal to relax or remove a gate needs a preregistered minimum sample size and confidence bounds per decision category, plus maintainer sign-off before changing the gate. `quest usage`'s `Decisions` table (and ClickHouse `decisions`) reports the lower bound on maintainer agreement and the upper bound on 7-day escapes, counting escapes once per PR ([Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)).
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
@@ -41,7 +41,7 @@ What to check each milestone:
 ## Related
 
 - [Read out M's Opus writer-effort trial](/quest/m1/m-writer-effort-readout.md) - M writer A/B readout
-- [Read out L Neon backup writer pilot](/quest/m1/l-neon-writer-readout.md) - L backup writer pilot readout
-- [Read out XL Neon backup writer pilot](/quest/m1/xl-neon-writer-readout.md) - XL backup writer pilot readout
+- [Read out L backup writer pilot](/quest/m1/l-backup-writer-readout.md) - L backup writer pilot readout
+- [Read out XL backup writer pilot](/quest/m1/xl-backup-writer-readout.md) - XL backup writer pilot readout
 - [Read out pre-start quest advice A/B](/quest/m1/plan-advice-readout.md) - pre-start advice A/B readout
 - [Prepare review-sandbox for scheduled weekly and CLI-upgrade runs](/quest/m1/review-sandbox-schedule.md) - owns recurring `just review-sandbox` host timers

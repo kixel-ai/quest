@@ -144,7 +144,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2672,16 +2672,17 @@ nix = false
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
-Astra behind that:
+writes first on `XS`–`M` with Codex Astra behind it, Codex Astra writes first on
+`L` and `XL` with Claude Opus behind it, and Antigravity's Neon sits last on
+every size; no size writes with Fable:
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` high |
-| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.3-astra` high |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.3-astra` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for quests with `## Role` naming
@@ -2696,10 +2697,9 @@ While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
 names `arm` and `cohort`, putting the arm's entry first in `models`. Three
 single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
-high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
-high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
-splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
-high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+high (arm A) and medium (arm B), and `l-backup-writer` and `xl-backup-writer`
+split `L` and `XL` 75/25 between the table's first writer (arm A, Codex `gpt-6.3-astra`) and its
+second (arm B, Claude Opus). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
@@ -2713,6 +2713,7 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 $ quest models XS
 claude	claude-sonnet-5-5	high
 codex	gpt-6.3-astra	medium
+agy	gemini-4-neon	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
@@ -2965,12 +2966,12 @@ read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
-to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
-up and `medium` below, which upholds or dismisses each, says whether each is an
+to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
+Astra, then Fable), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
-neither able to run, the run fails as an outage. A dismissed medium finding that
+none able to run, the run fails as an outage. A dismissed medium finding that
 is not irreversible closes as refuted: it stays on its round, posted with its
 reviewer's score for calibration and printed unnumbered, the same post refutes
 it, it joins the findings later prompts list as settled, and it no longer holds
