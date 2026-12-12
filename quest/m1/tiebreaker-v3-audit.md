@@ -2,7 +2,7 @@
 
 ## Goal
 
-Audit roughly 30 to 50 real, mature PRs handled by the v3 cross-check and tiebreaker (`#1499`, extended to Round 1 in `#1715`) across Quest repositories once cross-host dispute posting rolls out, measuring dismissal escape safety (tracking PRs that pass after a Round 1 dismissal separately from Round 2+ rounds), non-blocking `recommendation` adoption, and Neon `medium` versus `high` ruling quality, then recommend any prompt or effort adjustments to the maintainer with the evidence.
+Audit roughly 30 to 50 real, mature PRs handled by the v3 cross-check and tiebreaker (`#1499`, extended to Round 1 in `#1715`, moved onto `ADVICE` in `#1874`) across Quest repositories once cross-host dispute posting rolls out, measuring dismissal escape safety (tracking PRs that pass after a Round 1 dismissal separately from Round 2+ rounds), non-blocking `recommendation` adoption, and tiebreaker ruling quality by recorded model and effort (`XS`–`S` vs `M`–`XL`), then recommend any prompt or effort adjustments to the maintainer with the evidence.
 
 Non-goals: running offline replay evals or maintaining a synthetic golden set (the 2026-11-23 rule against maintained offline evals stands); changing the posted `PostedDispute` wire schema before the audit shows `recommendation` earns its tokens.
 
@@ -17,7 +17,7 @@ What to measure and report:
 
 - **Zero-escape safety of dismissals:** Join every tiebreaker-dismissed finding in the sample against later `## Caused by` fixes (requiring at least a 7-day post-merge window per PR). Inspect any match to confirm whether a dismissed finding became a real escape; flag any non-zero escape rate immediately.
 - **Non-blocking `recommendation` adoption:** From local `.git/quest/review/` state across hosts, tally how often v3 emitted a non-null `recommendation`, how often the writer adopted it in a subsequent commit on the branch (or filed a follow-up), and the added token cost. Recommend keeping, tightening, or dropping the second job from that ratio.
-- **Neon `medium` (`XS`–`M`) vs `high` (`L`–`XL`) cohort comparison:** Report uphold/dismiss rates, irreversible hand-back rates, false `redesign` locks, and post-dismissal escapes descriptively across the two effort tiers, explicitly noting PR size and dispute mix as confounding factors since effort is assigned by review level rather than randomized.
+- **Tiebreaker model and effort cohort comparison:** Group rulings by recorded tiebreaker model and effort (`XS`–`S` `medium` vs `M`–`XL` `high` for Neon/Fable, and `high` vs `xhigh` for Astra 6.3, separating pre-2026-12-12 `M` `medium` rulings from post-`#1874` `M` `high` rulings), and report uphold/dismiss rates, irreversible hand-back rates, false `redesign` locks, and post-dismissal escapes descriptively across tiers, explicitly noting PR size and dispute mix as confounding factors since effort is assigned by review level rather than randomized.
 - Present findings and any recommended changes to `packages/cli/src/review.ts` or `ADVICE` in `packages/cli/src/models.ts` as maintainer decisions in the PR, or close with no code changes if v3 is healthy as shipped.
 
 ## Role
