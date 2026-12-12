@@ -3,7 +3,7 @@
 - Don't re-export third-party error types unless wrapping that crate.
 - Prefer typed units (`Duration`, newtypes, enums) over bare numbers, borrowed slices/strings for read-only inputs, and consuming `self` + `Drop` over forgettable `close()` methods.
 - Derive `Serialize`/`Deserialize` (with `serde_with`) instead of hand-writing duplicate wire shapes; keep internal modules private and re-export flat.
-- Avoid `async` when sync or poll-first code suffices; prefer [kio](https://github.com/moq-dev/moq/tree/main/rs/kio) for waits, shared state, and simulated time, and use `ready!` (with `?` for `Result`) over matching `Poll::Pending`.
+- Avoid `async` when sync or poll-first code suffices; prefer [kio](https://github.com/moq-dev/moq/tree/main/rs/kio) for waits, shared state, and simulated time, and in `poll_*` use `ready!` (with `?` for `Result`) over matching `Poll::Pending` to preserve wakeups.
 - Apply `#[non_exhaustive]` deliberately to extensible public enums, `Config`-style structs, and returned event/item types (including struct variants); append new variants to public fieldless enums so discriminants stay stable.
 - Use `{ workspace = true }` for workspace dependencies (except path-only internal dev-dependencies for publishing).
 - Keep default features free of heavy builds or system libraries; gate the dependency, not the logic, so tests stay in the merge gate.
