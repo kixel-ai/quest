@@ -43,8 +43,9 @@ export function retrying(b2: AwsClient): AwsClient {
 	return new (class extends AwsClient {
 		override fetch(...args: Parameters<AwsClient["fetch"]>): Promise<Response> {
 			const [input, init] = args;
-			const url = input instanceof Request ? input.url : input.toString();
-			return resend(`${init?.method ?? "GET"} ${url}`, () => super.fetch(...args));
+			const what =
+				input instanceof Request ? `${input.method} ${input.url}` : `${init?.method ?? "GET"} ${input}`;
+			return resend(what, () => super.fetch(...args));
 		}
 	})({ accessKeyId, secretAccessKey, service, region, retries: 0 });
 }

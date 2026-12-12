@@ -702,8 +702,12 @@ test("Nix reads resend B2's brief refusals, answering 503 only once a bucket ref
 	const nar = await route(`${NIX}/${NAR}`);
 	expect(nar.status).toBe(200);
 	expect(new TextDecoder().decode(await nar.arrayBuffer())).toBe(NAR_BODY);
+	// Jittered around 250 ms, then around 500 ms.
 	expect(waits).toHaveLength(2);
-	expect(waits[1]).toBeGreaterThan(waits[0] ?? Number.POSITIVE_INFINITY);
+	expect(waits[0]).toBeGreaterThanOrEqual(125);
+	expect(waits[0]).toBeLessThan(375);
+	expect(waits[1]).toBeGreaterThanOrEqual(250);
+	expect(waits[1]).toBeLessThan(750);
 
 	// A miss in every bucket stays a 404 once a refused bucket recovers, which Nix keeps rather than disabling the cache.
 	waits = [];
