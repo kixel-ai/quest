@@ -1159,7 +1159,8 @@ const SELECTED = 8;
 
 /**
  * Each task's patterns evaluated once per path, which every unit of a workspace task asks of every file: keyed by the
- * task and the `invalidate_all` list it was evaluated with.
+ * task and the `invalidate_all` list it was evaluated with. Both are keyed by identity, as a parsed manifest is never
+ * mutated; a caller passing a fresh copy of `invalidate_all` for each unit stays correct but loses the reuse.
  */
 const taskMatches = new WeakMap<ManifestTask, { invalidateAll: string[]; paths: Map<string, number> }>();
 
