@@ -2680,8 +2680,8 @@ every size; no size writes with Fable:
 |---|---|
 | XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
@@ -2695,11 +2695,10 @@ the same worktree.
 
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. Three
-single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
-high (arm A) and medium (arm B), and `l-backup-writer` and `xl-backup-writer`
-split `L` and `XL` 75/25 between the table's first writer (arm A, Codex `gpt-6.3-astra`) and its
-second (arm B, Claude Opus). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+names `arm` and `cohort`, putting the arm's entry first in `models`. One
+single-size cohort runs: `m-backup-writer` splits `M` 75/25 between the table's
+first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
+`gpt-6.3-astra` `medium`). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
@@ -2732,7 +2731,7 @@ sessions recorded under a former name count:
 
 ```console
 $ quest writer 1234 XS
-claude	claude-opus-5-5	medium	B	m-writer-effort
+codex	gpt-6.3-astra	medium	B	m-backup-writer
 ```
 
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
