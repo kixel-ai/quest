@@ -2262,11 +2262,12 @@ quest cache serve --listen 127.0.0.1:8080 --dir ~/.cache/quest/served-tasks \
   --read-token-file /run/secrets/cache-read --write-token-file /run/secrets/cache-write
 ```
 
-Set `QUEST_TASK_CACHE_URL` on clients to the URL the server prints. For other
-hosts, bind to the server's Tailscale IP instead. Both files are required
+Use a direct loopback or Tailscale IP in `--listen` and set
+`QUEST_TASK_CACHE_URL` on clients to the URL the server prints. Both files are required
 outside loopback. Tokens apply to all repositories on this server. It keeps
 the most recently used passes up to `--max-bytes` (256 MiB by default).
-SIGINT and SIGTERM drain uploads before exit.
+A pass larger than that budget is evicted immediately. SIGINT, SIGTERM and
+SIGHUP drain uploads before exit.
 
 `QUEST_TASK_CACHE_URL` replaces `https://kixel.quest`. It must use HTTPS,
 or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,

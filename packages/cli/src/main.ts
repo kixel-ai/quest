@@ -565,7 +565,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("serve")
 		.summary("Serve quest test passes over HTTP on loopback or a tailnet")
 		.description(
-			"Print the listening URL for QUEST_TASK_CACHE_URL, then serve until SIGINT or SIGTERM drains uploads. " +
+			"Bind directly to a loopback or Tailscale IP and print the URL for QUEST_TASK_CACHE_URL. " +
+				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
 				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
 				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
 				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",

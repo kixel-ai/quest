@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -220,6 +220,10 @@ test.if(posix)(
 		await store("b", "public");
 		expect((await fetch(first!.url, { headers: auth("read_token") })).status).toBe(200);
 		await store("c", "public");
+		// A valid pass too large to retain must neither fail the writer nor evict all smaller entries.
+		const reports = [{ name: "junit.xml", base64: "YWJj".repeat(50) }];
+		const large = { ...upload, digest: "d".repeat(64), result: { ...result, reports } };
+		expect(await (await post(base, "upload", large, "write-token")).json()).toEqual({ stored: true });
 		await stop("SIGINT");
 		const restarted = await start(dir, args);
 		expect((await hits(restarted.base, lookup, "read_token"))[0]?.seconds).toBe(result.seconds);
@@ -227,6 +231,9 @@ test.if(posix)(
 		const [b, c] = await hits(restarted.base, { ...scope, visibility: "public", units });
 		expect(b).toBeNull();
 		expect(c?.seconds).toBe(result.seconds);
+		expect(
+			await hits(restarted.base, { ...lookup, units: [{ ...unit, digest: large.digest }] }, "read_token"),
+		).toEqual([null]);
 	},
 );
 
@@ -257,5 +264,10 @@ test.if(posix)("SIGTERM drains an accepted upload and releases the store for res
 	for await (const chunk of socket) answer += chunk;
 	await stopping;
 	expect(answer).toContain("200 OK");
-	expect((await hits((await start(dir)).base, lookup, "read_token"))[0]?.seconds).toBe(result.seconds);
+	const restarted = await start(dir);
+	expect((await hits(restarted.base, lookup, "read_token"))[0]?.seconds).toBe(result.seconds);
+	await restarted.stop();
+	// A truncated file after a power loss must be a miss on the next start.
+	writeFileSync(join(dir, readdirSync(dir)[0]!), "");
+	expect(await hits((await start(dir)).base, lookup, "read_token")).toEqual([null]);
 });

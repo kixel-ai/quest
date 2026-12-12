@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
 	DIGEST,
 	TASK_LOOKUP_BODY_LIMIT,
@@ -79,35 +79,58 @@ interface Entry {
 	seconds: number;
 }
 
-function store(dir: string, limit: number) {
+const PASS = /^(public|private)-[a-f0-9]{64}$/;
+
+function store(dir: string, limit: number, warn: (line: string) => void) {
 	// Map order breaks ties even when many requests arrive in the same filesystem clock tick.
 	const entries = new Map<string, Entry>();
 	let bytes = 0;
-	const remember = (file: string, entry: Entry) => {
-		bytes += entry.size - (entries.get(file)?.size ?? 0);
+	const forget = (file: string) => {
+		bytes -= entries.get(file)?.size ?? 0;
 		entries.delete(file);
+	};
+	const remember = (file: string, entry: Entry) => {
+		forget(file);
+		// A valid upload can exceed a small store's entire budget. Evict just that pass immediately
+		// after publication, since rejecting the upload would fail the writer's test run.
+		if (entry.size > limit) {
+			unlinkSync(file);
+			return;
+		}
+		bytes += entry.size;
 		entries.set(file, entry);
 	};
 	const evict = () => {
-		for (const [file, entry] of entries) {
+		for (const file of entries.keys()) {
 			if (bytes <= limit) break;
-			unlinkSync(file);
-			entries.delete(file);
-			bytes -= entry.size;
+			rmSync(file, { force: true });
+			forget(file);
 		}
 	};
 	const files = [];
 	for (const name of readdirSync(dir)) {
 		const file = join(dir, name);
 		if (/^pass-[a-f0-9-]{36}\.tmp$/.test(name)) unlinkSync(file);
-		if (!/^(public|private)-[a-f0-9]{64}$/.test(name)) continue;
+		if (!PASS.test(name)) continue;
 		const stat = lstatSync(file);
-		if (!stat.isFile() || stat.size > TASK_UPLOAD_LIMIT) throw new Error(`invalid pass file: ${file}`);
+		if (!stat.isFile()) throw new Error(`invalid pass file: ${file}`);
+		if (stat.size > Math.min(limit, TASK_UPLOAD_LIMIT)) {
+			unlinkSync(file);
+			continue;
+		}
 		files.push({ file, size: stat.size, used: stat.mtimeMs });
 	}
 	for (const { file, size } of files.sort((a, b) => a.used - b.used)) {
-		const { seconds } = parseTaskResult(JSON.parse(readFileSync(file, "utf8")));
-		remember(file, { size, seconds });
+		const data = readFileSync(file, "utf8");
+		let result: TaskResult;
+		try {
+			result = parseTaskResult(JSON.parse(data));
+		} catch {
+			warn(`discarding malformed task pass: ${file}`);
+			unlinkSync(file);
+			continue;
+		}
+		remember(file, { size, seconds: result.seconds });
 	}
 	evict();
 
@@ -116,17 +139,21 @@ function store(dir: string, limit: number) {
 	return {
 		touch(file: string) {
 			const entry = entries.get(file);
-			if (entry) {
-				remember(file, entry);
-				const now = new Date();
+			if (!entry) return;
+			const now = new Date();
+			try {
 				utimesSync(file, now, now);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				forget(file);
+				return;
 			}
+			remember(file, entry);
 			return entry;
 		},
 		async put(file: string, result: TaskResult) {
 			const data = JSON.stringify(result);
 			const size = Buffer.byteLength(data);
-			if (size > limit) return json(413, { error: "Pass exceeds --max-bytes." });
 			const temporary = join(dir, `pass-${randomUUID()}.tmp`);
 			const writing = writeFile(temporary, data, { flag: "wx", mode: 0o600 });
 			writes.add(writing);
@@ -177,7 +204,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 	const owner = acquire(lock, "task cache");
 	const cancel = interrupts();
 	try {
-		const passes = store(dir, options.maxBytes);
+		const passes = store(dir, options.maxBytes, warn);
 		const server = Bun.serve({
 			hostname,
 			port,
@@ -227,7 +254,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 			},
 			error(error) {
 				// Eviction between a hit and opening its file is an ordinary miss for quest test.
-				if (error.code === "ENOENT") return missing();
+				if (error.code === "ENOENT" && error.path && PASS.test(basename(error.path))) return missing();
 				warn(`task cache request failed: ${error.message}`);
 				return json(500, { error: "Task cache request failed." });
 			},
