@@ -103,6 +103,7 @@ import {
 	crossPrompt,
 	disputed,
 	findingId,
+	needsDecision,
 	openIndexed,
 	parseCross,
 	parseTiebreak,
@@ -897,6 +898,11 @@ export async function savedReview(
 	return { level, rounds: parts.join("\n\n") };
 }
 
+interface SavedTiebreak extends Tiebreak {
+	/** Body findings still needing fixes, by current response number. Absent when only --accept can settle it. */
+	outstanding?: number[];
+}
+
 /**
  * A branch's review sessions, one per reviewer, kept in the clone's common Git directory so every worktree
  * resumes them. They are in the order the last run reported them, which numbers their findings.
@@ -925,7 +931,7 @@ interface State {
 	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
 	checkpoint?: Checkpoint;
 	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
-	tiebreaks?: Tiebreak[];
+	tiebreaks?: SavedTiebreak[];
 }
 
 /**
@@ -3494,6 +3500,10 @@ export function parseState(value: unknown): State {
 					(each) =>
 						typeof each?.head === "string" &&
 						typeof each.mergeBase === "string" &&
+						(each.body === undefined || typeof each.body === "string") &&
+						(each.retired === undefined || each.retired === true) &&
+						(each.outstanding === undefined ||
+							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
 						Array.isArray(each.rulings),
 				))) &&
 		(state.history === undefined ||
@@ -4107,7 +4117,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
 	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
-	let tiebreaks = prior?.tiebreaks ?? [];
+	const tiebreaks = prior?.tiebreaks ?? [];
+	// Another cross-check of the same diff does not settle a hand-back by itself.
+	const holdsDiff = (each: Tiebreak) =>
+		each.decide &&
+		each.head === head &&
+		each.mergeBase === mergeBase &&
+		each.accepted === undefined &&
+		!each.retired;
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -4179,8 +4196,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handedBack = handBack(tiebreaks, head, mergeBase);
-		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
+		const handBacks = tiebreaks.filter(holdsDiff);
+		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
@@ -4268,8 +4285,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) => {
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
-				if (handedBack !== undefined)
-					tiebreaks = [...tiebreaks.slice(0, -1), { ...handedBack, accepted: options.accept! }];
+				for (const each of handBacks) each.accepted = options.accept!;
 				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left));
 			},
 		};
@@ -4327,34 +4343,44 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	}
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
-	const round = checkpoint.round + (ran.some((each) => !each.unchanged) ? 1 : 0);
+	const reviewed = ran.some((each) => !each.unchanged);
+	const round = checkpoint.round + (reviewed ? 1 : 0);
 	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
 	// --harness run has no peer.
-	const tiebreak =
-		auto && done.length === 2 && ran.some((each) => !each.unchanged)
-			? await crossCheck(
-					{
-						...shared,
-						level,
-						signal: options.signal,
-						keep: (session) => {
-							const path = spentFile(statePath);
-							mkdirSync(dirname(path), { recursive: true });
-							appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
-						},
+	const paired = auto && done.length === 2 && reviewed;
+	const tiebreak = paired
+		? await crossCheck(
+				{
+					...shared,
+					level,
+					signal: options.signal,
+					keep: (session) => {
+						const path = spentFile(statePath);
+						mkdirSync(dirname(path), { recursive: true });
+						appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
 					},
-					seats,
-					ran,
-					options.responses,
-				)
-			: undefined;
-	if (tiebreak !== undefined) {
-		tiebreaks = [...tiebreaks, tiebreak];
-		done = done.map((each, r) => closeRuled(each, tiebreak, r));
+				},
+				seats,
+				ran,
+				options.responses,
+			)
+		: undefined;
+	if (tiebreak !== undefined) done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	const rounds = done.map((each) => each.round);
+	if (reviewed) {
+		for (const prior of tiebreaks) {
+			if (!prior.outstanding) continue;
+			if (!paired || options.fresh || !holdsDiff(prior)) delete prior.outstanding;
+			else reconcile(prior, given.body, rounds);
+		}
 	}
-	// A run that cross-checks nothing, as a rerun of the unchanged diff, keeps its pending hand-back, so only an
-	// attested --accept passes it.
-	const holding = tiebreak ?? handBack(tiebreaks, head, mergeBase);
+	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
+	const heldBack = tiebreaks.filter(holdsDiff).at(-1);
+	let holding = tiebreak;
+	if (heldBack) {
+		const { outstanding: _, ...ruling } = heldBack;
+		holding = ruling;
+	}
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
@@ -4384,7 +4410,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const rounds = done.map((each) => each.round);
 	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
 	const gate: Checkpoint = {
 		...checkpoint,
@@ -4478,18 +4503,33 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/**
- * The tiebreaker's hand-back of the diff of `head` from `mergeBase` the maintainer has not accepted, if the branch's
- * latest ruling is one.
- */
-function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebreak | undefined {
-	const latest = tiebreaks.at(-1);
-	return latest?.decide === true &&
-		latest.head === head &&
-		latest.mergeBase === mergeBase &&
-		latest.accepted === undefined
-		? latest
-		: undefined;
+/** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
+function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
+	if (!tiebreak.decide || !tiebreak.body || tiebreak.redesign.needed) return tiebreak;
+	const disputed = tiebreak.rulings.filter(needsDecision);
+	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
+	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
+	const outstanding = disputed.map((each) => open.indexOf(findingId(each.round, each.finding - 1)) + 1);
+	return { ...tiebreak, outstanding };
+}
+
+/** Follow a disputed finding across body edits until its seat verifies a fix. Losing its trail leaves it locked. */
+function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): void {
+	const open = rounds.flatMap(openFindings);
+	const answers = rounds.flatMap((each) => (each.unchanged ? [] : (each.earlier?.findings ?? [])));
+	const remaining: number[] = [];
+	for (const number of prior.outstanding!) {
+		const answer = answers.find((each) => each.number === number);
+		if (answer?.disposition === "fixed" && body !== null && body !== prior.body) continue;
+		const carried = open.findIndex((each) => each.carries === number && each.file === "PR body");
+		if (carried < 0) {
+			delete prior.outstanding;
+			return;
+		}
+		remaining.push(carried + 1);
+	}
+	prior.outstanding = remaining;
+	if (!remaining.length && !open.length && body !== null && body !== prior.body) prior.retired = true;
 }
 
 /** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
@@ -4531,7 +4571,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 async function crossCheck(
 	shared: Pick<
 		Shared,
-		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "dir" | "env" | "queued"
+		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "given" | "dir" | "env" | "queued"
 	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
@@ -4687,11 +4727,15 @@ async function crossCheck(
 	const summary = checked.map((each) => each?.summary ?? null);
 	const disputes = disputed(rounds, checks);
 	const none = { needed: false, reason: "" };
+	const reviewed = {
+		head: change.head,
+		mergeBase: change.mergeBase,
+		...(shared.given.body !== null && { body: shared.given.body }),
+		checks: summary,
+	};
 	if (disputes.length === 0)
 		return {
-			head: change.head,
-			mergeBase: change.mergeBase,
-			checks: summary,
+			...reviewed,
 			advisor: null,
 			skipped: [],
 			rulings: [],
@@ -4735,9 +4779,7 @@ async function crossCheck(
 	}
 	const { rulings, decide } = ruled(disputes, answer.value);
 	return {
-		head: change.head,
-		mergeBase: change.mergeBase,
-		checks: summary,
+		...reviewed,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
@@ -5243,7 +5285,7 @@ export function nextStep(
 	if (tiebreak?.decide === true) {
 		const why = [
 			...tiebreak.rulings
-				.filter((each) => each.severity === "high" || each.irreversible)
+				.filter(needsDecision)
 				.map(
 					(each) =>
 						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.irreversible ? "irreversible " : ""}${each.severity} ${located(each)} ${each.title}`,
