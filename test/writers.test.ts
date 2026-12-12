@@ -52,7 +52,9 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 	// The cohort's enrollment entry, whatever size the iterate runs at.
 	expect(iterateEntry(entry)).toEqual(entry);
 	expect(iterateEntry({ ...entry, arm: "A", cohort: "l-backup-writer" })).toMatchObject({
-		harness: "claude",
+		harness: "codex",
+		model: "gpt-6.3-astra",
+		effort: "high",
 		arm: "A",
 		cohort: "l-backup-writer",
 	});

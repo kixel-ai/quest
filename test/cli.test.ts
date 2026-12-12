@@ -197,11 +197,11 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}';
-	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
+	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh},${neonMedium}],"advise":false}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${astraMedium},${neonMedium}],"advise":false}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -275,17 +275,17 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-sonnet-5-5\thigh\ncodex\tgpt-6.2-sol\txhigh\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "claude\tclaude-sonnet-5-5\thigh\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
+		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
@@ -302,19 +302,19 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("L", "A", "l-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
-	expect(arm("L", "B", "l-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\thigh\n");
-	expect(arm("XL", "A", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	expect(arm("XL", "B", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
+	expect(arm("L", "A", "l-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\thigh\n");
+	expect(arm("L", "B", "l-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("XL", "A", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
+	expect(arm("XL", "B", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
 	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
 	// After resizing or when iterating at a smaller remaining-work size, each cohort resolves to its original enrollment entry.
 	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("L", "A", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	expect(arm("XS", "A", "l-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
-	expect(arm("XS", "B", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
+	expect(arm("L", "A", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
+	expect(arm("XS", "A", "l-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\thigh\n");
+	expect(arm("XS", "B", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
@@ -383,12 +383,12 @@ test("unblocked splits L and XL code quests 75/25 between their first and second
 	let armB = 0;
 	for (const each of code) {
 		expect(each.cohort).toBe(each.size === "L" ? "l-backup-writer" : "xl-backup-writer");
-		const opusEffort = each.size === "L" ? "high" : "xhigh";
+		const effort = each.size === "L" ? "high" : "xhigh";
 		if (each.arm === "B") {
 			armB++;
 			expect(each.models).toEqual([
-				{ harness: "codex", model: "gpt-6.3-astra", effort: opusEffort },
-				{ harness: "claude", model: "claude-opus-5-5", effort: opusEffort },
+				{ harness: "claude", model: "claude-opus-5-5", effort },
+				{ harness: "codex", model: "gpt-6.3-astra", effort },
 				{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 			]);
 		} else {
