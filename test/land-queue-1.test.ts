@@ -262,6 +262,7 @@ describe("the watcher's own queue", () => {
 		const { forge, queue, pass } = setup();
 		const events: string[] = [];
 		const candidates: string[] = [];
+		const snapshots: string[][] = [];
 		const warnings: string[] = [];
 		queue.report = queueReporter(
 			"upstream/project",
@@ -272,7 +273,18 @@ describe("the watcher's own queue", () => {
 				now: Date.now,
 				warn: (line) => warnings.push(line),
 				fetch: (async (_input, init) => {
-					const [event] = JSON.parse(String(init?.body)).events;
+					const {
+						events: [event],
+						snapshot,
+					} = JSON.parse(String(init?.body));
+					if (snapshot) {
+						snapshots.push(
+							snapshot.entries.map(
+								(entry: { number: number; state: string }) => `${entry.number} ${entry.state}`,
+							),
+						);
+						return Response.json({});
+					}
 					events.push(event.state);
 					candidates.push(`${event.number} ${event.state} ${event.candidate}`);
 					throw new Error("offline");
@@ -321,6 +333,8 @@ describe("the watcher's own queue", () => {
 		// Two landed by moving its branch to the landed commit, a new head, but its events name the head it was tested at.
 		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
 		expect(warnings.length).toBe(events.length);
+		expect(snapshots[0]).toEqual(["1 testing", "2 queued"]);
+		expect(snapshots.at(-1)).toEqual([]);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 
@@ -501,6 +515,19 @@ describe("the watcher's own queue", () => {
 		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
 		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
 		expect(members(forge)).toEqual([2]);
+	});
+
+	test.each([true, false])("clearing a candidate spares post only when build finished (%s)", async (finished) => {
+		const { forge, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		report(forge, null);
+		const run = forge.repo.actionRuns![0]!;
+		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued" });
+		if (finished) run.jobs[0]!.status = "completed";
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(run.conclusion).toBe(finished ? null : "cancelled");
 	});
 
 	test("a build past its timeout is dropped, and its runs cancelled", async () => {

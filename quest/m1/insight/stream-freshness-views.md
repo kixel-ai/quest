@@ -4,11 +4,11 @@
 
 Report freshness and coverage separately for each ClickHouse-owned stream in `ui_ingestion_health`, `ui_host_coverage`, and `/api/health`—covering `queue_snapshots` (with separate observation and arrival times), `ci_stages`, `ci_runs` resource coverage, `host_gate_runs`, and `cache_savings`, while retiring dead `host_metrics` immediately—so fresh-empty polls, quiet event-driven repositories, never-seen streams, stale sources, and backfills stay distinguishable without touching Prometheus-owned host OS or cache-server scrapes.
 
-Non-goals: tracking Prometheus-owned host OS (`node_exporter`, `cAdvisor`) or cache-server (`Harmonia`, `mbx-cache`) scrapes in ClickHouse (owned by `kixel-ai/dotfiles#965` and its target-down alerts), polling hosts from the server to infer CI stage upload success (preserving `/quest/m0/queue-visibility/ci-job-telemetry.md`'s trusted post boundary), or contracting the `POST /ingest/host-metrics` wire before `/quest/m1/slim-quest/slim-host-metrics-and-sender.md`.
+Non-goals: tracking Prometheus-owned host OS (`node_exporter`, `cAdvisor`) or cache-server (`Harmonia`, `mbx-cache`) scrapes in ClickHouse (owned by `kixel-ai/dotfiles#965` and its target-down alerts), polling hosts from the server to infer CI stage upload success (preserving the isolated CI post job), or contracting the `POST /ingest/host-metrics` wire before `/quest/m1/slim-quest/slim-host-metrics-and-sender.md`.
 
 ## Plan
 
-Decided 2026-12-12 (maintainer, `/quest-import` of `#1916`): ✅ narrow freshness views strictly to ClickHouse-owned streams (`queue_snapshots`, `ci_stages`, `ci_runs`, `host_gate_runs`, `cache_savings`), pulling forward the `host_metrics` -> `host_gate_runs` + `cache_savings` cutover from `slim-host-metrics-and-sender.md` now that `#1824` stopped emitting `host_metrics` rollups, and leaving host OS / cache-server freshness to `kixel-ai/dotfiles#965` (rejected: waiting until `2027-01-11` and `ci-job-telemetry.md`).
+Decided 2026-12-12 (maintainer, `/quest-import` of `#1916`): ✅ narrow freshness views strictly to ClickHouse-owned streams (`queue_snapshots`, `ci_stages`, `ci_runs`, `host_gate_runs`, `cache_savings`), pulling forward the `host_metrics` -> `host_gate_runs` + `cache_savings` cutover from `slim-host-metrics-and-sender.md` now that `#1824` stopped emitting `host_metrics` rollups, and leaving host OS / cache-server freshness to `kixel-ai/dotfiles#965` (rejected: waiting until `2027-01-11`).
 
 Implementation (`packages/server/migrations/`, `packages/server/src/health.ts`, `packages/server/dashboards/`, `packages/server/test/`):
 1. **Separate observation time from arrival time:**
@@ -26,5 +26,4 @@ Implementation (`packages/server/migrations/`, `packages/server/src/health.ts`, 
 
 ## Related
 
-- [Measure and post CI/merge-queue job resources, Nix rebuild signals, and stage timings](/quest/m0/queue-visibility/ci-job-telemetry.md) - emits `queue_snapshots` and `ci_stages`
 - [Contract the host-metrics wire to gate runs and cache savings once every sender has upgraded](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - wire/table contraction scheduled for `2027-01-11`

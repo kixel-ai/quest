@@ -1,5 +1,6 @@
 // Queue events the `quest land` daemon reports to the ingest server.
 import { expect, test } from "bun:test";
+import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-core/core";
 import type { GitHub } from "@kixel-ai/quest-core/github/client";
 import { queueReporter } from "../packages/cli/src/land-events";
 import { observeQueue } from "../packages/cli/src/land-watch";
@@ -28,6 +29,7 @@ test("a GitHub queue drop requeued between two polls still reports the drop and 
 			warn: () => {},
 			fetch: (async (_input, init) => {
 				const [event] = JSON.parse(String(init?.body)).events;
+				if (!event) return Response.json({});
 				events.push(`${event.state} ${event.candidate} ${event.reason ?? "-"}`);
 				return Response.json({ rows: {} });
 			}) as typeof fetch,
@@ -127,4 +129,40 @@ test("a misconfigured ingest server fails at startup", () => {
 	expect(() => queueReporter("acme/proj", async () => 7, "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toThrow(
 		"QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL",
 	);
+});
+
+test("GitHub snapshots keep test age, refresh without transitions and clear when empty", async () => {
+	const snapshots: QueueSnapshot[] = [];
+	let now = Date.parse("2026-12-01T11:00:00Z");
+	const report = queueReporter(
+		"Acme/Proj",
+		async () => 7,
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const { snapshot } = parseQueue(JSON.parse(String(init?.body)));
+				if (snapshot) snapshots.push(snapshot);
+				return Response.json({});
+			}) as typeof fetch,
+		},
+	)!;
+	const observe = observeQueue(report, () => {});
+	const github = {} as GitHub;
+	const entry = { ...pull([], "2026-12-01T10:30:00Z"), headRefOid: "a".repeat(40) };
+	observe([entry], github);
+	now += 5000;
+	observe([entry], github);
+	now += 60000;
+	observe([entry], github);
+	observe([], github);
+	await settled();
+	expect(snapshots).toHaveLength(3);
+	expect(snapshots[0].entries).toEqual([
+		{ number: 1, state: "testing", enqueuedAt: "2026-12-01T10:30:00.000Z", testingSince: snapshots[0].at },
+	]);
+	expect(snapshots[1]).toEqual({ ...snapshots[0], at: new Date(now).toISOString() });
+	expect(snapshots[2].entries).toEqual([]);
 });

@@ -1,6 +1,4 @@
-// `quest ci post`: a GitHub Actions job posts its own status in its run attempt, and the JUnit results and benchmark points of
-// the reports `quest test --report` wrote, to the visibility server's `POST /ingest/ci`, so nothing reads them back from
-// an artifact.
+// A job can post itself or hand its reports and measurements to a trusted job in the same run attempt.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -14,6 +12,7 @@ import {
 	type CiTest,
 	type CiUpload,
 	INGEST,
+	ciMeasurements,
 	parseCi,
 	readJunit,
 	readMetrics,
@@ -29,6 +28,8 @@ import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 export interface CiPostOptions {
 	/** The directory `quest test --report` wrote, or null when the run wrote none. */
 	report: string | null;
+	/** A stage table written by quest ci run or a custom runner. */
+	stages?: string;
 	status: CiStatus;
 	/** When the job started, as an ISO 8601 time. */
 	startedAt: string;
@@ -124,6 +125,34 @@ export function readReports(dir: string, head: string): { tests: CiTest[]; bench
 	return { tests, benchmarks: [...benchmarks.values()] };
 }
 
+/** Accept a JSON array, one JSON object per line, or a tab-separated table with column names. */
+export function readStages(path: string) {
+	const file = statSync(path);
+	if (!file.isFile() || file.size > INGEST.ci.limit)
+		throw new Error("--stages needs a regular file within the CI post limit");
+	const text = decode(readFileSync(path))
+		?.trimStart()
+		.replace(/[\r\n]+$/, "");
+	if (!text) throw new Error("--stages needs a nonempty UTF-8 table");
+	if (text.startsWith("[")) return ciMeasurements(JSON.parse(text));
+	const lines = text.split(/\r?\n/);
+	if (text.startsWith("{")) return ciMeasurements(lines.map((line) => JSON.parse(line)));
+	const columns = lines.shift()!.split("\t");
+	if (new Set(columns).size !== columns.length) throw new Error("duplicate --stages column");
+	return ciMeasurements(
+		lines.map((line) => {
+			const fields = line.split("\t");
+			if (fields.length !== columns.length) throw new Error("wrong number of --stages fields");
+			return Object.fromEntries(
+				columns.map((key, i) => {
+					const value = fields[i]!;
+					return [key, key === "name" || key === "status" ? value : JSON.parse(value)];
+				}),
+			);
+		}),
+	);
+}
+
 /** The bytes a post leaves for its run and brackets beyond its tests and benchmarks. */
 const OVERHEAD = 64 * 1024;
 
@@ -137,6 +166,11 @@ export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUp
 	const out: CiUpload[] = [];
 	let current: CiUpload = { run: upload.run, tests: [], benchmarks: [] };
 	let size = 0;
+	if (upload.stages) {
+		current.stages = upload.stages;
+		size = bytes(upload.stages);
+		if (size > room) throw new Error("stage table exceeds a CI post");
+	}
 	const add = <K extends "tests" | "benchmarks">(list: K, item: CiUpload[K][number], max: number) => {
 		const n = bytes(item);
 		if (n > room) throw new Error(`a ${list === "tests" ? "test" : "benchmark"} takes ${n} bytes, past a post's`);
@@ -173,7 +207,10 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 	const run = actionsRun(deps.env, options, deps.now());
 	const read = options.report === null ? { tests: [], benchmarks: [] } : readReports(options.report, run.commit);
 	// Checked whole before anything is sent, as the server will, so a post never lands in part.
-	const posts = batches({ run, ...read }).map((post) => parseCi(post));
+	const measured = options.stages === undefined ? undefined : readStages(options.stages);
+	const posts = batches({ run: { ...run, ...measured?.totals }, ...read, stages: measured?.stages }).map((post) =>
+		parseCi(post),
+	);
 	const { url, token } = await credential(deps);
 	for (const post of posts) {
 		const response = await deps.fetch(url + INGEST.ci.path, {

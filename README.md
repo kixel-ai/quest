@@ -2469,6 +2469,77 @@ only trusted code posts itself:
     quest ci post "${args[@]}"
 ```
 
+### Measure CI stages
+
+Run each stage once with a unique name and a fresh `QUEST_CI_METRICS_DIR` per job
+attempt. `quest ci run --stage <name> -- <command...>` returns the command's exit
+status and appends to `stages.jsonl` even on failure. `quest ci post --stages <path>`
+accepts that file, a JSON array, or TSV with a header. It can also take `--report`.
+
+```json
+[{"name":"compile","status":"success","wallMs":210,"cpuMs":316.5,"peakMemoryBytes":45000000}]
+```
+
+Each row needs `name`, `status` and whole `wallMs`. The job sums measured counters
+and keeps the maximum peak across sequential stages. Stage detail includes CPU,
+peak memory and Nix builds. Job totals also include `ioReadBytes`, `ioWriteBytes`,
+`psiCpuMs`, `psiMemoryMs`, `psiIoMs`, `nixSubstitutedPaths` and `nixDownloadedBytes`
+when measured. Linux uses a fresh systemd scope where available. Otherwise it
+uses runner cgroup deltas (other activity in the same cgroup can contribute)
+and the child's peak RSS. Direct `nix` commands use internal JSON logs to count
+`nixBuiltPaths` and substitutions. Out-of-scope Nix daemon CPU is excluded.
+Job duration includes setup, while resource totals cover wrapped commands.
+
+For a public repository, use an ephemeral GitHub-hosted `post` job. In private
+repositories replace `ubuntu-latest` with an isolated, single-use self-hosted
+runner. Install a trusted pinned Quest in each job. Keep candidate code and
+host tokens out of `post` and OIDC off the build and any persistent pool.
+This example uses a job named `build`. For reusable workflows use the qualified
+job name as in [Queue](.github/workflows/queue.yml). The required check must
+depend only on the build.
+
+```yaml
+jobs:
+  build:
+    runs-on: self-hosted
+    permissions:
+      contents: read
+    steps:
+      # Check out the candidate and install the pinned CLI first.
+      - run: quest ci run --stage package -- nix flake check
+        env:
+          QUEST_CI_METRICS_DIR: ${{ runner.temp }}/metrics
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: stages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/metrics/stages.jsonl
+  post:
+    needs: build
+    if: always()
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      # Install only the trusted CLI here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/metrics
+      - env:
+          QUEST_INGEST_URL: https://kixel.quest
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "build")')
+          quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
+            --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
+            --stages "$RUNNER_TEMP/metrics/stages.jsonl"
+```
+
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
@@ -3733,9 +3804,12 @@ naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
-runs to `/ingest/reviews`, and `quest land` reports queue transitions to
-`/ingest/queue` (`{"repositoryId", "events"}`, the repository's GitHub ID read
-once, at its first event) without waiting on them.
+runs to `/ingest/reviews`, and `quest land watch` posts queue transitions and
+snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
+GitHub ID and events. The server accepts snapshots only from a sender in
+`QUEST_QUEUE_SENDER`. A snapshot lists eligible and testing PRs on one base.
+The watcher refreshes unchanged and empty queues on its minute cadence so a
+stalled queue can be distinguished from a missing watcher.
 
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names

@@ -422,18 +422,23 @@ class Queue {
 		}
 	}
 
-	/** Cancel every unfinished run on a queue branch, and delete the branch. */
+	/** Cancel unfinished builds, leaving a trailing telemetry job alone, and delete the branch. */
 	async clear(branch: string): Promise<void> {
 		const runs = await listed(
 			this.github,
 			`/repos/${this.name}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`,
 			"workflow_runs",
 		);
-		for (const run of runs.filter((item) => item.status !== "completed"))
+		for (const run of runs.filter((item) => item.status !== "completed")) {
+			const path = `/repos/${this.name}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
+			const pending = (await listed(this.github, path, "jobs")).filter((job) => job.status !== "completed");
+			// A run without visible jobs may still be waiting to start.
+			if (pending.length && pending.every((job) => job.name === "post")) continue;
 			await this.github.request(`/repos/${this.name}/actions/runs/${Number(run.id)}/cancel`, {
 				method: "POST",
 				allow: [409],
 			});
+		}
 		await this.delete(`refs/heads/${branch}`);
 	}
 
@@ -1156,6 +1161,16 @@ export async function ownPass(
 	const open = new Set<number>();
 	const current = own.data.active;
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
+	queue.report?.snapshot(
+		plan.queue
+			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
+			.map(({ number, enabledAt }) => ({
+				number,
+				enqueuedAt: enabledAt,
+				testing: members.has(number),
+				started: current?.started,
+			})),
+	);
 	const waiting = plan.queue.filter(
 		(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !members.has(entry.number),
 	);
