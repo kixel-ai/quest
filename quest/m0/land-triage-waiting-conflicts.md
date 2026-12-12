@@ -15,7 +15,7 @@ Implementation:
    - Preserve the entry fields (`id`, `title`, `repository`, `branch`, `maintainerCanModify`, etc.) needed to run conflict checks and `own.drop()` on `plan.waiting` items (and optionally query `mergeStateStatus` in `QUEUE` GraphQL strictly as a hint, never proof, because GitHub's mergeability can be stale and Quest's merge driver resolves some conflicts).
 2. **Conflict triage before build admission (`packages/cli/src/land-queue.ts`):**
    - In `ownPass`, for an otherwise eligible armed PR waiting on missing required result contexts, check the exact live head against the live base using the queue's existing `MergeWorktree` + `quest resolve` merge logic.
-   - If the merge conflicts with base, remove the PR through `own.drop(..., "merge_conflict", ...)` so it reaches the author/fixer instead of sitting stuck in `plan.waiting`.
+   - Distinguish actual merge conflicts from fatal git/environment errors (such as exit `128`) before classifying as `merge_conflict`, and remove confirmed base conflicts through `own.drop(..., "merge_conflict", ...)` so they reach the author/fixer instead of sitting stuck in `plan.waiting`.
    - If the merge is clean, keep the PR in `plan.waiting` (preserving the existing `Waiting` check)—never admit a PR missing required contexts into `plan.queue` to build or land.
 3. **Deduplicated journal logging (`own.lines`):**
    - Log each missing-context wait or confirmed conflict once per `(head, base)` and recheck automatically when either SHA changes, so stuck PRs are visible in the journal without per-poll noise.

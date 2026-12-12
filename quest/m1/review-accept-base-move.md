@@ -18,6 +18,7 @@ Implementation (`packages/cli/src/review.ts`, `test/review-accept.test.ts`):
    - Do not publish a passing review commit status for the moved/unreviewed base from `--accept` alone.
 2. **Carry into the next review on the moved base:**
    - On the subsequent review against the moved/merged base, reuse the recorded acceptance automatically only when the relevant PR diff and review instructions/trust context still match; if the moved base changed review instructions or relevant context, present the prior acceptance as context and require current review verification.
+   - Preserve the existing security-finding exclusion: `Security pass:` findings remain non-acceptable and are never accepted or carried across base movement.
 3. **Verification (`test/review-accept.test.ts`):**
    - Unrelated base move after a locked round: `--accept` persists cleanly without publishing a passing status for the unreviewed base, and the subsequent review carries the accepted finding.
    - Base move changing relevant review instructions/context: prior acceptance is shown as context and does not silently auto-certify the moved base.

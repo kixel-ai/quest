@@ -12,7 +12,7 @@ Verified in code (`packages/cli/src/program.ts:23-31`, `packages/cli/src/review.
 
 Implementation:
 1. **Preserve subprocess outcome (`packages/cli/src/program.ts`, `packages/cli/src/review.ts`):**
-   - Expose `signalCode: NodeJS.Signals | null` on `spawnPiped`'s returned handle and return `{ code: number | null, signal: NodeJS.Signals | null, stderr }` from `run()`.
+   - Expose `signalCode: NodeJS.Signals | number | null` on `spawnPiped`'s returned handle (Bun can return numeric codes for unnamed signals such as Linux RT signal `34`) and return `{ code: number | null, signal: NodeJS.Signals | number | null, stderr }` from `run()`.
    - Keep Quest-initiated cancellation/timeout distinct from normal or signaled exits.
 2. **Enrich missing-result diagnostics (`turn()`, `failure()`, `step()`, `ask()`):**
    - Pass the review phase (e.g. `review`, `findings`, `cross-check`, `tiebreak`, `advise`) into `turn()` and `failure()`.
