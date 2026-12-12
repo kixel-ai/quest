@@ -110,7 +110,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh"
 # root suite so an edit to either runs only these. As in scripts/test.ts, the CPU budget bounds a test and the wall
 # timeout only catches a hang.
 [tests.test-scripts]
-dev_shell = "js"
+dev_shell = "test"
 tier = "gate"
 paths = ["scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/configure.sh"]
 inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]

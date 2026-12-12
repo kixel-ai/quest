@@ -1942,13 +1942,15 @@ still selects every Nix task when the flake's inputs change.
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it, otherwise in the dev shell's environment [the cache](#cached-passes) captured, over the
-caller's whole environment, as `nix develop` would run it, and through `nix develop --command` when the run
-captured none or the shell can only be entered live. The dev shell names the repository it was entered for by setting
+repository's `flake.nix`, a regular file, and runs in the task's selected
+shell. An uncached task runs directly when `quest test` is already inside
+that shell. Otherwise it uses the environment [the cache](#cached-passes)
+captured for that shell over the caller's whole environment. When there is
+no reusable capture, including with `--no-cache`, each such task starts
+its own `nix develop --command`. The shell names the checkout by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
-the repository's dev shell (all but its name and outputs), reusing
+the task's `dev_shell` (all but its name and outputs), reusing
 [the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
@@ -2055,7 +2057,9 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-When the cache has no entry for the dev shell's derivation, `quest test`
+Quest evaluates each distinct shell needed for a digest once per run. The
+run's shell evaluation and capture times sum the work across those shells.
+When the cache has no entry for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2117,7 +2121,7 @@ runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
+- the derivation of the task's `dev_shell`, from `nix path-info --derivation`
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
@@ -2535,7 +2539,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   language presets, and `devShells.lint` for the shell, Nix, TOML and
   GitHub linters and formatters. Each includes Git, `util-linux` on Linux
   and the checkout marker. Rust also runs the mbx hook. Interactive tools,
-  the combined `treefmt` wrapper and `shell` extras stay in `default`.
+  the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
   A `perSystem.devShells` entry can replace a preset or add a shell.
   To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when

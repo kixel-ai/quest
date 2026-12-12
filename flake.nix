@@ -147,7 +147,11 @@
           };
           devShells.test = pkgs.mkShell {
             inputsFrom = [ self.devShells.${system}.js ];
-            packages = testTools;
+            # Gate cancellation runs Just recipes. The setup-mbx tests parse responses with jq.
+            packages = testTools ++ [
+              pkgs.just
+              pkgs.jq
+            ];
           };
           devShells.server = pkgs.mkShell {
             inputsFrom = [ self.devShells.${system}.js ];
