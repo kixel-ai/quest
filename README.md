@@ -2710,8 +2710,8 @@ codex	gpt-6.2-sol	xhigh
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
+codex	gpt-6.3-astra	xhigh
 claude	claude-fable-5-2	high
-codex	gpt-6.2-astra	xhigh
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -3368,11 +3368,11 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
 | Levels | First | Then | Then |
 |---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
 
 Neon and Fable run at the same effort and Codex one step above them, and
-neither runs at `low`.
+none runs at `low`.
 
 `agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`

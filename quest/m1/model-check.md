@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (as of 2026-12-10):
+Current ladders in `packages/cli/src/models.ts` (as of 2026-12-11):
 
 - **`WRITERS`:** `XS`: Sonnet 5.5 high → Sol xhigh; `S`: Opus 5.5 medium → Sol high; `M`: Opus 5.5 high → Sol xhigh (50/50 `m-writer-effort` A/B with arm B Opus medium); `L`: Opus 5.5 high → Neon high → Sol xhigh (75/25 `l-neon-writer` A/B: arm A Opus high first, arm B Neon high first); `XL`: Opus 5.5 xhigh → Neon high → Sol xhigh (75/25 `xl-neon-writer` A/B: arm A Opus xhigh first, arm B Neon high first).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Sol med + Opus med; `S`: Sol high + Opus med; `M`: Sol xhigh + Opus med; `L`: Sol xhigh + Opus high; `XL`: Sol xhigh + Opus xhigh.
-- **`ADVICE`:** Neon → Fable 5.2 → Astra (`XS`/`S` med, `M`-`XL` high). **`TIEBREAKER`:** Neon → Fable 5.2 (`XS`-`M` med, `L`-`XL` high). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
+- **`ADVICE`:** Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`TIEBREAKER`:** Neon → Fable 5.2 (`XS`-`M` med, `L`-`XL` high). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
 
 What to check each milestone:
 
@@ -22,7 +22,7 @@ What to check each milestone:
    - Any proposal to relax or remove a gate needs a preregistered minimum sample size and confidence bounds per decision category, plus maintainer sign-off before changing the gate. `quest usage`'s `Decisions` table (and ClickHouse `decisions`) reports the lower bound on maintainer agreement and the upper bound on 7-day escapes, counting escapes once per PR ([Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)).
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
-   - Compare pinned IDs (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
+   - Compare pinned IDs (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up quest if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**

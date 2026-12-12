@@ -38,7 +38,7 @@ const sol = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
-const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.2-astra", effort });
+const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
@@ -146,13 +146,13 @@ export const CLASSIFIERS: readonly ReviewModel[] = [
 	sol("low"),
 ];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable("medium")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise` and thinking/planning quests, so the first that
  * can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host.
- * Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask for less
+ * Neon, then Astra one effort step above it, then Fable at Neon's effort; no model runs at low. Small levels ask for less
  * thought than M and up, which cost more to get wrong.
  */
 export const ADVICE: Record<Size, Ladder> = {
@@ -168,7 +168,7 @@ const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
 
 /**
  * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
- * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
+ * first that can run answers. Neon then Fable, never Astra, whose 6.2 rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
 export const TIEBREAKER: Record<Size, readonly Model[]> = {
