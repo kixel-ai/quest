@@ -124,7 +124,6 @@ export const queries = {
 	},
 	pulls: {
 		title: "Open pull requests",
-		description: "Select a PR's title for its PR Detail dashboard.",
 		sql: `SELECT repository, number, title, dateDiff('second', opened_at, now64(3)) / 86400 AS age_days, waiting,
 			review_outcome, pr_url FROM ui_open_prs WHERE ${REPO} ORDER BY age_days DESC, repository, number`,
 	},
@@ -183,7 +182,6 @@ export const queries = {
 	},
 	prCost: {
 		title: "Lifetime cost per PR",
-		description: "Select a PR's title for its PR Detail dashboard.",
 		sql: `SELECT repository, number, title, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd,
 			total_usd_complete, pr_url FROM ui_pr_cost WHERE ${REPO} ORDER BY total_usd DESC, repository, number`,
 	},
@@ -202,7 +200,7 @@ export const queries = {
 	},
 	lifecycle: {
 		title: "Lifecycle per merged PR",
-		description: "PRs merged in the window, slowest first. Select a PR's number for its PR Detail dashboard.",
+		description: "PRs merged in the window, slowest first.",
 		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms,
 			iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
 			FROM ui_pr_lifecycle WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
@@ -210,8 +208,7 @@ export const queries = {
 	},
 	rulesSpend: {
 		title: "Spend per PR by Quest build",
-		description:
-			"Lifetime, by each session's Quest build (rules_version), newest first. Select a build to compare builds for the selected repository on Bugs & Follow-ups.",
+		description: "Lifetime, by each session's Quest build (rules_version), newest first.",
 		sql: `SELECT rules_version, min(first_seen) AS first_used, sum(spent_prs) AS prs, sum(spend_usd) AS total_usd,
 			total_usd / nullIf(prs, 0) AS per_pr_usd, (sum(incomplete_sessions) = 0)::Bool AS total_usd_complete,
 			total_usd_complete AS per_pr_usd_complete
@@ -251,7 +248,7 @@ export const queries = {
 	},
 	bugs: {
 		title: "Culprits and fixes",
-		description: "Breakages found in the window. A PR's own lifetime list is on its PR Detail dashboard.",
+		description: "Escaped bugs found in the selected window.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE ${WINDOW} AND ${REPO}
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
@@ -443,7 +440,7 @@ export const queries = {
 			os, arch, cpu_model, cores, memory_available_bytes, cpu_full_stall_pct, memory_full_stall_pct, io_full_stall_pct,
 			disk_free_bytes, quest_tasks_bytes, nix_store_bytes, overlay_rx_bytes, overlay_tx_bytes,
 			physical_rx_bytes, physical_tx_bytes, active_agents, active_gates
-			FROM ui_host_saturation WHERE ${WINDOW} AND ${HOST} ORDER BY hour DESC, host`,
+			FROM ui_host_saturation WHERE ${WINDOW} AND ${HOST} ORDER BY hour DESC, host, person`,
 	},
 	workloads: {
 		title: "Host workload groups",
@@ -458,13 +455,13 @@ export const queries = {
 			runs, cpu_hours, peak_ram_bytes, io_read_bytes, io_write_bytes,
 			cpu_stall_seconds, memory_stall_seconds, io_stall_seconds, failures, cancellations, failed_cpu_hours
 			FROM ui_host_commands WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY cpu_hours DESC NULLS LAST, runs DESC, host, command`,
+			ORDER BY cpu_hours DESC NULLS LAST, runs DESC, host, command, context, repository, pulls, recipe, task, crate`,
 	},
 	hostWaits: {
 		title: "Gate queue and agent admission waits",
 		sql: `SELECT host, context, repository, pulls, kind, command, recipe, task, crate,
 			reason, waits, wait_seconds FROM ui_host_waits WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY wait_seconds DESC, host, kind, reason, command`,
+			ORDER BY wait_seconds DESC, host, kind, reason, command, context, repository, pulls, recipe, task, crate`,
 	},
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
@@ -473,7 +470,8 @@ export const queries = {
 		sql: `SELECT host, repository, os, arch, task, crate, tier,
 			outcome AS lookup_or_skip, provenance AS baseline, hits_or_skips, cpu_estimates, wall_estimates,
 			estimated_cpu_hours, estimated_wall_seconds FROM ui_host_cache_estimates WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline`,
+			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline,
+				repository, os, arch, crate, tier`,
 	},
 	hostCacheCounts: {
 		title: "Cache counters and downloaded bytes",

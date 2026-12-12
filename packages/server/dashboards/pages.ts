@@ -31,9 +31,13 @@ export const pages = {
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14
     GROUP BY repository,day
     ORDER BY day`,
-		quality: `SELECT culprit_repository r,culprit n,culprit_title t,fix_repository b,fix f,found_at x,severity s,found a,round(fix_cost,2) c,days_to_find l
-    FROM v_escaped_bugs
-    WHERE found_at >=toDate(now(), 'UTC')-14
+		quality: `WITH coalesce(landed.at, bugs.culprit_merged) AS landed_at
+    SELECT culprit_repository r,culprit n,culprit_title t,fix_repository b,fix f,found_at x,severity s,found a,
+      round(fix_cost,2) c,dateDiff('second',landed_at,found_at)/86400 l
+    FROM v_escaped_bugs bugs
+    LEFT JOIN (SELECT repository_id,number,toNullable(landed_at) AS at FROM v_landed WHERE repository_id!=0) landed
+      ON landed.repository_id=bugs.culprit_repository_id AND landed.number=bugs.culprit
+    WHERE found_at BETWEEN toDate(now(), 'UTC')-14 AND now64(3) AND (landed_at IS NULL OR found_at>=landed_at)
     ORDER BY found_at DESC`,
 		budget: `SELECT toDate(start) x,count() n,round(sum(gate_queue_ms)/3600000,2) g
     FROM v_sessions
@@ -93,10 +97,12 @@ export const pages = {
     ORDER BY day`,
 	},
 	cost: {
-		costs: `SELECT repository r,number n,title t,round(cost,2) a,round(fix_cost,2) f,round(total_cost,2) c,total_cost_complete ok
-    FROM v_pr_cost
-    WHERE merged_at>=toDate(now(), 'UTC')-7
-    ORDER BY total_cost DESC LIMIT 22`,
+		costs: `SELECT p.repository r,p.number n,p.title t,round(cost,2) a,round(fix_cost,2) f,round(total_cost,2) c,total_cost_complete ok
+    FROM v_pr_cost p INNER JOIN v_landed l
+      ON p.repository_id=l.repository_id AND p.number=l.number
+      AND if(p.repository_id=0,p.repository,'')=if(l.repository_id=0,l.repository,'')
+    WHERE l.landed_at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
+    ORDER BY total_cost DESC,r,n LIMIT 22`,
 	},
 	CI: {
 		ci: `SELECT repository r,workflow w, job j,runs n,failures f,regressions b,round(p95_wall_ms) t,round(cpu_hours,2) h, nix_built_paths p

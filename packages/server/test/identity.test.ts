@@ -1333,6 +1333,29 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.hopper, name: "kq/hop", at: iso(now - 6 * DAY), source: "repository.renamed" },
 		{ repository_id: ID.hopper, name: "kq/hopped", at: iso(now - 3 * DAY), source: "repository.renamed" },
 	]);
+	// Before the rename, one session knew the ID and another only the name. Neither belongs to the first holder.
+	await insert(
+		db,
+		"sessions",
+		[ID.hop, ID.hopper, 0].map((id, i) =>
+			session({
+				session: "spend-" + i,
+				repository: "kq/hop",
+				repository_id: id,
+				named_at: iso(now - 4 * DAY),
+				cost: i + 1,
+			}),
+		),
+	);
+	expect(
+		await rows(
+			reader,
+			"SELECT repository, sum(spend) AS total FROM ui_spend WHERE days = 7 AND repository LIKE 'kq/hop%' GROUP BY repository ORDER BY repository",
+		),
+	).toEqual([
+		{ repository: `kq/hop (id ${ID.hop})`, total: 1 },
+		{ repository: "kq/hopped", total: 5 },
+	]);
 	await insert(db, "pulls", [
 		pull({ repository: "kq/hop", repository_id: ID.hop, number: 62 }),
 		pull({ repository: "kq/hopped", repository_id: ID.hopper, number: 62 }),

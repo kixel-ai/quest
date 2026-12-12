@@ -49,16 +49,18 @@ export async function syncTree(repository: string) {
 	const self = identity(meta);
 	// Every later read goes by the ID, so rows carrying it never take another repository's under a name it took since.
 	const path = `/repositories/${self.id}`;
+	// The rows carry the ID, so the name evidence goes with them; sessions resolve their names through it.
+	await insert(db, "repository_names", [observation(self, seen, "sync-tree")]);
+	await seedIssues(db, self.id, new Date().toISOString(), await gh.openIssues(self.id, installationId));
+	// An empty repository can have issues. GitHub reports size in KiB, so confirm there are no branches.
+	if (meta.size === 0 && !(await gh.list(`${path}/branches?per_page=100`, token)).length) return;
 	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	// The rows carry the ID, so the name evidence goes with them; sessions resolve their names through it.
-	await insert(db, "repository_names", [observation(self, seen, "sync-tree")]);
 	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
 		pullRow(self.name, self.id, p),
 	);
 	if (pulls.length) await insert(db, "pulls", pulls);
-	await seedIssues(db, self.id, new Date().toISOString(), await gh.openIssues(self.id, installationId));
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
 	const reader = new GitHubReader({

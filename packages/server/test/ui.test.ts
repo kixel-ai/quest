@@ -9,6 +9,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 
 import { type QueryId, parameters, queries } from "../dashboards/queries";
+import { pages } from "../dashboards/pages";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
@@ -746,6 +747,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		session({
 			session: "split",
 			repository,
+			pulls: [1],
 			start: at,
 			cost: 5,
 			complete: false,
@@ -761,6 +763,9 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		}),
 	]);
 	const filter = "?repo=example%2Frules&days=1";
+	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages.overview.quality);
+	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
+	expect(await rows(reader, pages.cost.costs)).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 5 }));
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 6,
@@ -812,7 +817,7 @@ test("the monthly benchmark range rolls up by day while shorter windows keep per
 		const runs = await data("benchmarks", filter + days);
 		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
-		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
+		// Runs sharing a time chart as their mean, giving one point per series and time.
 		const points = await data("benchmarkTrend", filter + days);
 		const keys = points.rows.map((row) => JSON.stringify([row.at, row.benchmark]));
 		expect(new Set(keys).size).toBe(keys.length);

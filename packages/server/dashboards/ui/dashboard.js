@@ -320,11 +320,13 @@ function overview() {
  ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
 	);
 }
+function quietHosts() {
+	return D.expected.filter((name) => !fresh(hosts.find((h) => h.h === name)?.x, D.stale)).length;
+}
 function attention() {
 	const waits = openWaits().length,
 		dropped = droppedPRs().length;
-	const stale = hosts.filter((h) => !freshHardware(h)).length;
-	const silent = D.expected.filter((name) => !fresh(hosts.find((h) => h.h === name)?.x, D.stale)).length;
+	const silent = quietHosts();
 	const missing = allOpen.filter((v) => !v.seeded).length;
 	const items = [
 		waits && action("answer", "gold", waits + " PRs with open waits", "Review blockers and handoffs", "inbox"),
@@ -346,14 +348,6 @@ function attention() {
 				"Missing or stale heartbeat",
 				"perf:Fleet",
 			),
-		stale &&
-			action(
-				"clock",
-				"violet",
-				stale + (stale === 1 ? " host" : " hosts") + " without fresh readings",
-				"Inspect hardware and sender coverage",
-				"perf:Fleet",
-			),
 	].filter(Boolean);
 	return panel(icon("bell", 18) + " Needs attention", list(items.join("")));
 }
@@ -361,7 +355,7 @@ function capacity() {
 	return panel("Subscriptions", note(noPlans), button("perf:Plans", icon("right"), "muted", "Subscription windows"));
 }
 function alertBar() {
-	const stale = hosts.filter((h) => !freshHardware(h)).length;
+	const stale = quietHosts();
 	return (
 		'<div class="heroAlert">' +
 		button("inbox", icon("answer", 14) + " " + openWaits().length + " PR waits", "chip gold") +
@@ -507,9 +501,9 @@ function milestoneMatrix() {
 }
 function miniFleet() {
 	return `<div class="surface monitor"><div class="split"><b class="title">${icon("host", 16)} Hosts</b><small>${"Last reported CPU / RAM"}</small></div><div class="monitorCells">${join(
-		D.beats,
+		hosts,
 		(b, i) => {
-			const last = D.work.filter((x) => x.h === b.h).at(-1);
+			const last = hardware(b);
 			return button(
 				"host:" + i,
 				`<b>${e(b.h)}</b><span class="mono">${last ? num(last.c == null ? null : Math.round(last.c)) + " / " + pct(last.m == null ? null : Math.round(last.m)) : "—"}</span>${meter(last?.c, freshHardware(b) ? "blue" : "muted")}`,
@@ -1036,14 +1030,14 @@ function performancePage() {
 			panel(
 				"CI regressions · 7 days",
 				table(
-					["Repository", "Workflow", "Runs", "Failures", "Flagged", "p95 wall", "CPU h", "Nix builds"],
+					["Repository", "Workflow / job", "Runs", "Failures", "Flagged", "p95 wall", "CPU h", "Nix builds"],
 					D.ci.map((x) => [
 						buttonRepo(x.r),
-						e(x.w || x.j),
+						e([x.w, x.j].filter(Boolean).join(" / ")),
 						num(x.n),
 						ntr(x.f, "red"),
 						ntr(x.b, "gold"),
-						duration(x.t / 1000),
+						duration(x.t == null ? null : x.t / 1000),
 						num(x.h),
 						num(x.p),
 					]),
