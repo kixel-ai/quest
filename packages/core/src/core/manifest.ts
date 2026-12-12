@@ -174,6 +174,8 @@ export type ManifestTask = {
 	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
 	excludeUnits: string[];
+	/** Extra input patterns by workspace member, also read by its dependents. */
+	unitInputs: Record<string, string[]>;
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
@@ -223,6 +225,7 @@ const SETUP_KEYS = [
 	"dev_shell",
 	"workspace",
 	"exclude_units",
+	"unit_inputs",
 	"environment",
 	"pass",
 	"junit",
@@ -544,6 +547,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		...(nix ? { nix, devShell } : { nix, devShell: null }),
 		workspace: null,
 		excludeUnits: [],
+		unitInputs: Object.create(null),
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
 		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
 		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
@@ -587,6 +591,16 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			UNIT_PATTERN.test(item) ? null : "expected a unit name, with `*` and `?` wildcards",
 		);
 		if (task.workspace === null) read.problem(field("exclude_units"), "applies only to a task with `workspace`");
+	}
+	if (table.unit_inputs !== undefined) {
+		const at = field("unit_inputs");
+		if (task.workspace === null) read.problem(at, "applies only to a task with `workspace`");
+		if (!isTable(table.unit_inputs)) read.problem(at, "expected a table of input patterns by unit name");
+		else
+			for (const [name, patterns] of Object.entries(table.unit_inputs)) {
+				if (read.string(at, name) !== undefined)
+					task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+			}
 	}
 	if (task.workspace !== null) {
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
@@ -749,12 +763,14 @@ export interface TaskPick {
  * also reads the workspace's root files, whose effect on each unit its digest tells.
  */
 function touches(task: ManifestTask, path: string): boolean {
-	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+	const hit = (patterns: string[]) => patterns.some((pattern) => matches(pattern, path));
 	return (
-		(scope === null ||
-			scope.some((pattern) => matches(pattern, path)) ||
+		(task.paths === null ||
+			hit(task.paths) ||
+			hit(task.inputs) ||
+			Object.values(task.unitInputs).some(hit) ||
 			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
-		!task.exclude.some((pattern) => matches(pattern, path))
+		!hit(task.exclude)
 	);
 }
 

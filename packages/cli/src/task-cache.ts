@@ -967,6 +967,8 @@ export async function cachedShellEnvironment(
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
 export interface WorkspaceMember {
 	name: string;
+	/** Workspace members in its dependency closure, including itself, whose unit_inputs it inherits. */
+	units: string[];
 	/** The directories, from the workspace root, whose files it reads, its own and those it depends on. */
 	dirs: string[];
 	/** The directories only its own tests read, such as its benchmarks. A change there selects no dependent. */
@@ -1097,6 +1099,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	const byDir = new Map(
 		metadata.packages.flatMap((each) => (each.source === null ? [[dirname(each.manifest_path), each.id]] : [])),
 	);
+	const members = new Set(metadata.workspace_members);
 	const crates = metadata.workspace_members.map((member): CargoCrate => {
 		const seen = new Set<string>();
 		const unlisted = new Set<string>();
@@ -1131,6 +1134,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		return {
 			name: own.name,
 			id: own.id,
+			units: [...seen].filter((id) => members.has(id)).map((id) => packages.get(id)!.name),
 			dirs: [...dirs].sort(),
 			local: [...layout.get(member)!.local].sort(),
 			reads: [],
@@ -1156,6 +1160,10 @@ export function reads(
 	invalidateAll: string[],
 	unit: WorkspaceUnit | null,
 ): (path: string, mode: string) => boolean {
+	const inputs =
+		unit === null
+			? task.inputs
+			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
 		for (const dir of unit!.dirs)
@@ -1164,7 +1172,7 @@ export function reads(
 		return found;
 	};
 	const own = (path: string, mode: string): boolean => {
-		if (task.inputs.some((pattern) => matches(pattern, path))) return true;
+		if (inputs.some((pattern) => matches(pattern, path))) return true;
 		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
 		const { dirs, local, reads } = unit.member;

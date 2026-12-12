@@ -1860,6 +1860,9 @@ exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
 
+[tests.test.unit_inputs]
+parser = ["fixtures/parser/*.json"]  # read by parser and crates that depend on it
+
 [tests.windows]
 tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
@@ -1885,6 +1888,8 @@ quest test --tier gate --no-phases         # start main-phase tests without wait
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
+quest test --only test --unit parser --unit cli  # exactly these two crates
+quest test --only test --units-empty       # an empty selection from a change router
 quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
@@ -1892,14 +1897,14 @@ quest test --no-local-cache                # use only remote cache reads
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
-`quest test` diffs the working tree, untracked files included, against the
+By default `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A changed path selects a test when it matches one of
-its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
+its `paths`, `inputs`, or `unit_inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
 and none of its `exclude` patterns. A changed path can also select tests that
 depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
-platform. With `paths = []`, `inputs` and affected producers can still select
+platform. With `paths = []`, inputs and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
 prerequisites, though the change still picks a workspace task's units. A test
 can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
@@ -1909,7 +1914,7 @@ requested tag, then adds their prerequisites even if untagged. Repeat
 `quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
-on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
+on Nix tasks. Only tasks whose own paths or inputs match the change read its
 bytes. The rest name the dev shell by its derivation, so a change that leaves
 the shell alone takes their cached passes. So `[repo] shell` suits files the
 flake evaluates, whose effect reaches the derivation; a file the shell's hook
@@ -1919,6 +1924,35 @@ repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
 other tier's run includes them, so a weekly suite never holds a release. A
 weekly test runs `after` only other weekly tests and setup steps.
+
+When a change router already knows the crates or packages to test, repeat
+`--unit <name>` to select that exact set without a diff. Each name must belong
+to every selected workspace task and pass its `exclude_units` filter.
+Duplicates count once. Use `--only` to target specific tasks if the tier
+also includes non-workspace tests. Prerequisites still run in full when needed,
+so don't also name them with `--only`. For an empty set, pass `--units-empty`
+with the same workspace targets. Quest validates the targets, then exits
+successfully with `no unit to run`, skipping prerequisites too.
+Neither form combines with `--all`, `--base` or `--query`.
+
+On a workspace task, `unit_inputs` maps exact member names to extra
+repository-relative patterns. A matching file selects that unit and its
+dependents and enters their cache digests, subject to `exclude`. Keep shared
+inputs in `inputs`. Quest checks the names when it loads the workspace.
+For example, a docs build may read libraries through a tool's dev-dependencies,
+which the default JS dependency traversal skips. Declare the sources it reads
+to include both those files and their owning packages' runtime resolutions
+from `bun.lock` in the docs package's digest.
+
+```toml
+[tests.build.unit_inputs]
+"@site/docs" = ["packages/lib-*/src/"]
+```
+
+Include every source tree the build reads, even a library's own workspace
+dependencies. If the tool also uses dev-dependencies whose versions affect
+the build, add `"bun.lock"` to this list. Any lockfile change will then
+invalidate the docs package and its dependents.
 
 A `nightly` test that sets `release_gate = false` gives signal only: a
 nightly run runs it, but a `release-gate` run skips it, so its failure never
@@ -1962,8 +1996,8 @@ the task's `dev_shell` (all but its name and outputs), reusing
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](#cached-passes) keys runs in the dev shell's captured
-environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
-`--all`), and its `environment`, exported inside the dev shell, and every line
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base,
+only when diffing), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
 [Quest's setup-mbx action](#shared-github-actions) sets it, a task in the dev
 shell runs with that directory back in front of the shell's tools, so mbx's
@@ -2217,7 +2251,7 @@ The batch digest reads:
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
-- the task's `inputs`
+- the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
 - the digests of the tasks it runs `after`
 
 A batch runs uncached if any selected crate's closure declares a path crate
@@ -2266,7 +2300,8 @@ Each package's digest reads:
   any package may load them
 - the root `package.json`, `bunfig.toml`, and `.npmrc`
 - files outside the member packages that the task's `paths` select
-- the task's `inputs`, such as a preload `bunfig.toml` names
+- the task's `inputs`, such as a preload `bunfig.toml` names, and the package's and
+  its dependencies' `unit_inputs`, including their owners' runtime resolutions
 - the digests of the tasks it runs `after`
 
 A file a test reads only through a path its source builds at runtime, such as
