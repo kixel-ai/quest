@@ -67,6 +67,7 @@ import {
 	cargoWorkspace,
 	devShell,
 	digest,
+	fileKey,
 	inputFiles,
 	shellVariables,
 	stamp,
@@ -848,7 +849,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					: member === null
 						? null
 						: { kind: task.workspace, name: member.name, packages: member.packages, manifest: null },
-				files: files.filter((file) => read.has(file)).map((file) => [file.path, file.mode, file.oid]),
+				files: files.filter((file) => read.has(file)).map(fileKey),
 				after,
 			});
 			return { digest: key };
@@ -1218,8 +1219,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const start = tree!;
 				// A submodule's commit can move with no stamp changing, so a tree holding one is read again whole.
 				if (start.files.some((file) => file.mode === "160000")) return treeFiles(top).files;
+				// Staging or untracking a file leaves its stamp alone. Git's -t marks untracked paths with "? ".
+				const listed = new Map<string, boolean>();
+				const paths = git(top, ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"]);
+				for (const line of paths.split("\0")) if (line !== "") listed.set(line.slice(2), line.startsWith("? "));
 				const moved: { file: TreeFile; was: string }[] = [];
 				const files = start.files.map((file) => {
+					if (listed.get(file.path) !== !!file.untracked) return { ...file, oid: CHANGED };
 					if (stamp(top, file.path) === start.stamps.get(file.path)) return file;
 					const again = { ...file, oid: CHANGED };
 					moved.push({ file: again, was: file.oid });
@@ -1239,9 +1245,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					});
 				}
 				// Each file added since, staged or not, and each tracked one deleted when the run started, then restored.
-				const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0");
-				for (const path of listed)
-					if (path !== "" && !path.endsWith("/") && !start.stamps.has(path))
+				for (const path of listed.keys())
+					if (!path.endsWith("/") && !start.stamps.has(path))
 						files.push({ path, mode: "100644", oid: CHANGED });
 				for (const [path, was] of start.stamps)
 					if (was === null && stamp(top, path) !== null) files.push({ path, mode: "100644", oid: CHANGED });
