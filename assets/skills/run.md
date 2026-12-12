@@ -46,6 +46,6 @@ Each round (start + agent reports): dispatch non-decision PR work (including un-
 
 ## Loop
 
-- Each round, fast-forward default-branch checkout to fetched upstream (leave other/dirty/diverged checkouts; report once); if rules/tooling/skills changed, re-read rules and reload this skill from updated tooling. Refresh `quest unblocked --unclaimed --json`, open PRs, and eligible untagged issues. When idle and all questions asked, `quest wait` only on queued PRs unblocking quests and ready PRs with running checks. Wait out rate limits, and usage limits per Quests.
+- Each round, fast-forward default-branch checkout to fetched upstream (leave other/dirty/diverged checkouts; report once); if rules/tooling/skills changed, re-read rules and reload this skill from updated tooling. Refresh `quest unblocked --unclaimed --json`, open PRs, and eligible untagged issues. When idle and all questions asked, `quest wait` only on queued PRs unblocking quests or adding quests eligible for this run, and ready PRs with running checks. Wait out rate limits, and usage limits per Quests.
 - Stop when idle with all open PRs, waits, and eligible untagged issues settled, skipped, or externally waiting. Summarize own `quest-run/*`/`quest-import/*` PRs, untagged issues still open (by link, recommending `/quest-import`), and settled/remaining waits with options/recommendations.
 - Controls: `"decisions"` (batch-ask pending questions, continue) and `"finish up"` (run `/quest-finish`).
