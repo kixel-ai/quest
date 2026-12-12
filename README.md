@@ -2103,8 +2103,14 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
 shell before reusing its derivation in this checkout. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-Without a tracked lockfile, or with local path inputs or custom existence
-probes, Quest can keep evaluation live.
+A path input locked relative to the flake, such as `path:./sub` naming a
+submodule, keys and copies that submodule's whole tracked working tree, so
+existence checks inside it are covered. Nix reads a submodule's working tree
+only while the checkout's own tracked files differ from its commit, so a clean
+checkout leaves the lookup to Nix's evaluation cache. Without a tracked
+lockfile, with other local path inputs, an uninitialized or nested submodule,
+a link out of the submodule, or custom existence probes outside it, Quest
+keeps evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
