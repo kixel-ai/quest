@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, vi } from "bun:test";
 
 import {
 	type Advice,
@@ -25,7 +26,14 @@ import {
 import { lockFile } from "../packages/cli/src/lock";
 import { SIZES } from "../packages/core/src/core";
 import { ADVICE as LADDER, preStartAdvice } from "../packages/cli/src/models";
-import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
+import {
+	ABORT_GRACE_MS,
+	ReviewInputError,
+	STATUS_TIMEOUT_MS,
+	UnansweredError,
+	UnrunError,
+	review,
+} from "../packages/cli/src/review";
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -489,6 +497,92 @@ fakes("a missing or logged-out advisor passes the question on, each read-only", 
 	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
 	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
 });
+
+/** Hang Codex's status check, resolving `started` once its descendant holds the FIFO and `gone` once every holder exits. */
+function hangStatus(s: Setup) {
+	const fifo = join(s.bin, "..", "hang");
+	execFileSync("mkfifo", [fifo]);
+	stubEnv("FAKE_HANG_STATUS", fifo);
+	stubEnv("FAKE_FAILS", "codex");
+	const reader = createReadStream(fifo);
+	const started = new Promise<void>((done) => reader.once("open", () => done()));
+	const gone = new Promise<void>((done) => reader.once("close", () => done()));
+	reader.resume();
+	return { started, gone };
+}
+
+fakes("a status check that never answers passes the question on, stopping what it started", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	without(s, "agy");
+	const { started, gone } = hangStatus(s);
+	// The probe's deadline runs on a mocked clock, set before the check starts it.
+	vi.useFakeTimers();
+	let asking: ReturnType<typeof asked>;
+	try {
+		asking = asked(s);
+		await started;
+		vi.advanceTimersByTime(STATUS_TIMEOUT_MS);
+	} finally {
+		vi.useRealTimers();
+	}
+	const { advised } = await asking;
+	expect(advised.entry).toEqual(LADDER.M.models[2]);
+	expect(advised.call.skipped).toEqual([
+		expect.objectContaining({ harness: "agy", reason: "not installed" }),
+		expect.objectContaining({
+			harness: "codex",
+			reason: "unavailable",
+			detail: `\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
+		}),
+	]);
+	expect(adviceLines(advised)).toContain(
+		`skipped codex ${LADDER.M.models[1]!.model} ${LADDER.M.models[1]!.effort} unavailable (\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s)`,
+	);
+	// The descendant holding the check's pipes went with it.
+	await gone;
+});
+
+fakes("an interrupt during a hung status check stops the question rather than passing it on", async () => {
+	const s = setup();
+	without(s, "agy");
+	const { started, gone } = hangStatus(s);
+	const interrupted = new AbortController();
+	const asking = asked(s, {}, { signal: interrupted.signal }).catch((caught: unknown) => caught);
+	await started;
+	interrupted.abort(new Error("interrupted"));
+	const error = await asking;
+	expect(error).not.toBeInstanceOf(UnrunError);
+	expect((error as Error).message).toBe("interrupted");
+	await gone;
+});
+
+fakes(
+	"an interrupted status check returns once its grace period ends, even with a pipe held outside its group",
+	async () => {
+		const s = setup();
+		without(s, "agy");
+		const { started } = hangStatus(s);
+		stubEnv("FAKE_ESCAPE", "1");
+		const interrupted = new AbortController();
+		const asking = asked(s, {}, { signal: interrupted.signal }).catch((caught: unknown) => caught);
+		await started;
+		const escaped = Number(readFileSync(`${process.env.FAKE_HANG_STATUS}.pid`, "utf8"));
+		try {
+			// The grace period runs on a mocked clock, and the escaped process still holds the pipes when it ends.
+			vi.useFakeTimers();
+			try {
+				interrupted.abort(new Error("interrupted"));
+				vi.advanceTimersByTime(ABORT_GRACE_MS);
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(((await asking) as Error).message).toBe("interrupted");
+		} finally {
+			process.kill(escaped, "SIGKILL");
+		}
+	},
+);
 
 agyFakes("when no advisor can run, the question fails as unavailable and saves no call", async () => {
 	const s = setup();

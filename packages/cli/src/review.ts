@@ -142,6 +142,13 @@ export class ReviewerUnavailableError extends Error {
 	}
 }
 
+/** A reviewer's login status check ran past {@link STATUS_TIMEOUT_MS}, so its CLI counts as unavailable. */
+export class StatusTimeoutError extends ReviewerUnavailableError {
+	constructor(harness: HarnessName, status: string[], ms: number) {
+		super(harness, "unavailable", `\`${status.join(" ")}\` did not finish within ${ms / 1000}s`);
+	}
+}
+
 /** No model could run to answer a question, an outage, with the turns that failed partway, which the caller may still count. */
 export class UnrunError extends ReviewerUnavailableError {
 	constructor(
@@ -180,7 +187,20 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
+	/** What timed out, for a status check that never answered. */
+	detail?: string;
 }
+
+/** A skipped model as `quest review` and `quest advise` print it, after `skipped `. */
+export const skipLine = (skip: Skip) =>
+	`${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}${skip.detail === undefined ? "" : ` (${skip.detail})`}`;
+
+/** A skip for `error`, keeping what timed out when it was a status check. */
+const skipFor = (entry: Model, error: ReviewerUnavailableError): Skip => ({
+	...entry,
+	reason: error.reason,
+	...(error instanceof StatusTimeoutError && { detail: error.message }),
+});
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
@@ -2313,17 +2333,19 @@ async function run(
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
+	const windows = process.platform === "win32";
 	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
 	// which Bun reports as one or the other depending on the platform.
 	let child: ReturnType<typeof spawnPiped<Blob>>;
 	try {
 		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
-		// attached, leaving the turn waiting forever.
+		// attached, leaving the turn waiting forever. On Unix the CLI leads its own process group, so stopping it also
+		// stops what it started, such as agy's language server; Windows stops the tree with taskkill instead.
 		child = spawnPiped([command.file, ...command.args], {
 			cwd,
 			env: command.env,
 			stdin: new Blob([stdin]),
-			detached: false,
+			detached: !windows,
 		});
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -2339,14 +2361,18 @@ async function run(
 		}
 		throw error;
 	}
-	const windows = process.platform === "win32";
 	let terminated = false;
 	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
 	let failed!: (error: unknown) => void;
 	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
 	const forward = (name: NodeJS.Signals) => {
-		if (!windows) child.kill(name);
-		else if (child.exitCode === null && !terminated) {
+		if (!windows) {
+			try {
+				process.kill(-child.pid, name);
+			} catch {
+				// The group already exited.
+			}
+		} else if (child.exitCode === null && !terminated) {
 			try {
 				signalProcess(child.pid, name, env);
 				terminated = true;
@@ -2358,13 +2384,20 @@ async function run(
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	const handlers = signals.map((name) => [name, () => forward(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
+	const stdout = child.stdout.getReader();
+	const stderrReader = child.stderr.getReader();
 	// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
-	// once it has exited.
+	// once it has exited. A process that left the group, or outlived the kill, can still hold a pipe open, so the
+	// pipes are closed then too rather than read until it exits.
 	let killing: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
 		if (killing !== undefined) return;
 		forward("SIGTERM");
-		if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+		killing = setTimeout(() => {
+			if (!windows) forward("SIGKILL");
+			void stdout.cancel().catch(() => {});
+			void stderrReader.cancel().catch(() => {});
+		}, ABORT_GRACE_MS);
 	};
 	signal?.addEventListener("abort", stop, { once: true });
 	try {
@@ -2374,8 +2407,8 @@ async function run(
 		let stderr = "";
 		const finished = Promise.all([
 			child.exited,
-			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
-			decode(child.stderr, (chunk) => {
+			decode(stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
+			decode(stderrReader, (chunk) => {
 				stderr = (stderr + chunk).slice(-TAIL);
 			}),
 		]);
@@ -2390,15 +2423,25 @@ async function run(
 	}
 }
 
-/** Read `stream` as UTF-8 text, a chunk at a time. */
-async function decode(stream: ReadableStream<Uint8Array>, read: (chunk: string) => void) {
+/** Read `stream` as UTF-8 text, a chunk at a time, until it ends or is cancelled. */
+async function decode(
+	stream: { read(): Promise<{ done: boolean; value?: Uint8Array }> },
+	read: (chunk: string) => void,
+) {
 	const decoder = new TextDecoder();
-	for await (const chunk of stream) read(decoder.decode(chunk, { stream: true }));
+	for (;;) {
+		const { done, value } = await stream.read();
+		if (done) break;
+		read(decoder.decode(value, { stream: true }));
+	}
 	read(decoder.decode());
 }
 
 /** How long an aborted reviewer CLI has to exit before it is killed. */
-const ABORT_GRACE_MS = 10_000;
+export const ABORT_GRACE_MS = 10_000;
+
+/** How long a reviewer's login status check may run before its CLI counts as unavailable. */
+export const STATUS_TIMEOUT_MS = 60_000;
 
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 interface Cli {
@@ -2489,11 +2532,24 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, env, "", {
-				reader,
-				signal,
-				sandbox: reviewer.sandbox?.(dir, env),
-			});
+			// A check that never answers, as one whose CLI waits on a stalled server, passes the question on, while the
+			// caller's own abort still stops the run.
+			const probe = new AbortController();
+			const timer = setTimeout(
+				() => probe.abort(new StatusTimeoutError(harness, reviewer.status, STATUS_TIMEOUT_MS)),
+				STATUS_TIMEOUT_MS,
+			);
+			let ran: Awaited<ReturnType<typeof run>>;
+			try {
+				ran = await run(reviewer.status, dir, env, "", {
+					reader,
+					signal: signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]),
+					sandbox: reviewer.sandbox?.(dir, env),
+				});
+			} finally {
+				clearTimeout(timer);
+			}
+			const { code, stderr } = ran;
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -3812,7 +3868,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 			}
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
-				skipped.push({ ...entry, reason: error.reason });
+				skipped.push(skipFor(entry, error));
 			} else if (question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
 				skipped.push({ ...entry, reason: "failed" });
@@ -4303,7 +4359,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const seated = fill(lineup.ladder, (entry) => !avoided(entry) && failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
-			return why === undefined ? [] : [{ skip: { ...each, reason: why.reason }, message: why.message }];
+			return why === undefined ? [] : [{ skip: skipFor(each, why), message: why.message }];
 		});
 		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
 		messages.splice(0, messages.length, ...passed.map((each) => each.message));
@@ -5341,7 +5397,7 @@ export function roundLines({
 		...(shifted(reviewLevel(sized.size, risk.tier), explored) === reviewLevel(sized.size, risk.tier)
 			? []
 			: [`explored ${explored > 0 ? "+" : ""}${explored}`]),
-		...skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
+		...skipped.map((skip) => `skipped ${skipLine(skip)}`),
 	];
 	let number = 0;
 	for (const round of rounds) {
@@ -5403,9 +5459,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 							: `crosscheck ${check.harness} ${check.model} ${check.effort} failed ${flat(check.failed)}`,
 					],
 		),
-		...tiebreak.skipped.map(
-			(skip) => `skipped tiebreaker ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`,
-		),
+		...tiebreak.skipped.map((skip) => `skipped tiebreaker ${skipLine(skip)}`),
 		...(tiebreak.advisor === null
 			? []
 			: [`tiebreaker ${tiebreak.advisor.harness} ${tiebreak.advisor.model} ${tiebreak.advisor.effort}`]),
