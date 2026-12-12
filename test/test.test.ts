@@ -103,12 +103,17 @@ function stubs(): { bin: string; log: string } {
 				'if [ "$1" = path-info ]; then',
 				'  if [ -n "$STUB_READ" ] && [ ! -f "$STUB_READ" ]; then echo "missing $STUB_READ" >&2; exit 1; fi',
 				'  if [ -n "$STUB_PROBE" ] && [ -e "$STUB_PROBE" ]; then echo /nix/store/other.drv; exit 0; fi',
-				`  printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0`,
+				'  case "$3" in',
+				'    *.default) echo "${STUB_SHELL:-/nix/store/stub-shell.drv}" ;;',
+				'    *.missing) echo "does not provide attribute" >&2; exit 1 ;;',
+				'    *) name=${3##*.}; cat "$PWD/.git/$name.drv" 2>/dev/null || echo "${STUB_SHELLS:-/nix/store}/$name.drv" ;;',
+				"  esac; exit 0",
 				"fi",
 				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
+				'case "$2" in *#devShells.*.*) export STUB_NAME="${2##*.}"; root=${2%%#*}; shift 2; set -- develop "$root" "$@" ;; esac',
 				// Its state lives in the repository unless `.git/stub-state` names a directory every checkout shares.
 				'state=$(cat "$2/.git/stub-state" 2>/dev/null || echo "$2/.git")',
 				'export STUB_METADATA="${STUB_METADATA:-$state/stub-metadata.json}"',
@@ -1109,6 +1114,98 @@ function metadata(
 
 const ran = (out: { stdout: string }) => out.stdout.split("\n").filter(Boolean).sort();
 
+test.if(posix)("named shells isolate passes and capture, including through setup chains", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `
+[setup.gen]
+dev_shell = "rust"
+run = "echo $STUB_NAME"
+[setup.mid]
+dev_shell = "js"
+after = ["gen"]
+run = "echo $STUB_NAME"
+[tests.app]
+tier = "pr"
+dev_shell = "js"
+after = ["mid"]
+run = "echo $STUB_NAME"
+[tests.web]
+tier = "pr"
+dev_shell = "js"
+run = "echo $STUB_NAME"
+[tests.bad]
+tier = "gate"
+dev_shell = "missing"
+run = "false"
+`,
+	});
+	// Each run has a new stub PATH. Keep the captured state outside the checkout so the delta is shareable.
+	write(dir, { ".git/stub-state": tempDir() });
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (options: Partial<TestOptions> = {}) => runIn(dir, { all: true, cache: true, ...options }, env);
+	const first = await go();
+	const all = ["app | js", "gen | rust", "mid | js", "web | js"];
+	expect(ran(first)).toEqual(all);
+	expect(first.log.filter((line) => line.startsWith("nix path-info")).sort()).toEqual(
+		["js", "rust"].map((name) => `nix path-info --derivation ${dir}#devShells.${nixSystem()}.${name}`),
+	);
+	expect(first.log.filter((line) => line.startsWith("nix develop"))).toHaveLength(2);
+	const warm = await go();
+	expect(ran(warm)).toEqual([]);
+	expect(warm.log.some((line) => line.startsWith("nix develop"))).toBeFalse();
+	write(dir, { ".git/rust.drv": "/nix/store/new-rust.drv" });
+	const changed = await go();
+	expect(ran(changed)).toEqual(all.slice(0, 3));
+	expect(changed.stderr).toContain("cached (hit) web");
+	expect(changed.log.filter((line) => line.startsWith("nix develop"))).toEqual([
+		expect.stringContaining(`#devShells.${nixSystem()}.rust --command`),
+	]);
+	await expect(go({ only: ["bad"] })).rejects.toThrow(`devShells.${nixSystem()}.missing`);
+});
+
+test.if(posix)("named shells run uncached tasks outside an entered default shell", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			'[tests.job]\ntier="pr"\ndev_shell="server"\ncache=false\nrun="echo $STUB_NAME"\n',
+			'[tests.web]\ntier="pr"\nrun="echo ok"\n',
+		].join(""),
+	});
+	for (const cache of [true, false]) {
+		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir(), ...entered(dir) });
+		expect(ran(out)).toEqual(["job | server", "web | ok"]);
+		expect(out.log).toContain(
+			`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`,
+		);
+	}
+});
+
+test.if(posix)("Cargo metadata comes from the workspace task's named shell", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": "[workspace]",
+		"Cargo.lock": "",
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": ["one", "two"]
+			.map(
+				(name) =>
+					`[tests.${name}]\ntier="pr"\nworkspace="cargo"\ndev_shell="${name}"\nrun="echo $QUEST_UNITS $STUB_NAME"\n`,
+			)
+			.join(""),
+	});
+	write(dir, {
+		".git/stub-hook": 'export STUB_METADATA="$PWD/.git/$STUB_NAME.json"',
+		".git/one.json": metadata(dir, { a: {} }),
+		".git/two.json": metadata(dir, { b: {} }),
+	});
+	for (const cache of [true, false]) {
+		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir() });
+		expect(ran(out)).toEqual(["one | a one", "two | b two"]);
+	}
+});
+
 // Set QUEST_TEST_CARGO_PATH to a PATH with real Cargo, rustc, and cargo-nextest to exercise feature unification.
 test.if(posix && Boolean(process.env.QUEST_TEST_CARGO_PATH))(
 	"a cached Cargo pass cannot hide a failure caused by unified features",
@@ -1497,6 +1594,19 @@ test.if(posix)(
 		expect(await calls(dir)).toBe(1);
 	},
 );
+
+test.if(posix)("dev-shell lookup keeps each named shell's verified derivation apart", async () => {
+	const dir = repository({
+		...shellFiles,
+		"quest.toml": `${shellFiles["quest.toml"]}[tests.rust]\ntier = "pr"\nrun = "true"\npaths = ["src/"]\ndev_shell = "rust"\n`,
+	});
+	const { env, calls } = shellLookup();
+	const shells = dirname(env.STUB_SHELL);
+	writeFileSync(join(shells, "rust.drv"), "");
+	// Each shell is looked up and verified against the filtered flake once, then both hit.
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(4);
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(0);
+});
 
 test.if(posix)(
 	"dev-shell lookup diagnoses undeclared reads and probes, including a probe absent on the first run",

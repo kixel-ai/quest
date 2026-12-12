@@ -362,7 +362,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run the tests the repository's quest.toml declares in [tests.<name>] for a tier, and the [setup.<name>] " +
 				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
-				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
+				"nix = false. Both tests and setup steps can select a Nix shell with dev_shell (default: default). " +
+				"A task (a test or a setup step) starts once every task it runs after passed, so " +
 				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
@@ -443,7 +444,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
 				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
-				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
+				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +

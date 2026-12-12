@@ -578,7 +578,9 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 		const drv = join(bin, ++generation + ".drv");
 		writeFileSync(drv, "");
 		const env = { XDG_CACHE_HOME: bin, DRV: drv };
-		expect(await cachedDevShell({ top, nix, env, patterns, useCache: true }), path).toBe(miss ? drv : previous);
+		expect(await cachedDevShell({ top, nix, name: "default", env, patterns, useCache: true }), path).toBe(
+			miss ? drv : previous,
+		);
 		if (miss) previous = drv;
 	};
 	mkdirSync(join(top, "nix"));

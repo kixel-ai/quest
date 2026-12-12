@@ -334,29 +334,34 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	return `${cpu}-${os}`;
 }
 
-interface ShellLookup {
+interface ShellTarget {
 	nix: string;
 	top: string;
-	env: NodeJS.ProcessEnv;
+	name: string;
 	log?: NixLog;
 }
 
-const DEFAULT_SHELL = "default";
+const shellAttribute = (name: string) => `devShells.${nixSystem()}.${name}`;
+
+/** Only the default shell may use `nix develop`'s fallback to a package of the same name. */
+export function shellInstallable(top: string, name: string): string {
+	return name === "default" ? top : `${top}#${shellAttribute(name)}`;
+}
+
+type ShellLookup = ShellTarget & { env: NodeJS.ProcessEnv };
 
 /**
- * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
- * Nix task runs with and tells whether an entered shell is that one, trying the outputs it tries in its order. `path-info
+ * The store path of the derivation of the flake's shell `name`, which pins every tool a Nix task in it runs with and
+ * tells whether an entered shell is that one; for `default`, trying the outputs `nix develop` tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell({ nix, top, env, log, flake = top }: ShellLookup & { flake?: string }): string {
-	const system = nixSystem();
-	const outputs = [
-		`devShells.${system}.${DEFAULT_SHELL}`,
-		`devShell.${system}`,
-		`packages.${system}.default`,
-		`defaultPackage.${system}`,
-	];
+export function devShell({ nix, top, name, env, log, flake = top }: ShellLookup & { flake?: string }): string {
+	const outputs = [shellAttribute(name)];
+	if (name === "default") {
+		const system = nixSystem();
+		outputs.push(`devShell.${system}`, `packages.${system}.default`, `defaultPackage.${system}`);
+	}
 	for (const output of outputs) {
 		const result = spawnSync(
 			nix,
@@ -458,7 +463,7 @@ export async function cachedDevShell(
 		top,
 		nix: canonicalPath(nix),
 		system: nixSystem(),
-		output: DEFAULT_SHELL,
+		output: options.name,
 		patterns,
 		present: [...present],
 		files: [...files].map(([path, { bytes, executable }]) => [
@@ -830,18 +835,13 @@ export function parseDevShellEnvEntry(value: unknown): DevShellEnvEntry | undefi
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
-export function shellEnvironment(
-	nix: string,
-	top: string,
-	base: NodeJS.ProcessEnv,
-	log?: NixLog,
-): Record<string, string> {
+function shellEnvironment({ nix, top, name, log }: ShellTarget, base: NodeJS.ProcessEnv): Record<string, string> {
 	const result = spawnSync(
 		nix,
 		[
 			"develop",
 			...(log ? NIX_JSON_LOG : []),
-			top,
+			shellInstallable(top, name),
 			"--command",
 			"sh",
 			"-c",
@@ -912,18 +912,17 @@ export interface ShellEnvironment {
  * names no checkout is kept for every checkout of the shell, such as each agent's worktree, under a key without the
  * checkout or the caller's `PATH`; one that does is kept for its checkout alone.
  */
-export async function cachedShellEnvironment(options: {
-	nix: string;
-	top: string;
-	drvPath: string;
-	env: NodeJS.ProcessEnv;
-	liveCarried: Record<string, string>;
-	useCache: boolean;
-	log?: NixLog;
-}): Promise<ShellEnvironment> {
+export async function cachedShellEnvironment(
+	options: ShellTarget & {
+		drvPath: string;
+		env: NodeJS.ProcessEnv;
+		liveCarried: Record<string, string>;
+		useCache: boolean;
+	},
+): Promise<ShellEnvironment> {
 	// Inline Nix config can contain credentials. Both opt-outs and inline config use the original in-memory capture.
 	const live = (): ShellEnvironment => ({
-		keyed: shellEnvironment(options.nix, options.top, options.liveCarried, options.log),
+		keyed: shellEnvironment(options, options.liveCarried),
 		delta: null,
 	});
 	if (!options.useCache || options.env.NIX_CONFIG !== undefined) return live();
@@ -948,7 +947,7 @@ export async function cachedShellEnvironment(options: {
 	}
 
 	const before = installedMbxShim(options.top, sanitizedBase);
-	const captured = shellEnvironment(options.nix, options.top, sanitizedBase, options.log);
+	const captured = shellEnvironment(options, sanitizedBase);
 	// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
 	// spares every later run, in any checkout, this capture.
 	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {

@@ -1828,13 +1828,14 @@ the `justfile`.
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
 stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
-cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
+dev_shell = "rust"
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
 tags = ["check"]                  # optional labels for quest test --tag
@@ -1853,6 +1854,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
@@ -1871,6 +1873,7 @@ release_gate = false              # signal only: runs nightly, never holds a rel
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
+dev_shell = "rust"
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
 ```
@@ -1932,16 +1935,29 @@ dependencies can be direct or through other tasks. Its `inputs`, less its
 after only other setup steps. Tests and setup steps share one name space, so
 each `after` entry names one. In this section, a task is either.
 
+Tests and setup steps can set `dev_shell = "rust"` to run in
+`devShells.<system>.rust`. Use a single attribute name starting with a letter
+or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
+`nix develop` shell. A missing named shell fails the run. Tasks with
+`nix = false` cannot set `dev_shell`.
+
+Each task's digest includes its own shell derivation and the digests of its
+`after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
+unless that task also depends on a step using the Rust shell. `[repo] shell`
+still selects every Nix task when the flake's inputs change.
+
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it, otherwise in the dev shell's environment [the cache](#cached-passes) captured, over the
-caller's whole environment, as `nix develop` would run it, and through `nix develop --command` when the run
-captured none or the shell can only be entered live. The dev shell names the repository it was entered for by setting
+repository's `flake.nix`, a regular file, and runs in the task's selected
+shell. An uncached task runs directly when `quest test` is already inside
+that shell. Otherwise it uses the environment [the cache](#cached-passes)
+captured for that shell over the caller's whole environment. When there is
+no reusable capture, including with `--no-cache`, each such task starts
+its own `nix develop --command`. The shell names the checkout by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
-the repository's dev shell (all but its name and outputs), reusing
+the task's `dev_shell` (all but its name and outputs), reusing
 [the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
@@ -2048,15 +2064,17 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-List files the dev shell reads in `[repo] shell`. Quest already includes
+List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
-`mkFlake` probes. It checks that those tracked inputs alone reproduce the
+`mkFlake` probes. It checks that those tracked inputs alone reproduce each
 shell before reusing its derivation in this checkout. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
 Without a tracked lockfile, or with local path inputs or custom existence
 probes, Quest can keep evaluation live.
 
-When the cache has no environment for the dev shell's derivation, `quest test`
+Quest evaluates each distinct shell needed for a digest once per run. The
+run's shell evaluation and capture times sum the work across those shells.
+When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2118,7 +2136,7 @@ runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
+- the derivation of the task's `dev_shell`, from `nix path-info --derivation`
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
@@ -2318,6 +2336,8 @@ also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
+List each task shell in `[repo] cache` to publish it, for example
+`cache = ["devShells.default", "devShells.js", "devShells.lint"]`.
 `quest cache push` builds the flake outputs `[repo] cache` lists, each named
 without its system (`devShells.default` builds
 `devShells.<system>.default`, through `nix develop --profile` so the closure
@@ -2548,6 +2568,13 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
+- `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
+  language presets, and `devShells.lint` for the shell, Nix, TOML and
+  GitHub linters and formatters. Each includes Git, `util-linux` on Linux
+  and the checkout marker. Rust also runs the mbx hook. Interactive tools,
+  the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
+  A `perSystem.devShells` entry can replace a preset or add a shell.
+  To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
