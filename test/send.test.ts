@@ -2668,6 +2668,33 @@ test("an ingest host whose Kixel Quest sign-in is refused drops its queued recor
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
+test("an ingest 422 for one repository's coverage backs off only its group, keeping its records and the token", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	const root = checkout();
+	queue(stopped(root), env);
+	const other = checkout();
+	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue({ ...stopped(other), session: "s2" }, env);
+	const sessions = [session("s1", "quest/m0/a"), session("s2", "main", { repositories: ["acme/other"] })];
+	const { deps } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const worker = deps.fetch;
+	const stored: number[] = [];
+	deps.fetch = (async (input, init) => {
+		if (!String(input).endsWith("/ingest/records")) return worker(input, init);
+		const { repositoryId } = JSON.parse(String(init?.body)) as RecordUpload;
+		if (repositoryId === 1002) return Response.json({ error: "not admitted here" }, { status: 422 });
+		stored.push(repositoryId);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await expect(sendPass(deps)).rejects.toThrow("answered 422");
+	expect(stored).toEqual([1001]);
+	expect(pending(env)).toHaveLength(1);
+	// The token still sends: a later stop queues, which a refused one would not.
+	expect(queue({ ...stopped(root), session: "s3" }, env).queued).toBe(true);
+});
+
 test("records queued for the production Worker drain to configured ingest", async () => {
 	const worker = "https://kixel.quest";
 	const env = home();

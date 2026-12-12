@@ -38,6 +38,7 @@ let jwksReads = 0;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
 	db = clickhouse.db;
+	await admit(db, "kixel-ai/quest");
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -147,7 +148,6 @@ const record = (fields: Record<string, unknown> = {}) => ({
 const QUEST_ID = repositoryId("kixel-ai/quest");
 
 test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
-	await admit(db, "kixel-ai/quest");
 	const incident = {
 		repository: "kixel-ai/quest",
 		culprit: null,
@@ -227,7 +227,6 @@ test("records land as sessions and breakages under the token's host, and a retry
 });
 
 test("a breaking session lands with its outcome, read back through v_priced_sessions", async () => {
-	await admit(db, "kixel-ai/quest");
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
 		records: [
@@ -282,7 +281,7 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		...interval(0, 100),
 		waits: null,
 	});
-	// acme/benchmark's ID has no name evidence yet, so its rows show the name the sessions gave.
+	await admit(db, "acme/benchmark");
 	const upload = { repositoryId: repositoryId("acme/benchmark"), records: [newer, historical], breakages: [] };
 	expect(await postTwice(INGEST.records.path, upload)).toEqual({
 		rows: { sessions: 2, breakage_reports: 0 },
@@ -360,7 +359,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(
-		await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [outcome, superseded] }),
+		await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [outcome, superseded] }),
 	).toEqual({
 		rows: {
 			review_runs: 1,
@@ -375,7 +374,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
 	).toEqual([
 		{
-			repository_id: 41,
+			repository_id: QUEST_ID,
 			run: "codex:r1:2",
 			tier: "medium",
 			classified: "low",
@@ -385,7 +384,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	]);
 	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ repository_id: 41, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
+		{ repository_id: QUEST_ID, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
@@ -397,7 +396,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	]);
 	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [],
 		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
 	});
@@ -423,25 +422,29 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		...(order !== undefined && { order }),
 		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
 	});
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [seated("newer", 200, ["kept"])], outcomes: [] });
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
+		runs: [seated("newer", 200, ["kept"])],
+		outcomes: [],
+	});
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
 		runs: [seated("older", 100, ["replaced", "fixed"])],
 		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
 	});
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [seated("unordered", undefined, ["open"])],
 		outcomes: [],
 	});
 	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
@@ -540,7 +543,7 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 		reason: dispute.ruling.reason,
 	};
 	expect(await select("SELECT count() AS n FROM review_runs FINAL WHERE number = 9")).toEqual([{ n: 0 }]);
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [refuted] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [refuted] });
 
 	const query = async (sql: string) => {
 		const response = await fetch(`${origin}/api/query?format=json`, {
@@ -610,7 +613,7 @@ test("a carried run lands with no rounds, naming the reviewed head it carries", 
 		rulesVersion: "quest 2.0.0",
 		carried: { from: sha(10), reason: "fix a typo" },
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
 	expect(
 		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
 	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
@@ -638,7 +641,7 @@ test("a run that sets no risk tier lands with its risk columns empty", async () 
 			},
 		],
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
 	expect(
 		await select(
 			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",

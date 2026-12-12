@@ -9,6 +9,8 @@ import {
 	type ReviewUpload,
 	type RunOutcome,
 	type SeatRole,
+	outcomeKey,
+	parseOutcomesRefused,
 	parseReviews,
 	reviewSection,
 	riskFileId,
@@ -695,8 +697,8 @@ export async function recordRounds(
 	const ingest = ingestTarget(deps.env);
 	const destination = ingest ? ingest.url + "/ingest" : url;
 	const kixel = new KixelQuest(url, token, deps);
-	// Ingest checks no repository itself, and the round's preflight checked only a PR it already had, so one opened
-	// during the round is checked here, before any status names the run.
+	// Ingest refuses an uncovered repository only once a status names the run, and the round's preflight checked only a
+	// PR it already had, so one opened during the round is checked here first.
 	if (ingest && !pull.fork && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
@@ -715,7 +717,7 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
-	const upload: ReviewUpload = {
+	let upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: [
 			{
@@ -746,7 +748,21 @@ export async function recordRounds(
 		if (moved !== null || !("id" in failed)) return moved;
 		return newerReview(reviewed.head, await pull.newest(reviewed.head, mergeBase), failed.id);
 	};
-	const sending = await sendReviews(destination, ingest?.token ?? token, deps, upload, superseded);
+	let sending: { superseded: string } | null;
+	for (;;) {
+		try {
+			sending = await sendReviews(destination, ingest?.token ?? token, deps, upload, superseded);
+			break;
+		} catch (error) {
+			// Ingest refuses outcomes on rounds of repositories its App does not cover, even ones Kixel Quest still serves,
+			// so those wait with the rest left out and the run posts again without them.
+			const refused = new Set(error instanceof PostFailure ? error.refused.map(outcomeKey) : []);
+			const kept = upload.outcomes.filter((each) => !refused.has(outcomeKey(each)));
+			if (kept.length === upload.outcomes.length) throw error;
+			left.push(...upload.outcomes.filter((each) => refused.has(outcomeKey(each))));
+			upload = { ...upload, outcomes: kept };
+		}
+	}
 	if (sending !== null) throw new Error(`${sending.superseded}, so the run is not sent`);
 	reviewed.posted?.(at, left);
 	const sent = { ...on, ...(left.length > 0 && { left }) };
@@ -1039,6 +1055,8 @@ class PostFailure extends Error {
 		readonly temporary: boolean,
 		/** How long the answer asked to wait, null where it named nothing. */
 		readonly retryAfter: number | null,
+		/** The outcomes an ingest server refused alone, for a post without them; empty where it refused the whole post. */
+		readonly refused: FindingOutcome[] = [],
 	) {
 		super(message);
 	}
@@ -1122,15 +1140,19 @@ async function postReviews(
 	}
 	if (response.ok) return;
 	let why = text.slice(0, 500);
+	let body: unknown = null;
 	try {
-		const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
+		body = JSON.parse(text);
+		const error = (body as { error?: unknown } | null)?.error;
 		if (typeof error === "string") why = error;
 	} catch {}
+	const refused = url.endsWith("/ingest") && response.status === 422 ? parseOutcomesRefused(body) : null;
 	const wait = retryAfter(response.headers.get("retry-after"), deps.now());
 	throw new PostFailure(
 		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
 		response.status,
 		response.status === 429 || response.status === 503 || (url.endsWith("/ingest") && response.status === 502),
 		wait,
+		refused?.outcomes,
 	);
 }
