@@ -919,7 +919,8 @@ describe("agy", () => {
 		try {
 			return spawnSync(command.file, command.args, {
 				cwd: call.workspace!.cwd,
-				env,
+				// As quest runs it, on the turn's own home on macOS.
+				env: { ...env, ...call.env },
 				input: call.stdin,
 				encoding: "utf8",
 				timeout: 10 * 60_000,
