@@ -53,8 +53,11 @@ let tagRules: string[];
 let minting: Record<string, unknown>[];
 let cacheEvents: unknown[];
 let cacheEventResponse: Response | Promise<Response>;
-/** Queued B2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, until none is left. */
-let faults: Map<string, Response[]>;
+/**
+ * Queued B2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, or throws the next
+ * error, until none is left.
+ */
+let faults: Map<string, (Response | Error)[]>;
 /** The waits the Worker slept, in milliseconds, which return at once. */
 let waits: number[];
 
@@ -111,6 +114,7 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		const fault = faults.get(key)?.shift();
 		if (fault !== undefined) {
 			if (faults.get(key)?.length === 0) faults.delete(key);
+			if (fault instanceof Error) throw fault;
 			return fault;
 		}
 	}
@@ -279,8 +283,12 @@ test("Nix private objects require a static credential and are never served publi
 
 	// An unavailable bucket's log line names B2's reason.
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	vi.spyOn(console, "warn").mockImplementation(() => {});
 	const xml = "<Error><Code>ServiceUnavailable</Code><Message>slow down</Message></Error>";
-	faults.set(`GET /nix-public-ci/${NARINFO}`, [new Response(xml, { status: 503 })]);
+	faults.set(
+		`GET /nix-public-ci/${NARINFO}`,
+		[1, 2, 3].map(() => new Response(xml, { status: 503 })),
+	);
 	await route(`${NIX}/${NARINFO}`);
 	expect(errors.mock.calls.map((call) => call[0])).toContain(
 		`Nix cache read unavailable: nix-public-ci/${NARINFO} answered 503 (ServiceUnavailable: slow down)`,
@@ -656,16 +664,92 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 	);
 	faults.clear();
 
-	// Neither a copy's 524 nor a read outside a push is resent.
+	// A copy's 524 is not resent.
 	waits = [];
 	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
 	faults.set(`PUT /nix-public-ci/${NAR}`, [new Response(null, { status: 524 })]);
 	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await nixToken())).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 524 to copying ${NAR} onto itself`);
-	fail(`GET /nix-public-release/${NARINFO}`, 503);
-	await route(`${NIX}/${NARINFO}`);
 	expect(faults.size).toBe(0);
 	expect(waits).toEqual([]);
+});
+
+test("Nix reads resend B2's brief refusals, answering 503 only once a bucket refused every try", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const refuse = (key: string, ...statuses: number[]) =>
+		faults.set(
+			key,
+			statuses.map((status) => new Response(`<Error><Code>${status}</Code></Error>`, { status })),
+		);
+	const reader = { headers: { Authorization: "Bearer moq-reader" } };
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+
+	// A hit behind a refused bucket: the release bucket recovers on its second try, then misses, and CI answers.
+	refuse(`GET /nix-public-release/${NARINFO}`, 503);
+	const hit = await route(`${NIX}/${NARINFO}`);
+	expect(hit.status).toBe(200);
+	expect(await hit.text()).toBe(narinfo);
+	expect(waits).toHaveLength(1);
+	expect(warnings.mock.calls.map((call) => call[0])).toEqual([
+		`B2 answered 503, resending: GET ${B2}/nix-public-release/${NARINFO}`,
+	]);
+
+	// A NAR whose own bucket recovers on its third try, after a 429 and a 500.
+	waits = [];
+	refuse(`GET /nix-public-ci/${NAR}`, 429, 500);
+	const nar = await route(`${NIX}/${NAR}`);
+	expect(nar.status).toBe(200);
+	expect(new TextDecoder().decode(await nar.arrayBuffer())).toBe(NAR_BODY);
+	expect(waits).toHaveLength(2);
+	expect(waits[1]).toBeGreaterThan(waits[0] ?? Number.POSITIVE_INFINITY);
+
+	// A miss in every bucket stays a 404 once a refused bucket recovers, which Nix keeps rather than disabling the cache.
+	waits = [];
+	const other = `${"1".repeat(32)}.narinfo`;
+	refuse(`GET /nix-public-release/${other}`, 503, 429);
+	refuse(`GET /nix-public-ci/${other}`, 500);
+	expect((await route(`${NIX}/${other}`)).status).toBe(404);
+	expect(waits).toHaveLength(3);
+
+	// So does a private read whose account bucket recovers.
+	refuse(`GET /nix-private-moq-dev/${other}`, 503);
+	expect((await route(`${NIX}/private/${other}`, reader)).status).toBe(404);
+	expect(faults.size).toBe(0);
+
+	// Refused on every try: the bucket may hold the path, so Nix gets a 503 to retry, and no fourth try is sent.
+	waits = [];
+	refuse(`GET /nix-public-release/${other}`, 503, 503, 503, 200);
+	const exhausted = await route(`${NIX}/${other}`);
+	expect(exhausted.status).toBe(503);
+	expect(exhausted.headers.get("Retry-After")).toBe("5");
+	expect(waits).toHaveLength(2);
+	// Bounded well inside Nix's patience: about 250 ms then 500 ms, each jittered by up to half.
+	expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(1125);
+	expect(faults.get(`GET /nix-public-release/${other}`)).toHaveLength(1);
+	expect(errors.mock.calls.map((call) => call[0])).toContain(
+		`Nix cache read unavailable: nix-public-release/${other} answered 503 (503)`,
+	);
+	faults.clear();
+
+	// Neither a thrown fetch, which no status explains, nor a definite answer is sent again.
+	waits = [];
+	faults.set(`GET /nix-public-release/${other}`, [new TypeError("Network connection lost."), new Response(null)]);
+	expect((await route(`${NIX}/${other}`)).status).toBe(503);
+	refuse(`GET /nix-public-release/${other}`, 404, 200);
+	expect((await route(`${NIX}/${other}`)).status).toBe(404);
+	expect(faults.get(`GET /nix-public-release/${other}`)).toHaveLength(1);
+	expect(waits).toEqual([]);
+	faults.clear();
+
+	// Nor is an edge fill's read, which no one waits on.
+	const whole = { "Content-Length": String(NAR_BODY.length), ETag: '"etag"' };
+	faults.set(`GET /nix-public-ci/${NAR}`, [new Response(NAR_BODY, { headers: whole }), new Response(null, { status: 503 })]);
+	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
+	expect(faults.size).toBe(0);
+	expect(waits).toEqual([]);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(`Nix cache edge fill failed: ${NIX}/${NAR}: B2 answered 503`);
 });
 
 test.each([
