@@ -332,7 +332,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	expect([round.reviewer, round.model, round.effort, round.size, round.sizeFrom]).toEqual([
 		"claude",
 		"claude-opus-5-5",
-		"medium",
+		"high",
 		"M",
 		"default",
 	]);
@@ -446,7 +446,7 @@ fakes.each([
 	[
 		"unknown",
 		"claude-opus-5-5",
-		"too few level M reviewers could run: claude-opus-5-5 medium (claude hit its usage limit; resets unknown)",
+		"too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown)",
 	],
 ] as const)(
 	"a usage limit on either seat exits 3 with its reset, and records no round (%s on %s)",

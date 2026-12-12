@@ -427,8 +427,8 @@ fakes.each([
 	expect(secondRound.round).toBe(2);
 	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
 	const calls = s.calls();
-	// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login first.
-	expect(at(calls, "medium").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
+	// Opus high reviews and reports, then runs a fresh round 2; each run checks its login first.
+	expect(at(calls, "high").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
 	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(2);
 	for (const call of calls) {
 		expect(call.env).toMatchObject({
