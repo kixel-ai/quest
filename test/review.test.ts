@@ -316,6 +316,13 @@ test("a carried run holds no review of its own, on the post and in the hosted re
 	expect(parseForgeAnswer("reviews", page(carried)).value.pulls[0]!.runs).toEqual([carried]);
 	expect(() => parseForgeAnswer("reviews", page({ ...carried, rounds: [round] }))).toThrow("a carried run");
 	expect(() => parseForgeAnswer("reviews", page({ ...carried, outcome: "findings open" }))).toThrow("a carried run");
+	// A run that set no tier reads without one, both posted and paged back, but never passes with no local reviewer.
+	const { risk: __, ...untiered } = carried;
+	expect(parseReviews(post({ risk: undefined }))).toEqual({ repositoryId: 1, runs: [untiered], outcomes: [] });
+	expect(parseForgeAnswer("reviews", page(untiered)).value.pulls[0]!.runs).toEqual([untiered]);
+	expect(() => parseReviews(post({ risk: undefined, outcome: "passed with no local reviewer" }))).toThrow(
+		"only a low head passes with no local reviewer",
+	);
 });
 
 fakes("a quest branch is reviewed at its quest's size on the base, which its own change cannot lower", async () => {

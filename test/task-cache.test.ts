@@ -17,6 +17,7 @@ import {
 	devShellEnvCache,
 	devShellEnvKey,
 	diffShellEnvironment,
+	fileKey,
 	inputFiles,
 	isSensitiveOrEphemeralEnv,
 	nixSystem,
@@ -134,7 +135,7 @@ function files(): string {
 	return dir;
 }
 
-test.if(posix)("a checkout's files hash the same committed, modified, or untracked", () => {
+test.if(posix)("only untracked files get a tag alongside their working-tree blob in task digests", () => {
 	const untracked = files();
 	const committed = files();
 	execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
@@ -146,7 +147,10 @@ test.if(posix)("a checkout's files hash the same committed, modified, or untrack
 		"100755 run.sh",
 		"100644 src/a.rs",
 	]);
-	expect(treeFiles(untracked).files).toEqual(clean);
+	expect(clean.map(fileKey)).toEqual(clean.map(({ path, mode, oid }) => [path, mode, oid]));
+	expect(treeFiles(untracked).files.map(fileKey)).toEqual(
+		clean.map(({ path, mode, oid }) => [path, mode, oid, "untracked"]),
+	);
 
 	// A modification counts as it is, and a deleted file is gone.
 	writeFileSync(join(committed, "src", "a.rs"), "fn b() {}\n");
@@ -158,7 +162,7 @@ test.if(posix)("a checkout's files hash the same committed, modified, or untrack
 	expect(modified.find(({ path }) => path === "src/a.rs")!.oid).not.toBe(
 		clean.find(({ path }) => path === "src/a.rs")!.oid,
 	);
-	expect(treeFiles(untracked).files).toEqual(modified);
+	expect(treeFiles(untracked).files).toEqual(modified.map((file) => ({ ...file, untracked: true })));
 });
 
 test("a crate's closure takes every kind of its own dependencies, and only what its dependencies build with", () => {

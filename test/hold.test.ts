@@ -1781,3 +1781,94 @@ describe("merge --land on a base that requires an approval the head lacks", () =
 		expect(pull.state).toBe("MERGED");
 	});
 });
+
+describe("Caused by finder validation in ready and merge --land", () => {
+	const trailingProse =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#900](https://github.com/kixel-ai/dotfiles/pull/900) - broke hook (found by check; severity medium). Extra sentence on the same line.\n";
+	const unknownFinder =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#880](https://github.com/kixel-ai/dotfiles/pull/880) - slow path (found by measurement; severity low)\n";
+	const unnamedReviewer =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#881](https://github.com/kixel-ai/dotfiles/pull/881) - missed guard (found by reviewer; severity high)\n";
+	const validBody =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#900](https://github.com/kixel-ai/dotfiles/pull/900) - broke hook (found by check; severity medium)\n";
+	const noCulprit =
+		"Summary.\n\n## Caused by\n\n- No single PR caused this: upstream tool changed its output format.\n";
+
+	test.each([
+		["trailing prose after finder group", trailingProse, "line 5", "no finder from"],
+		["unknown finder", unknownFinder, "line 5", "no finder from"],
+		["unnamed reviewer", unnamedReviewer, "line 5", "without giving a name"],
+	])("ready refuses %s with and without a hold token", async (_label, body, line, detail) => {
+		const held = new FakePull();
+		held.draft = true;
+		held.body = `## Waiting\n\n- Maintainer: pick\n\n${body}`;
+		const token = held.label("quest:active")!;
+		const heldReason = await refused(finish(PR, token, held.deps()));
+		expect(heldReason).toContain(detail);
+		expect(heldReason).toContain(`holds quest:active as token ${token}`);
+		expect(held.draft).toBe(true);
+		expect(held.writes).toEqual([]);
+
+		const unheld = new FakePull();
+		unheld.draft = true;
+		unheld.body = body;
+		const unheldReason = await refused(finish(PR, null, unheld.deps()));
+		expect(unheldReason).toContain(line);
+		expect(unheldReason).toContain(detail);
+		expect(unheld.draft).toBe(true);
+		expect(unheld.writes).toEqual([]);
+	});
+
+	test.each([
+		["trailing prose after finder group", trailingProse, "line 5", "no finder from"],
+		["unknown finder", unknownFinder, "line 5", "no finder from"],
+		["unnamed reviewer", unnamedReviewer, "line 5", "without giving a name"],
+	])(
+		"merge --land refuses %s before running quest check, and lands after body fix on the same head",
+		async (_label, body, line, detail) => {
+			const pull = new FakePull();
+			pull.body = body;
+			let checked = 0;
+			const check = async () => {
+				checked++;
+				return [];
+			};
+			const reason = await refused(land(PR, { sha: HEAD, method: "squash", check }, pull.deps()));
+			expect(reason).toContain(URL_);
+			expect(reason).toContain(line);
+			expect(reason).toContain(detail);
+			expect(checked).toBe(0);
+			expect(pull.writes).toEqual([]);
+
+			// Fixing the PR description alone on the same head lets landing proceed.
+			pull.body = validBody;
+			await land(PR, { sha: HEAD, method: "squash", check }, pull.deps());
+			expect(checked).toBe(1);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`]);
+		},
+	);
+
+	test("merge --land rechecks Caused by on reread if the body becomes invalid during quest check", async () => {
+		const pull = new FakePull();
+		pull.body = validBody;
+		const check = async () => {
+			pull.body = unknownFinder;
+			return [];
+		};
+		const reason = await refused(land(PR, { sha: HEAD, method: "squash", check }, pull.deps()));
+		expect(reason).toContain("line 5");
+		expect(reason).toContain("no finder from");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("ready and merge --land accept a no-culprit explanation without a finder", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		pull.body = noCulprit;
+		await finish(PR, null, pull.deps());
+		expect(pull.draft).toBe(false);
+		pull.writes.length = 0;
+		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`]);
+	});
+});
