@@ -155,6 +155,26 @@ fakes("a fork's own PR records its review without a Worker login", async () => {
 	}
 });
 
+fakes("a private fork of a public upstream records only on its own PR, never upstream's", async () => {
+	const s = setup();
+	// Upstream holds a PR from the fork's branch, which a public fork's review would record on.
+	const writes = onGitHub(s.repo, [{ number: 11, body: "Upstream." }], true, [{ number: 5, body: "Own." }]);
+	writes.privateFork = true;
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	try {
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
+		);
+		expect(writes.posts).toEqual([]);
+		expect(writes.attestedIn).toEqual(["acme/widget"]);
+		expect(writes.upstreamLists).toBe(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes(
 	"a fork with no PR upstream records its status on its own PR, posting only where Kixel Quest serves it",
 	async () => {

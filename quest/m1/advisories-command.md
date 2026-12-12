@@ -40,5 +40,4 @@ Implementation guidance:
 
 ## Related
 
-- [Stop attributing private-fork sessions to their public parent](/quest/m1/private-fork-isolation.md) - ensures working in an advisory's temporary private fork never sends or logs its slug, PR, or session under the public parent repository
 - [Split /quest-import out of /quest-run into its own loop](/quest/m1/separate-quest-import-loop.md) - standalone triage boundary; advisories surface via `quest advisories` (or `/quest-import`), never `/quest-run`

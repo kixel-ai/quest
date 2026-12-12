@@ -9,6 +9,7 @@
 
 import {
 	INGEST,
+	INGEST_REPOSITORIES,
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type IngestKind,
@@ -118,12 +119,11 @@ const ENDPOINTS: {
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-const REPOSITORIES = "/ingest/repositories";
 const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { path }]) => [path, kind as IngestKind]));
 
 /** Whether `path` is an ingest endpoint. */
 export const isIngest = (path: string): boolean =>
-	path === REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
+	path === INGEST_REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
@@ -218,7 +218,7 @@ function unavailable(path: string, error: unknown) {
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
-	const kind = path === REPOSITORIES ? "repositories" : KINDS.get(path);
+	const kind = path === INGEST_REPOSITORIES ? "repositories" : KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	const method = kind === "repositories" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });

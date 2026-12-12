@@ -80,6 +80,11 @@ export interface Upstream {
 				headId: number;
 				push: boolean | null;
 				headPush: boolean | null;
+				/**
+				 * Whether `repository` is a private fork of a public parent, such as a security advisory's temporary
+				 * fork, whose sessions, PRs, and reviews must never be attributed to that parent.
+				 */
+				isolated: boolean;
 		  })
 		| null;
 }
@@ -134,6 +139,7 @@ export async function upstream(
 		headId: headInfo.id,
 		push: up.push,
 		headPush: headInfo.push,
+		isolated: up.isolated,
 		defaultBranch: up.defaultBranch,
 		prefix,
 		forge: () => (forge ??= deps.forge(up.repository)),
@@ -160,11 +166,14 @@ export function defaultBranch(root: string, remote: string): string {
 
 type Info = Awaited<ReturnType<typeof repositoryInfo>>;
 
-/** `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. */
+/**
+ * `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. The walk never crosses
+ * from a private repository to a public parent, so a private fork's work is never attributed to, or probed on, it.
+ */
 async function base(client: GitHub, self: Info, prefix: string, ttl: number | undefined): Promise<Info> {
 	let up = self;
-	while (up.parent !== null && (await has(client, up.parent, `${prefix}quest/README.md`)))
-		up = await repositoryInfo(client, up.parent, ttl);
+	while (up.parent !== null && !up.isolated && (await has(client, up.parent.repository, `${prefix}quest/README.md`)))
+		up = await repositoryInfo(client, up.parent.repository, ttl);
 	return up;
 }
 
@@ -178,10 +187,10 @@ export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
-): Promise<{ repository: Repository; id: number; fixed: boolean }> {
+): Promise<{ repository: Repository; id: number; fixed: boolean; isolated: boolean }> {
 	const self = await repositoryInfo(client, repository, undefined);
 	const up = await base(client, self, prefix, undefined);
-	return { repository: up.repository, id: up.id, fixed: self.parent === null };
+	return { repository: up.repository, id: up.id, fixed: self.parent === null, isolated: up.isolated };
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
@@ -194,8 +203,9 @@ export async function currentRepository(
 }
 
 /**
- * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
- * permission, served from the cache unasked within `ttl`.
+ * A repository as GitHub names it, its ID, default branch and clone URLs, its parent and the parent's visibility when it
+ * is a fork, whether it is a private fork of a public parent, and push permission, served from the cache unasked within
+ * `ttl`. Missing visibility fails, since it decides what may be attributed upstream.
  */
 async function repositoryInfo(
 	client: GitHub,
@@ -207,7 +217,9 @@ async function repositoryInfo(
 	defaultBranch: string;
 	https: string;
 	ssh: string;
-	parent: Repository | null;
+	parent: { repository: Repository; private: boolean } | null;
+	/** A private fork of a public parent. */
+	isolated: boolean;
 	push: boolean | null;
 }> {
 	const info = object(await (await client.request(repositoryPath(named), ttl === undefined ? {} : { ttl })).json());
@@ -216,13 +228,23 @@ async function repositoryInfo(
 		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
 	if (typeof info.id !== "number" || !Number.isSafeInteger(info.id) || info.id < 1)
 		throw new Error(`GitHub names no ID for ${repositoryPath(named)}`);
+	if (typeof info.private !== "boolean") throw new Error(`GitHub names no visibility for ${repositoryPath(named)}`);
+	if (parent !== null && typeof parent.private !== "boolean")
+		throw new Error(`GitHub names no visibility for ${repositoryPath(named)}'s parent`);
 	return {
 		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
 		id: info.id,
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),
-		parent: parent === null ? null : { owner: string(object(parent.owner).login), repo: string(parent.name) },
+		parent:
+			parent === null
+				? null
+				: {
+						repository: { owner: string(object(parent.owner).login), repo: string(parent.name) },
+						private: parent.private === true,
+					},
+		isolated: info.private && parent !== null && parent.private === false,
 		push: permissions !== null && typeof permissions.push === "boolean" ? permissions.push : null,
 	};
 }

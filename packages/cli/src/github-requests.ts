@@ -12,7 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
-import { uncharged } from "@kixel-ai/quest-core/github/client";
+import { sensitive, uncharged } from "@kixel-ai/quest-core/github/client";
 import { points } from "@kixel-ai/quest-core/github/points";
 
 export const REQUEST_HOUR = 3_600_000;
@@ -139,13 +139,11 @@ export function countGitHubRequests(
 		} catch (error) {
 			failed(error);
 		}
-		const route = `${command}\t${requestRoute(input, init)}`;
+		const by = command;
+		const url = new URL(input instanceof Request ? input.url : input);
+		const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
 		let cost: number | undefined;
-		if (
-			routes !== undefined &&
-			typeof init?.body === "string" &&
-			new URL(input instanceof Request ? input.url : input).pathname === "/graphql"
-		) {
+		if (routes !== undefined && typeof init?.body === "string" && url.pathname === "/graphql") {
 			try {
 				cost = points(init.body);
 			} catch (error) {
@@ -155,7 +153,9 @@ export function countGitHubRequests(
 		const answered = fetch(input, init);
 		if (routes === undefined) return answered;
 		const file = routes;
-		const record = (outcome: string) => {
+		const record = (outcome: string, hidden: boolean) => {
+			// A security advisory or a private fork of a public repository is counted without naming it.
+			const route = `${by}\t${hidden ? `${method} :private` : requestRoute(input, init)}`;
 			try {
 				appendFileSync(file, `${route.slice(0, LINE - 2 - outcome.length)}\t${outcome}\n`, { mode: 0o600 });
 			} catch (error) {
@@ -164,11 +164,16 @@ export function countGitHubRequests(
 		};
 		return answered.then(
 			async (response) => {
-				record(await charge(response, cost));
+				// A repository's own metadata is what shows it private with a public parent.
+				const metadata = method === "GET" && response.ok && url.pathname.split("/").length === 4;
+				record(
+					await charge(response, cost),
+					sensitive(url, metadata ? await response.clone().text() : undefined),
+				);
 				return response;
 			},
 			(error: unknown) => {
-				record("error");
+				record("error", sensitive(url));
 				throw error;
 			},
 		);

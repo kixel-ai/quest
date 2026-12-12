@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { destination } from "../packages/cli/src/claims";
 import { skipped } from "../packages/cli/src/start";
 import type { Claim, OpenPull } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
@@ -282,4 +283,71 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
 	// A merge GitHub made itself names no queue's tested head, and reads no comments.
 	expect(await landedHeads(client, upstream, { ...marked, merge_commit_sha: "e".repeat(40) })).toEqual([commit]);
+});
+
+/** A GitHub where `someone/project` forks `example/project`, which keeps the quest tree, each with the given visibility. */
+function forkChain(visibility: { fork: boolean | undefined; parent: boolean | undefined }) {
+	const requested: string[] = [];
+	const info = (repository: { owner: string; repo: string }, extra: object) => ({
+		id: repository.owner === "example" ? 1 : 2,
+		owner: { login: repository.owner },
+		name: repository.repo,
+		default_branch: "main",
+		clone_url: `https://github.com/${repository.owner}/${repository.repo}.git`,
+		ssh_url: `git@github.com:${repository.owner}/${repository.repo}.git`,
+		...extra,
+	});
+	const client = new GitHub({
+		token: "test-token",
+		quota: "wait",
+		now: () => 0,
+		sleep: async () => undefined,
+		warn: () => undefined,
+		fetch: async (input) => {
+			const path = new URL(String(input)).pathname;
+			requested.push(path);
+			if (path === "/repos/someone/project")
+				return Response.json(
+					info(fork, {
+						private: visibility.fork,
+						fork: true,
+						parent: { owner: { login: "example" }, name: "project", private: visibility.parent },
+					}),
+				);
+			if (path === "/repos/example/project")
+				return Response.json(info(upstream, { private: visibility.parent, fork: false }));
+			if (path === "/repos/example/project/contents/quest/README.md") return Response.json({});
+			return new Response("not found", { status: 404 });
+		},
+	});
+	return { client, requested };
+}
+
+test.each([
+	{ fork: false, parent: false, to: "example", isolated: false },
+	{ fork: true, parent: true, to: "example", isolated: false },
+	// A security advisory's temporary fork: private, of a public repository, so never attributed to or probed on it.
+	{ fork: true, parent: false, to: "someone", isolated: true },
+])(
+	"a fork (private: $fork) of a parent (private: $parent) opens its PRs on $to",
+	async ({ fork: hidden, parent, to, isolated }) => {
+		const { client, requested } = forkChain({ fork: hidden, parent });
+		const found = await destination(client, fork, "");
+		expect(found).toEqual({
+			repository: { owner: to, repo: "project" },
+			id: to === "example" ? 1 : 2,
+			fixed: false,
+			isolated,
+		});
+		expect(requested.includes("/repos/example/project/contents/quest/README.md")).toBe(!isolated);
+	},
+);
+
+test("a repository GitHub names no visibility for, or whose parent's it omits, fails rather than walking", async () => {
+	await expect(destination(forkChain({ fork: undefined, parent: false }).client, fork, "")).rejects.toThrow(
+		"GitHub names no visibility for /repos/someone/project",
+	);
+	await expect(destination(forkChain({ fork: true, parent: undefined }).client, fork, "")).rejects.toThrow(
+		"GitHub names no visibility for /repos/someone/project's parent",
+	);
 });

@@ -172,6 +172,7 @@ function sender(
 				clone_url: `https://github.com/acme/${named}.git`,
 				ssh_url: `git@github.com:acme/${named}.git`,
 				fork: false,
+				private: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
 		if (url.pathname === "/graphql") {
@@ -700,13 +701,15 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
 });
 
-/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
-function forkOfAcme(deps: SendDependencies): void {
+/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub; returns the paths GitHub was asked. */
+function forkOfAcme(deps: SendDependencies, visibility = { fork: false, parent: false }): string[] {
+	const asked: string[] = [];
 	const github = deps.github;
 	deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
+			asked.push(url.pathname);
 			if (url.pathname === "/repos/me/proj")
 				return new Response(
 					JSON.stringify({
@@ -716,15 +719,40 @@ function forkOfAcme(deps: SendDependencies): void {
 						default_branch: "main",
 						clone_url: "https://github.com/me/proj.git",
 						ssh_url: "git@github.com:me/proj.git",
+						private: visibility.fork,
 						fork: true,
-						parent: { owner: { login: "acme" }, name: "proj" },
+						parent: { owner: { login: "acme" }, name: "proj", private: visibility.parent },
 					}),
 				);
 			if (url.pathname === "/repos/acme/proj/contents/quest/README.md") return new Response("{}");
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
+	return asked;
 }
+
+test("a private fork of a public repository sends nothing under its parent, while one of a private repository does", async () => {
+	for (const parent of [false, true]) {
+		const env = home();
+		const root = checkout();
+		execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+		queue(stopped(root), env);
+		const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
+		const asked = forkOfAcme(pass.deps, { fork: true, parent });
+		const sent = await sendPass(pass.deps);
+		await heartbeat(pass.deps);
+		if (parent) {
+			expect(sent).toMatchObject([{ repository: "acme/proj", records: 1 }]);
+			continue;
+		}
+		// Resolved to the fork itself, which Kixel Quest does not serve: dropped, never probed or named upstream.
+		expect(sent).toEqual([]);
+		expect(asked).not.toContain("/repos/acme/proj/contents/quest/README.md");
+		expect(pass.beats.flatMap((beat) => beat.body.ended)).toEqual([]);
+		expect(pass.uploads).toEqual([]);
+		expect(pass.transcripts).toEqual([]);
+	}
+});
 
 test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
 	const env = home();

@@ -175,7 +175,9 @@ On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs
 count too; a remote that fetches from upstream and pushes to a fork works the
-same way. A fork whose parent keeps no quests is its own upstream. A failed
+same way. A fork whose parent keeps no quests is its own upstream, and so is a
+private fork of a public repository, such as a security advisory's temporary
+fork, so its sessions, PRs, and reviews are never attributed to that parent. A failed
 lookup, such as an expired token or a network error, fails the command rather
 than picking a different upstream. `--remote` picks a remote other than `origin`.
 Off GitHub, only branches are checked.
@@ -503,7 +505,9 @@ under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
-such a read last fetched or confirmed it. Reads acting on permissions or merge settings,
+such a read last fetched or confirmed it. Security advisory reads, and every read
+of a private fork of a public repository once its metadata shows it as one, are
+never kept. Reads acting on permissions or merge settings,
 such as recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
@@ -3837,7 +3841,9 @@ status and the rate limit GitHub charged it to, then a GraphQL query's points
 by GitHub's published formula, such as `200 graphql 3`, or ` refused` when GitHub
 refused it for that spent limit, or `error` when no answer came. A 304 and a
 refusal cost no quota. A named GraphQL operation's route is its name, and an
-unnamed one's its first three nested fields.
+unnamed one's its first three nested fields. A security advisory read, or a read of
+a private fork of a public repository, is logged as `GET :private`, naming no
+repository or path.
 `cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
 counts an hour's GitHub request attempts by command, and
 `awk -F'\t' '$3 !~ /^304 |refused$|^error$/ { split($3, c, " "); spent[c[2] "\t" $1 "\t" $2] += c[3] == "" ? 1 : c[3] } END { for (k in spent) print spent[k] "\t" k }' <hour>.routes | sort -rn`
@@ -3852,7 +3858,9 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Quest samples no OS or cache-server metrics;
+which only an older `quest` sent. Each entry's `repository` is kept only when the
+ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
+and nulled otherwise, or for every entry when that list cannot be read. Quest samples no OS or cache-server metrics;
 run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a

@@ -52,6 +52,8 @@ export function onGitHub(
 	lagging: number;
 	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
 	pushAccess: Record<string, boolean>;
+	/** Whether `acme/widget` is private, as a security advisory's temporary fork of a public upstream is. */
+	privateFork: boolean;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
@@ -78,6 +80,7 @@ export function onGitHub(
 		forbidden: false,
 		lagging: 0,
 		pushAccess: {} as Record<string, boolean>,
+		privateFork: false,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
@@ -92,7 +95,8 @@ export function onGitHub(
 		owner: { login },
 		name: "widget",
 		fork: parent !== null,
-		...(parent === null ? {} : { parent: { owner: { login: parent }, name: "widget" } }),
+		private: login === "acme" && writes.privateFork,
+		...(parent === null ? {} : { parent: { owner: { login: parent }, name: "widget", private: false } }),
 		default_branch: "main",
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
