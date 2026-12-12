@@ -842,15 +842,23 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	number: count,
 	head: sha,
 	base: shape<ReviewRun["base"]>({ ref: name, sha }),
-	risk: shape<PostedRisk>({
-		tier,
-		reason: string,
-		classified: tier,
-		classifier: nullable(
-			shape<NonNullable<PostedRisk["classifier"]>>({ harness: name, model: name, effort: name, session: name }),
-		),
-		riskFile: nullable(name),
-	}),
+	// A run that set no tier has none.
+	risk: maybe(
+		shape<PostedRisk>({
+			tier,
+			reason: string,
+			classified: tier,
+			classifier: nullable(
+				shape<NonNullable<PostedRisk["classifier"]>>({
+					harness: name,
+					model: name,
+					effort: name,
+					session: name,
+				}),
+			),
+			riskFile: nullable(name),
+		}),
+	),
 	outcome: oneOf(RUN_OUTCOMES),
 	rounds: list(
 		shape<PostedRound>({
