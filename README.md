@@ -2690,10 +2690,9 @@ While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
 names `arm` and `cohort`, putting the arm's entry first in `models`. Three
 single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
-high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
-high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
-splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
-high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+high (arm A) and medium (arm B), and `l-backup-writer` and `xl-backup-writer`
+split `L` and `XL` 75/25 between the table's first writer (arm A) and its
+second (arm B), Codex `gpt-6.3-astra`. Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,

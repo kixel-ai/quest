@@ -51,10 +51,10 @@ test("an iterate runs its arm's entry while the cohort runs, and fails otherwise
 	const entry = { ...armed, cohort: "m-writer-effort" };
 	// The cohort's enrollment entry, whatever size the iterate runs at.
 	expect(iterateEntry(entry)).toEqual(entry);
-	expect(iterateEntry({ ...entry, arm: "A", cohort: "l-neon-writer" })).toMatchObject({
+	expect(iterateEntry({ ...entry, arm: "A", cohort: "l-backup-writer" })).toMatchObject({
 		harness: "claude",
 		arm: "A",
-		cohort: "l-neon-writer",
+		cohort: "l-backup-writer",
 	});
 	expect(() => iterateEntry({ ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
 	expect(() => iterateEntry({ ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");

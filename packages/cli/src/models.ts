@@ -185,16 +185,16 @@ export const COHORTS: readonly WriterCohort[] = [
 		arms: { A: WRITERS.M[0]!, B: opus("medium") },
 	},
 	{
-		cohort: "l-neon-writer",
+		cohort: "l-backup-writer",
 		size: "L",
 		shareB: 64,
-		arms: { A: WRITERS.L[0]!, B: neon("high") },
+		arms: { A: WRITERS.L[0]!, B: WRITERS.L[1]! },
 	},
 	{
-		cohort: "xl-neon-writer",
+		cohort: "xl-backup-writer",
 		size: "XL",
 		shareB: 64,
-		arms: { A: WRITERS.XL[0]!, B: neon("high") },
+		arms: { A: WRITERS.XL[0]!, B: WRITERS.XL[1]! },
 	},
 ];
 

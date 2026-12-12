@@ -302,19 +302,19 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("L", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
-	expect(arm("L", "B", "l-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
-	expect(arm("XL", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	expect(arm("XL", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("L", "A", "l-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("L", "B", "l-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\thigh\n");
+	expect(arm("XL", "A", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XL", "B", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
 	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
 	// After resizing or when iterating at a smaller remaining-work size, each cohort resolves to its original enrollment entry.
 	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("L", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	expect(arm("XS", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
-	expect(arm("XS", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("L", "A", "xl-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XS", "A", "l-backup-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("XS", "B", "xl-backup-writer").stdout).toBe("codex\tgpt-6.3-astra\txhigh\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
@@ -357,7 +357,7 @@ test("unblocked splits all M code quests deterministically between Opus high and
 	expect(counts).toEqual({ A: 21, B: 19 });
 });
 
-test("unblocked splits L and XL code quests 75/25 between Opus and Neon high, keeping advice quests out", () => {
+test("unblocked splits L and XL code quests 75/25 between their first and second writers, keeping advice quests out", () => {
 	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
 	for (let n = 0; n < 200; n++) {
 		const size = n < 100 ? "L" : "XL";
@@ -382,14 +382,14 @@ test("unblocked splits L and XL code quests 75/25 between Opus and Neon high, ke
 	expect(code).toHaveLength(200);
 	let armB = 0;
 	for (const each of code) {
-		expect(each.cohort).toBe(each.size === "L" ? "l-neon-writer" : "xl-neon-writer");
+		expect(each.cohort).toBe(each.size === "L" ? "l-backup-writer" : "xl-backup-writer");
 		const opusEffort = each.size === "L" ? "high" : "xhigh";
 		if (each.arm === "B") {
 			armB++;
 			expect(each.models).toEqual([
-				{ harness: "agy", model: "gemini-4-neon", effort: "high" },
-				{ harness: "claude", model: "claude-opus-5-5", effort: opusEffort },
 				{ harness: "codex", model: "gpt-6.3-astra", effort: opusEffort },
+				{ harness: "claude", model: "claude-opus-5-5", effort: opusEffort },
+				{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 			]);
 		} else {
 			expect(each.arm).toBe("A");
