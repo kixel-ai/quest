@@ -745,7 +745,10 @@ test("Nix reads resend B2's brief refusals, answering 503 only once a bucket ref
 
 	// Nor is an edge fill's read, which no one waits on.
 	const whole = { "Content-Length": String(NAR_BODY.length), ETag: '"etag"' };
-	faults.set(`GET /nix-public-ci/${NAR}`, [new Response(NAR_BODY, { headers: whole }), new Response(null, { status: 503 })]);
+	faults.set(`GET /nix-public-ci/${NAR}`, [
+		new Response(NAR_BODY, { headers: whole }),
+		new Response(null, { status: 503 }),
+	]);
 	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
 	expect(faults.size).toBe(0);
 	expect(waits).toEqual([]);
