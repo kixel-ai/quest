@@ -61,7 +61,7 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "shell", description: "Bash/POSIX shell scripting, shfmt, and shellcheck", body: shell },
 	{
 		name: "ts",
-		description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification",
+		description: "TypeScript/Bun boundaries, teardown, packaging, model checks, and browser verification",
 		body: ts,
 		manifests: ["package.json", "tsconfig.json"],
 	},

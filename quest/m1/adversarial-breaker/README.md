@@ -25,6 +25,5 @@ Shared design, settled here for every child:
 
 ## Related
 
-- [Upgrade shipped rules and skills for code-level verification, 10x planning, and prose sunset](/quest/m1/deterministic-verification-and-plan-ambition.md) - sibling quest updating Quest's rules and skills
 - [Mistake audit](/quest/m1/mistake-audit.md) - tracks contract (25%) and race (22%) escapes that `quest break` targets
 - [Model check](/quest/m1/model-check.md) - reviews pilot cost/quality readouts and ladder updates
