@@ -205,13 +205,21 @@ export function checkoutRoot(cwd: string): string {
 	}
 }
 
-/** A single top-level command, whether it ran directly, and where its arguments end. */
-export function standaloneCommand(line: string): { argv: string[]; direct: boolean; end: number } | undefined {
+/** A single top-level command, whether it inherits PATH, and where its arguments end. */
+export function standaloneCommand(line: string): { argv: string[]; inheritsPath: boolean; end: number } | undefined {
 	// A command substitution's commands run inside the one command, so they leave it standalone.
 	const [simple, other] = simpleCommands(line).filter((command) => !command.nested);
 	if (simple === undefined || other) return undefined;
 	const { argv } = unwrap(simple.argv);
-	if (argv.length > 0) return { argv, direct: argv === simple.argv, end: simple.end };
+	if (!argv.length) return;
+	// Plain assignments (including QUEST_USER_ASKED) and pass-through prefixes leave command lookup alone.
+	const prefix = simple.argv.slice(0, simple.argv.length - argv.length);
+	const inheritsPath = prefix.every(
+		(word) =>
+			["command", "time", "nice", "env"].includes(word) ||
+			(/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !word.startsWith("PATH=")),
+	);
+	return { argv, inheritsPath, end: simple.end };
 }
 
 /** Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`. */

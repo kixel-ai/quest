@@ -673,8 +673,8 @@ function stalePin(deps: HookDependencies, command: string): string | undefined {
 		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
 		const bundle = readFileSync(fd);
 		const start = bundle.indexOf(`.command("${command}")`);
-		if (start < 0 || !bundle.subarray(start, bundle.indexOf(".action(", start)).includes("--claude-session <id>"))
-			return path;
+		const end = bundle.indexOf(".action(", start);
+		if (start < 0 || end < 0 || !bundle.subarray(start, end).includes("--claude-session <")) return path;
 	} finally {
 		closeSync(fd);
 	}
@@ -697,7 +697,7 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 		return undefined;
 
 	// Wrappers such as `bun run --silent quest` can select an entirely different program.
-	if (call.direct && call.argv[0] === "quest") {
+	if (call.inheritsPath && call.argv[0] === "quest") {
 		const pin = stalePin(deps, group === "records" ? "route" : group);
 		if (pin) {
 			const name = group === "records" ? "records route" : group;

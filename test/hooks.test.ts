@@ -580,10 +580,13 @@ test.skipIf(process.platform === "win32")("Claude's Bash hook diagnoses an older
 	const records = `routeCommand(records.command("route"))${option}.action(route);\n`;
 	writeFileSync(pin, shebang + old + records);
 	denied("quest review --base origin/main");
+	denied(`${USER_ASKED} quest review --new`);
+	denied("command quest review");
 	denied("quest implementer");
 	denied(`quest --root ${cwd} review`, tempDir());
 	rewritten("quest records route");
 	rewritten("~/.nix-profile/bin/quest review");
+	rewritten("env PATH=~/.nix-profile/bin:$PATH quest review");
 	rewritten("bun run --silent quest implementer");
 	writeFileSync(pin, shebang + `program.command("review")\n${option}.action(review);\n`);
 	rewritten("quest review");
