@@ -62,11 +62,13 @@ import {
 	type WorkspaceUnit,
 	type TreeFile,
 	applyShellEnvironmentDelta,
+	cachedDevShell,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
+	fileKey,
 	inputFiles,
 	shellVariables,
 	stamp,
@@ -89,6 +91,8 @@ export interface TestOptions {
 	all: boolean;
 	/** Run these tasks whatever their tier or the change, or null to pick by tier. */
 	only: string[] | null;
+	/** Keep only the picked tests carrying any of these tags, or null for all. */
+	tags: string[] | null;
 	/** The ref to diff against, or undefined for `$QUEST_LAND_BASE`, then `origin/<[repo] merge>`. */
 	base: string | undefined;
 	os: Host[];
@@ -445,7 +449,7 @@ export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, lo
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell(nix, top, env, log), env);
+	const exported = shellVariables(nix, drv ?? devShell({ nix, top, env, log }), env);
 	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
@@ -486,7 +490,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		({ base, changed } = changes(top, ref));
 		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
 	}
-	const pick = (os: Host[], only: string[] | null) => pickTasks(manifest, { tier: options.tier, only, changed, os });
+	const pick = (os: Host[], only: string[] | null) =>
+		pickTasks(manifest, { tier: options.tier, only, tags: options.tags, changed, os });
 	// Checks --only against every requested operating system at once.
 	const tasks = pick(options.os, options.only);
 	const startedAt = io.now();
@@ -499,6 +504,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				task: task.name,
 				os,
 				tier: task.tier,
+				tags: task.tags,
 				after: task.after,
 				nix: task.nix,
 				capabilities: task.capabilities,
@@ -528,7 +534,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const skipped =
 			changed === null || options.only !== null
 				? deselected
-				: pickTasks(manifest, { tier: options.tier, only: null, changed: null, os: options.os })
+				: pickTasks(manifest, {
+						tier: options.tier,
+						only: null,
+						tags: options.tags,
+						changed: null,
+						os: options.os,
+					})
 						.filter((each) => !tasks.some((task) => task.name === each.name))
 						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
 						.concat(deselected);
@@ -575,18 +587,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// What the run's Nix substitutes, by cache; the repository's own caches keep their names.
 	if (capture && tasks.some((task) => task.nix))
 		nixStats = nixLog(nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters").values);
-	const timed = <T>(action: () => T): [T, number] => {
-		const begun = io.now();
-		const value = action();
-		return [value, io.now() - begun];
-	};
 	const timedAsync = async <T>(action: () => Promise<T>): Promise<[T, number]> => {
 		const begun = io.now();
 		const value = await action();
 		return [value, io.now() - begun];
 	};
-	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, taskEnv, nixStats ?? undefined));
+	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
+	let shell: string | null = null;
+	if (nix !== null)
+		[shell, devShellEvalMs] = await timedAsync(() =>
+			cachedDevShell({
+				nix,
+				top,
+				env: taskEnv,
+				patterns: shellPatterns(manifest.repo),
+				useCache: useShellEnvCache,
+				log: nixStats ?? undefined,
+			}),
+		);
 	// The environment a keyed unit runs in directly: live carried variables merged with the dev shell's non-secret
 	// environment delta, cached on disk under `$XDG_CACHE_HOME/quest/dev-shell-env/` keyed by the shell's derivation
 	// and stable non-secret inputs. The caller's keyed variables go over it, and the digest records the keyed variables
@@ -595,7 +613,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// (and `--no-cache` bypasses the cache altogether). A remote-only run (`--no-local-cache`) neither trusts nor leaves
 	// an entry, since another same-user job may have written it.
 	const carried = Object.fromEntries(variables(taskEnv, CARRIED_VARIABLES, SHELL_LIVE_PREFIXES));
-	const useShellEnvCache = local && manifest.repo.shellEnvCache && io.env.QUEST_NO_SHELL_ENV_CACHE !== "1";
 	let shellEnv: ShellEnvironment | null = null;
 	if (shell !== null)
 		[shellEnv, devShellCaptureMs] = await timedAsync(() =>
@@ -848,7 +865,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					: member === null
 						? null
 						: { kind: task.workspace, name: member.name, packages: member.packages, manifest: null },
-				files: files.filter((file) => read.has(file)).map((file) => [file.path, file.mode, file.oid]),
+				files: files.filter((file) => read.has(file)).map(fileKey),
 				after,
 			});
 			return { digest: key };
@@ -1218,8 +1235,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const start = tree!;
 				// A submodule's commit can move with no stamp changing, so a tree holding one is read again whole.
 				if (start.files.some((file) => file.mode === "160000")) return treeFiles(top).files;
+				// Staging or untracking a file leaves its stamp alone. Git's -t marks untracked paths with "? ".
+				const listed = new Map<string, boolean>();
+				const paths = git(top, ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"]);
+				for (const line of paths.split("\0")) if (line !== "") listed.set(line.slice(2), line.startsWith("? "));
 				const moved: { file: TreeFile; was: string }[] = [];
 				const files = start.files.map((file) => {
+					if (listed.get(file.path) !== !!file.untracked) return { ...file, oid: CHANGED };
 					if (stamp(top, file.path) === start.stamps.get(file.path)) return file;
 					const again = { ...file, oid: CHANGED };
 					moved.push({ file: again, was: file.oid });
@@ -1239,9 +1261,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					});
 				}
 				// Each file added since, staged or not, and each tracked one deleted when the run started, then restored.
-				const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0");
-				for (const path of listed)
-					if (path !== "" && !path.endsWith("/") && !start.stamps.has(path))
+				for (const path of listed.keys())
+					if (!path.endsWith("/") && !start.stamps.has(path))
 						files.push({ path, mode: "100644", oid: CHANGED });
 				for (const [path, was] of start.stamps)
 					if (was === null && stamp(top, path) !== null) files.push({ path, mode: "100644", oid: CHANGED });

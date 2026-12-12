@@ -15,7 +15,7 @@ import {
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
 import { parseWorkerReviews } from "../packages/core/src/core";
-import { agyFakes, git, quest, setup, write } from "./review-fakes";
+import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { tempDir } from "./fixture";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -253,6 +253,116 @@ agyFakes("a disputed Round 1 high finding locks the branch at its Round 1 checkp
 	expect(second.code).toBe(2);
 	expect(second.stderr).toContain("locked at its Round 1 design checkpoint");
 });
+
+const BODY: Finding = { ...HIGH, file: "PR body", title: "Overstates the fix" };
+
+async function contributorDispute(findings = [BODY], ruling = { verdict: "uphold" }) {
+	const s = setup();
+	const pull = { number: 7, body: "Fixes everything.", author: { login: "stranger", association: "NONE" } };
+	const github = onGitHub(s.repo, [pull]);
+	const run = (...args: string[]) => quest("--root", s.repo, "review", "--size", "M", "--json", ...args);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings }));
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute", B2: "refute" }));
+	stubEnv("FAKE_TIEBREAK", JSON.stringify(ruling));
+	const first = await run();
+	expect(first.code, first.stderr).toBe(0);
+	expect(JSON.parse(first.stdout).next).toStartWith("next decide");
+	stubEnv("QUEST_USER_ASKED", "1");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Clean.", findings: [] }));
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
+	const respond = () => run("--responses", join(s.repo, ".tmp", "responses.md"));
+	return { pull, github, run, respond };
+}
+
+fakes("fixing a contributor's disputed PR body retires the hand-back across reruns and --accept", async () => {
+	const { pull, github, respond, run } = await contributorDispute();
+	pull.body = "Fixes rounding.";
+	const second = await respond();
+	expect(second.code, second.stderr).toBe(0);
+	const out = JSON.parse(second.stdout);
+	expect(out.next).toStartWith("next done");
+	expect(out.tiebreak).toBeNull();
+	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
+	expect(github.statuses.at(-1)).toMatchObject({ state: "success" });
+	stubEnv("QUEST_USER_ASKED", undefined);
+	const repeat = await run();
+	expect(repeat.code, repeat.stderr).toBe(0);
+	expect(JSON.parse(repeat.stdout).next).toStartWith("next done");
+	stubEnv("QUEST_USER_ASKED", "1");
+	const accept = await run("--accept", "Already fixed.");
+	expect(accept.stderr).toContain("nothing to accept");
+});
+
+fakes("a dismissed high body finding still needs its own fix after an earlier medium ruling closed", async () => {
+	const { pull, respond } = await contributorDispute([MEDIUM, BODY], { verdict: "dismiss" });
+	pull.body = "Fixes rounding.";
+	const second = await respond();
+	expect(second.code, second.stderr).toBe(0);
+	expect(JSON.parse(second.stdout).next).toStartWith("next done");
+});
+
+for (const reason of ["--new", "unchanged body", "refuted", "code", "redesign"] as const) {
+	fakes(`a contributor's hand-back stays locked after a clean round with ${reason}`, async () => {
+		const ruling = {
+			verdict: reason === "unchanged body" ? "uphold" : "dismiss",
+			redesign: { needed: reason === "redesign", reason: "Change the approach." },
+		};
+		const { pull, github, respond, run } = await contributorDispute(
+			reason === "code" ? [BODY, HIGH] : [BODY],
+			ruling,
+		);
+		if (reason !== "unchanged body") pull.body = "Fixes rounding.";
+		if (reason === "refuted") stubEnv("FAKE_DISPOSITION", "refuted");
+		const second = reason === "--new" ? await run("--new") : await respond();
+		expect(second.code, second.stderr).toBe(0);
+		expect(JSON.parse(second.stdout).next).toStartWith("next decide");
+		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
+		const repeat = await run();
+		expect(repeat.code, repeat.stderr).toBe(0);
+		expect(JSON.parse(repeat.stdout)).toMatchObject({
+			rounds: [{ unchanged: true }, { unchanged: true }],
+			next: expect.stringMatching(/^next decide/),
+		});
+	});
+}
+
+for (const needed of [false, true]) {
+	fakes(`a new medium dismissal leaves only a redesign pending (redesign: ${needed})`, async () => {
+		const ruling = { verdict: "uphold", redesign: { needed, reason: "Change the approach." } };
+		const { pull, respond } = await contributorDispute([BODY], ruling);
+		pull.body = "Fixes rounding.";
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "New issue.", findings: [MEDIUM] }));
+		stubEnv("FAKE_TIEBREAK", JSON.stringify({ verdict: "dismiss" }));
+		const second = await respond();
+		expect(second.code, second.stderr).toBe(0);
+		expect(JSON.parse(second.stdout).next).toContain(needed ? "redesign: Change the approach." : "next done");
+	});
+}
+
+for (const carried of [false, true]) {
+	fakes(
+		`a third round settles a body dispute through ${carried ? "a repeated dispute" : "an unrelated finding"}`,
+		async () => {
+			const { pull, respond } = await contributorDispute();
+			pull.body = "Fixes some cases.";
+			if (carried) stubEnv("FAKE_DISPOSITION", "open");
+			else stubEnv("FAKE_CROSS", "{}");
+			stubEnv(
+				"FAKE_REPLY",
+				JSON.stringify({ score: 7, rationale: "Needs work.", findings: [carried ? BODY : MEDIUM] }),
+			);
+			const second = await respond();
+			expect(second.code, second.stderr).toBe(0);
+			expect(JSON.parse(second.stdout).next).toStartWith("next decide");
+			pull.body = "Fixes rounding.";
+			stubEnv("FAKE_DISPOSITION", "fixed");
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Clean.", findings: [] }));
+			const third = await respond();
+			expect(third.code, third.stderr).toBe(0);
+			expect(JSON.parse(third.stdout).next).toStartWith("next done");
+		},
+	);
+}
 
 agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted hand-back", async () => {
 	const { s, github, second, responses } = await twoRounds(MEDIUM, {

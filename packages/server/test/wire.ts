@@ -32,6 +32,7 @@ type Unsent = {
 		| "nixDownloadedBytes";
 	queue: "snapshot";
 	records: "breakerVerdict";
+	reviews: "closed";
 	decisions: "outcome" | "disputes";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };

@@ -69,10 +69,10 @@ interface ClosedEntry extends raw.Entry {
 		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
-		 * The tier and reason of the writer's posted run its open row counted as it closed, null when that row counted
-		 * none, and absent when no open row was left to read, as on a later read, which keeps what the first recorded.
+		 * The writer's posted run counted at close, with both fields null if it set no tier. Null when no run
+		 * counted, absent when no open row was left to read, so a later read keeps what the first recorded.
 		 */
-		posted?: { tier: string; reason: string } | null;
+		posted?: { tier: string | null; reason: string | null } | null;
 	};
 	/** `threads` are its review threads, which a read from before online reviewers were recorded lacks. */
 	body: {
@@ -392,14 +392,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 			landed,
 			...(direct === null ? {} : { direct }),
 			...(intents.results.length === 0 ? {} : { intents: intents.results }),
-			...(open === null
-				? {}
-				: {
-						posted:
-							open.posted === 1 && open.tier !== null && open.reason !== null
-								? { tier: open.tier, reason: open.reason }
-								: null,
-					}),
+			...(open === null ? {} : { posted: open.posted === 1 ? { tier: open.tier, reason: open.reason } : null }),
 		},
 		body: { pull, reviews: reviews.items, events: events.items, files: files.items, threads },
 	};
@@ -432,8 +425,8 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 			...(i.ended_at === null ? [] : [{ event: INTENT_LEFT, created_at: iso(i.ended_at) }]),
 		]),
 	];
-	// Its author's text, counted as written for metrics: a malformed record leaves the tier unknown.
-	const recorded = recordedRisk(body);
+	// A counted post supersedes the body's record even when the post sets no tier.
+	const recorded = posted ?? recordedRisk(body);
 	const risk = recorded !== null && "tier" in recorded ? recorded : null;
 	const named = reverted(body, repo);
 	const createdAt = Date.parse(pull.created_at);
@@ -471,8 +464,8 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 		closedAt,
 		pull.merged_at === null ? null : Date.parse(pull.merged_at),
 		pull.merged_at === null ? null : pull.merge_commit_sha,
-		posted?.tier ?? risk?.tier ?? null,
-		posted?.reason ?? risk?.reason ?? null,
+		risk?.tier ?? null,
+		risk?.reason ?? null,
 		recordedSize(body),
 		JSON.stringify(
 			reviews

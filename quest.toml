@@ -5,12 +5,12 @@
 
 [repo]
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
-# The root package.json and bun.lock are each root-level task's inputs instead, so test-packages caches each package
+# The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.
 invalidate_all = ["bunfig.toml"]
-# The Nix the flake imports. This and flake.nix and flake.lock always run every Nix test, whose digest names the dev
-# shell's derivation rather than those files, so an edit that leaves the shell alone reuses its passes.
-shell = ["nix/"]
+# The Nix the flake imports and the lock it reads for Prettier. These and flake.nix and flake.lock select every
+# Nix test. Its digest names the derivation, so an edit that leaves the shell alone reuses its passes.
+shell = ["nix/", "bun.lock"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
 cache = ["devShells.default"]
 
@@ -111,7 +111,7 @@ run = "bun test --timeout 300000 ./scripts/"
 [tests.test]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/server/src/migrate.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
-inputs = ["package.json", "bun.lock"]
+inputs = ["package.json", "bun.lock", "quest.toml"]
 run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
@@ -136,14 +136,12 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
-# Its paths are the source set's own; flake.nix, flake.lock, and `[repo] shell` (nix/) select every Nix test, and its
-# `inputs` select it for the root manifests. The flake reads only files Git tracks, so stage a new file before
-# the gate, and Nix rather than the pass cache, which also hashes untracked files, decides whether to rebuild.
+# The package derivation can change without changing the dev shell. Key its Nix inputs explicitly.
+# The flake sees new sources only once staged, which also changes the task digest.
 [tests.package]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/protocol/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
-inputs = ["package.json", "bun.lock"]
-cache = false
+inputs = ["package.json", "bun.lock", "flake.nix", "flake.lock", "nix/mk-flake.nix", "nix/package.nix", "nix/lock.nix"]
 run = "nix build --no-link --print-build-logs .#quest"
 
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the

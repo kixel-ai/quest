@@ -214,7 +214,7 @@ export function reviews(
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
-		const classifier = r.risk.classifier;
+		const classifier = r.risk?.classifier ?? null;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
 		rows.review_runs!.push({
@@ -226,10 +226,11 @@ export function reviews(
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
 			level: reviewed?.level ?? null,
-			tier: r.risk.tier,
-			classified: r.risk.classified,
-			risk_reason: r.risk.reason,
-			risk_file: r.risk.riskFile,
+			// A run with no tier leaves these empty, which the views read as null.
+			tier: r.risk?.tier ?? "",
+			classified: r.risk?.classified ?? "",
+			risk_reason: r.risk?.reason ?? "",
+			risk_file: r.risk?.riskFile ?? null,
 			classifier_harness: classifier?.harness ?? null,
 			classifier_model: classifier?.model ?? null,
 			classifier_effort: classifier?.effort ?? null,

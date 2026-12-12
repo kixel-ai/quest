@@ -10,6 +10,7 @@ import {
 	SETTLED,
 	type SeatRole,
 	type Status,
+	type Tier,
 } from "@kixel-ai/quest-core/core";
 import { countedReview, GitHubDeadline, type GitHubReader, history, reviewStatuses } from "@kixel-ai/quest-core/github";
 import { chunks } from "./chunks";
@@ -81,7 +82,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		// Unique by its post's time and sender and its place in it, padded so a later run of one post sorts after an
 		// earlier one; a 1 MB post holds far fewer than a million runs.
 		const record = `${entry.at}:${sender}:${String(i).padStart(6, "0")}`;
-		const c = run.risk.classifier;
+		const c = run.risk?.classifier ?? null;
 		// The rest of the run, which the columns beside it do not hold, so the row holds each of its fields once.
 		const rest: Partial<ReviewRun> = { ...run };
 		for (const field of COLUMNED) delete rest[field];
@@ -92,9 +93,10 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			run.head,
 			run.base.ref,
 			run.base.sha,
-			run.risk.tier,
-			run.risk.reason,
-			run.risk.classified,
+			// A run with no tier leaves these empty, which the readers below take as none.
+			run.risk?.tier ?? "",
+			run.risk?.reason ?? "",
+			run.risk?.classified ?? "",
 			// The column outlived the classes the `## Low` list replaced; nothing reads it.
 			null,
 			c?.harness ?? null,
@@ -103,7 +105,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			c?.session ?? null,
 			run.outcome,
 			writer ? 1 : 0,
-			run.risk.riskFile,
+			run.risk?.riskFile ?? null,
 			// Nested, so the row's JSON escapes it once; SQL reads it back as JSON text with `->`.
 			rest,
 			writer && pushVerified === true ? 1 : 0,
@@ -250,21 +252,23 @@ function kept(rows: KeptRun[]): ReviewRun[] {
 			number: d.number,
 			head: d.head,
 			base: { ref: d.base_ref, sha: d.base },
-			risk: {
-				tier: d.tier,
-				reason: d.reason,
-				classified: d.classified,
-				classifier:
-					d.classifier_harness === null
-						? null
-						: {
-								harness: d.classifier_harness,
-								model: d.classifier_model as string,
-								effort: d.classifier_effort as string,
-								session: d.classifier_session as string,
-							},
-				riskFile: d.risk_file,
-			},
+			...(d.tier !== "" && {
+				risk: {
+					tier: d.tier,
+					reason: d.reason,
+					classified: d.classified as Tier,
+					classifier:
+						d.classifier_harness === null
+							? null
+							: {
+									harness: d.classifier_harness,
+									model: d.classifier_model as string,
+									effort: d.classifier_effort as string,
+									session: d.classifier_session as string,
+								},
+					riskFile: d.risk_file,
+				},
+			}),
 			outcome: d.outcome,
 			rounds,
 			...calibration,
@@ -380,9 +384,10 @@ interface KeptRun {
 	head: string;
 	base_ref: string;
 	base: string;
-	tier: ReviewRun["risk"]["tier"];
+	/** Empty, as are `reason` and `classified`, for a run with no tier. */
+	tier: Tier | "";
 	reason: string;
-	classified: ReviewRun["risk"]["classified"];
+	classified: Tier | "";
 	classifier_harness: string | null;
 	classifier_model: string | null;
 	classifier_effort: string | null;
@@ -397,9 +402,10 @@ export interface Posted {
 	head: string;
 	baseRef: string;
 	base: string;
-	tier: "low" | "medium" | "high";
+	/** Empty, as are `reason` and `classified`, for a run with no tier. */
+	tier: Tier | "";
 	reason: string;
-	classified: "low" | "medium" | "high";
+	classified: Tier | "";
 	/** The base's risk file its classifier read, as quest's `riskFileId` names it, or null when the run did not say. */
 	riskFile: string | null;
 	outcome: ReviewRun["outcome"];
@@ -544,12 +550,15 @@ export async function counted<S extends Reviewed>(
 				: {
 						...status,
 						reviewRecord: { state, head: posted.head, localReview: posted.outcome !== "passed with no local reviewer" },
-						risk: {
-							tier: posted.tier,
-							reason: posted.reason,
-							classified: posted.classified,
-							state,
-						},
+						risk:
+							posted.tier === ""
+								? null
+								: {
+										tier: posted.tier,
+										reason: posted.reason,
+										classified: posted.classified === "" ? null : posted.classified,
+										state,
+									},
 					},
 		source: "post",
 		at: posted.at,

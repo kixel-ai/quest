@@ -77,7 +77,7 @@ export function culprits(body: string, repository: Repository): Cause[] {
  */
 export function culpritOf(pull: Pull, posted?: PostedReview): Culprit {
 	const own = recorded(pull.body);
-	const risk = posted?.risk ?? recordedRisk(pull.body);
+	const risk = posted === undefined ? recordedRisk(pull.body) : posted.risk;
 	const tier = risk === null || "malformed" in risk ? null : risk.tier;
 	let reviewers: Seat[] = posted?.review ?? [];
 	if (posted === undefined)

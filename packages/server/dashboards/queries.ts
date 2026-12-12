@@ -261,7 +261,7 @@ export const queries = {
 	dismissalEscapes: {
 		title: "PR escapes after a dismissal",
 		description:
-			"Lifetime. Each finding a tiebreaker dismissed on a PR beside each bug later found in that PR. A breakage names its culprit PR, not a finding, so each row is a candidate to inspect, not a proven false dismissal.",
+			"Lifetime. Each finding a tiebreaker closed by dismissal beside each bug later found in that PR. A breakage names its culprit PR, not a finding, so each row is a candidate to inspect, not a proven false dismissal.",
 		sql: `SELECT found_at, repository, number, seat, raising_model, peer_model, tiebreaker_model, path, title, found,
 			finder_reviewer, escaped_7d, pr_url, fix_url FROM ui_tiebreaker_escapes WHERE found_at IS NOT NULL AND ${REPO}
 			ORDER BY found_at DESC, repository, number, round_id, finding`,
@@ -269,7 +269,7 @@ export const queries = {
 	dismissalModels: {
 		title: "PR escapes after a dismissal by seat and model",
 		description:
-			"Lifetime. Of PRs where a tiebreaker dismissed a finding, those landed at least seven days ago and those with a bug found within seven days of landing.",
+			"Lifetime. Of PRs where a tiebreaker closed a finding by dismissal, those landed at least seven days ago and those with a bug found within seven days of landing.",
 		sql: `SELECT seat, peer_model, tiebreaker_model, uniqExact(repository, number, head, run, round_id, finding) AS dismissals,
 			uniqExact(repository, number) AS prs, uniqExactIf((repository, number), mature) AS mature_prs,
 			uniqExactIf((repository, number), escaped_7d) AS escaped_prs, 100 * escaped_prs / nullIf(mature_prs, 0) AS escape_pct
