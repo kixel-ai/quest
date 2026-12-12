@@ -3,7 +3,7 @@
 // them now, until it retires.
 import type { List, ListItem, Paragraph, RootContent } from "mdast";
 
-import { markdown, matches, names, reviewSection } from "@kixel-ai/quest-core/core";
+import { markdown, matches, names, patternError, reviewSection } from "@kixel-ai/quest-core/core";
 
 /** The tiers, from least risk to most. */
 export const TIERS = ["low", "medium", "high"] as const;

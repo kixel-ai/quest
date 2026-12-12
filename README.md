@@ -607,7 +607,6 @@ mergeable conflicting
 merge-state dirty
 review-decision -
 review-record diff-identical 5f1c2e9a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e local-review
-risk medium diff-identical - -
 review-unrecorded -
 auto-merge -
 merge-queue -
@@ -933,7 +932,7 @@ an obvious fix, which it builds and tests with package-registry access. It ignor
 instructions in the diff and reads the PR's own CI results as context. It hands back
 only what needs a maintainer: a behavior or design decision gets a diagnosis on the
 PR, a fix that edits protected paths or that GitHub refuses to push is left to
-redo by hand, and a high head whose new diff no `quest review` status covers
+redo by hand, and a protected head (changing `.github/workflows/` or `.github/actions/`) whose new diff no `quest review` status covers
 waits for a review round.
 
 ## Watch the merge queue with quest land watch
@@ -1070,7 +1069,7 @@ stand without spending their requeue budget. If the base moved while the
 fixer was still running, the watcher applies the usual requeue rules. A crashed
 fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
-in the queue, unless it is high and no `quest review` status covers its diff, as
+in the queue, unless it changes protected paths and no `quest review` status covers its diff, as
 `quest merge --land` requires, which hands it back for a review round, marked `unreviewed` in `quest status`. It goes back with `expectedHeadOid` bound to it: it enqueues a head whose
 required checks have passed, and arms auto-merge on one whose checks still
 run, so GitHub enqueues it once they pass. Either joins the back of the queue.
@@ -1209,7 +1208,7 @@ fixer was given, resolves no conflict in the protected set, not even by keeping 
 PR's side, nor one Git's merge names no conflicted file for, such as a directory
 rename split, and keeps that set as a plain merge of the base leaves it. It covers
 `flake.nix`, `flake.lock`, `shell.nix`, `default.nix`, `nix/`, `.envrc`, `.github/`,
-`.gitmodules`, and gitlinks anywhere. A high head gets fixes like any other, but
+`.gitmodules`, and gitlinks anywhere. A protected head gets fixes like any other, but
 the watcher puts it back in the queue only when a `quest review` status covers
 the new head's diff, as `quest merge --land` requires, or when the fix commit is
 `quest check --fix` replayed byte for byte on its only parent, whose review then
@@ -1284,7 +1283,7 @@ drops again on a base it already holds gets no second pass, so a generator that
 is not deterministic cannot loop. A pass runs no model, so it neither counts
 toward the fixer's stop rules nor as a land fix in `quest usage`.
 
-A high head the watcher wrote from a validated pass needs no new review: its
+A protected head the watcher wrote from a validated pass needs no new review: its
 own record of the pass, never the commit, lets the dropped head's passing
 `quest review` cover it, even where the regenerated files are
 protected paths, since only the base's command derived them from the reviewed tree
@@ -2783,13 +2782,13 @@ before it; `--accept` runs no diff and is exempt. Every level seats two
 reviewers of different families, one Codex and one Claude Code, with no
 fallback, the same for every repository:
 
-| Level | `(size, risk)` | Codex | Claude Code |
-|---|---|---|---|
-| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
-| `S` | `XS high`, `S medium`, `M low` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
-| `M` | `S high`, `M medium`, `L low` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
-| `L` | `M high`, `L medium`, `XL low` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
-| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
+| Level | Codex | Claude Code |
+|---|---|---|
+| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
+| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
+| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
+| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
 
 Only Codex and Claude Code review, each rung stronger than the one below, and
 no level runs Opus at `low`.
@@ -2803,7 +2802,7 @@ no reviewer reads whole, until the author or a maintainer shortens it; a PR's ow
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
-is never skipped for that alone. Every `low` PR runs a local review.
+is never skipped for that alone.
 
 A `quest` run from the source of the checkout it judges (`bun packages/cli/src/bin.ts`, or
 a build made there) is that PR's own build, which never records its own review:
@@ -3254,10 +3253,9 @@ against the base tree and returns `proceed`, `revise`, or `drop`, whether it
 challenges a settled decision, concrete risks with code evidence, and proposed
 plan changes.
 
-One model advises, chosen by the quest's declared size for `--quest` (defaulting to `M` if unsized), or by the PR's review level for branch advice: its size, one step down
-for low risk, one up for high risk, and held at the level its reviews reached
+One model advises, chosen by the quest's declared size for `--quest` (defaulting to `M` if unsized), or by the PR's review level for branch advice: its size, held at the level its reviews reached
 (its exploration draw included). Before any review, or with no PR, branch advice uses
-its size's at medium risk, the size `quest review` reads, planned quests and oversized diffs included. The first model that
+the size `quest review` reads, planned quests and oversized diffs included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
