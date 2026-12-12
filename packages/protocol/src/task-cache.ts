@@ -19,6 +19,9 @@ export const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
 
+/** Enough for a batch of TASK_LOOKUP_LIMIT units with maximum-length names. */
+export const TASK_LOOKUP_BODY_LIMIT = 256 * 1024;
+
 /** The visibility server's receiver for completed remote cache lookups. */
 export const TASK_CACHE_EVENTS_PATH = "/ingest/task-cache";
 

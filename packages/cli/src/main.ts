@@ -86,6 +86,7 @@ import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
+import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
@@ -570,9 +571,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 		});
 
-	program
-		.command("cache")
-		.summary("Publish to Kixel Quest's Nix binary cache")
+	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
+	cache
+		.command("serve")
+		.summary("Serve quest test passes over HTTP on loopback or a tailnet")
+		.description(
+			"Bind directly to a loopback or Tailscale IP and print the URL for QUEST_TASK_CACHE_URL. " +
+				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
+				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
+				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
+				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+		)
+		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
+		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
+		.option(
+			"--max-bytes <bytes>",
+			"Pass size budget, least recently used evicted first",
+			positiveInteger("max-bytes"),
+			256 * 1024 * 1024,
+		)
+		.option("--read-token-file <path>", "Read-only token for QUEST_TASK_CACHE_URL_TOKEN", nonEmpty)
+		.option("--write-token-file <path>", "Read-write token for QUEST_TASK_CACHE_URL_WRITE_TOKEN", nonEmpty)
+		.action((options: CacheOptions) => {
+			settle(serveCache(options, print, warn), () => undefined);
+		});
+	cache
 		.command("push")
 		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
 		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
