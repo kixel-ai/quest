@@ -130,6 +130,7 @@ import {
 	nextStep,
 	roundLines,
 } from "./review";
+import { rangeLines, readiness, reviewRange, reviewerEntries, unavailable } from "./review-host";
 import {
 	type Recorded,
 	pullBody,
@@ -2812,6 +2813,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and that review's tier is high, since only high heads are held at landing and nothing ranks above high. " +
 				"It sets the quest review status on HEAD with that review's risk and outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
 				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, a `risk <tier>, <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `risk`, `outcome`, `record`, and `next`.\n\n" +
+				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
+				"run once by that reviewer in a new session, with no fetch, PR lookup, Kixel Quest sign-in, size, level, classifier, cross-check, status, or post, and no session, record, or worktree left behind. " +
+				"The reviewer reads a temporary detached worktree of the head, checked out with no attributes or hooks, in the same read-only sandbox and with the base commit's instructions and REVIEW.md as a branch's round. A commit the repository lacks, or a head the base already holds, is a usage error. " +
+				"It prints base, merge-base, head, reviewer, usage, score, recommendation, findings, and notes lines; --json prints one object: `reviewer`, `base`, `mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`. " +
+				'A reviewer that cannot run under --json also prints `{"unavailable": {harness, state, error}}`, its state `missing`, `logged-out`, `unconfinable`, `unavailable`, or `limited` with `model` and `resets`, the reset as an ISO 8601 UTC timestamp or null. ' +
+				"--reviewers runs no reviewer: it prints every harness, model, and effort a level seats, one `reviewer` line each, and for each harness a `harness <name> <state>` line saying, with no model call, whether its CLI is installed, logged in, and confinable on this host, as a round checks before its first turn: `ready`, or a state above with its error; --json prints `{reviewers, harnesses}`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
@@ -2827,7 +2834,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
 				"reviewers could run: <model> <effort> (<error>), ...`, the models out for the same reason sharing one.",
 		)
-		.option("--base <remote/branch>", "Base branch to review against (default: origin's default branch)")
+		.option(
+			"--base <remote/branch>",
+			"Base branch to review against (default: origin's default branch), or with --head, a commit",
+		)
 		.addOption(
 			new Option(
 				"--harness <name>",
@@ -2875,10 +2885,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--carry <reviewed-sha>",
 			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
+		.option(
+			"--head <commit>",
+			"Review the range from --base's merge base to this commit offline, with the reviewer --harness, --model, and --effort name, keeping nothing",
+		)
+		.option(
+			"--reviewers",
+			"Print every reviewer a level seats and whether each harness can run here, running no reviewer",
+		)
 		.option("--json", "Print one JSON object")
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
+				head?: string;
+				reviewers?: boolean;
 				base?: string;
 				branch?: string;
 				override?: Tier;
@@ -2895,6 +2915,56 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				json?: boolean;
 				claudeSession?: string;
 			}) => {
+				// Every flag given but those `allowed`, as a mode that runs no branch round takes no other.
+				const given = (allowed: string[]) =>
+					Object.entries(options).filter(
+						([name, value]) => value !== undefined && !["json", ...allowed].includes(name),
+					);
+				if (options.reviewers) {
+					if (given(["reviewers"]).length > 0)
+						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
+					pending = readiness(process.env).then(
+						(harnesses) => {
+							const reviewers = reviewerEntries();
+							if (options.json) print(JSON.stringify({ reviewers, harnesses }));
+							else {
+								for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
+								for (const h of harnesses)
+									print(`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error}`}`);
+							}
+							return 0;
+						},
+						(error) => reviewFailure(error),
+					);
+					return;
+				}
+				if (options.head !== undefined) {
+					const { head, base, harness, model, effort } = options;
+					if (given(["head", "base", "harness", "model", "effort"]).length > 0)
+						throw new UsageError(
+							"--head reviews a range offline with one named reviewer, so it takes only --base, --harness, --model, --effort, and --json",
+						);
+					if (base === undefined || harness === undefined || model === undefined || effort === undefined)
+						throw new UsageError(
+							"--head needs --base naming the base commit, and --harness, --model, and --effort naming the reviewer",
+						);
+					pending = reviewRange(
+						{ root: root(), base, head, reviewer: { harness, model, effort } },
+						process.env,
+					).then(
+						(reviewed) => {
+							if (options.json) print(JSON.stringify(reviewed));
+							else for (const line of rangeLines(reviewed)) print(line);
+							return 0;
+						},
+						(error) => {
+							if (options.json && error instanceof ReviewerUnavailableError)
+								print(JSON.stringify({ unavailable: unavailable(error) }));
+							return reviewFailure(error);
+						},
+					);
+					return;
+				}
 				if (options.carry !== undefined) {
 					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
 					if (

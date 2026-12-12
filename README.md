@@ -3147,6 +3147,35 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
+### Review a commit range offline
+
+A reviewer host, such as a mesh node that claims reviews by harness, model, and
+effort, reviews a commit range already in a local repository, bare or not, with
+no remote:
+
+```sh
+quest --root mirror.git review --head <commit> --base <commit> \
+  --harness claude --model claude-opus-5-5 --effort medium --json
+```
+
+The named reviewer alone reviews the change from the two commits' merge base to
+the head, in a new session, in the same read-only sandbox and with the base
+commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
+itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
+level, classifier, cross-check, status, or post, and it leaves no session,
+record, or worktree behind; the reviewer reads a temporary detached worktree of
+the head, checked out with no attributes or hooks. A commit the repository lacks,
+or a head the base already holds, is a usage error. `--json` prints `reviewer`, `base`, `mergeBase`, `head`,
+`usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
+reviewer that cannot run also prints `{"unavailable": {...}}` with its
+`harness`, `state` (`missing`, `logged-out`, `unconfinable`, `unavailable`, or
+`limited` with `model` and `resets`), and `error`, exiting 3.
+
+`quest review --reviewers --json` prints every `{harness, model, effort}` a level
+seats, and for each harness whether it can run on this host, as a round checks
+before its first turn and with no model call: `ready`, or a state above with its
+error.
+
 ### Risk tiers
 
 Each head also gets a risk tier, `low`, `medium`, or `high`: its blast radius,

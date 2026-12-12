@@ -5419,3 +5419,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
 	];
 }
+
+// What a reviewer host's offline run (`review-host.ts`) shares with a branch's round, so its sandboxing, instructions,
+// and diffs stay written once.
+export { REVIEWERS, exists, instructionsPrompt, modelDiff, prepare, reported, saveSchema, show, turn, workspace };
