@@ -18,11 +18,11 @@ const now = Date.now();
 const ago = (minutes: number) => iso(now - minutes * minute);
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-let grafana: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	await admit(clickhouse.db, repository);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -43,7 +43,7 @@ afterAll(async () => {
 	await server?.stop(true);
 });
 
-const read = (sql: string) => rows(grafana, sql, { use_query_cache: "0" });
+const read = (sql: string) => rows(reader, sql);
 const post = async (kind: "queue" | "ci", body: unknown, token = "one", expected = 200) => {
 	const response = await fetch(new URL("/ingest/" + kind, server.url), {
 		method: "POST",

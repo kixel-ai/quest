@@ -18,14 +18,9 @@ import { routes } from "../src/main";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
-import { queries } from "../dashboards/queries";
+import { parameters, queries } from "../dashboards/queries";
 import { sharedClickHouse } from "./clickhouse";
-import { ALL, interpolate } from "./grafana";
 import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
-
-/** A dashboard query as Grafana sends it over the last 7 days, filtered to `repo` or All. */
-const panelSql = (id: "drops" | "shellExits" | "promptCache", repo?: string) =>
-	interpolate(queries[id].sql, { days: "7", host: ALL, repo: repo ?? ALL });
 
 let db: Connection;
 let reader: Connection;
@@ -1396,7 +1391,12 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		dropped("kq/hopped", 0, now - 4 * DAY, "hop-drop"),
 	]);
 	const drops = async (repo?: string) =>
-		(await rows<{ repository: string; reason: string; drops: number }>(db, panelSql("drops", repo), numbers))
+		(
+			await rows<{ repository: string; reason: string; drops: number }>(db, queries.drops.sql, {
+				...numbers,
+				...parameters(new URLSearchParams({ repo: repo ?? "" })),
+			})
+		)
 			.filter(({ reason }) => reason === "hop-drop")
 			.map(({ repository, drops }) => ({ repository, drops }))
 			.sort((a, b) => a.repository.localeCompare(b.repository) || a.drops - b.drops);
@@ -1457,7 +1457,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 				model?: string;
 				calls?: number;
 				cache_read_tokens?: number;
-			}>(db, panelSql(id, repo), numbers)
+			}>(db, queries[id].sql, { ...numbers, ...parameters(new URLSearchParams({ repo: repo ?? "" })) })
 		)
 			.filter(({ command, model }) => command === "hop-cmd" || model === "hop-model")
 			.map(({ repository, calls, cache_read_tokens }) => ({ repository, count: calls ?? cache_read_tokens }))

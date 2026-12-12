@@ -4,6 +4,7 @@ import { type Connection, exec, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
 import { type Identity, identity, observation } from "./repositories";
+import { seedIssues } from "./issues";
 import { pullRow } from "./webhook";
 
 /** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
@@ -28,7 +29,7 @@ export async function snapshot(db: Connection, repository: Identity, sha: string
 	await writeTree(db, repository, sha, at, files, claims);
 }
 
-/** Seed the default branch, open PRs and upstream quest refs before switching webhook traffic. */
+/** Seed the default branch, open issues and PRs and upstream quest refs before switching webhook traffic. */
 export async function syncTree(repository: string) {
 	repository = repository.toLowerCase();
 	if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/.test(repository)) throw new Error("expected owner/repo");
@@ -41,7 +42,8 @@ export async function syncTree(repository: string) {
 	const gh = await github(Number(process.env.GITHUB_APP_ID), process.env.GITHUB_APP_PRIVATE_KEY ?? "");
 	const installation = await gh.app(`/repos/${repository}/installation`, "GET");
 	if (!installation.ok) throw new Error(`repository installation: HTTP ${installation.status}`);
-	const token = await gh.token(Number(object(await installation.json()).id));
+	const installationId = Number(object(await installation.json()).id);
+	const token = await gh.token(installationId);
 	const meta = await gh.get(`/repos/${repository}`, token);
 	const seen = new Date().toISOString();
 	const self = identity(meta);
@@ -56,6 +58,7 @@ export async function syncTree(repository: string) {
 		pullRow(self.name, self.id, p),
 	);
 	if (pulls.length) await insert(db, "pulls", pulls);
+	await seedIssues(db, self.id, new Date().toISOString(), await gh.openIssues(self.id, installationId));
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
 	const reader = new GitHubReader({

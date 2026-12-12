@@ -8,14 +8,13 @@ import {
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core/core";
 
-import { type QueryId, queries } from "../dashboards/queries";
+import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
@@ -33,7 +32,7 @@ const STREAMS = [
 ];
 
 let db: Connection;
-let grafana: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let eventAt: number | undefined;
 const cacheToken = "cache-test-token";
@@ -46,27 +45,12 @@ const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVE
 		body: JSON.stringify(body),
 	});
 
-/**
- * A panel's rows as Grafana's user reads them, with the variables `query` sets in URL form and the dashboards' defaults
- * for the rest (All, a 7-day window, spend by repository, authenticated lookups). The query cache would serve a read
- * from before a test's writes, so it is bypassed here; schema.test.ts covers it.
- */
+/** Run the same filters and defaults the dashboard binds. */
 async function data(id: QueryId, query = "") {
-	const variables: Record<string, Value> = {
-		days: "7",
-		dimension: "repository",
-		lookups: "authenticated",
-		repo: ALL,
-		host: ALL,
-		milestone: ALL,
-		state: ALL,
-		...Object.fromEntries(new URLSearchParams(query)),
-	};
-	const response = await send(grafana, interpolate(queries[id].sql, variables), {
+	const response = await send(reader, queries[id].sql, {
+		...parameters(new URLSearchParams(query)),
 		default_format: "JSONCompact",
 		wait_end_of_query: "1",
-		use_query_cache: "0",
-		max_execution_time: "10",
 	});
 	const text = await response.text();
 	expect(response.status, `${id}: ${text}`).toBe(200);
@@ -83,7 +67,7 @@ beforeAll(async () => {
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -1533,11 +1517,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	// The latest heartbeat holds in every window; the windows count only their own.
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([
 		{ days: 1, heartbeats: 1, host_status: "stale" },
@@ -1546,11 +1527,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	]);
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([{ n: 0 }]);
 
@@ -1674,7 +1652,7 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 				reviewed,
 				spend_per_pr_usd,
 			}));
-	expect(await deltas(ALL)).toEqual([
+	expect(await deltas("")).toEqual([
 		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
 	]);
 	expect(await deltas(b)).toEqual([

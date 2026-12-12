@@ -1,26 +1,21 @@
 import { UNATTRIBUTED } from "../src/task-cache";
 
-// Every panel reads the `ui_*` views with SQL Grafana interpolates: `${name:sqlstring}` quotes a variable's value, and
-// the ClickHouse data source's `$__conditionalAll(condition, $name)` keeps `condition` unless `$name` selects All.
-// `quest query` runs the same views.
-
-/** The reporting window `$days` selects: 1, 7 or 30 days. */
-const DAYS = "toUInt16(${days:sqlstring})";
+/** The window is bound separately from the query text, as are all report filters. */
+const DAYS = "{days:UInt16}";
 const WINDOW = `days = ${DAYS}`;
 /** Daily count charts list every day of the window, so a quiet day reads as zero rather than a gap. */
 const FILL = `ORDER BY day WITH FILL FROM toDate(now64(3) - toIntervalDay(${DAYS}), 'UTC') TO toDate(now64(3), 'UTC') + 1`;
-const REPO = "$__conditionalAll(repository = ${repo:sqlstring}, $repo)";
-const HOST = "$__conditionalAll(host = ${host:sqlstring}, $host)";
-const MILESTONE = "$__conditionalAll(milestone = ${milestone:sqlstring}, $milestone)";
-const STATE = "$__conditionalAll(state = ${state:sqlstring}, $state)";
-/** One PR, which PR Detail's `$repo` and `$pr` always name. */
-const PR = "repository = ${repo:sqlstring} AND number = toUInt32OrZero(${pr:sqlstring})";
+const REPO = "({repo:String} = '' OR repository = {repo:String})";
+const HOST = "({host:String} = '' OR host = {host:String})";
+const MILESTONE = "({milestone:String} = '' OR milestone = {milestone:String})";
+const STATE = "({state:String} = '' OR state = {state:String})";
+const PR = "repository = {repo:String} AND number = toUInt32OrZero({pr:String})";
 /**
  * Sources keyed by repository ID take the label {@link shown} gives a row: a plain name selects the resolved rows posted
  * under it, `<name> (id 0)` the unresolved rows posted under that name, and `<name> (id N)` ID N whatever its rows' names.
  */
-const REPO_ID = `$__conditionalAll(if(repository_id = 0, \${repo:sqlstring} = concat(repository, ' (id 0)'),
-	\${repo:sqlstring} = repository OR endsWith(\${repo:sqlstring}, concat(' (id ', toString(repository_id), ')'))), $repo)`;
+const REPO_ID = `({repo:String} = '' OR if(repository_id = 0, {repo:String} = concat(repository, ' (id 0)'),
+	{repo:String} = repository OR endsWith({repo:String}, concat(' (id ', toString(repository_id), ')'))))`;
 
 /** The label of an ID-keyed row: its repository's, or an unresolved row's name marked `(id 0)`, which {@link REPO_ID}
  * reads. Apply it outside the filtered read, so the label never shadows the `repository` column the filter compares. */
@@ -35,7 +30,7 @@ export function shown(label = "repository") {
 export const MILESTONE_ORDER = `arrayStringConcat(arrayMap(t -> if(match(t, '^[0-9]'), leftPad(t, 20, '0'), t),
 	extractAll(milestone, '[0-9]+|[^0-9]+'))), milestone`;
 
-/** Chart SQL sorted by its time column, as Grafana needs to turn long rows into one series per label. */
+/** Chart SQL sorted by its time column, with one series per label. */
 const byTime = (sql: string, order: string) => `SELECT * FROM (${sql}) ORDER BY ${order}`;
 
 const queueDurations = (kind: "wait" | "build") => `SELECT hour, ${shown()} AS queue, base,
@@ -146,12 +141,12 @@ export const queries = {
 		description:
 			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
 		sql: byTime(
-			`SELECT day, multiIf(\${dimension:sqlstring} = 'repository', repository, \${dimension:sqlstring} = 'role', role,
-				\${dimension:sqlstring} = 'harness', harness, \${dimension:sqlstring} = 'model', model,
-				\${dimension:sqlstring} = 'effort', effort, host) AS series,
+			`SELECT day, multiIf({dimension:String} = 'repository', repository, {dimension:String} = 'role', role,
+				{dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
+				{dimension:String} = 'effort', effort, host) AS series,
 			uniqExactMerge(sessions_state) AS sessions, sum(spend) AS spend_usd,
-			sum(if(\${dimension:sqlstring} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
-			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf(\${dimension:sqlstring} NOT IN
+			sum(if({dimension:String} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
+			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf({dimension:String} NOT IN
 				('repository', 'role', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
@@ -335,8 +330,8 @@ export const queries = {
 		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE days = 0 AND (
-				(repository = \${repo:sqlstring} AND culprit = toUInt32OrZero(\${pr:sqlstring}))
-				OR (fix_repository = \${repo:sqlstring} AND fix = toUInt32OrZero(\${pr:sqlstring})))
+				(repository = {repo:String} AND culprit = toUInt32OrZero({pr:String}))
+				OR (fix_repository = {repo:String} AND fix = toUInt32OrZero({pr:String})))
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {
@@ -524,7 +519,7 @@ export const queries = {
 			"Counts each unit in a completed lookup. All lookups group unrecognized anonymous repository and task pairs under Unattributed. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
 		sql: `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
-			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND (\${lookups:sqlstring} = 'all' OR authenticated)
+			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND ({lookups:String} = 'all' OR authenticated)
 			GROUP BY repository ORDER BY lookups DESC, repository`,
 	},
 	taskCacheTasks: {
@@ -534,7 +529,7 @@ export const queries = {
 		sql: `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
 			if(repository != '${UNATTRIBUTED}' AND sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
-			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND (\${lookups:sqlstring} = 'all' OR authenticated)
+			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND ({lookups:String} = 'all' OR authenticated)
 			GROUP BY repository, task ORDER BY status DESC, lookups DESC, repository, task`,
 	},
 } satisfies Record<string, Query>;
@@ -542,5 +537,21 @@ export const queries = {
 /** A panel's query name. */
 export type QueryId = keyof typeof queries;
 
-/** A panel's query by name. */
-export const query = (id: QueryId): Query => queries[id];
+/** The report controls and their defaults. Empty optional filters select every row. */
+export const defaults = {
+	days: "7",
+	repo: "",
+	host: "",
+	milestone: "",
+	state: "",
+	pr: "",
+	dimension: "repository",
+	lookups: "authenticated",
+};
+
+/** Pass only known query parameters. ClickHouse settings never come from the request. */
+export function parameters(search: URLSearchParams) {
+	return Object.fromEntries(
+		Object.entries(defaults).map(([key, value]) => ["param_" + key, search.get(key) ?? value]),
+	);
+}
