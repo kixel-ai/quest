@@ -2569,7 +2569,7 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(beats).toHaveLength(sent);
 });
 
-test("ingest posts records and opted-in decisions with the static token while transcripts stay local", async () => {
+test("ingest posts records and opted-in decisions with the static token, and no transcript without ingest transcript consent", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
 	env.QUEST_INGEST_TOKEN = "static";

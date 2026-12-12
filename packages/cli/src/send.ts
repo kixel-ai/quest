@@ -52,7 +52,7 @@ import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { eachLine } from "./messages";
+import { drainTranscripts, enrollTranscripts, transcriptStart } from "./ingest-transcripts";
 import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
@@ -144,28 +144,6 @@ function once(env: NodeJS.ProcessEnv, key: string, notice: string): string | nul
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	writeFileSync(marker, `${key}\n`);
 	return notice;
-}
-
-/** The field each harness's transcript lines stamp their instant in. */
-const STAMPS: Record<string, RegExp> = {
-	claude: /"timestamp"\s*:\s*"([^"]+)"/,
-	codex: /"timestamp"\s*:\s*"([^"]+)"/,
-	agy: /"created_at"\s*:\s*"([^"]+)"/,
-};
-
-/** The first instant a `harness` transcript records, epoch ms, or null when it records none. */
-function transcriptStart(harness: string, path: string): number | null {
-	const stamp = STAMPS[harness];
-	if (stamp === undefined) throw new Error(`quest cannot read a ${harness} transcript`);
-	let found: number | null = null;
-	eachLine(path, (line) => {
-		const at = stamp.exec(line)?.[1];
-		const ms = at === undefined ? NaN : Date.parse(at);
-		if (Number.isNaN(ms)) return true;
-		found = ms;
-		return false;
-	});
-	return found;
 }
 
 /**
@@ -552,6 +530,20 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
+	// Every pass, whatever records it had, so transcripts a server without the endpoint left pending go once it has one.
+	if (target !== null && !existsSync(refusal(deps.env, current, target.token)))
+		try {
+			const { notes, refusedToken } = await drainTranscripts(deps.env, deps.fetch, target);
+			out.notes.push(...notes);
+			if (refusedToken) {
+				refuse(deps.env, current, target.token);
+				out.notes.push(
+					`${current} refused this host's token (401), so it is sent no more session records until ${telemetryRecovery(current)}`,
+				);
+			}
+		} catch (error) {
+			out.notes.push(`transcripts stay pending: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
 	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
@@ -918,8 +910,23 @@ async function sendTo(
 			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
 			const droppedIds = new Set([...dropped].map((s) => `${s.harness}\0${s.id}`));
 			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
-			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
-			if (!ingest)
+			// After the records, since a transcript goes only with a session whose record the server holds. Under
+			// ingest, enrolling is all a group does; the pass's drain posts the lines, so transcripts never hold
+			// back records.
+			if (ingest)
+				try {
+					await enrollTranscripts(
+						deps.env,
+						url.slice(0, -"/ingest".length),
+						repositoryId,
+						[...records.keys()].filter((s) => !dropped.has(s)),
+					);
+				} catch (error) {
+					notes.push(
+						`transcripts were not enrolled: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+			else
 				notes.push(
 					...(await sendTranscripts({
 						env: deps.env,

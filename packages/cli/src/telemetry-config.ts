@@ -1,16 +1,24 @@
-import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
-import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
+import { declineTranscripts, ingestTarget, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
-import { configDirectory, isObject, readObject, writeObject } from "./user-config";
+import { configDirectory, digest, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
 import { acquire, unlock, waiting } from "./worktree";
+
+/** An ingest origin this host agreed to upload transcripts to, and when, epoch ms: only sessions from then on count. */
+export interface TranscriptConsent {
+	origin: string;
+	since: number;
+}
 
 interface Config {
 	telemetry?: {
 		decisions?: boolean;
 		hostMetrics?: boolean;
+		/** This host's ingest transcript consent, or false once declined. */
+		transcripts?: TranscriptConsent | false;
 	};
 }
 
@@ -22,13 +30,47 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
-	const { hostMetrics, decisions } = telemetry;
+	const { hostMetrics, decisions, transcripts } = telemetry;
 	if (decisions !== undefined && typeof decisions !== "boolean")
 		throw new Error(`${path}: telemetry.decisions must be a boolean`);
 	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
 		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
+	if (
+		transcripts !== undefined &&
+		transcripts !== false &&
+		!(
+			isObject(transcripts) &&
+			Object.keys(transcripts).length === 2 &&
+			typeof transcripts.origin === "string" &&
+			Number.isSafeInteger(transcripts.since)
+		)
+	)
+		throw new Error(`${path}: telemetry.transcripts must be false or {"origin": <URL>, "since": <epoch ms>}`);
 	return config as Config;
 }
+
+/** This host's ingest transcript consent, or null when it holds none. */
+export function transcriptConsent(env: NodeJS.ProcessEnv): TranscriptConsent | null {
+	return readConfig(env).telemetry?.transcripts || null;
+}
+
+/** Where ingest transcript uploads keep their cursors and pending uploads: one directory per origin, under its digest. */
+export function ingestTranscriptsDirectory(env: NodeJS.ProcessEnv, origin?: string): string {
+	const root = join(logDirectory("records", env), "ingest-transcripts");
+	return origin === undefined ? root : join(root, digest(origin));
+}
+
+/** Run `action` holding the lock every telemetry consent change takes, so nothing sent under it outlives an opt-out. */
+export function holdingTelemetry(env: NodeJS.ProcessEnv, action: () => void | Promise<void>): Promise<void> {
+	return holdingHostMetrics(env, action);
+}
+
+/** The setup question for transcript uploads to the ingest server at `origin`. */
+export const INGEST_TRANSCRIPTS_QUESTION = (origin: string) =>
+	`Upload the transcripts of the sessions this host starts from now on, sub-agents included, to the ingest server at ${origin}? ` +
+	"A transcript holds everything a session saw, which can include pasted secrets and file contents; every read-only " +
+	"(quest_ro) token for that server can read it, stored rows never expire, and opting out later deletes nothing " +
+	"already stored. [y/N] ";
 
 /** Whether this host opted in to ingest decision uploads. */
 export function decisionsEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -85,18 +127,22 @@ async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | P
 	});
 }
 
+/** What setup asks and says with, and its clock for an opt-in's instant. */
+interface SetupDependencies {
+	env: NodeJS.ProcessEnv;
+	ask?: (question: string) => Promise<string | null>;
+	say(line: string): void;
+	now?: () => number;
+}
+
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
 	options: { decisions?: boolean; hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
-	deps: {
-		env: NodeJS.ProcessEnv;
-		ask?: (question: string) => Promise<string | null>;
-		say(line: string): void;
-	},
+	deps: SetupDependencies,
 ): Promise<void> {
 	const { env, ask, say } = deps;
 	// Explicit choices take effect before any prompt, each attempted even if the other fails, so a decline in one
-	// store never waits on the other. The origin resolves inside the transcript step, so a malformed URL cannot
+	// store never waits on the other. The origins resolve inside the transcript step, so a malformed URL cannot
 	// block the host-wide opt-out.
 	const failures: string[] = [];
 	const attempt = async (step: () => unknown) => {
@@ -116,7 +162,7 @@ export async function setupTelemetry(
 				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
 			}),
 		);
-	if (transcripts !== undefined) await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
+	if (transcripts !== undefined) await attempt(() => setTranscripts(transcripts, deps));
 	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
 	if (failures.length > 0) throw new Error(failures.join("; "));
 	const url = kixelUrl(env);
@@ -136,23 +182,51 @@ export async function setupTelemetry(
 		}
 	}
 	if (transcripts === undefined) {
-		const saved = loginFor(url, env);
-		if (saved === null || options.reconfigure) {
-			const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
-			if (answer != null) await setTranscripts(url, answeredYes(answer), deps);
-			else if (saved === null) unresolved.push("transcript uploads");
+		const ingest = ingestTarget(env);
+		// Under ingest the question addresses the ingest origin, and is unset for one this host has not answered for.
+		let unset: boolean;
+		if (ingest) {
+			const saved = readConfig(env).telemetry?.transcripts;
+			unset = saved === undefined || (saved !== false && saved.origin !== ingest.url);
+		} else unset = loginFor(url, env) === null;
+		if (unset || options.reconfigure) {
+			const answer = await ask?.(ingest ? INGEST_TRANSCRIPTS_QUESTION(ingest.url) : TRANSCRIPTS_QUESTION(url));
+			if (answer != null) await setTranscripts(answeredYes(answer), deps);
+			else if (unset) unresolved.push("transcript uploads");
 		}
 	}
 	if (unresolved.length > 0)
 		say(`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`);
 }
 
-async function setTranscripts(
-	url: string,
-	transcripts: boolean,
-	{ env, say }: { env: NodeJS.ProcessEnv; say(line: string): void },
-) {
-	if (!transcripts) return declineTranscripts(url, env);
+/**
+ * Opt in to transcript uploads at the configured ingest server, or else the Kixel Quest sign-in, or decline them at
+ * every store: the ingest consent and its local state, and the sign-in's consent, each attempted whatever the other does.
+ */
+async function setTranscripts(transcripts: boolean, deps: SetupDependencies) {
+	const { env, say, now = Date.now } = deps;
+	if (!transcripts) {
+		const failures: string[] = [];
+		for (const step of [
+			// Recorded as an answer only where ingest is configured, so a host without it keeps config.json as it was.
+			() => setIngestTranscripts(false, env, now(), () => ingestTarget(env) !== null),
+			() => declineTranscripts(kixelUrl(env), env),
+		])
+			try {
+				await step();
+			} catch (error) {
+				failures.push(error instanceof Error ? error.message : String(error));
+			}
+		if (failures.length > 0) throw new Error(failures.join("; "));
+		return;
+	}
+	const ingest = ingestTarget(env);
+	if (ingest) {
+		await setIngestTranscripts(ingest.url, env, now());
+		say(`Transcripts of sessions started from now on upload to ${ingest.url}.`);
+		return;
+	}
+	const url = kixelUrl(env);
 	// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
 	let needsLogin = false;
 	await updateLogin(url, env, (current) => {
@@ -164,6 +238,42 @@ async function setTranscripts(
 		return { token: null, transcripts: true };
 	});
 	if (needsLogin) say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
+}
+
+/**
+ * Consent to ingest transcript uploads at `origin` from `now`, or decline them (false), withdrawing any consent held
+ * and saving the decline as an answer when `answered` says to. Consent already held for `origin` keeps its instant and
+ * leaves `config.json` alone; any other change drops every cursor and pending upload not bound to the consent that
+ * results.
+ */
+function setIngestTranscripts(
+	origin: string | false,
+	env: NodeJS.ProcessEnv,
+	now: number,
+	answered: () => boolean = () => true,
+): Promise<void> {
+	return holdingHostMetrics(env, () => {
+		const config = readConfig(env);
+		const saved = config.telemetry?.transcripts;
+		const save = (transcripts: TranscriptConsent | false) =>
+			writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, transcripts } });
+		const root = ingestTranscriptsDirectory(env);
+		// Withdrawn before its state is deleted, and a later opt-in finishes any interrupted cleanup.
+		if (origin === false) {
+			if (saved) save(false);
+			rmSync(root, { recursive: true, force: true });
+			if (saved === undefined && answered()) save(false);
+			return;
+		}
+		if (saved && saved.origin === origin) {
+			const kept = digest(origin);
+			for (const name of existsSync(root) ? readdirSync(root) : [])
+				if (name !== kept) rmSync(join(root, name), { recursive: true, force: true });
+			return;
+		}
+		save({ origin, since: now });
+		rmSync(root, { recursive: true, force: true });
+	});
 }
 
 function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): Promise<void> {
