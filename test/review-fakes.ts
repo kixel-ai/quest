@@ -129,7 +129,7 @@ const logged = (call) => {
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
  * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
@@ -247,6 +247,14 @@ logged({ argv, stdin, env, cwd: process.cwd() });
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
+// FAKE_HANG_STATUS names a FIFO that a descendant holds open, sharing the status check's pipes, while the check hangs.
+if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
+	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO.
+	const held = require("node:child_process").spawn("/bin/sh", ["-c", 'exec 3>"$0"; exec /bin/sleep 300', fake("FAKE_HANG_STATUS")], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
+	if (process.env.FAKE_ESCAPE) fs.writeFileSync(fake("FAKE_HANG_STATUS") + ".pid", String(held.pid));
+	setInterval(() => {}, 1000);
+	return;
+}
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
 // Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
