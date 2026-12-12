@@ -8,7 +8,7 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (as of 2026-12-10):
+Current ladders in `packages/cli/src/models.ts` (as of 2026-12-11):
 
 - **`WRITERS`:** `XS`: Sonnet 5.5 high → Sol xhigh; `S`: Opus 5.5 medium → Sol high; `M`: Opus 5.5 high → Sol xhigh (50/50 `m-writer-effort` A/B with arm B Opus medium); `L`: Opus 5.5 high → Neon high → Sol xhigh (75/25 `l-neon-writer` A/B: arm A Opus high first, arm B Neon high first); `XL`: Opus 5.5 xhigh → Neon high → Sol xhigh (75/25 `xl-neon-writer` A/B: arm A Opus xhigh first, arm B Neon high first).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Sol med + Opus med; `S`: Sol high + Opus med; `M`: Sol xhigh + Opus med; `L`: Sol xhigh + Opus high; `XL`: Sol xhigh + Opus xhigh.

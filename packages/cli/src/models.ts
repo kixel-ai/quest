@@ -168,7 +168,7 @@ const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
 
 /**
  * The tiebreaker ladder: who rules on a finding one review seat holds and the other refutes, ranked, so the
- * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
+ * first that can run answers. Neon then Fable, never Astra, whose 6.2 rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
 export const TIEBREAKER: Record<Size, readonly Model[]> = {
