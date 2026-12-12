@@ -28,9 +28,6 @@ interface Bucket {
 /** The bucket each visibility's passes live in. */
 const BUCKET: Record<TaskVisibility, string> = { public: "tasks-public", private: "tasks-private" };
 
-/** The largest lookup body: `TASK_LOOKUP_LIMIT` units of a few hundred bytes each. */
-export const LOOKUP_LIMIT = 256 * 1024;
-
 /** How long a hit's presigned download stays valid, in seconds: the caller fetches it right away. */
 const DOWNLOAD_AGE = 15 * 60;
 
