@@ -6,35 +6,46 @@ import { AwsClient } from "aws4fetch";
 export const ENDPOINT = "https://s3.us-east-005.backblazeb2.com";
 export const REGION = "us-east-005";
 
-/** A client signing with one application key. No retries: a failed read is a miss now, and a failed write fails. */
+/** A client signing with one application key. No retries of its own: {@link resend} chooses which requests retry. */
 export const client = (accessKeyId: string, secretAccessKey: string) =>
 	new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: REGION, retries: 0 });
 
-/** The answers B2 gives during its bursts of brief failures, which a push sends again. */
+/** The answers B2 gives during its bursts of brief failures, which are sent again. */
 const TRANSIENT = new Set([429, 500, 503]);
 
-/** How many times a push sends one B2 request at most. */
+/** How many times one B2 request is sent at most. */
 const TRIES = 3;
 
-/** The mean wait before a push's first resend, doubling before each later one. */
+/** The mean wait before the first resend, doubling before each later one: all of them stay near a second. */
 const BACKOFF = 250;
 
 /**
- * A client like `b2` that sends a request again after a {@link TRANSIENT} answer, up to {@link TRIES} in all with
- * jittered exponential backoff, and returns the last answer. Only for pushes, which fail whole on one failed read:
- * reads fall back across buckets fast, and a `524` copy timeout would only time out again. A request's body must
- * be resendable, such as a string.
+ * `send`'s answer, sending it again after a {@link TRANSIENT} answer, up to {@link TRIES} in all with jittered
+ * exponential backoff, and the last answer if every try was refused. Another answer, or a thrown fetch, is returned or
+ * thrown at once. `what` names the request in the log line each resend leaves.
+ */
+export async function resend(what: string, send: () => Promise<Response>): Promise<Response> {
+	for (let tried = 1; ; tried++) {
+		const response = await send();
+		if (tried === TRIES || !TRANSIENT.has(response.status)) return response;
+		console.warn(`B2 answered ${response.status}, resending: ${what}`);
+		await discard(response);
+		await scheduler.wait(BACKOFF * 2 ** (tried - 1) * (0.5 + Math.random()));
+	}
+}
+
+/**
+ * A client like `b2` whose every request goes through {@link resend}, for pushes, which fail whole on one failed call.
+ * A `524` copy timeout would only time out again. A request's body must be resendable, such as a string.
  */
 export function retrying(b2: AwsClient): AwsClient {
 	const { accessKeyId, secretAccessKey, service, region } = b2;
 	return new (class extends AwsClient {
-		override async fetch(...args: Parameters<AwsClient["fetch"]>): Promise<Response> {
-			for (let tried = 1; ; tried++) {
-				const response = await super.fetch(...args);
-				if (tried === TRIES || !TRANSIENT.has(response.status)) return response;
-				await discard(response);
-				await scheduler.wait(BACKOFF * 2 ** (tried - 1) * (0.5 + Math.random()));
-			}
+		override fetch(...args: Parameters<AwsClient["fetch"]>): Promise<Response> {
+			const [input, init] = args;
+			const what =
+				input instanceof Request ? `${input.method} ${input.url}` : `${init?.method ?? "GET"} ${input}`;
+			return resend(what, () => super.fetch(...args));
 		}
 	})({ accessKeyId, secretAccessKey, service, region, retries: 0 });
 }
