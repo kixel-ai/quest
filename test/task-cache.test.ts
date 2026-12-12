@@ -30,11 +30,15 @@ import {
 import { taskCacheHttpAllowed } from "../packages/cli/src/task-cache-remote";
 import {
 	type ManifestTask,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	matches,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskUpload,
 	readJunit,
 	splitJunit,
+	workspaceRoot,
 } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
@@ -803,4 +807,131 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	// Sanity-check no file leaked.
 	chmodSync(dir, 0o700);
 	expect(readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([]);
+});
+
+/** `reads` as it was before memoizing the task's patterns, which the memoized one must agree with everywhere. */
+function readsReference(task: ManifestTask, invalidateAll: string[], unit: WorkspaceUnit | null) {
+	const inputs =
+		unit === null
+			? task.inputs
+			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
+	const owner = (path: string): string | undefined => {
+		let found: string | undefined;
+		for (const dir of unit!.dirs)
+			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
+				found = dir;
+		return found;
+	};
+	const own = (path: string, mode: string): boolean => {
+		if (inputs.some((pattern) => matches(pattern, path))) return true;
+		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
+		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
+		const { dirs, local, reads } = unit.member;
+		if (
+			mode === "160000" &&
+			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
+		)
+			return true;
+		const dir = owner(path);
+		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
+		const stem = path.replace(/\.[^./]*$/, "");
+		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
+		return (
+			(dir === undefined || dir === "") &&
+			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
+			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
+		);
+	};
+	return (path: string, mode: string) =>
+		invalidateAll.some((pattern) => matches(pattern, path)) ||
+		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
+}
+
+test("every unit reads exactly the files it read before the task's patterns were memoized", () => {
+	// A deterministic generator, so a failure reproduces from its seed.
+	let state = 0x9e3779b9;
+	const next = (n: number) => {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		return (state >>> 0) % n;
+	};
+	const pick = <T>(from: readonly T[]): T => from[next(from.length)]!;
+	const some = <T>(from: readonly T[], most: number): T[] => [
+		...new Set(Array.from({ length: from.length === 0 ? 0 : next(most + 1) }, () => pick(from))),
+	];
+	const DIRS = ["", "a", "a/b", "ab", "js/x", "js/x/bench", "js/y", "vendor", "lib"];
+	const NAMES = [
+		"index.ts",
+		"util.js",
+		"README.md",
+		"package.json",
+		"bun.lock",
+		"Cargo.toml",
+		"fixture",
+		"x.test.ts",
+	];
+	const PATTERNS = [
+		"*.md",
+		"a/",
+		"**/*.ts",
+		"js/**",
+		"lib/util*",
+		"bun.lock",
+		"package.json",
+		"js/x/bench/",
+		"vendor",
+	];
+	const READS = ["lib/util", "lib", "a/b/fixture", "js/y/index.ts", "vendor/deep", "ab"];
+	for (let round = 0; round < 200; round++) {
+		const files = [
+			...new Set(Array.from({ length: 40 }, () => [pick(DIRS), pick(NAMES)].filter(Boolean).join("/"))),
+		]
+			.sort()
+			.map((path) => ({
+				path,
+				mode: next(10) === 0 ? "160000" : "100644",
+				oid: path,
+			}));
+		const unitNames = ["p", "q", "r"];
+		const task = {
+			paths: next(3) === 0 ? null : some(PATTERNS, 3),
+			inputs: some(PATTERNS, 2),
+			unitInputs: Object.fromEntries(
+				unitNames.filter(() => next(3) === 0).map((name) => [name, some(PATTERNS, 2)]),
+			),
+			exclude: some(PATTERNS, 2),
+		} as unknown as ManifestTask;
+		const all = some(DIRS, 6);
+		// One task asked of many units and two invalidate_all lists, as a run's digests and selections ask it.
+		for (const invalidateAll of [some(PATTERNS, 1), some(PATTERNS, 1)])
+			for (let each = 0; each < 4; each++) {
+				const kind = pick(["cargo", "js"] as const);
+				const unit: WorkspaceUnit | null =
+					each === 0
+						? null
+						: {
+								kind,
+								dirs: all,
+								member: {
+									name: "p",
+									units: some(unitNames, 2),
+									dirs: some(all, 2),
+									local: some(all, 1),
+									reads: some(READS, 3),
+									packages: [],
+									unlisted: [],
+								},
+							};
+				const expected = readsReference(task, invalidateAll, unit);
+				expect(inputFiles(task, files, invalidateAll, unit)).toEqual(
+					files.filter((file) => expected(file.path, file.mode)),
+				);
+				if (unit !== null)
+					for (const { path } of files)
+						expect(unitSelected(task, invalidateAll, unit, [path])).toBe(
+							workspaceRoot(unit.kind, path) || expected(path, "160000"),
+						);
+			}
+	}
 });

@@ -25,5 +25,5 @@ Shared design, settled here for every child:
 
 ## Related
 
-- [Mistake audit](/quest/m1/mistake-audit.md) - tracks contract (25%) and race (22%) escapes that `quest break` targets
+- [Mistake audit](/quest/m1/mistake-audit.md) - tracks contract and race escapes that `quest break` targets
 - [Model check](/quest/m1/model-check.md) - reviews pilot cost/quality readouts and ladder updates
