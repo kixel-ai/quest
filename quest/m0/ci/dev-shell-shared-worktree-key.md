@@ -25,6 +25,6 @@ Implementation:
 
 ## Related
 
-- [Reuse dev-shell lookups through in-tree submodule path inputs](/quest/m0/ci/dev-shell-path-input.md) - also modifies `cachedDevShell` in `packages/cli/src/task-cache.ts`
+- [Reuse dev-shell lookups with in-tree submodule flake inputs](/quest/m0/ci/dev-shell-path-input.md) - also modifies `cachedDevShell` in `packages/cli/src/task-cache.ts`
 - [Keep task-cache Cargo config digests portable across worktrees](/quest/m0/ci/cargo-config-portable-flags.md) - addresses task-result misses across fresh worktrees
-- [Measure residual quest overhead to decide whether quest daemon earns its cost](/quest/m1/daemon.md) - surfaced fresh-worktree dev-shell overhead
+- [Measure residual quest overhead to decide whether quest daemon earns its cost](/quest/m1/daemon.md) - `#1885` reported fresh-worktree dev-shell overhead while benchmarking this quest

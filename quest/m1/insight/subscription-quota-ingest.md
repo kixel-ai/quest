@@ -19,12 +19,13 @@ Implementation (`packages/core`, `packages/server`):
    - Authenticate with existing `QUEST_INGEST_TOKEN_*` with bounded body size, recording sample-source `person`/`host` separately from the cross-host stable seat key `(provider, account)`.
 2. **ClickHouse table & query-time deduplication:**
    - Add a ClickHouse migration (`subscription_quota_samples`) keyed so retries, backfills, and multi-host observations of the same seat are idempotent; deduplicate retries and multi-host samples at query time rather than relying on background merges.
-3. **Accounting SQL views (`ui_subscription_quota`, `ui_subscription_cost`):**
+3. **Accounting plain SQL views (`v_subscription_quota`, `v_subscription_cost`):**
+   - Define `v_subscription_quota` and `v_subscription_cost` as plain ClickHouse `VIEW`s (not insert-triggered `ui_*` `MATERIALIZED VIEW`s, which cannot compute query-time deduplication or cross-row `Δused_percent`).
    - Keep `five_hour` and scoped sub-windows out of weekly burn totals; compute positive `Δused_percent` per `(provider, pool, account, window)` across weekly resets and mid-week Fable refunds/grant claims, flagging missing intervals or ambiguous boundaries instead of inventing usage.
    - Separate full-capacity subscription `$` (`(Δweekly% / 100) * (monthly_usd / 4.33)`) from prorated realized seat spend (counting `monthly_usd` once per `(provider, account)`), keep unknown prices `NULL`, and join against `sessions` API spend to expose realized `API $ per $1` per pool.
 4. **Grafana panels & verification (`packages/server/dashboards/`, `packages/server/test/`):**
    - Add declarative Grafana panels alongside existing cost/routing dashboards.
-   - Test with synthetic prices and scoped test credentials (per `#1504`): a shared seat observed by two hosts, duplicate retries, a mid-window Fable refund/grant claim, a mid-month tier price change, missing intervals, and unknown prices. Ensure `server-skew` passes and deploy `packages/server` before enabling the `dotfiles` sender.
+   - Test with synthetic prices and scoped test credentials (per `#1504`): a shared seat observed by two hosts, duplicate retries, a mid-window Fable refund/grant claim, a mid-month tier price change, missing intervals, and unknown prices. Verify `server-skew` passes; production server deploy and rollout order before enabling the sender are handed off to `kixel-ai/dotfiles` (tracked in `kixel-ai/dotfiles#976`).
 
 ## Related
 

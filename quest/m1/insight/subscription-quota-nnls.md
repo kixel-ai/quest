@@ -16,7 +16,7 @@ Implementation (`packages/server/scripts/`, `packages/server/test/`, `quest/m1/m
    - Solve NNLS per pool to estimate relative quota burn weights and effective subscription cost per model.
    - Report data coverage, residual fit, and explicit warnings for collinear, sparse, or unresolved model weights so thin or correlated estimates are never presented as exact per-PR cost.
 2. **Model check integration:**
-   - Reference `ui_subscription_cost` and `packages/server/scripts/subscription-weights.ts` in `/quest/m1/model-check.md` alongside the existing ClickHouse cost/routing queries.
+   - Reference `v_subscription_cost` and `packages/server/scripts/subscription-weights.ts` in `/quest/m1/model-check.md` alongside the existing ClickHouse cost/routing queries.
 3. **Verification:**
    - Deterministic unit tests over synthetic mixed-pool hourly fixtures covering: cleanly separable models, collinear/unresolved models (explicitly flagged), and missing/ambiguous windows excluded from the fit.
 

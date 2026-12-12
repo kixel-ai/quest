@@ -13,12 +13,13 @@ Verified in code (`packages/cli/src/hooks.ts:98-113,623-661`, `packages/cli/src/
 - When `quest records route --harness codex` runs unintercepted, `main.ts:2440-2443` throws a generic `UsageError` with no indication of whether `hooks.json` is missing, drifted, or untrusted.
 
 Implementation:
-1. **Live T3 vs native Codex comparison:** reproduce on a Linux host comparing a fresh native Codex session and a T3-launched Codex session using the same `codex app-server` build, effective `CODEX_HOME`/config, and `quest` pin, probing `SessionStart` and `PreToolUse` independently to confirm whether stale `trusted_hash` is the sole cause or whether T3 diverges on `CODEX_HOME` or hook execution (and fix any T3/setup path mismatch if found).
-2. **Fail-closed trust and liveness diagnostics (`packages/cli/src/hooks.ts`, `packages/cli/src/main.ts`):**
+1. **Fail-closed trust and liveness diagnostics (`packages/cli/src/hooks.ts`, `packages/cli/src/main.ts`):**
    - Inspect effective `$CODEX_HOME/hooks.json` and trust state (via `$CODEX_HOME/config.toml` and/or `codex app-server`'s `hooks/list` `currentHash` comparison where available) to distinguish: `hooks.json` missing, `hooks.json` out of sync with this `quest` pin, hook entry untrusted / `trusted_hash` mismatch (directing the user to re-trust via `/hooks`), or trust state unknown.
    - Surface this diagnosis in `quest records route` when a Codex call reaches the CLI unintercepted and in `quest setup --status` (including an optional harmless live probe that reports `SessionStart` and `PreToolUse` observations independently without treating a prior session marker as proof).
    - Keep `quest records route` strictly fail-closed on unintercepted calls and never mutate `config.toml` trust hashes silently.
-3. **Verification:** unit tests covering missing `hooks.json`, drifted matcher/command, stale `trusted_hash` mismatch, matching trusted hashes, and unknown trust state, plus live verification on Linux that re-trusted hooks intercept both `SessionStart` and `PreToolUse` in T3 Codex.
+2. **Verification (unit tests + live T3 vs native Codex check):**
+   - Unit tests covering missing `hooks.json`, drifted matcher/command, stale `trusted_hash` mismatch, matching trusted hashes, and unknown trust state.
+   - Live verification on Linux comparing a fresh native Codex session and a T3-launched Codex session using the same `codex app-server` build, effective `CODEX_HOME`/config, and `quest` pin to confirm re-trusted hooks intercept both `SessionStart` and `PreToolUse` (filing a separate follow-up quest if live testing uncovers an independent T3/Codex hook-loading divergence beyond `trusted_hash`).
 
 ## Closes
 

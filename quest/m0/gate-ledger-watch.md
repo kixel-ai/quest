@@ -8,7 +8,7 @@ Non-goals: introducing a background `quest daemon`, trusting watch events to gra
 
 ## Plan
 
-Verified in code (`packages/cli/src/gate.ts:127,606-708,921-925`): queued callers sleep `POLL_MS = 250`, causing 107–154 ms median / 231–251 ms max handoff latency in `daemon.md`'s benchmark. Because `ledgerHost.publish()` writes `${uuid}.tmp`, hardlinks it to `${version}`, unlinks `.tmp`, and prunes older versions, each publish emits 3–4 filesystem events in the ledger directory.
+Verified in code (`packages/cli/src/gate.ts:127,606-708,921-925`): queued callers sleep `POLL_MS = 250`, causing the 107–154 ms median / 231–251 ms max handoff latency reported in `#1886`. Because `ledgerHost.publish()` writes `${uuid}.tmp`, hardlinks it to `${version}`, unlinks `.tmp`, and prunes older versions, each publish emits 3–4 filesystem events in the ledger directory.
 
 Implementation:
 1. **Testable wait hook on `Host` (`packages/cli/src/gate.ts`):**
