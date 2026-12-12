@@ -7,12 +7,15 @@
 // it is signalled.
 //
 // `test/live` runs the real agent CLIs on the user's logins, so it runs only with QUEST_LIVE=1, and alone
-// (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI.
+// (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI. Unfiltered, it runs each
+// expected CLI's tests (test/sandbox.ts) in their own `bun test`, failing a CLI whose `--version` fails rather than
+// skipping it, and ends with each CLI's version and status, so a host timer's alert names the release that broke.
 
 import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 
 import fixers from "../test/fixers";
+import { expectedClis, SANDBOX_CLIS_VAR, sandbox, summary } from "../test/sandbox";
 import scopes from "../test/scopes";
 import temp from "../test/temp";
 
@@ -28,31 +31,45 @@ const filter =
 if (live && given.length > 0 && !filter)
 	throw new Error("a live run takes only `-t <name>`, such as `just review-sandbox -t codex`");
 
-const args = live
-	? ["--timeout", String(30 * 60_000), "test/live/", ...given]
-	: [
-			// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
-			// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
-			// `--parallel=<n>` argument overrides it.
-			process.platform === "win32" ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
-			// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
-			// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
-			"--timeout",
-			String(5 * 60_000),
-			"--path-ignore-patterns",
-			"{test/live,packages/cache,packages/web,packages/server,packages/protocol,scripts}/**",
-			...given,
-		];
+const LIVE = ["--timeout", String(30 * 60_000), "test/live/"];
+const UNIT = [
+	// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
+	// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
+	// `--parallel=<n>` argument overrides it.
+	process.platform === "win32" ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
+	// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
+	// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
+	"--timeout",
+	String(5 * 60_000),
+	"--path-ignore-patterns",
+	"{test/live,packages/cache,packages/web,packages/server,packages/protocol,scripts}/**",
+	...given,
+];
 
-const teardowns = [...(live ? [] : [await scopes(), fixers()]), temp()];
-let code = 1;
-try {
+/** Run `bun test` with `args`, resolving its exit code. */
+const bunTest = (args: string[]) => {
 	const child = spawn(process.execPath, ["test", ...args], { stdio: "inherit" });
-	code = await new Promise<number>((resolve, reject) => {
+	return new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
 		// A signalled child has no code: fail the run.
 		child.once("close", (status) => resolve(status ?? 1));
 	});
+};
+
+/** Each expected CLI's live tests in turn, then the summary, failing unless every CLI passed. */
+async function liveRun(): Promise<number> {
+	const outcomes = await sandbox(expectedClis(process.env[SANDBOX_CLIS_VAR]), (cli) =>
+		// Bun names each test after its describe blocks, which start with the CLI's name.
+		bunTest([...LIVE, "-t", `^${cli} `]),
+	);
+	console.log(`\n${summary(outcomes)}`);
+	return outcomes.every((outcome) => outcome.status === "pass") ? 0 : 1;
+}
+
+const teardowns = [...(live ? [] : [await scopes(), fixers()]), temp()];
+let code = 1;
+try {
+	code = !live ? await bunTest(UNIT) : filter ? await bunTest([...LIVE, ...given]) : await liveRun();
 } finally {
 	// One teardown that fails must not skip the rest.
 	const failed: unknown[] = [];
