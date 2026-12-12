@@ -2,7 +2,7 @@
 
 ## Goal
 
-T3-delegated Antigravity (`agy`) sessions, whose spend `quest usage` now counts from `token-max sessions`, are attributed to their PRs and queued for the sender, so `l-neon-writer` and `xl-neon-writer` arm-B PRs written through T3 `delegate_task` report complete spend (no `or more`).
+T3-delegated Antigravity (`agy`) sessions, whose spend `quest usage` now counts from `token-max sessions`, are attributed to their PRs and queued for the sender, so delegated Antigravity sessions (advice quests, triage/import PRs, and Neon fallback writers) written through T3 `delegate_task` report complete spend (no `or more`).
 
 ## Plan
 

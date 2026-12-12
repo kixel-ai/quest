@@ -1988,3 +1988,144 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 	]);
 	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });
+
+test("subscription-effective cost views apply $200/mo multipliers and leave unlisted models null", async () => {
+	const repo = "sub/cost";
+	await admit(db, repo);
+	const now = Date.now();
+	const when = iso(now - DAY);
+	await insert(db, "sessions", [
+		session({
+			repository: repo,
+			harness: "claude",
+			session: "sub-opus",
+			role: "implementing",
+			size: "M",
+			model: "claude-opus-5-5",
+			effort: "high",
+			pulls: [1],
+			cost: 66.07,
+			models: [
+				{
+					model: "claude-opus-5-5",
+					effort: "high",
+					input: 1000,
+					cache_write: 0,
+					cache_read: 1_000_000,
+					output: 100,
+					cost: 66.07,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+		session({
+			repository: repo,
+			harness: "codex",
+			session: "sub-astra",
+			role: "reviewing",
+			size: "M",
+			model: "gpt-6.3-astra",
+			effort: "medium",
+			pulls: [1],
+			cost: 45.94,
+			models: [
+				{
+					model: "gpt-6.3-astra",
+					effort: "medium",
+					input: 1000,
+					cache_write: 0,
+					cache_read: 1_000_000,
+					output: 100,
+					cost: 45.94,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+		session({
+			repository: repo,
+			harness: "codex",
+			session: "sub-unlisted",
+			role: "reviewing",
+			size: "M",
+			model: "unlisted-model",
+			effort: "low",
+			pulls: [1],
+			cost: 3,
+			models: [
+				{
+					model: "unlisted-model",
+					effort: "low",
+					input: 100,
+					cache_write: 0,
+					cache_read: 0,
+					output: 10,
+					cost: 3,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+	]);
+	await insert(db, "review_rounds", [
+		round({
+			repository: repo,
+			number: 1,
+			harness: "codex",
+			session: "sub-astra",
+			model: "gpt-6.3-astra",
+			effort: "medium",
+			findings: 2,
+		}),
+		round({
+			repository: repo,
+			number: 1,
+			harness: "codex",
+			session: "sub-unlisted",
+			model: "unlisted-model",
+			effort: "low",
+			findings: 1,
+		}),
+	]);
+	await insert(db, "finding_outcomes", [
+		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 1, outcome: "fixed" },
+		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
+	]);
+
+	// ui_spend and pulse: $66.07 / 66.07 ($1) + $45.94 / 45.94 ($1) = $2; unlisted-model ($3 API) stays out of sub_spend_usd.
+	const pulse = (await data("pulse", `repo=${encodeURIComponent(repo)}&days=7`)).rows[0]!;
+	expect(pulse.spend_usd).toBeCloseTo(115.01, 2);
+	expect(pulse.sub_spend_usd).toBeCloseTo(2, 2);
+
+	// ui_models: Astra and Opus divide by their $200 multipliers; unlisted yields null and sorts after mapped models.
+	const modelRows = (await data("models")).rows;
+	const astraModel = modelRows.find((r) => r.role === "reviewing" && r.model === "gpt-6.3-astra" && r.size === "M")!;
+	expect(astraModel.sub_spend_usd).toBeCloseTo(1, 2);
+	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
+	expect(unlistedModel.sub_spend_usd).toBeNull();
+
+	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
+	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
+	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
+	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);
+	expect(astraRev.sub_spend_usd).toBeCloseTo(1, 2);
+	expect(astraRev.sub_per_pr_usd).toBeCloseTo(1, 2);
+	expect(astraRev.sub_per_fix_usd).toBeCloseTo(0.5, 2);
+	const unlistedRev = revRows.find((r) => r.model === "unlisted-model")!;
+	expect(unlistedRev.sub_spend_usd).toBeNull();
+	expect(unlistedRev.sub_per_pr_usd).toBeNull();
+
+	// ui_prompt_cache prices gpt-6.3-astra cache reads at $7.6/1M.
+	const cache = await rows<{ model: string; estimated_savings_usd: number; unpriced_cache_read_tokens: string }>(
+		db,
+		`SELECT model, estimated_savings_usd, unpriced_cache_read_tokens FROM ui_prompt_cache
+		 WHERE days = 7 AND repository = '${repo}' AND model = 'gpt-6.3-astra'`,
+	);
+	expect(cache).toHaveLength(1);
+	expect(cache[0]!.estimated_savings_usd).toBeCloseTo(7.6, 2);
+	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
+});

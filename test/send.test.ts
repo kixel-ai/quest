@@ -1976,7 +1976,7 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 		size: "L",
 		picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
 		arm: "B",
-		cohort: "l-neon-writer",
+		cohort: "l-backup-writer",
 		passed: [],
 	};
 	saveRouting(env, "agy", "c1", routing);
