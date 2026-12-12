@@ -10,7 +10,7 @@ Non-goals: adding per-repository workflow configuration (`wrangler.jsonc` overri
 
 Decided 2026-12-11 (maintainer, `/quest-run`):
 
-- ✅ Plan as a new `[S]` quest in `m0` (`quest/m0/nix-push-workflow-allowlist.md`, `## Closes` [#1797](https://github.com/kixel-ai/quest/issues/1797)) (rejected: closing; folding into [nix-cache.md](/quest/m2/nix-cache.md), [nix-private-per-org.md](/quest/m0/nix-private-per-org.md), or [setup-mbx-guards.md](/quest/m0/ci/setup-mbx-guards.md)).
+- ✅ Plan as a new `[S]` quest in `m0` (`quest/m0/nix-push-workflow-allowlist.md`, `## Closes` [#1797](https://github.com/kixel-ai/quest/issues/1797)) (rejected: closing; folding into [nix-cache.md](/quest/m2/nix-cache.md), [nix-private-per-org.md](/quest/m0/nix-private-per-org.md), or setup-mbx-guards.md).
 - ✅ Configless: hard-code `.github/workflows/nix-cache.yml` (the path every live OIDC publisher uses) as the sole Nix publisher, with no `wrangler.jsonc` map or repo config (rejected: a fixed list such as `nix-cache.yml` + `release-nix.yml`; a default plus per-repo `NIX_PUSH_WORKFLOWS` overrides in `wrangler.jsonc`; reading an allowlist from each repo's `quest.toml`).
 - ✅ Require both `workflow_ref` and `job_workflow_ref` to be present and equal `<claims.repository>/.github/workflows/nix-cache.yml@<claims.ref>` (case-insensitive owner/repo, exact workflow path and ref), parsed in `packages/cache/src/oidc.ts` as optional claims so `mbx` and `tasks` are unaffected (rejected: `job_workflow_ref` only).
 - ✅ Fold in server-side `public-release` restriction: refuse `public-release` writes unless `claims.ref` is a tag ref (`packages/cache/src/nix.ts`), matching the client's `targetCache()` in `packages/cli/src/cache-push.ts` (rejected: separate follow-up; skip).
@@ -44,4 +44,3 @@ Implementation design (`packages/cache/src/oidc.ts`, `packages/cache/src/nix.ts`
 
 - [Alias nix.moq.dev onto nix.kixel.quest after moq-dev/moq migrates](/quest/m2/nix-cache.md) - `moq-dev/moq` folds its Nix publishers into `.github/workflows/nix-cache.yml` when adopting OIDC
 - [Give each organization its own private Nix cache bucket](/quest/m0/nix-private-per-org.md) - shares `packages/cache` Nix push admission and manual Worker deploys
-- [Add write: false, shallow-writer refusal, and probe retries to setup-mbx](/quest/m0/ci/setup-mbx-guards.md) - related OIDC tightening on the `mbx` surface

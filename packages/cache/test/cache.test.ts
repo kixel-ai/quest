@@ -707,6 +707,31 @@ test("non-v Nix tags use the personal account's configured installation and requ
 	expect(outbound.filter((url) => url.endsWith("/rulesets/1"))).toHaveLength(2);
 });
 
+test("mbx accepts a bodyless writer request and can narrow the actual B2 key", async () => {
+	const url = `${SITE}/mbx/credentials`;
+	const writer = await token();
+	const original = await route(url, { method: "POST", headers: { Authorization: `Bearer ${writer}` } });
+	expect(await original.json()).toMatchObject({ mode: "read-write" });
+	const narrowed = await post(url, { mode: "read-only" }, writer);
+	expect(await narrowed.json()).toMatchObject({ mode: "read-only" });
+	expect(minting).toMatchObject([
+		{ keyName: "mbx-321-rw", capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"] },
+		{ keyName: "mbx-321-ro", capabilities: ["listBuckets", "listFiles", "readFiles"] },
+	]);
+});
+
+test("mbx refuses write requests and malformed restrictions before minting", async () => {
+	const url = `${SITE}/mbx/credentials`;
+	const reader = await token({ event_name: "pull_request" });
+	expect((await post(url, { mode: "read-write" }, reader)).status).toBe(400);
+	const writer = await token();
+	for (const invalid of [null, [], { mode: false }, { mode: "readonly" }, { write: false }]) {
+		expect((await post(url, invalid, writer)).status).toBe(400);
+	}
+	expect((await post(url, { mode: "x".repeat(2048) }, writer)).status).toBe(413);
+	expect(minting).toEqual([]);
+});
+
 test("mbx returns scoped read or write keys for public GitHub jobs under the allowed owner ID", async () => {
 	const url = `${SITE}/mbx/credentials`;
 	expect((await post(url, {}, await token({ repository_owner_id: "999" }))).status).toBe(403);

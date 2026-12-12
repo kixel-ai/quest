@@ -2394,9 +2394,15 @@ a release tag's commit, never a branch:
   `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
   that expires six hours after it is minted, writing only
   from a protected `main`'s push or schedule; any other owner is refused with
-  403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
-  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
-  `mbx-write`. It refuses self-hosted runners, which keep their own cache.
+  403. Omit `mbx-write` for that policy or pass `false` to request a read-only
+  key even on `main`. OIDC rejects `mbx-write: true`. With `auth: static`, it
+  takes `mbx-remote`, `mbx-endpoint`, `mbx-region`, `mbx-access-key-id`, and
+  `mbx-secret-access-key`. Static jobs read unless you pass `mbx-write: true`.
+  Writers need full Git history at `path` (default `.`) so mbx can seed new
+  manifests from earlier `Cargo.lock` revisions. Readers can use shallow
+  checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
+  transient HTTP failures with jitter. The action refuses self-hosted runners,
+  which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
@@ -2444,6 +2450,8 @@ jobs:
       id-token: write # the OIDC token setup-mbx trades for a cache key
     steps:
       - uses: actions/checkout@<sha>
+        with:
+          fetch-depth: 0 # OIDC can grant writes on protected main.
       - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
       - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
         with:
