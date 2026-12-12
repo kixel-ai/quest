@@ -144,7 +144,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2216,8 +2216,11 @@ crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
-`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
-`Cargo.lock` take every crate. So
+`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` take every
+crate. A `Cargo.lock` change selects the crates whose resolved packages it
+adds, removes, or changes, with their dependents, and every crate when the base
+has no lockfile, either side does not parse as format 3 or 4, tables besides
+the packages differ, or the lockfile and `cargo metadata` disagree. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
 files hold.
@@ -2267,8 +2270,11 @@ dependencies as its `package.json` declares them, as `bun install
 touches, and the packages that depend on them through any kind of dependency,
 by name or through a `workspace:` path under an alias;
 a package's own `bench/` reaches that package alone. A change to the root
-`bun.lock` takes every package, whose digests then tell which ones changed, as
-does a change that takes every crate above. Each package that misses runs at
+`bun.lock` selects the packages whose locked closure it changes, resolving each
+again through the base's `bun.lock`, and takes every package when the base has
+no `bun.lock`, either does not parse, or they differ outside their packages and
+workspaces (such as overrides or patches), as does a change that takes every
+crate above. Each package that misses runs at
 once in a run of the task of its own, with `QUEST_UNITS` naming it and
 `QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
 --elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
@@ -2666,16 +2672,17 @@ nix = false
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
-Sol behind that:
+writes first on `XS`–`M` with Codex Astra behind it, Codex Astra writes first on
+`L` and `XL` with Claude Opus behind it, and Antigravity's Neon sits last on
+every size; no size writes with Fable:
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for quests with `## Role` naming
@@ -2688,12 +2695,10 @@ the same worktree.
 
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. Three
-single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
-high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
-high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
-splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
-high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+names `arm` and `cohort`, putting the arm's entry first in `models`. One
+single-size cohort runs: `m-backup-writer` splits `M` 75/25 between the table's
+first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
+`gpt-6.3-astra` `medium`). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
@@ -2706,12 +2711,13 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
-codex	gpt-6.2-sol	xhigh
+codex	gpt-6.3-astra	medium
+agy	gemini-4-neon	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
+codex	gpt-6.3-astra	xhigh
 claude	claude-fable-5-2	high
-codex	gpt-6.2-astra	xhigh
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -2725,7 +2731,7 @@ sessions recorded under a former name count:
 
 ```console
 $ quest writer 1234 XS
-claude	claude-opus-5-5	medium	B	m-writer-effort
+codex	gpt-6.3-astra	medium	B	m-backup-writer
 ```
 
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
@@ -2787,11 +2793,11 @@ fallback, the same for every repository:
 
 | Level | `(size, risk)` | Codex | Claude Code |
 |---|---|---|---|
-| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
-| `S` | `XS high`, `S medium`, `M low` | `gpt-6.2-sol` high | `claude-opus-5-5` medium |
-| `M` | `S high`, `M medium`, `L low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` medium |
-| `L` | `M high`, `L medium`, `XL low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` high |
-| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` xhigh |
+| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
+| `M` | `S high`, `M medium`, `L low` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
+| `L` | `M high`, `L medium`, `XL low` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
+| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
 
 Only Codex and Claude Code review, each rung stronger than the one below, and
 no level runs Opus at `low`.
@@ -2823,7 +2829,7 @@ finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
 names each reviewer that could not run, such as
-`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
+`too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
@@ -2862,7 +2868,7 @@ writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
-names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
+names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
 a listed model by any spelling too. A `--harness` run keeps the other
@@ -2959,12 +2965,12 @@ read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
-to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
-up and `medium` below, which upholds or dismisses each, says whether each is an
+to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
+Astra, then Fable), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
-neither able to run, the run fails as an outage. A dismissed medium finding that
+none able to run, the run fails as an outage. A dismissed medium finding that
 is not irreversible closes as refuted: it stays on its round, posted with its
 reviewer's score for calibration and printed unnumbered, the same post refutes
 it, it joins the findings later prompts list as settled, and it no longer holds
@@ -3368,11 +3374,11 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
 | Levels | First | Then | Then |
 |---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
 
 Neon and Fable run at the same effort and Codex one step above them, and
-neither runs at `low`.
+none runs at `low`.
 
 `agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`

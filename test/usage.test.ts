@@ -2870,7 +2870,7 @@ exec sh -c "$*"
 			"## Models",
 			"",
 			"- Size: L",
-			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-neon-writer)",
+			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-backup-writer)",
 			"",
 			"## Review",
 			"",
@@ -2894,7 +2894,7 @@ exec sh -c "$*"
 		const missingWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		expect(missingWriter.arms).toMatchObject([
 			{
-				cohort: "l-neon-writer",
+				cohort: "l-backup-writer",
 				size: "L",
 				arm: "B",
 				harness: "Antigravity",
