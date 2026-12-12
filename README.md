@@ -2216,8 +2216,11 @@ crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
-`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
-`Cargo.lock` take every crate. So
+`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` take every
+crate. A `Cargo.lock` change selects the crates whose resolved packages it
+adds, removes, or changes, with their dependents, and every crate when the base
+has no lockfile, either side does not parse as format 3 or 4, tables besides
+the packages differ, or the lockfile and `cargo metadata` disagree. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
 files hold.
@@ -2267,8 +2270,11 @@ dependencies as its `package.json` declares them, as `bun install
 touches, and the packages that depend on them through any kind of dependency,
 by name or through a `workspace:` path under an alias;
 a package's own `bench/` reaches that package alone. A change to the root
-`bun.lock` takes every package, whose digests then tell which ones changed, as
-does a change that takes every crate above. Each package that misses runs at
+`bun.lock` selects the packages whose locked closure it changes, resolving each
+again through the base's `bun.lock`, and takes every package when the base has
+no `bun.lock`, either does not parse, or they differ outside their packages and
+workspaces (such as overrides or patches), as does a change that takes every
+crate above. Each package that misses runs at
 once in a run of the task of its own, with `QUEST_UNITS` naming it and
 `QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
 --elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
