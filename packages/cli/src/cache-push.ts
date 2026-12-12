@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
 
-import { OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { actionsToken, noTokenRequest, tokenRequest } from "./actions-token";
 import { git } from "./git";

@@ -16,7 +16,7 @@ export function routeCommand(command = new Command("route")): Command {
 	return command
 		.summary("Record the current agent session's routing")
 		.description(
-			"Run the briefed command before starting work in a delegated session. The record sender reads the routing " +
+			"Run the briefed command before starting work in a delegated session. A records flush reads the routing " +
 				"from this host. Give --arm and --cohort together when the session runs a writer A/B arm. " +
 				"Repeat --passed in rank order, using these reasons: " +
 				PASSED_REASONS.join(", ") +

@@ -1,6 +1,5 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIGURED_GROUPS, type CgroupPrefixes } from "@kixel-ai/quest-core/core";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
@@ -12,8 +11,6 @@ interface Config {
 	telemetry?: {
 		decisions?: boolean;
 		hostMetrics?: boolean;
-		cacheMetrics?: { mbx?: string; nix?: string };
-		cgroupGroups?: CgroupPrefixes;
 	};
 }
 
@@ -25,32 +22,11 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
-	const { hostMetrics, cacheMetrics, cgroupGroups, decisions } = telemetry;
+	const { hostMetrics, decisions } = telemetry;
 	if (decisions !== undefined && typeof decisions !== "boolean")
 		throw new Error(`${path}: telemetry.decisions must be a boolean`);
 	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
 		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
-	if (
-		cacheMetrics !== undefined &&
-		(!isObject(cacheMetrics) ||
-			[cacheMetrics.mbx, cacheMetrics.nix].some(
-				(endpoint) => endpoint !== undefined && typeof endpoint !== "string",
-			))
-	)
-		throw new Error(`${path}: telemetry.cacheMetrics must be an object with string endpoints`);
-	if (
-		cgroupGroups !== undefined &&
-		(!isObject(cgroupGroups) ||
-			!Object.entries(cgroupGroups).every(
-				([group, prefixes]) =>
-					(CONFIGURED_GROUPS as readonly string[]).includes(group) &&
-					Array.isArray(prefixes) &&
-					prefixes.every((prefix) => typeof prefix === "string" && /^\/[^\0]/.test(prefix)),
-			))
-	)
-		throw new Error(
-			`${path}: telemetry.cgroupGroups must map ${CONFIGURED_GROUPS.join(", ")} to arrays of cgroup path prefixes starting with /`,
-		);
 	return config as Config;
 }
 
@@ -59,28 +35,9 @@ export function decisionsEnabled(env: NodeJS.ProcessEnv): boolean {
 	return readConfig(env).telemetry?.decisions === true;
 }
 
-/** Whether this host opted in to host metrics. */
+/** Whether this host opted in to host metrics: its gate runs, agent admission waits, and cache savings. */
 export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return readConfig(env).telemetry?.hostMetrics ?? false;
-}
-
-/** The local cache `/metrics` endpoints `config.json` names, each an http(s) URL; none unless configured. */
-export function cacheMetricsEndpoints(env: NodeJS.ProcessEnv = process.env): { mbx?: string; nix?: string } {
-	const configured = readConfig(env).telemetry?.cacheMetrics ?? {};
-	const endpoints: { mbx?: string; nix?: string } = {};
-	for (const source of ["mbx", "nix"] as const) {
-		const url = configured[source];
-		if (url === undefined) continue;
-		if (!/^https?:\/\/[^/\s]/.test(url))
-			throw new Error(`${configPath(env)}: telemetry.cacheMetrics.${source} must be an http or https URL`);
-		endpoints[source] = url;
-	}
-	return endpoints;
-}
-
-/** The cgroup path prefixes `config.json` attributes to each configurable workload group; none unless configured. */
-export function cgroupPrefixes(env: NodeJS.ProcessEnv = process.env): CgroupPrefixes {
-	return readConfig(env).telemetry?.cgroupGroups ?? {};
 }
 
 function consentVersion(env: NodeJS.ProcessEnv): string | undefined {
@@ -170,8 +127,8 @@ export async function setupTelemetry(
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {
 			const answer = await ask?.(
-				"Upload this host's hardware specs, periodic CPU/RAM/PSI/disk/network-byte rollups, per-command CPU/RAM/IO " +
-					"and unwrapped program/task/recipe names, and cache hit/miss savings to Kixel Quest? " +
+				"Upload this host's gated command runs (CPU/RAM/IO and unwrapped program/task/recipe names), agent " +
+					"admission waits, and cache hit/miss savings to Kixel Quest? " +
 					"(No file contents, secrets, or command arguments.) [y/N] ",
 			);
 			if (answer != null) await setHostMetrics(answeredYes(answer), env);

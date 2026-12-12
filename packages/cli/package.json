@@ -5,6 +5,7 @@
 	"dependencies": {
 		"commander": "15.1.0",
 		"smol-toml": "1.9.1",
-		"@kixel-ai/quest-core": "workspace:*"
+		"@kixel-ai/quest-core": "workspace:*",
+		"@kixel-ai/quest-protocol": "workspace:*"
 	}
 }

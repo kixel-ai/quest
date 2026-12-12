@@ -29,8 +29,11 @@ export const fakes = test.skipIf(process.platform === "win32");
 /** Whether the temporary directory matches names case-insensitively, as macOS's default volume does. */
 export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 
-/** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
-export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
+/**
+ * A fake-CLI test that runs agy, which quest refuses where names match case-insensitively, and on macOS runs under
+ * Seatbelt, which starts no fake script.
+ */
+export const agyFakes = test.skipIf(process.platform === "win32" || process.platform === "darwin" || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",
@@ -227,10 +230,11 @@ const argv = process.argv.slice(2);
 const stdin = fs.readFileSync(0, "utf8");
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|FAKE_HOST|PATH$)/.test(k)));
 logged({ argv, stdin, env, cwd: process.cwd() });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
+const effort = argv.find((arg) => arg.startsWith("model_reasoning_effort="))?.split("=")[1]?.replace(/^"|"$/g, "");
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
 // Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
@@ -325,7 +329,8 @@ if (argv[1] === "review") {
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	event({ type: "thread.started", thread_id: "thread-ask" });
+	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
+	event({ type: "thread.started", thread_id: threadId });
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
@@ -563,9 +568,14 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out cross-checks. */
-export const at = (calls: Call[], effort: string) =>
-	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
+/** The review turns at `effort` (optionally for one harness), leaving out cross-checks. */
+export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") =>
+	calls.filter(
+		(call) =>
+			effortOf(call) === effort &&
+			!call.stdin.includes("<peer-findings>") &&
+			(!harness || (call.argv[0] === "exec") === (harness === "codex")),
+	);
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 

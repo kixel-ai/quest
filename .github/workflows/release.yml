@@ -10,7 +10,7 @@ name: Release
 # the next run sees the same unreleased range and replaces any draft it left.
 # Pull requests don't run this, so the daily run is where binaries are first
 # built and checked; manual runs on other branches only build and check.
-# scripts/release-plan.sh holds the decision.
+# scripts/release/release-plan.ts holds the decision.
 #
 # Every release is a patch bump unless a manual run asks for more with
 # `gh workflow run release.yml --ref main -f bump=minor` (or `major`); commit
@@ -72,7 +72,7 @@ jobs:
             grep -q 'HTTP 404' "$RUNNER_TEMP/latest" || { cat "$RUNNER_TEMP/latest" >&2; exit 1; }
             released=
           fi
-          plan=$(bash scripts/release-plan.sh next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
+          plan=$(bun --no-env-file scripts/release/release-plan.ts next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
           echo "$plan"
           version=$(sed -n 's/^version=//p' <<<"$plan")
           ships=$(sed -n 's/^release=//p' <<<"$plan")
@@ -147,7 +147,7 @@ jobs:
               and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
               and any(.assets[]; .name == "quest-x86_64-apple-darwin.tar.gz" and .state == "uploaded"))
               | .tag_name' | sort -V | tail -n 1)
-          bash scripts/installer-release.sh "$GH_REPO" "$TAG" "$last_intel_tag" > release/quest-installer.sh
+          bun --no-env-file scripts/release/installer-release.ts "$GH_REPO" "$TAG" "$last_intel_tag" > release/quest-installer.sh
           cd release
           sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -189,19 +189,19 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: bash scripts/arch-check.sh "$RUNNER_TEMP/install/quest" "$TARGET"
+        run: bash scripts/release/arch-check.sh "$RUNNER_TEMP/install/quest" "$TARGET"
       - name: Check the binary's version and lifecycle
         shell: bash
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-        run: bash scripts/lifecycle-check.sh "$RUNNER_TEMP/install/quest" "$VERSION"
+        run: bash scripts/release/lifecycle-check.sh "$RUNNER_TEMP/install/quest" "$VERSION"
       # The binary gates real commands. Work outside the job holds a fresh macOS
       # runner's load above its CPUs, which must not keep a lone command waiting.
       # Ubuntu 22.04's systemd 249 is too old for Quest's scopes, so it checks the
       # process-group fallback.
       - name: Check that the gate admits and owns its command's descendants
         shell: bash
-        run: bash scripts/gate-check.sh "$RUNNER_TEMP/install/quest"
+        run: bash scripts/release/gate-check.sh "$RUNNER_TEMP/install/quest"
 
   # Check's suite runs on Linux and Windows only, so the gate's macOS owner is
   # tested natively before a release publishes.
@@ -240,7 +240,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           TAG: v${{ needs.plan.outputs.version }}
-        run: ./scripts/install-check.ps1 -Method archive -Target $env:TARGET -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY -ReleaseDirectory (Resolve-Path release).Path
+        run: ./scripts/release/install-check.ps1 -Method archive -Target $env:TARGET -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY -ReleaseDirectory (Resolve-Path release).Path
 
   publish:
     needs: [plan, check, gate-macos, windows]

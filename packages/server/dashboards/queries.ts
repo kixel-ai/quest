@@ -38,6 +38,14 @@ export const MILESTONE_ORDER = `arrayStringConcat(arrayMap(t -> if(match(t, '^[0
 /** Chart SQL sorted by its time column, as Grafana needs to turn long rows into one series per label. */
 const byTime = (sql: string, order: string) => `SELECT * FROM (${sql}) ORDER BY ${order}`;
 
+const queueDurations = (kind: "wait" | "build") => `SELECT hour, ${shown()} AS queue, base,
+	p50_${kind}_ms, p95_${kind}_ms, max_${kind}_ms FROM ui_queue_timings
+	WHERE ${WINDOW} AND ${REPO_ID} AND max_${kind}_ms IS NOT NULL ORDER BY hour, queue, base`;
+const jobTrend = (fields: string) => `SELECT hour, repository, workflow, job, ${fields}
+	FROM ui_ci_trend WHERE ${WINDOW} AND ${REPO} ORDER BY hour, repository, workflow, job`;
+const REGRESSION_NOTE =
+	"Runs, failures, resources and Nix counts cover every attempt; wall times cover successful attempts only. Regressions count attempts, including failed and cancelled ones, whose wall or CPU time exceeded twice the median of the preceding week's successes, or that built Nix paths locally after a median of zero, once at least three prior successes report that metric.";
+
 /** One panel's text and SQL. */
 export interface Query {
 	title: string;
@@ -49,10 +57,10 @@ export const queries = {
 	pulse: {
 		title: "Cross-repository pulse",
 		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
-		sql: `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
+		sql: `SELECT merged_prs, spend_usd, sub_spend_usd, incomplete_sessions, escaped_bugs,
 			prs_waiting + quests_waiting AS open_waiting_items
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${WINDOW} AND ${REPO}) AS m,
-				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
+				(SELECT sum(spend) AS spend_usd, sumOrNull(sub_spend) AS sub_spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${WINDOW} AND ${REPO}) AS b,
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
 				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE ${REPO}) AS q`,
@@ -151,20 +159,23 @@ export const queries = {
 	},
 	models: {
 		title: "Model quality and cost",
-		description: "Lifetime across repositories. Escape rates use PRs that have had seven days to mature.",
-		sql: `SELECT size, role, model, effort, sessions, spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
+		description:
+			"Lifetime across repositories. Escape rates use PRs that have had seven days to mature; sub_spend_usd estimates $200/mo subscription-effective spend.",
+		sql: `SELECT size, role, model, effort, sessions, spend_usd, sub_spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
-			FROM ui_models ORDER BY spend_usd DESC, size, role, model, effort`,
+			FROM ui_models ORDER BY sub_spend_usd DESC NULLS LAST, spend_usd DESC, size, role, model, effort`,
 	},
 	reviewers: {
 		title: "Reviewer returns by seat",
 		description:
-			"Lifetime. Each reviewer session's cost is split over its recorded rounds. Outcome rates use settled findings.",
+			"Lifetime. Each reviewer session's cost is split over its recorded rounds; sub_*_usd estimates $200/mo subscription-effective spend. Outcome rates use settled findings.",
 		sql: `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
 			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
 			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
 			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
 			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
+			sumOrNull(sub_cost) AS sub_spend_usd, sub_spend_usd / prs AS sub_per_pr_usd,
+			sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
 			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
 			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
 			FROM ui_reviewers WHERE ${REPO} GROUP BY size, harness, model, effort, seat
@@ -253,7 +264,7 @@ export const queries = {
 	dismissalEscapes: {
 		title: "PR escapes after a dismissal",
 		description:
-			"Lifetime. Each finding a tiebreaker dismissed on a PR beside each bug later found in that PR. A breakage names its culprit PR, not a finding, so each row is a candidate to inspect, not a proven false dismissal.",
+			"Lifetime. Each finding a tiebreaker closed by dismissal beside each bug later found in that PR. A breakage names its culprit PR, not a finding, so each row is a candidate to inspect, not a proven false dismissal.",
 		sql: `SELECT found_at, repository, number, seat, raising_model, peer_model, tiebreaker_model, path, title, found,
 			finder_reviewer, escaped_7d, pr_url, fix_url FROM ui_tiebreaker_escapes WHERE found_at IS NOT NULL AND ${REPO}
 			ORDER BY found_at DESC, repository, number, round_id, finding`,
@@ -261,7 +272,7 @@ export const queries = {
 	dismissalModels: {
 		title: "PR escapes after a dismissal by seat and model",
 		description:
-			"Lifetime. Of PRs where a tiebreaker dismissed a finding, those landed at least seven days ago and those with a bug found within seven days of landing.",
+			"Lifetime. Of PRs where a tiebreaker closed a finding by dismissal, those landed at least seven days ago and those with a bug found within seven days of landing.",
 		sql: `SELECT seat, peer_model, tiebreaker_model, uniqExact(repository, number, head, run, round_id, finding) AS dismissals,
 			uniqExact(repository, number) AS prs, uniqExactIf((repository, number), mature) AS mature_prs,
 			uniqExactIf((repository, number), escaped_7d) AS escaped_prs, 100 * escaped_prs / nullIf(mature_prs, 0) AS escape_pct
@@ -329,12 +340,61 @@ export const queries = {
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {
-		title: "Merge queue",
-		description: "Daily landings and drops. Queue wait uses the recorded duration on transitions into testing.",
-		sql: `SELECT day, sumIf(events, state = 'landed') AS landed,
-			sumIf(events, state = 'dropped') AS dropped,
-			sumIf(duration_sum, state = 'testing') / nullIf(sumIf(durations, state = 'testing'), 0) AS mean_queue_ms
-			FROM ui_queue WHERE ${WINDOW} AND ${REPO_ID} GROUP BY day ${FILL}`,
+		title: "Daily landings and drops",
+		sql: `SELECT day, sum(landed) AS landed, sum(dropped) AS dropped
+			FROM ui_queue_timings WHERE ${WINDOW} AND ${REPO_ID} GROUP BY day ${FILL}`,
+	},
+	queueWait: {
+		title: "Queue wait",
+		description: "Time from queued to testing or dropped, grouped by repository and base.",
+		sql: queueDurations("wait"),
+	},
+	queueBuild: {
+		title: "Queue build",
+		description: "Time from testing to landed or dropped. Only observed transitions count.",
+		sql: queueDurations("build"),
+	},
+	queueBacklog: {
+		title: "Live queue backlog",
+		description:
+			"Latest poll of eligible PRs per base. PRs awaiting approval are excluded. Polls expire after a week.",
+		sql: `SELECT repository, base, depth, queued, testing, oldest_wait_ms, longest_build_ms, at AS refreshed_at
+			FROM ui_queue_backlog WHERE ${REPO_ID} ORDER BY depth DESC, oldest_wait_ms DESC, repository, base`,
+	},
+	ciRuns: {
+		title: "CI and merge queue jobs",
+		description: REGRESSION_NOTE,
+		sql: `SELECT repository, workflow, job, regressions, runs, failures, mean_wall_ms, p50_wall_ms, p95_wall_ms, max_wall_ms
+			FROM ui_ci_runs WHERE ${WINDOW} AND ${REPO} ORDER BY regressions DESC, p95_wall_ms DESC, repository, workflow, job`,
+	},
+	ciResources: {
+		title: "Job-scope resources and Nix builds",
+		description:
+			"CPU, peak RAM, disk I/O and pressure stalls cover the job cgroup. Nix counts also include work by the daemon. Blank cells mean the metric was not reported. " +
+			REGRESSION_NOTE,
+		sql: `SELECT repository, workflow, job, regressions, cpu_hours, peak_memory_bytes, nix_built_paths, nix_substituted_paths,
+			nix_downloaded_bytes, io_read_bytes, io_write_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms
+			FROM ui_ci_runs WHERE ${WINDOW} AND ${REPO} ORDER BY regressions DESC, nix_built_paths DESC, repository, workflow, job`,
+	},
+	ciStages: {
+		title: "CI stages",
+		description: "Each stage is compared with the same stage of that job. " + REGRESSION_NOTE,
+		sql: `SELECT repository, workflow, job, stage, regressions, runs, failures, mean_wall_ms, p50_wall_ms, p95_wall_ms,
+			max_wall_ms, cpu_hours, peak_memory_bytes, nix_built_paths
+			FROM ui_ci_stages WHERE ${WINDOW} AND ${REPO} ORDER BY regressions DESC, repository, workflow, job, p95_wall_ms DESC, stage`,
+	},
+	ciWallTrend: {
+		title: "Job wall time",
+		description: "Successful attempts only.",
+		sql: jobTrend("p50_wall_ms, p95_wall_ms, max_wall_ms"),
+	},
+	ciResourceTrend: {
+		title: "Job-scope CPU hours and peak RAM",
+		sql: jobTrend("cpu_hours, peak_memory_bytes"),
+	},
+	ciNixTrend: {
+		title: "Nix paths built locally and substituted",
+		sql: jobTrend("nix_built_paths, nix_substituted_paths"),
 	},
 	drops: {
 		title: "Queue drops",

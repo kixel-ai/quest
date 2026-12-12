@@ -61,7 +61,7 @@ const key = (name: string) =>
 		.replace(/[\s.]+/g, "-")
 		.replace(/^claude-/, "");
 // Models the tables no longer list, which older records still name.
-const RETIRED = ["gpt-6.1-sol", "claude-haiku-5-5"];
+const RETIRED = ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "claude-haiku-5-5"];
 const KNOWN = new Map(
 	[
 		...[
@@ -76,7 +76,7 @@ const KNOWN = new Map(
 	].map((model) => [key(model), model]),
 );
 
-/** A listed, retired, or named model's ID for any spelling of it, as `openai/gpt-6.2-astra` or `GPT-6.1 Sol`, else the name. */
+/** A listed, retired, or named model's ID for any spelling of it, as `openai/gpt-6.3-astra` or `GPT-6.1 Sol`, else the name. */
 export const canonicalModel = (name: string): string => KNOWN.get(key(name)) ?? name;
 
 /** Whether two model names mean the same model, however each is spelled. */

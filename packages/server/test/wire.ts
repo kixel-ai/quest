@@ -16,11 +16,26 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
+// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
+	// The CI and land senders switch to these fields after the visibility server deploys.
+	ci:
+		| "stages"
+		| "cpuMs"
+		| "peakMemoryBytes"
+		| "ioReadBytes"
+		| "ioWriteBytes"
+		| "psiCpuMs"
+		| "psiMemoryMs"
+		| "psiIoMs"
+		| "nixBuiltPaths"
+		| "nixSubstitutedPaths"
+		| "nixDownloadedBytes";
+	queue: "snapshot";
 	records: "breakerVerdict";
-	reviews: "risk";
+	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
 /**
@@ -31,6 +46,8 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
+	ci: `stages.status=${string}`;
+	queue: `snapshot.entries.state=${string}`;
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
 	// quest reads no culprit's tier.
 	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;

@@ -1,0 +1,11 @@
+{
+	"name": "@kixel-ai/quest-protocol",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"./*": "./src/*.ts"
+	},
+	"scripts": {
+		"test": "cd ../.. && bun test packages/protocol"
+	}
+}

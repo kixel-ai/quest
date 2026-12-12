@@ -1,7 +1,7 @@
 # Context
 
 Engineering rules for every task; repository instructions add to them and win on conflict.
-Hooks inject this context and load matching topic packs and rules; `quest context <name>` prints any other (`--list` lists them).
+Hooks inject this context and the repository's primary language packs; `quest context <name>` prints any other topic pack (`--list` lists them).
 
 ## Engineering
 
@@ -9,7 +9,8 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Reproduce bugs first and fix the root cause, flaky tests included; mock time or await events in unit tests (reserve host-clock waits for real sockets, devices, or processes), and never mask flakes with retries, sleeps, timeouts, or looser assertions. **Attack the premise**: when two fixes fail alike, test their shared assumption.
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
-- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). **Test behavior, not implementation**; see each new check fail on a broken variant. Keep non-core work minimal.
+- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, seeded simulation, measurement, or a model or proof run against the code itself rather than a standalone spec that drifts). **Test behavior, not implementation**; see each new check fail on a broken variant. Keep non-core work minimal.
+- Make repo-wide refactors with AST codemods (such as `ast-grep`), not text find-and-replace.
 - Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped. **Minimize reader load**: inline single-caller wrappers, narrow mutable scope, unify repeated branching, and prefer removing shared mutable state to locking it.
 - Push back on reviewer findings, plans, and abstractions that add out-of-scope features, machinery for implausible compound failures, or complexity outweighing the risk; refute, file a follow-up, or escalate instead.
 - **Hyper-fixate on development velocity**: the faster we safely write and test code, the faster we release. Don't just work around friction (uncached/slow builds/tests/CI, CPU/RAM/concurrency caps, flakes, weak checks, manual work): fix if in scope, else add quests (with prerequisites) per `quest guide` Creation, ranked first in their milestone.
@@ -19,7 +20,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags, optional fields, or sentinel/reserved values so invalid states and misuse are unrepresentable; keep values shared across components in one fixture both sides test rather than a "mirrors X" comment.
 - Public API: prioritize the best long-term shape over permanent `foo_with_x` or shims. Change `foo` directly unless the repository's release policy forbids breaking changes; when it does, add the target API compatibly and deprecate the old one (or file a follow-up for the next semver break when they cannot coexist), removing deprecated APIs at the next semver break. Return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
-- Fix bugs, cleanups, and stale docs/comments in code you read in the PR unless out of scope, high-risk, design-blocked, or in another repo; add the rest as follow-ups, including bold ideas to improve workflows or prevent issues.
+- Fix bugs, cleanups, and stale docs/comments in code you read in the PR unless out of scope, high-risk, design-blocked, or in another repo; add the rest as follow-ups, including bold ideas to improve workflows or prevent issues. An inspect-only or read-only request edits and files nothing: report findings and follow-ups in the reply.
 - Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`. **Encode lessons in structure**, preferring architecture, then types, lints, tests, and prose last.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
@@ -40,17 +41,12 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Pull requests & Quests
 
 - Run the narrowest check covering each edit (wider for shared dependencies, feature flags, or wire contracts), rerun only what failed, and reread output instead of rerunning. Before marking a PR ready, run `/quest-review` and the full local checks once on its final head. Push only to an open PR (a merged one is recreated). More PR rules: `quest context pr`.
-- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. Follow-ups are never session tasks. Add each in-repo one as a quest in the PR that finds it, per `quest guide` Creation (an issue where there is no `quest/`; with no PR of your own, report it), and file cross-repo ones as GitHub issues. First verify each against the code, `quest/`, and open PRs, and drop speculative ones ("when a user asks", unrequested parity, unverified nice-to-haves). Search open issues before filing; file in this repository's owner's repositories or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
+- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. Follow-ups are never session tasks, and only PR or planning work files them. Add each in-repo one as a quest in the PR that finds it, per `quest guide` Creation (an issue where there is no `quest/`; with no PR of your own, report it), and file cross-repo ones as GitHub issues. First verify each against the code, `quest/`, and open PRs, and drop speculative ones ("when a user asks", unrequested parity, unverified nice-to-haves). Search open issues before filing; file in this repository's owner's repositories or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
 
 ## Checked
 
-- No em dashes in what you write: use a comma, colon, parentheses, or separate sentences. Text quoted from someone else keeps its em dashes on a `>` quote line.
-- End every GitHub post you author with a `(Written by <model> with <effort>)` line, naming the running model and its reasoning effort, or `(Written by <model>)` when the harness doesn't report the effort; never guess it.
 - Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.
 - Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.
-- Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.
 - Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.
-- Run `quest agent start` or `resume` in the foreground: it returns once the turn is queued. Collect each outcome with `quest agent wait <worktree>` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`, and run it again if the harness ends it: the agent keeps running. `tail --pid` on `/dev/null` blocks incoming messages.
-- Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.
-- Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.
+- Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.
 - In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.

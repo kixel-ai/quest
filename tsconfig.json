@@ -16,9 +16,9 @@
 	"include": [
 		"packages/cli/src",
 		"packages/core/src",
+		"packages/protocol/test",
 		"test",
-		"scripts/test.ts",
-		"scripts/release-lock.ts",
+		"scripts",
 		"node_modules/bun-types/test.d.ts",
 		"node_modules/bun-types/sqlite.d.ts"
 	]

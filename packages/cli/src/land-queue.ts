@@ -29,7 +29,7 @@ import {
 	git,
 	isHeld,
 	type LandMethod,
-	mergeBase,
+	MergeWorktree,
 	type Plan,
 	readPull,
 	type RemoteRead,
@@ -213,11 +213,16 @@ const unskipped = (message: string) =>
  * other author of its own commits, and each co-author they name, empty when there are none.
  */
 function coAuthors(root: string, base: string, head: string, author: Author): string {
-	const range = ["--no-merges", `${base}..${head}`];
-	const people = [
-		...git(root, ["log", "--format=%an <%ae>", ...range]).split("\n"),
-		...git(root, ["log", "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x0A)", ...range]).split("\n"),
-	].filter((line) => /<[^>]+>$/.test(line.trim()));
+	// One log: each commit's author on an `a` line and its co-author trailers on `t` lines, authors first.
+	const lines = git(root, [
+		"log",
+		"--format=a%an <%ae>%nt%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x0At)",
+		"--no-merges",
+		`${base}..${head}`,
+	]).split("\n");
+	const people = ["a", "t"]
+		.flatMap((kind) => lines.filter((line) => line.startsWith(kind)).map((line) => line.slice(1)))
+		.filter((line) => /<[^>]+>$/.test(line.trim()));
 	const seen = new Set([author.email.toLowerCase()]);
 	const trailers: string[] = [];
 	for (const person of people.map((line) => line.trim())) {
@@ -542,25 +547,30 @@ class Queue {
 		const date = this.date();
 		const members: Member[] = [];
 		let tip = plan.base.sha;
-		for (const entry of picks) {
-			const merged = mergeBase(root, entry.approved, tip);
-			if ("reason" in merged) {
-				if (members.length > 0) break;
-				const { pick } = await this.pickOf(entry);
-				await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
-				continue;
+		const worktree = new MergeWorktree(root, tip);
+		try {
+			for (const entry of picks) {
+				const merged = worktree.merge(entry.approved, tip);
+				if ("reason" in merged) {
+					if (members.length > 0) break;
+					const { pick } = await this.pickOf(entry);
+					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
+					continue;
+				}
+				const { pick, author } = await this.pickOf(entry);
+				const notes = merged.pruned.length
+					? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
+					: "";
+				const message = unskipped(
+					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
+				);
+				const parents = this.queue.method === "merge" ? [tip, entry.approved] : [tip];
+				const commit = this.commit(merged.tree, parents, author, message, date);
+				members.push({ entry, pick, author, message, commit, tree: merged.tree });
+				tip = commit;
 			}
-			const { pick, author } = await this.pickOf(entry);
-			const notes = merged.pruned.length
-				? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
-				: "";
-			const message = unskipped(
-				`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
-			);
-			const parents = this.queue.method === "merge" ? [tip, entry.approved] : [tip];
-			const commit = this.commit(merged.tree, parents, author, message, date);
-			members.push({ entry, pick, author, message, commit, tree: merged.tree });
-			tip = commit;
+		} finally {
+			worktree.close();
 		}
 		if (members.length === 0) return undefined;
 		return { base: plan.base.sha, members, tip, started: "" };

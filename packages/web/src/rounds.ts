@@ -8,6 +8,7 @@ import {
 	SETTLED,
 	type SeatRole,
 	type Status,
+	type Tier,
 } from "@kixel-ai/quest-core/core";
 import { countedReview, GitHubDeadline, type GitHubReader, history, reviewStatuses } from "@kixel-ai/quest-core/github";
 import { chunks } from "./chunks";

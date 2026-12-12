@@ -5,7 +5,7 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./paths";
-import { TASK_VISIBILITIES, type TaskVisibility } from "./task-cache";
+import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -139,13 +139,15 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
  * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
-export interface ManifestTask {
+export type ManifestTask = {
 	name: string;
 	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
 	tier: TaskTier | null;
 	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
 	phase: TaskPhase | null;
+	/** The labels `quest test --tag` selects a test by, such as `check`; none for a setup step. */
+	tags: string[];
 	/** The Bash script the task runs from the repository root. */
 	run: string;
 	/** The tasks that must pass first, which a run of this one also runs. */
@@ -162,8 +164,6 @@ export interface ManifestTask {
 	os: Host[];
 	/** What a runner's host needs beyond the OS, such as `kvm`, for a dispatcher to route on. */
 	capabilities: string[];
-	/** Whether the task runs in the repository's Nix dev shell. */
-	nix: boolean;
 	/**
 	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
 	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
@@ -174,6 +174,8 @@ export interface ManifestTask {
 	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
 	excludeUnits: string[];
+	/** Extra input patterns by workspace member, also read by its dependents. */
+	unitInputs: Record<string, string[]>;
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
@@ -197,7 +199,7 @@ export interface ManifestTask {
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
 	metrics: string | null;
-}
+} & ({ nix: true; devShell: string } | { nix: false; devShell: null });
 
 /** A manifest, or every reason it cannot be read. */
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
@@ -220,14 +222,16 @@ const SETUP_KEYS = [
 	"os",
 	"capabilities",
 	"nix",
+	"dev_shell",
 	"workspace",
 	"exclude_units",
+	"unit_inputs",
 	"environment",
 	"pass",
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "paths", "cache", "release_gate"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
@@ -319,13 +323,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 		return { ok: false, problems: [`${MANIFEST_FILE}:${error.line}:${error.column}: ${message}`] };
 	}
 	const read = new Reader();
-	// Named apart from other unknown keys, so a manifest written for `quest run` says where its tables went.
-	if (root.tasks !== undefined)
-		read.problem(
-			"top level",
-			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
-		);
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land", "tasks"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
 	const land = readLand(read, root.land ?? Object.create(null));
@@ -382,10 +380,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		read.problem("repo", "expected a table");
 		return repo;
 	}
-	// `release` is named apart from other unknown keys, so a manifest written for it says what replaced it.
-	read.keys("[repo]", table, [...REPO_KEYS, "release"]);
-	if (table.release !== undefined)
-		read.problem("[repo] release", "is now `stable`, the branch `main` promotes into (`stable` unless set)");
+	read.keys("[repo]", table, REPO_KEYS);
 	if (table.merge !== undefined) repo.merge = read.string("[repo] merge", table.merge) ?? repo.merge;
 	if (table.stable !== undefined) repo.stable = read.string("[repo] stable", table.stable) ?? repo.stable;
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
@@ -504,8 +499,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		read.problem(where, "expected a table");
 		return null;
 	}
-	// `cargo` is named apart from other unknown keys, so a manifest written for it says what replaced it.
-	read.keys(where, table, [...(kind === "test" ? TEST_KEYS : SETUP_KEYS), "cargo"]);
+	read.keys(where, table, kind === "test" ? TEST_KEYS : SETUP_KEYS);
 	const field = (key: string) => `${where} ${key}`;
 
 	let tier: TaskTier | undefined;
@@ -521,6 +515,13 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
 	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
+	let devShell = "default";
+	if (table.dev_shell !== undefined) {
+		if (!nix) read.problem(field("dev_shell"), "cannot select a dev shell with `nix = false`");
+		else if (typeof table.dev_shell !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(table.dev_shell))
+			read.problem(field("dev_shell"), "expected a single Nix attribute name, such as `rust`");
+		else devShell = table.dev_shell;
+	}
 
 	const list = (key: string, parse: (where: string, value: unknown) => string[]) =>
 		table[key] === undefined ? [] : parse(field(key), table[key]);
@@ -529,6 +530,11 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		kind,
 		tier: kind === "setup" ? null : (tier ?? "pr"),
 		phase: kind === "setup" ? null : phase,
+		tags: list("tags", (where, value) => {
+			const tags = read.labels(where, value);
+			if (Array.isArray(value) && value.length === 0) read.problem(where, "expected at least one tag");
+			return tags;
+		}),
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
@@ -538,9 +544,10 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		caches: list("caches", (where, value) => read.labels(where, value)),
 		os,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
-		nix,
+		...(nix ? { nix, devShell } : { nix, devShell: null }),
 		workspace: null,
 		excludeUnits: [],
+		unitInputs: Object.create(null),
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
 		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
 		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
@@ -574,11 +581,6 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			);
 		else if (gate !== undefined) task.releaseGate = gate;
 	}
-	if (table.cargo !== undefined)
-		read.problem(
-			field("cargo"),
-			'`cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
-		);
 	if (table.workspace !== undefined) {
 		const kind = WORKSPACES.find((each) => each === table.workspace);
 		if (kind !== undefined) task.workspace = kind;
@@ -590,17 +592,22 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		);
 		if (task.workspace === null) read.problem(field("exclude_units"), "applies only to a task with `workspace`");
 	}
+	if (table.unit_inputs !== undefined) {
+		const at = field("unit_inputs");
+		if (task.workspace === null) read.problem(at, "applies only to a task with `workspace`");
+		if (!isTable(table.unit_inputs)) read.problem(at, "expected a table of input patterns by unit name");
+		else
+			for (const [name, patterns] of Object.entries(table.unit_inputs)) {
+				if (read.string(at, name) !== undefined)
+					task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+			}
+	}
 	if (task.workspace !== null) {
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
 		if (task.metrics !== null)
 			read.problem(
 				field("metrics"),
 				"a workspace task runs many units at once, so no metrics file can be one unit's",
-			);
-		if (/\bQUEST_CRATE\b/.test(run))
-			read.problem(
-				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task's run names its units in `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, every selected crate at once, or for JS, `QUEST_BUN_FILTERS`, one package per run unless the task declares a junit report",
 			);
 	}
 	return task;
@@ -743,6 +750,8 @@ export interface TaskPick {
 	tier: TaskTier;
 	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
+	/** Keep only the picked tasks carrying any of these tags, before adding what they run after, or null for all. */
+	tags: readonly string[] | null;
 	/** The paths the change touched, both sides of a rename included, or null to pick every task of the tier. */
 	changed: readonly string[] | null;
 	/** The operating systems to run on; a task runs where it lists one of them. */
@@ -754,12 +763,14 @@ export interface TaskPick {
  * also reads the workspace's root files, whose effect on each unit its digest tells.
  */
 function touches(task: ManifestTask, path: string): boolean {
-	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+	const hit = (patterns: string[]) => patterns.some((pattern) => matches(pattern, path));
 	return (
-		(scope === null ||
-			scope.some((pattern) => matches(pattern, path)) ||
+		(task.paths === null ||
+			hit(task.paths) ||
+			hit(task.inputs) ||
+			Object.values(task.unitInputs).some(hit) ||
 			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
-		!task.exclude.some((pattern) => matches(pattern, path))
+		!hit(task.exclude)
 	);
 }
 
@@ -825,7 +836,7 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell:
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
  * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
  * `[repo] shell` path picks every Nix task.
- * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
+ * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
@@ -853,6 +864,13 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
 			tested,
 		);
+	}
+	const tags = pick.tags;
+	if (tags !== null) {
+		// A misspelt tag would otherwise read as no affected test.
+		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
+		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
+		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();

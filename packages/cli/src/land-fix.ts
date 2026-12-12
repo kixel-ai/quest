@@ -128,8 +128,10 @@ export function knownFlaky(root: string): KnownFlaky[] {
 }
 /** The longest Markdown comment a result may ask the daemon to post on its PR. */
 export const COMMENT_LIMIT = 4000;
-/** The longest failure signature a result may name, short enough to quote in a handback. */
+/** The longest failure signature a result keeps, short enough to quote in a handback; a longer one is truncated. */
 const FAILURE_LIMIT = 200;
+/** How much of a rejected value an error quotes. */
+const QUOTE_LIMIT = 60;
 
 /**
  * Why a PR requeued unchanged failed with no fault of its own: a test that comes and goes (`flaky`), a
@@ -176,6 +178,22 @@ function json(text: string): unknown {
 	}
 }
 
+/** The value as JSON, cut to `QUOTE_LIMIT` characters so an error never echoes a whole log line. */
+const quote = (value: unknown) => {
+	const clip = (text: string) => {
+		const chars = [...text];
+		return chars.length > QUOTE_LIMIT ? `${chars.slice(0, QUOTE_LIMIT).join("")}…` : text;
+	};
+	return typeof value === "string" ? JSON.stringify(clip(value)) : clip(JSON.stringify(value));
+};
+
+/** Why a `failure` is unusable, or undefined. Checks the raw value, since `signature()` would hide newlines and tabs. */
+function failureRejection(failure: unknown): string | undefined {
+	if (typeof failure !== "string") return "must be a string";
+	if (/[\u0000-\u001f\u007f]/.test(failure)) return "must not contain control characters, newlines included";
+	if (!signature(failure)) return "must not be empty";
+}
+
 /** Reject extra fields, multiline reasons, and oversized values in one PR's result entry. */
 function validate(item: any, known: KnownFlaky[]): void {
 	const fields =
@@ -207,13 +225,9 @@ function validate(item: any, known: KnownFlaky[]): void {
 		metadata.push("log");
 	}
 	if ("failure" in item) {
-		if (
-			typeof item.failure !== "string" ||
-			!signature(item.failure) ||
-			item.failure.length > FAILURE_LIMIT ||
-			/[\u0000-\u001f\u007f]/.test(item.failure)
-		)
-			throw new Error("invalid fixer failure");
+		// Over-long values are not rejected: `parseFixResult` truncates them after normalizing.
+		const reason = failureRejection(item.failure);
+		if (reason) throw new Error(`invalid fixer failure ${quote(item.failure)}: ${reason}`);
 		metadata.push("failure");
 	}
 	if ("cause" in item) {
@@ -272,7 +286,8 @@ export function parseFixResult(text: string, numbers: number[], known: KnownFlak
 			throw new Error("invalid or duplicate fixer PR");
 		seen.add(item.number);
 		validate(item, known);
-		if ("failure" in item) item.failure = signature(item.failure);
+		// Whole characters, so a cut never splits a surrogate pair.
+		if ("failure" in item) item.failure = [...signature(item.failure)].slice(0, FAILURE_LIMIT).join("").trimEnd();
 	}
 	return value as FixResult[];
 }

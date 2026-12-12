@@ -60,13 +60,13 @@ import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
+	ADVICE,
 	DEFAULT_SIZE,
 	type Ladder,
 	type Model,
 	REVIEWS,
 	type ReviewModel,
 	type Shift,
-	TIEBREAKER,
 	fill,
 	higher,
 	reviewShift,
@@ -77,6 +77,7 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
+import { SANDBOX_EXEC, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -87,6 +88,7 @@ import {
 	crossPrompt,
 	disputed,
 	findingId,
+	needsDecision,
 	openIndexed,
 	parseCross,
 	parseTiebreak,
@@ -624,14 +626,14 @@ export interface ReviewDependencies {
 	 */
 	contributor?: (root: string, base: string, branch: string) => Promise<Contributor | null>;
 	/**
-	 * Queues a session for the record sender, as the stop hook does an interactive one, since no hook runs in a
+	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
 }
 
 /**
- * A session `quest review` started, for the record sender: its checkout, its first instant, epoch ms, and the PR
+ * A session `quest review` started, for a records flush: its checkout, its first instant, epoch ms, and the PR
  * branch and role it worked in, which the sender cannot infer from a review checkout or a record not yet written.
  */
 export interface Started {
@@ -841,6 +843,11 @@ export async function savedReview(
 	return { level, rounds: parts.join("\n\n") };
 }
 
+interface SavedTiebreak extends Tiebreak {
+	/** Body findings still needing fixes, by current response number. Absent when only --accept can settle it. */
+	outstanding?: number[];
+}
+
 /**
  * A branch's review sessions, one per reviewer, kept in the clone's common Git directory so every worktree
  * resumes them. They are in the order the last run reported them, which numbers their findings.
@@ -865,7 +872,7 @@ interface State {
 	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
 	checkpoint?: Checkpoint;
 	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
-	tiebreaks?: Tiebreak[];
+	tiebreaks?: SavedTiebreak[];
 }
 
 /**
@@ -894,7 +901,7 @@ interface Session {
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
-	/** The instant, epoch ms, before its latest round's turn, so the record sender reads all of it. */
+	/** The instant, epoch ms, before its latest round's turn, so a records flush reads all of it. */
 	started: number;
 	/**
 	 * Each round's head, merge base, the level that seated it, whether `--harness` ran it alone, findings, and optional
@@ -994,6 +1001,8 @@ interface Turn {
 	 * instead of the checkout.
 	 */
 	workspace?: { dir: string; cwd: string };
+	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
+	sandbox?: string;
 }
 
 interface Reply {
@@ -1034,6 +1043,8 @@ interface Asker {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	/** The Seatbelt profile that keeps the CLI's run in `dir`, where this host needs one. */
+	sandbox?(dir: string, env: NodeJS.ProcessEnv): string | undefined;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1444,8 +1455,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 				dir,
 				env,
 				"",
-				undefined,
-				signal,
+				{ signal },
 			);
 		const unavailable = (reason: string) =>
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
@@ -1684,6 +1694,9 @@ const AGY_AGENT = "quest-advisor";
 /** The settings file in a turn's directory, which holds its deny rules. */
 const AGY_SETTINGS = "settings.json";
 
+/** The reply's schema in a turn's directory. */
+const AGY_SCHEMA = "schema.json";
+
 /**
  * Where, under the home directory, CLIs and tools keep a login or key, denied even before one exists: the rules hold
  * only what a turn's start lists, so a sign-in while the turn runs, as to Codex, would otherwise be readable where
@@ -1720,10 +1733,59 @@ export function beside(root: string, later: string[] = []): string[] {
 	const outside = (path: string) => !through.includes(path) && path !== root && !path.startsWith(`${root}/`);
 	const listed = through.flatMap((dir) => {
 		const names = entries(dir);
-		caseSensitive(dir, names);
+		// Seatbelt denies a read by the path it resolves to, however it is spelled.
+		if (!SEATBELT) caseSensitive(dir, names);
 		return names.map((name) => join(dir, name));
 	});
 	return [...new Set([...listed, ...later].filter(outside))].sort();
+}
+
+/**
+ * Whether agy runs under Seatbelt, as on macOS, whose default volume matches names case-insensitively: its rules then
+ * keep agy's reads to the turn's directory and agy's own files, whatever spelling a read uses.
+ */
+const SEATBELT = process.platform === "darwin";
+
+/** The home directory agy keeps its state under, resolved. */
+function agyHome(env: NodeJS.ProcessEnv): string {
+	if (!env.HOME || !existsSync(env.HOME))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			"agy cannot be confined without HOME, under which it keeps its state",
+		);
+	return realpathSync(env.HOME);
+}
+
+/**
+ * Refuse a host where Seatbelt cannot confine agy: one without `sandbox-exec`, or where agy keeps its login in a file,
+ * as when signed in over ssh with the keychain locked, since agy must read that file and a read of it under another
+ * spelling passes agy's rules, so the sandbox denies it.
+ */
+function seatbelt(env: NodeJS.ProcessEnv): void {
+	if (!existsSync(SANDBOX_EXEC))
+		throw new ReviewerUnavailableError("agy", "not supported", `agy cannot be confined without ${SANDBOX_EXEC}`);
+	const token = agyToken(agyHome(env));
+	if (existsSync(token))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			`agy keeps its login in ${token}, which its file tool could read under another spelling of the path; ` +
+				"sign in to agy where the login keychain is unlocked, as in a desktop session, and remove that file",
+		);
+}
+
+/** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
+function agySandbox(dir: string, env: NodeJS.ProcessEnv): string | undefined {
+	if (!SEATBELT) return undefined;
+	const program = installed("agy", env);
+	let programs: ReturnType<typeof agyPrograms>;
+	try {
+		programs = agyPrograms(program, env);
+	} catch (error) {
+		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
+	}
+	return agyProfile({ programs, turn: dir, home: agyHome(env) });
 }
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
@@ -1771,7 +1833,7 @@ function caseSensitive(dir: string, names: string[]): void {
 			"agy",
 			"not supported",
 			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
-				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
+				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux, or on macOS, where Seatbelt confines it`,
 		);
 	}
 }
@@ -1930,20 +1992,24 @@ function agyAgent(context: Context): string {
  * would otherwise load, and whose files its permission checks would refuse to read without approval, which print mode
  * cannot give, so permissions are skipped and the agent's tool list and `agySettings` bound it. The turn's directory
  * holds an {@link exported} head beside the workspace, so no configuration it plants lies under the workspace. The
- * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux.
+ * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
+ * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, flags: string[]): Turn {
+export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
 	const files: Record<string, string> = {
 		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
 		...headList(context),
 	};
 	// Created last, since a turn that is never run leaves its directory behind.
 	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
+	let sandbox: string | undefined;
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env);
 		exported(context, dir);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
@@ -1968,11 +2034,12 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
-			...flags,
+			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
 		workspace: { dir, cwd: join(dir, "workspace") },
+		sandbox,
 	};
 }
 
@@ -2049,14 +2116,16 @@ const agy: Asker = {
 	supported: (dir, env) => {
 		agyVersion(dir, env);
 		beside(dir);
+		if (SEATBELT) seatbelt(env);
 	},
+	sandbox: agySandbox,
 	login: "agy",
 	credentials: [],
 	routeCredentials: [],
 	connection: [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
+	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2180,11 +2249,11 @@ async function run(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
-	reader?: Reader,
-	signal?: AbortSignal,
+	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
 ): Promise<{ code: number; stderr: string }> {
 	signal?.throwIfAborted();
-	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
 	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
 	// which Bun reports as one or the other depending on the platform.
 	let child: ReturnType<typeof spawnPiped<Blob>>;
@@ -2361,7 +2430,11 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, env, "", reader, signal);
+			const { code, stderr } = await run(reviewer.status, dir, env, "", {
+				reader,
+				signal,
+				sandbox: reviewer.sandbox?.(dir, env),
+			});
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2431,7 +2504,11 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	let ran: { code: number; stderr: string };
 	try {
 		const at = call.workspace?.cwd ?? cwd;
-		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, reader, cli.signal);
+		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
+			reader,
+			signal: cli.signal,
+			sandbox: call.sandbox,
+		});
 	} catch (error) {
 		// A sibling's failure cancelled this turn, which may have spent tokens in the session it had opened.
 		if (cli.signal?.aborted) {
@@ -3249,6 +3326,10 @@ export function parseState(value: unknown): State {
 					(each) =>
 						typeof each?.head === "string" &&
 						typeof each.mergeBase === "string" &&
+						(each.body === undefined || typeof each.body === "string") &&
+						(each.retired === undefined || each.retired === true) &&
+						(each.outstanding === undefined ||
+							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
 						Array.isArray(each.rulings),
 				))) &&
 		(state.history === undefined ||
@@ -3319,6 +3400,7 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 	return size as Size;
 }
 
+/** A one-turn question to a model in a new session, answered in `schema`. */
 export interface Question<T = unknown, E extends Model = ReviewModel> {
 	/** Where its CLI runs, and where the schema file is saved. */
 	cwd: string;
@@ -3690,7 +3772,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
 	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
-	let tiebreaks = prior?.tiebreaks ?? [];
+	const tiebreaks = prior?.tiebreaks ?? [];
+	// Another cross-check of the same diff does not settle a hand-back by itself.
+	const holdsDiff = (each: Tiebreak) =>
+		each.decide &&
+		each.head === head &&
+		each.mergeBase === mergeBase &&
+		each.accepted === undefined &&
+		!each.retired;
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -3753,8 +3842,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handedBack = handBack(tiebreaks, head, mergeBase);
-		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
+		const handBacks = tiebreaks.filter(holdsDiff);
+		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
@@ -3841,8 +3930,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) => {
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
-				if (handedBack !== undefined)
-					tiebreaks = [...tiebreaks.slice(0, -1), { ...handedBack, accepted: options.accept! }];
+				for (const each of handBacks) each.accepted = options.accept!;
 				save(statePath, state(storedSessions(), tallies, kept, unposted ? unsent() : left));
 			},
 		};
@@ -3900,34 +3988,44 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	}
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
-	const round = checkpoint.round + (ran.some((each) => !each.unchanged) ? 1 : 0);
+	const reviewed = ran.some((each) => !each.unchanged);
+	const round = checkpoint.round + (reviewed ? 1 : 0);
 	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
 	// --harness run has no peer.
-	const tiebreak =
-		auto && done.length === 2 && ran.some((each) => !each.unchanged)
-			? await crossCheck(
-					{
-						...shared,
-						level,
-						signal: options.signal,
-						keep: (session) => {
-							const path = spentFile(statePath);
-							mkdirSync(dirname(path), { recursive: true });
-							appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
-						},
+	const paired = auto && done.length === 2 && reviewed;
+	const tiebreak = paired
+		? await crossCheck(
+				{
+					...shared,
+					level,
+					signal: options.signal,
+					keep: (session) => {
+						const path = spentFile(statePath);
+						mkdirSync(dirname(path), { recursive: true });
+						appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
 					},
-					seats,
-					ran,
-					options.responses,
-				)
-			: undefined;
-	if (tiebreak !== undefined) {
-		tiebreaks = [...tiebreaks, tiebreak];
-		done = done.map((each, r) => closeRuled(each, tiebreak, r));
+				},
+				seats,
+				ran,
+				options.responses,
+			)
+		: undefined;
+	if (tiebreak !== undefined) done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	const rounds = done.map((each) => each.round);
+	if (reviewed) {
+		for (const prior of tiebreaks) {
+			if (!prior.outstanding) continue;
+			if (!paired || options.fresh || !holdsDiff(prior)) delete prior.outstanding;
+			else reconcile(prior, given.body, rounds);
+		}
 	}
-	// A run that cross-checks nothing, as a rerun of the unchanged diff, keeps its pending hand-back, so only an
-	// attested --accept passes it.
-	const holding = tiebreak ?? handBack(tiebreaks, head, mergeBase);
+	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
+	const heldBack = tiebreaks.filter(holdsDiff).at(-1);
+	let holding = tiebreak;
+	if (heldBack) {
+		const { outstanding: _, ...ruling } = heldBack;
+		holding = ruling;
+	}
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
@@ -3957,7 +4055,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const rounds = done.map((each) => each.round);
 	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
 	const gate: Checkpoint = {
 		...checkpoint,
@@ -4049,18 +4146,33 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/**
- * The tiebreaker's hand-back of the diff of `head` from `mergeBase` the maintainer has not accepted, if the branch's
- * latest ruling is one.
- */
-function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebreak | undefined {
-	const latest = tiebreaks.at(-1);
-	return latest?.decide === true &&
-		latest.head === head &&
-		latest.mergeBase === mergeBase &&
-		latest.accepted === undefined
-		? latest
-		: undefined;
+/** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
+function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
+	if (!tiebreak.decide || !tiebreak.body || tiebreak.redesign.needed) return tiebreak;
+	const disputed = tiebreak.rulings.filter(needsDecision);
+	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
+	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
+	const outstanding = disputed.map((each) => open.indexOf(findingId(each.round, each.finding - 1)) + 1);
+	return { ...tiebreak, outstanding };
+}
+
+/** Follow a disputed finding across body edits until its seat verifies a fix. Losing its trail leaves it locked. */
+function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): void {
+	const open = rounds.flatMap(openFindings);
+	const answers = rounds.flatMap((each) => (each.unchanged ? [] : (each.earlier?.findings ?? [])));
+	const remaining: number[] = [];
+	for (const number of prior.outstanding!) {
+		const answer = answers.find((each) => each.number === number);
+		if (answer?.disposition === "fixed" && body !== null && body !== prior.body) continue;
+		const carried = open.findIndex((each) => each.carries === number && each.file === "PR body");
+		if (carried < 0) {
+			delete prior.outstanding;
+			return;
+		}
+		remaining.push(carried + 1);
+	}
+	prior.outstanding = remaining;
+	if (!remaining.length && !open.length && body !== null && body !== prior.body) prior.retired = true;
 }
 
 /** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
@@ -4102,7 +4214,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 async function crossCheck(
 	shared: Pick<
 		Shared,
-		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "dir" | "env" | "queued"
+		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "given" | "dir" | "env" | "queued"
 	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
@@ -4149,7 +4261,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for the record sender and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -4258,11 +4370,15 @@ async function crossCheck(
 	const summary = checked.map((each) => each?.summary ?? null);
 	const disputes = disputed(rounds, checks);
 	const none = { needed: false, reason: "" };
+	const reviewed = {
+		head: change.head,
+		mergeBase: change.mergeBase,
+		...(shared.given.body !== null && { body: shared.given.body }),
+		checks: summary,
+	};
 	if (disputes.length === 0)
 		return {
-			head: change.head,
-			mergeBase: change.mergeBase,
-			checks: summary,
+			...reviewed,
 			advisor: null,
 			skipped: [],
 			rulings: [],
@@ -4276,7 +4392,7 @@ async function crossCheck(
 	const start = Date.now();
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
-		answer = await question(TIEBREAKER[shared.level], {
+		answer = await question(ADVICE[shared.level].models, {
 			schema: TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
@@ -4306,9 +4422,7 @@ async function crossCheck(
 	}
 	const { rulings, decide } = ruled(disputes, answer.value);
 	return {
-		head: change.head,
-		mergeBase: change.mergeBase,
-		checks: summary,
+		...reviewed,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
@@ -4652,7 +4766,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	};
 
 	const usage: Usage[] = [];
-	// Every round runs in a fresh CLI session, queued for the record sender whatever its turns end in, since each spent
+	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
@@ -4814,7 +4928,7 @@ export function nextStep(
 	if (tiebreak?.decide === true) {
 		const why = [
 			...tiebreak.rulings
-				.filter((each) => each.severity === "high" || each.irreversible)
+				.filter(needsDecision)
 				.map(
 					(each) =>
 						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.irreversible ? "irreversible " : ""}${each.severity} ${located(each)} ${each.title}`,

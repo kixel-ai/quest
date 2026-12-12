@@ -1,7 +1,7 @@
 // The `quest` command line: argument parsing and output around the core.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -82,10 +82,8 @@ import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
+import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
-import { formatLintFinding, lintRepo } from "./lint";
-import { mise } from "./mise";
-import { scaffoldRepo } from "./scaffold";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -148,21 +146,21 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
-	runHook,
+	checkPin,
+	hook as handleHook,
+	PIN_COMMANDS,
 	setup,
-	startContext,
 	targets,
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
-import { readCalls } from "./calls";
-import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
-import { runQuota } from "./quota";
-import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
+import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
+import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
+import { lockFile } from "./lock";
+import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
-import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { pinProblems, remoteTag } from "./quest-pins";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -170,7 +168,7 @@ import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
 import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
+import { CONTEXT_PACKS, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
@@ -208,6 +206,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
+	};
+	// Only the installed CLI starts a flush of itself; under test nothing runs one.
+	const flushRecords = (): void => {
+		if (out.entry) startFlush(process.env, out.entry);
 	};
 	const withQuestions = async <T>(
 		run: (ask: (question: string) => Promise<string | null>) => Promise<T>,
@@ -300,25 +302,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds twice its CPU count or available memory is below the command's " +
-				"reservation: min(2 GiB, RAM/4), or on Linux, once the same command's recent runs measured their peak, " +
-				"that peak plus a quarter, up to min(4 GiB, RAM/4). " +
-				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
-				"wait, plus the runnable tasks beyond the CPU count waiting for one (procs_running); elsewhere it is the 1-minute load " +
-				"average, which Windows reports as 0. Each admission in the last 15 seconds on Linux, or the last minute elsewhere, " +
-				"as the load average lags, counts as one more unit of load and, while it runs, " +
-				"for a minute its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
-				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
-				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, so a lull between a command's " +
-				"phases does not free its CPUs. Gate by CPU, " +
-				"not run time: leave model calls, such as " +
-				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
-				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
-				"no configuration.\n\n" +
+			"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
+				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
+				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
+				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
+				"also waits for available memory of its working set, and those queued ahead of it, on top of the working set of each " +
+				"command admitted in the last minute (10 seconds for a light one), and on Linux while memory pressure (PSI some " +
+				"avg10) is 10% or more, unless it is that first command, which on macOS with nothing gated running also skips the memory wait. A " +
+				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
+				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
+				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
+				"8 runs each took under 10 seconds on at most 1 CPU and 512 MiB also starts ahead of its turn on CPU room the " +
+				"first queued command cannot use, and waits only for its own memory. Gate by CPU, not run time: leave " +
+				"model calls, such as quest review, long-running servers, and quick tools such as formatters out of the " +
+				"gate. Nested gate calls run immediately and only have a deadline if given --timeout. Limits come from " +
+				"the host; there is no configuration.\n\n" +
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
-				"that lands PRs should set, the command waits for memory but never for load, and gets " +
-				"MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
+				"that lands PRs should set, the command starts past the queue and the CPU budget, waiting only for available memory " +
+				"of its working set, at most min(4 GiB, RAM/4), and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
 				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
 				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
@@ -356,11 +357,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run the tests the repository's quest.toml declares in [tests.<name>] for a tier, and the [setup.<name>] " +
 				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
-				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
+				"nix = false. Both tests and setup steps can select a Nix shell with dev_shell (default: default). " +
+				"A task (a test or a setup step) starts once every task it runs after passed, so " +
 				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
-				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
+				"Unless given --all or explicit units, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
-				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
+				"test is affected when a changed path matches its paths, inputs or unit_inputs, or any path when it declares no " +
 				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
 				"no tier, paths, or cache. It runs when a selected test must execute and depends on it, or --only " +
@@ -373,9 +375,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
+				"task's units, and --all with it takes every unit. --tag filters the selection (including --only) " +
+				"to tests matching any requested tag. Each tag must appear on at least one test in quest.toml. " +
+				"Quest then adds all prerequisites, including untagged tasks.\n\n" +
+				"Repeat --unit to run exactly those units of each selected workspace task, without a diff. " +
+				"Prerequisites run as usual, in full. Unknown or excluded names fail the run. --units-empty skips " +
+				"the entire run. Neither form combines with --all, --base or --query. A workspace task's unit_inputs " +
+				"table maps member names to extra input patterns for that member and its dependents.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
-				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
+				"QUEST_BASE (the merge base, only with a diff), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
 				"root and every variable nix derivation show gives for its flake's shell matches, it runs directly; " +
 				"otherwise it runs in the dev shell's captured environment over the caller's whole one, or through " +
@@ -407,8 +415,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
-				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"Cargo.toml takes every crate, as does a task " +
+				"another task runs after or that a change reaches through a task it runs after. A Cargo.lock change selects the crates whose resolved packages it changes, with their dependents, or every crate where its base or format is unknown or it disagrees with cargo metadata. " +
+				"Cached passes cover " +
 				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
 				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
@@ -419,7 +428,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
-				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
+				"it alone, and a bun.lock change selects the packages whose locked closure it changes against the base's bun.lock, or every package where the base has none or they differ outside packages and workspaces. Each digest reads its directory and those of the " +
 				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
 				"sources those import, and the bun.lock packages its closure resolves to. Each miss runs at once in a " +
 				"run of its own, with QUEST_UNITS naming it and QUEST_BUN_FILTERS holding its --filter=<package>, " +
@@ -432,10 +441,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
+				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
-				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
-				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
+				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
+				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
@@ -452,9 +462,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
 				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
-				"--no-cache bypasses both caches. " +
-				"--no-remote-cache keeps disk caching. --no-local-cache skips both disk caches (passes and dev-shell " +
-				"environments) and uses the remote cache for reads only. " +
+				"--no-cache bypasses all caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
+				"and uses the remote cache for reads only. " +
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
@@ -463,14 +473,32 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
-				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
+				"{include: [{task, os, tier, tags, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
+		.addOption(
+			new Option("--unit <name>", "Run exactly this crate or package instead of diffing (repeatable)")
+				.argParser((value: string, previous: string[] = []) => [...previous, nonEmpty(value)])
+				.conflicts(["all", "base", "query", "unitsEmpty"]),
+		)
+		.addOption(
+			new Option("--units-empty", "Select no workspace units and run nothing").conflicts([
+				"all",
+				"base",
+				"query",
+			]),
+		)
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
+			(value: string, previous: string[]) => [...previous, value],
+			[],
+		)
+		.option(
+			"--tag <tag>",
+			"Keep only the picked tests carrying this tag, or any other --tag given (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)
@@ -495,7 +523,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(options: {
 				tier: TaskTier;
 				all?: boolean;
+				unit?: string[];
+				unitsEmpty?: boolean;
 				only: string[];
+				tag: string[];
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
@@ -511,7 +542,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						root: root(),
 						tier: options.tier,
 						all: options.all ?? false,
+						units: options.unitsEmpty || options.unit ? new Set(options.unit) : undefined,
 						only: options.only.length === 0 ? null : options.only,
+						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
@@ -556,32 +589,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 		});
 
-	program
-		.command("mise")
+	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
+	cache
+		.command("serve")
+		.summary("Serve quest test passes over HTTP on loopback or a tailnet")
 		.description(
-			"Sync mise.toml's [tools] and mise.lock from the current system's flake.nix dev shell. " +
-				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
-				"Checking uses locally cached Nix inputs and does not run mise.",
+			"Bind directly to a loopback or Tailscale IP and print the URL for QUEST_TASK_CACHE_URL. " +
+				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
+				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
+				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
+				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
 		)
-		.option("--check", "Verify the mise files from cached Nix inputs")
-		.option("--no-lock", "Skip generating or checking mise.lock")
+		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
+		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
 		.option(
-			"--platform <list>",
-			"Comma-separated platforms to lock or check, overriding settings.lockfile_platforms",
+			"--max-bytes <bytes>",
+			"Pass size budget, least recently used evicted first",
+			positiveInteger("max-bytes"),
+			256 * 1024 * 1024,
 		)
-		.option("--shell <name>", "Nix dev shell to read", "default")
-		.action((opts: Parameters<typeof mise>[1]) => {
-			pending = mise(root(), opts, process.env)
-				.then(() => 0)
-				.catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
+		.option("--read-token-file <path>", "Read-only token for QUEST_TASK_CACHE_URL_TOKEN", nonEmpty)
+		.option("--write-token-file <path>", "Read-write token for QUEST_TASK_CACHE_URL_WRITE_TOKEN", nonEmpty)
+		.action((options: CacheOptions) => {
+			settle(serveCache(options, print, warn), () => undefined);
 		});
-
-	program
-		.command("cache")
-		.summary("Publish to Kixel Quest's Nix binary cache")
+	cache
 		.command("push")
 		.summary("Publish quest.toml's [repo] cache outputs, or the store paths given, to nix.kixel.quest")
 		.argument("[paths...]", "Store paths the job already built and keeps rooted, published instead of [repo] cache")
@@ -593,8 +625,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks, holding no storage key and no signing key. Given store paths, such as outputs a job built " +
 				"with flake overrides quest cannot name, it builds nothing and publishes their closures instead; the " +
 				"job keeps each one rooted until the push ends.\n\n" +
-				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
-				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Run it directly in the repository's .github/workflows/nix-cache.yml with permissions: id-token: write. " +
+				"It authenticates each request with the job's OIDC token for the audience kixel.quest, failing before " +
+				"it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
 				"the CI cache, which expires a path 30 days after its last upload, and its protected v* tag run, or a tag run " +
 				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
@@ -630,23 +663,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("lint")
-		.summary("Check static repository hygiene and shared config invariants")
-		.description(
-			"Run static repository hygiene checks (em dashes, oversized or compiled binaries, " +
-				"managed config drift, repo config invariants, and auto-detected Rust invariants) and exit non-zero on any finding.",
-		)
-		.action(() => {
-			const findings = lintRepo(root());
-			if (findings.length === 0) {
-				print("quest: lint passed");
-				return;
-			}
-			for (const finding of findings) warn(formatLintFinding(finding));
-			code = 1;
-		});
-
-	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
@@ -659,11 +675,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs and opted-in managed configs with what " +
-				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
+				"A repository's own check also compares its skill stubs with what " +
+				"this binary ships, reporting missing, outdated, or retired stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs or configs follow the PR's own skills and templates, and also skips the quest.toml " +
+				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. " +
 				"It also reads the repository's quest.toml, if any, as quest test does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
@@ -688,10 +704,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option(
-			"--no-stubs",
-			"Skip the comparison of skill stubs and managed configs with this binary's, and skip the quest.toml check",
-		)
+		.option("--no-stubs", "Skip the comparison of skill stubs with this binary's, and skip the quest.toml check")
 		.option(
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
@@ -1302,7 +1315,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Hand a PR this session holds to reviewers")
 		.description(
 			"Hand a PR this session holds to reviewers: remove the body's Waiting section and mark a " +
-				"draft ready for review. The hold stays; it prints the token again. Without a token, it only marks " +
+				"draft ready for review. Refuses a PR whose ## Caused by section names a culprit without an allowed finder. " +
+				"The hold stays; it prints the token again. Without a token, it only marks " +
 				`a draft ready, refusing while any session holds the PR, and prints nothing.\n\n${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -1326,7 +1340,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
-				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
+				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests, or whose ## Caused by section names a culprit without an allowed finder. It also refuses while an unanswered finding on the head from an online reviewer " +
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
@@ -1884,7 +1898,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
-				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
+				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, QUEST_GATE_STAGE, " +
 				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's.\n\n" +
 				"A queued turn first waits until the host can carry the agent, as agent admit describes, " +
 				"before claiming the worktree; stop ends it while it waits.\n\n" +
@@ -1915,13 +1929,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
 	};
 	const agentDependencies = () =>
-		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
-			try {
-				queue(stopped, process.env, { quiet: true });
-			} catch {
-				// Record queuing must never fail a finished agent turn.
-			}
-		});
+		processDependencies(
+			{ stdout: out.stdout, stderr: out.stderr },
+			out.entry,
+			(stopped) => {
+				try {
+					queue(stopped, process.env, { quiet: true });
+				} catch {
+					// Record queuing must never fail a finished agent turn.
+				}
+			},
+			() => {
+				if (existsSync(flushRequest(process.env))) flushRecords();
+			},
+		);
 	const agentFailure = (error: unknown) => {
 		if (error instanceof AgentInputError) {
 			out.stderr(`error: ${error.message}\n`);
@@ -2018,13 +2039,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Wait until this host can carry one more agent, for a coordinator to run before it starts or resumes " +
 				"an agent of its own, such as a sub-agent; start and resume do the same themselves. The host has room " +
-				"while its memory, including on Linux the cap of the user's background.slice where gated commands run " +
-				"in it, would admit a gated command with no recorded peak (a whole budget) at once, counting as one recent admission each every " +
-				`agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work until ` +
-				"its first build; an agent start or resume runs counts only until its turn ends. CPU load and commands " +
-				"queued for quest gate do not count, except on macOS, where the gate reads no memory, and Windows: there the " +
-				"host has room while quest gate would admit a command at once, counting every queued command and " +
-				"each such agent as one recent admission. Agents already running are never paused.\n\n" +
+				"while its available memory, including on Linux the cap of the user's background.slice where gated " +
+				"commands run in it, leaves min(4 GiB, RAM/4) after taking that much " +
+				`for every agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work ` +
+				"until its first build; an agent start or resume runs counts only until its turn ends. On macOS, with no " +
+				"such agent, the next starts whatever memory vm_stat reports. The admissions " +
+				"and queue of quest gate do not count. Agents already running are never paused.\n\n" +
 				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
 		)
 		.action(() => {
@@ -2085,7 +2105,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
 				"); review (all listed seats run together: " +
 				reviewLevels +
-				"); advice (used by quest advise and thinking/planning quests: " +
+				"); advice (used by quest advise, thinking/planning quests, and the review tiebreaker: " +
 				advisorLevels +
 				"). A spawn starts a quest on the first entry of its role (code or advice) that can run, as quest unblocked --json lists them, and an " +
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
@@ -2195,7 +2215,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
-				"sender would send for it. A reviewer session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
+				"flush would send for it. A reviewer session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -2352,7 +2372,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Kixel Quest's /login page, signed in with GitHub, and waits until someone approves it or it expires, " +
 				`then stores the token Kixel Quest issues, named after this host's hostname, in ${tokensPath()}, ` +
 				"readable only by this user. Signing in again replaces this host's earlier token there and on Kixel " +
-				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
+				"Quest. quest records flush, quest review, forge reads, and quest records incident use the token, and a " +
 				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
 		.option(
@@ -2421,19 +2441,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
 		});
 	recordsCommand
-		.command("sender")
-		.summary("Run the user's record sender until stopped, as its service does")
+		.command("flush")
+		.summary(
+			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
+		)
 		.description(
-			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
+				"in the background after queuing a record. Passes start at least " +
+				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One flush runs per user at a time; one that finds another running exits at once, and ` +
+				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
+				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
+				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
+				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
-				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, ` +
-				"post to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
+				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
+				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
 				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
-				"and replaces its earlier copy, so a resend never doubles. A successful " +
+				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
 				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
@@ -2443,73 +2470,71 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
-				'minutes, it posts to /heartbeats, {"ended": [...]}, after a records pass when possible, naming ' +
-				"each session the sender found served since its last heartbeat, even if the record upload failed, so Kixel " +
+				"A record carries routing saved by quest records route, quest agent start --size, or quest review. At least 45 " +
+				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
+				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
-				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
+				"attempts in each completed hour since its last, up to a week back, to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
-				"token for it, it samples the host every minute (on Linux from /proc and /sys alone, starting no process: " +
-				"CPU, cgroup v2 workload groups, memory, swap, OOM kills, pressure stalls, disk and network bytes, and " +
-				"running gates and agents), and after each UTC clock hour posts that hour's rollup with the hardware spec " +
-				"and the host-runs/ and cache-savings/ entries logged since to its /ingest/host-metrics, keeping uploads " +
+				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
-				"changes. With host metrics off it samples nothing and removes what it queued. " +
-				"Exactly one sender runs per user, " +
-				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
+				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
+				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.action(() => {
 			background();
-			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
-				Promise.all([
-					runSender(
-						{
-							env: process.env,
-							github: () => gitHubDependencies(warn),
-							sessions: (since) => runTokenMax(since, []),
-							waits: (since) => readWaits(since),
-							calls: (since) => readCalls(since),
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							interval: SEND_INTERVAL,
-						},
-						log,
-					),
-					runQuota(
-						{
-							env: process.env,
-							github: () => gitHubDependencies(warn),
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							host: hostname(),
-							interval: SEND_INTERVAL,
-						},
-						log,
-					),
-					runHostMetrics(
-						{
-							env: process.env,
-							fetch: globalThis.fetch,
-							sleep,
-							now: Date.now,
-							host: hostname(),
-							platform: process.platform,
-							root: "/",
-							slots: ledgerSlots(),
-							nixStoreBytes: () => nixStoreBytes(),
-						},
-						log,
-					),
-				]),
-				() => 1,
+				flush(
+					{
+						env: process.env,
+						github: () => gitHubDependencies(warn),
+						sessions: (since) => runTokenMax(since, []),
+						waits: (since) => readWaits(since),
+						fetch: globalThis.fetch,
+						now: Date.now,
+						interval: BACKOFF_START,
+						host: hostname(),
+						lock: lockFile,
+						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+					},
+					log,
+				),
+				(ok) => (ok ? 0 : 1),
 			);
+		});
+	recordsCommand
+		.command("install")
+		.summary("Deprecated: remove the resident record sender an older quest installed; use quest records flush")
+		.description(
+			"Stop and remove the current user's resident record sender that older quest versions installed: the " +
+				"systemd user unit quest-records.service on Linux, the launchd agent dev.moq.quest.records on macOS, or " +
+				"the Task Scheduler task \\Quest Records <SID> on Windows. Hooks now start quest records flush, so no " +
+				"sender is installed; queued records and host-metrics consent stay. Exits 0 when the sender was removed " +
+				"or absent, and 1 when stopping or removing it failed. This command goes away in a later release.",
+		)
+		.action(() => {
+			warn("quest records install is deprecated and only removes the old sender; hooks run quest records flush");
+			const path = removeSender({
+				platform: process.platform,
+				env: process.env,
+				uid: process.getuid?.() ?? 0,
+				run: (command, args) => {
+					execFileSync(command, args, { stdio: ["ignore", "inherit", "inherit"] });
+				},
+				read: (command, args) => {
+					const { status, error, signal, stdout } = spawnSync(command, args, {
+						encoding: "utf8",
+						stdio: ["ignore", "pipe", "ignore"],
+					});
+					if (error) throw error;
+					if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+					return status === 0 ? stdout : null;
+				},
+			});
+			print(path ? `removed ${path}` : "no record sender service is installed");
 		});
 	recordsCommand
 		.command("incident")
@@ -2549,56 +2574,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						`reported ${breakage.incident} ${breakage.culprit ? `against #${breakage.culprit.number}` : "open, its culprit unknown"}`,
 					),
 			);
-		});
-	const serviceDeps = () => ({
-		platform: process.platform,
-		env: process.env,
-		uid: process.getuid?.() ?? 0,
-		run: (command: string, args: string[]) => {
-			execFileSync(command, args, { stdio: ["ignore", "inherit", "inherit"] });
-		},
-		tryRun: (command: string, args: string[]) => {
-			// A nonzero exit is the answer; a spawn error or signal exit is not, so it must not read as "failed".
-			const { status, error, signal } = spawnSync(command, args, { stdio: "ignore" });
-			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
-			return status === 0;
-		},
-		read: (command: string, args: string[]) => {
-			const { status, error, signal, stdout } = spawnSync(command, args, {
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "ignore"],
-			});
-			if (error) throw error;
-			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
-			return status === 0 ? stdout : null;
-		},
-		now: () => performance.now(),
-		sleep: (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-	});
-	recordsCommand
-		.command("install")
-		.summary("Install and start the per-user record sender on Linux, macOS, or Windows")
-		.description(
-			"Install a systemd user service on Linux, a launchd agent on macOS, or a per-user logon task in " +
-				"Windows Task Scheduler. Start quest records sender with this shell's PATH, so exactly one sender " +
-				"drains this user's queue. On Windows it finds quest.exe on PATH and runs the task without elevation. " +
-				"It restarts a running sender only when the definition or the quest on PATH changed since that " +
-				"sender started, so a rerun with nothing changed leaves it running. Rerun it after upgrading quest. " +
-				"On Linux, a user service stops at logout unless `loginctl enable-linger` keeps it; the queue holds " +
-				"records meanwhile.",
-		)
-		.action(() => {
-			const { path, restarted } = installSender(serviceDeps());
-			print(restarted ? `installed and restarted ${path}` : `installed ${path}, its sender already current`);
-		});
-	recordsCommand
-		.command("uninstall")
-		.summary("Stop the record sender and remove its service")
-		.description("Stop the record sender and remove its service; queued records stay until a sender runs again.")
-		.action(() => {
-			const path = uninstallSender(serviceDeps());
-			print(path ? `removed ${path}` : "no record sender service is installed");
 		});
 
 	program
@@ -2694,7 +2669,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"If /api/query returns HTTP 5xx or is unreachable, the review warns and uses the PR's ## Models Implementer entries plus the local transcript. " +
 				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
-				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
+				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.3-astra, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
@@ -2774,7 +2749,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
 				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
-				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, Neon then Fable at high effort from L and medium below, which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
+				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder (Neon, then Astra, then Fable), which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
@@ -2955,22 +2930,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
 				if (options.reason !== undefined) throw new UsageError("--reason goes with --carry");
 				const github = claimDependencies();
-				// Queued once the round's record names its sessions, so the sender never reads one as ordinary work.
+				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
-				// Each carries the PR the round recorded on, so the sender never credits a stranger fork's PR on the same branch name.
+				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
 				const queueStarted = (pull: string | null, fork?: Fork): void => {
+					let any = false;
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
-							for (const notice of queue({ ...session, pull, ...(fork && { base: fork }) }, process.env)
-								.notices)
-								warn(notice.replace(/^quest: /, ""));
+							const queued = queue({ ...session, pull, ...(fork && { base: fork }) }, process.env);
+							for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+							any ||= queued.queued;
 						} catch (error) {
 							warn(
 								`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 							);
 						}
 					}
+					if (any) flushRecords();
 				};
 				// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 				const own = runsFromCheckout(root(), out.entry);
@@ -3123,8 +3100,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head (or base with --quest) and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
-				"rules case-sensitively, so a host whose path to that directory matches names case-insensitively, as " +
-				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
+				"rules case-sensitively, so on macOS it also runs under a Seatbelt profile that lets it read only that " +
+				"directory, the system's libraries, and its own install (under Nix, its store closure), state, and " +
+				"configuration, whatever spelling a path uses, start only its install, a confined scutil for proxy settings, and its keychain helper, and connect only to port 443 and local ports, and passes it over while " +
+				"its login is kept in a file rather than the keychain; another host whose path to that directory matches " +
+				"names case-insensitively passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
 				"One call runs on a branch (or quest) at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
 				"with its level, the models it passed over, and each session it started and, for agy, the tokens it reported, which " +
@@ -3177,7 +3157,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const enqueue = (session: Parameters<typeof queue>[0]) => {
 					// Only the dashboard loses a session that is not queued, so it never fails the call.
 					try {
-						for (const notice of queue(session, process.env).notices) warn(notice.replace(/^quest: /, ""));
+						const queued = queue(session, process.env);
+						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+						if (queued.queued) flushRecords();
 					} catch (error) {
 						warn(
 							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
@@ -3340,10 +3322,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
 				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
 				"back to git merge-file.\n\n" +
-				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
-				"quest/** line. Any other command registers the driver " +
-				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
-				"driver an older quest registered; a custom driver stays. Without quest on " +
+				"quest init registers it for quest/**/*.md as the merge.quest driver. Any other command registers the driver " +
+				"in the clone's config when .gitattributes names merge=quest and no config sets it; a driver already set stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
 				"that the file's link lists were not auto-resolved. GitHub's merges ignore merge drivers.",
 		)
@@ -3392,79 +3372,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the engineering rules agents follow in every task, before the repository's own. The hooks " +
 				"`quest setup` installs add them to each Claude Code and Codex session in a repository that uses " +
 				"Quest, so its agents need not run this, and check the rules under its last section, Checked, on " +
-				"each tool call, so the context they add leaves that section out.\n\n" +
+				"each shell call and question dialog, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
-				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
-				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
-				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules), ~/.agents/rules, and ~/.agents/repo-rules, and in a repository " +
-				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
-				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
-				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
-				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
-				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its hooks add all of " +
-				"them: at session start and when `apply_patch` edits a matching file, once per session. " +
-				"A file under ~/.agents/repo-rules must name in `repos:` frontmatter the GitHub `origin` repositories it " +
-				"applies to (`owner/repo` or `owner/*`, ignoring case), and loads only in a checkout whose origin matches, " +
-				"composing with `paths:`; `repos:` anywhere else is an error, so an older quest never loads it everywhere. " +
-				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
-				"also prints the unconditional rules, within the same limit, for agents whose harness runs no hook.",
+				"The start hooks also add each primary language pack whose manifest the checkout's root holds (" +
+				CONTEXT_PACKS.flatMap((pack) =>
+					pack.manifests ? [`${pack.name}: ${pack.manifests.join(" or ")}`] : [],
+				).join("; ") +
+				"); agents print the others when their work needs them.",
 		)
-		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
-		.option("--list", "List available topic packs and rule files")
+		.argument("[name...]", "Topic packs to print, ignoring case")
+		.option("--list", "List available topic packs")
 		.action((names: string[], options: { list?: boolean }) => {
 			if (options.list && names.length > 0) throw new UsageError("--list takes no names");
-			// A bundled pack needs no rule files, so only a listing or a `rule:` name walks them.
-			const wantsRules = options.list || names.length === 0 || names.some((name) => name.startsWith("rule:"));
-			const rules = wantsRules ? discoverRules(questRoot(resolve(root()))) : [];
 			if (options.list) {
 				for (const pack of CONTEXT_PACKS) print(`${pack.name} - ${pack.description}`);
-				for (const rule of rules) {
-					const scope =
-						"error" in rule
-							? `skipped: ${rule.error}`
-							: [
-									...(rule.repos.length > 0 ? [`repos: ${rule.repos.join(", ")}`] : []),
-									rule.paths.length > 0 ? `paths: ${rule.paths.join(", ")}` : "always",
-								].join("; ");
-					print(`rule:${rule.name} - ${rule.path} (${scope})`);
-				}
 				return;
 			}
-			if (names.length === 0) {
-				// The unconditional rules within the hook's limit, so a hookless harness gets them in one call.
-				return out.stdout(startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules));
+			if (names.length === 0) return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+			try {
+				out.stdout(contextPacks(names));
+			} catch (error) {
+				throw new UsageError(error instanceof Error ? error.message : String(error));
 			}
-			const packs = new Set<string>();
-			const named = new Set<(typeof rules)[number]>();
-			for (const name of names) {
-				if (name.startsWith("rule:")) {
-					const matches = rules.filter((rule) => rule.name === name.slice("rule:".length));
-					if (matches.length === 0)
-						throw new UsageError(
-							`no rule named ${name} (have: ${rules.map((rule) => `rule:${rule.name}`).join(", ") || "none"})`,
-						);
-					// A namesake that cannot be read still leaves the readable ones to print.
-					const readable = matches.filter((rule) => "body" in rule);
-					if (readable.length === 0)
-						throw new UsageError(
-							matches.map((rule) => `${rule.path}: ${"error" in rule ? rule.error : ""}`).join("\n"),
-						);
-					for (const rule of readable) named.add(rule);
-					continue;
-				}
-				try {
-					packs.add(contextPack(name).name);
-				} catch (error) {
-					throw new UsageError(
-						`${error instanceof Error ? error.message : String(error)}; rule files take \`rule:<name>\``,
-					);
-				}
-			}
-			const parts = [
-				...(packs.size > 0 ? [contextPacks([...packs])] : []),
-				...(named.size > 0 ? [ruleBodies(rules.filter((rule) => named.has(rule)))] : []),
-			];
-			out.stdout(parts.join("\n"));
 		});
 
 	program
@@ -3489,7 +3418,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const listed = (hooks: readonly HookEntry[]) =>
-		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
+		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
@@ -3504,16 +3433,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a timeout: just under the 1h prompt-cache TTL. " +
 				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
 				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
-				"Claude Code's and Codex's start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
-				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
-				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
-				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
-				"scratch files in /tmp, Quest worker launches in calls with shell `&` or under `nohup` or `setsid`, " +
-				"waits using `tail --pid` on `/dev/null`, " +
+				"Claude Code's and Codex's start hooks add `quest context` and the checkout's primary language packs to " +
+				"each session and Claude Code subagent in a repository that " +
+				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks shell " +
+				"calls there that break a rule a program can check: a push without an " +
+				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
-				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
+				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
@@ -3523,12 +3451,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"can manage Claude's worktrees, so remove any other WorktreeCreate or WorktreeRemove hook first.\n\n" +
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
-				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
-				"clears queued metrics and logs. With host metrics on, the record sender scrapes the Prometheus " +
-				"/metrics of each local cache that config.json's telemetry.cacheMetrics names, mbx (an mbx cache " +
-				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Its host sampler " +
-				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
-				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
+				"keeps preferences as they are unless given flags. Host metrics, the gated command runs, agent admission " +
+				"waits, and cache savings this host logs, are host-wide, and disabling them clears queued metrics and logs. " +
 				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
 				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
@@ -3585,96 +3509,73 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
-				"additional context, and with the PreToolUse hooks add the topic packs and rule files `quest context --help` " +
-				"describes. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
+				"additional context; with --packs, they print the primary language packs `quest context --help` " +
+				"describes instead, which Codex's start hook adds beside the rules. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
 				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
 				"$XDG_STATE_HOME/quest/started while its transcript stays, so its record names its repository and PR once " +
 				"the checkout is deleted. Codex's Stop and SubagentStop also note there each branch a turn ends on in its " +
-				"checkout, which a Codex rollout never records. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
-				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
-				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
-				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
-				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
-				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
+				"checkout, which a Codex rollout never records. With --codex, the event is Codex's. PreToolUse denies a " +
+				"shell call or question dialog that breaks a checked rule, naming the rule: a `git push` " +
+				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, `pkill` or `killall`, " +
+				"`stress` or `stress-ng`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
+				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
-				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
-				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
-				"hooks queue the session's record for `quest records sender` to send to Kixel Quest. Claude Code's and Codex's Stop and SubagentStop " +
-				"report a missing token, stopped sender, or sender failure once as a system message. " +
+				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
+				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
+				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command, " +
-				"write_file, edit_file, and ask_question calls get the same checks, with no context, sampling, or routing; " +
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command " +
+				"and ask_question calls get the same checks, with no context or routing; " +
 				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
-				"SessionStart keeps where the conversation started, and Stop notes its branch and queues its record.",
+				"SessionStart keeps where the conversation started, and Stop notes its branch, queues its record, and starts a flush.",
 		)
-		.option("--codex", "The event is Codex's, which loads no rule files itself")
+		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
-		.action((options: { codex?: boolean; agy?: boolean }) => {
-			if (options.agy) {
-				if (options.codex) throw new UsageError("--agy and --codex name different agents");
-				out.stdout(agyHook(readFileSync(0, "utf8")));
+		.option("--packs", "Print only the primary language packs for Claude Code's start event")
+		.addOption(
+			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
+				.choices(PIN_COMMANDS)
+				.hideHelp(),
+		)
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
+			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
+			if (options.pin) {
+				checkPin(options.pin, { env: process.env, entry: out.entry });
 				return;
 			}
-			settle(
-				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
-				(output) => {
-					out.stdout(output);
-				},
+			if (options.agy) {
+				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
+				return;
+			}
+			out.stdout(
+				handleHook(JSON.parse(readFileSync(0, "utf8")), {
+					env: process.env,
+					entry: out.entry,
+					codex: options.codex === true,
+					packs: options.packs === true,
+					flush: flushRecords,
+				}),
 			);
 		});
 
 	program
 		.command("init")
-		.description(
-			"Install skill stubs, a quest root, agent pointers, optional managed configs, and the merge driver",
-		)
-		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
-		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
-		.action((options: { configs?: boolean; force?: boolean }) => {
-			if (options.force && !options.configs) throw new Error("--force only applies with --configs");
-			const changes = init(root(), { configs: options.configs, force: options.force });
+		.description("Install skill stubs, a quest root, agent pointers, and the merge driver")
+		.action(() => {
+			const changes = init(root());
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
-
-	program
-		.command("new <directory>")
-		.summary("Create a new repository with Quest's drift-free flake, CI, and managed configs")
-		.description(
-			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
-				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
-		)
-		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)")
-		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
-		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
-		.option("--name <name>", "Repository and package name (defaults to directory basename)")
-		.option("--description <text>", "Short repository description")
-		.option("--no-git", "Skip running `git init -b main`")
-		.action(
-			(
-				directory: string,
-				options: {
-					rust?: boolean;
-					ts?: boolean;
-					python?: boolean;
-					name?: string;
-					description?: string;
-					git?: boolean;
-				},
-			) => {
-				const files = scaffoldRepo(directory, options);
-				for (const file of files) print(file);
-			},
-		);
 
 	program
 		.command("uninstall")
@@ -3690,8 +3591,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "new"].includes(action.name()))
-			heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
 	});
 
 	try {

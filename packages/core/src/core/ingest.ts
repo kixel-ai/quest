@@ -16,9 +16,9 @@ export const INGEST = {
 	quota: { path: "/ingest/quota", limit: 4 * KiB },
 	/** A {@link Heartbeat}: the sessions a host saw end in the last hour. */
 	heartbeats: { path: "/ingest/heartbeats", limit: MiB },
-	/** A {@link CiUpload}: one run attempt's tests and benchmark points. */
+	/** A {@link CiUpload}: one job's measurements, tests and benchmark points. */
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
-	/** A {@link QueueUpload}: the daemon's candidate state changes. */
+	/** A {@link QueueUpload}: the daemon's candidate state changes and live queue. */
 	queue: { path: "/ingest/queue", limit: MiB },
 	/** An opted-in host's hourly samples and buffered events. */
 	"host-metrics": { path: "/ingest/host-metrics", limit: 10 * MiB },
@@ -28,12 +28,3 @@ export const INGEST = {
 
 /** The kind of post an `/ingest/*` endpoint takes. */
 export type IngestKind = keyof typeof INGEST;
-
-/** The audience a GitHub Actions job asks its OIDC token for to push to the cache (`core.getIDToken("kixel.quest")`). */
-export const OIDC_AUDIENCE = "kixel.quest";
-
-/**
- * The audience a GitHub Actions job asks its OIDC token for to post to `/ingest/ci`: apart from the cache's, so a token
- * sent to another collector can never write the cache.
- */
-export const CI_AUDIENCE = "kixel.quest/ci";

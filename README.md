@@ -144,7 +144,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -366,14 +366,12 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs and
-opted-in managed configs with what its binary ships, reporting missing,
-outdated, or retired stubs and drifted or stale managed configs, so an upgrade
-that changes a skill or shared config asks for `quest init`. A job that
-checks a PR with a binary built from the base passes `--no-stubs`, since that
-binary's skills would reject a PR that changes a stub, its managed-config templates one that updates
-shared configs, and its manifest parser a `quest.toml` in a format it predates;
-with it, managed configs and `quest.toml` go unchecked,
+`quest check` also compares the repository's skill stubs with what its binary
+ships, reporting missing, outdated, or retired stubs, so an upgrade that
+changes a skill asks for `quest init`. A job that checks a PR with a binary
+built from the base passes `--no-stubs`, since that binary's skills would
+reject a PR that changes a stub, and its manifest parser a `quest.toml` in a
+format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below.
 
@@ -431,8 +429,8 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
-older `quest/** merge=quest` line, and registers it in the clone's git config,
+routes `quest/**/*.md` through a merge driver in `.gitattributes` and
+registers it in the clone's git config,
 so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
@@ -464,8 +462,8 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-A driver an older `quest` registered is replaced with the current one by the
-next `quest` command; any other configured driver is preserved.
+The next `quest` command registers the driver when no config sets one; a driver
+already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
 finished, which `quest check` then flags. `quest check --fix` drops every
@@ -708,14 +706,14 @@ the user, with the answer about transcripts. `quest login --transcripts` and
 `quest login --no-transcripts` explicitly set that answer. Without a flag, the
 first login reuses a saved `quest setup` choice for the same origin, if any.
 Signing in again asks for consent again, and only a `y` or `yes` agrees.
-After agreeing, the record sender uploads each session's transcript,
+After agreeing, `quest records flush` uploads each session's transcript,
 sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
 records. The same consent sends the decision records
 read from those transcripts; without it, or after `quest setup --no-transcripts`,
-the sender posts none and reads no PR body history for them, though `quest usage`
+a flush posts none and reads no PR body history for them, though `quest usage`
 still reads them locally.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
@@ -1639,135 +1637,113 @@ started with. Quest never loads the working directory's `.env` files, as Bun
 otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
-Admission is sized from the host, with no configuration. Every platform waits
-while the host's CPU load exceeds twice its CPU count, or while available memory is
-below the command's reservation: one command's budget, 2 GiB or a quarter of RAM
-on smaller hosts, where RAM is capped by any container memory limit, or, once
-the command's recent runs measured their peak, that peak plus a quarter, from
-256 MiB up to 4 GiB or a quarter of RAM, which can exceed the budget (see below).
+Admission is sized from the host, with no configuration. Each command is
+charged what it is expected to hold: the most CPUs it kept busy on average and
+the largest working set of its recent runs (see below), or 4 CPUs and one
+command's memory, 4 GiB or a quarter of usable memory on smaller hosts, for a
+command with none. Usable memory is RAM capped by any container limit and, on
+Linux, by the user manager's `background.slice` that gated commands run in. A
+command starts once its CPU charge, those of every running command, and those
+of every command ranked ahead of it fit the CPU budget, twice the host's
+logical CPUs, since a charge is a run's average and commands idle between
+phases. The command at the head of the queue starts once nothing else runs but
+light commands, however large its charge, so none waits forever.
 
-On Linux, the load is the CPUs busy over about the last 5 seconds, read from
-`/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
-wait do not, so tasks blocked on disk, which the load average counts, leave
-their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so the load adds the runnable tasks beyond the CPU count,
-`/proc/stat`'s `procs_running` at that reading: a saturated host with a run
-queue longer than its CPUs exceeds the limit of twice the CPUs and holds the
-next command back.
-Gates share their samples beside the admissions ledger, and each running gate
-that a systemd scope owns samples every 5 seconds, so a command arriving while
-one runs measures at once;
-only when no sample is at least a second old does it wait a second for one.
-Other platforms use the host-wide 1-minute load average.
+Working sets are not summed against a memory budget, since a command holds its
+peak only briefly. A command instead waits for available memory of its own
+working set and those of the commands ranked ahead of it, on top of the working
+set of each running command admitted in the last minute, or the last 10 seconds
+for a light one, whose memory may not show yet, so a burst cannot all start on
+one reading. The head of the queue with nothing heavy running, and a priority
+command, need at most one command's memory; on macOS, with nothing gated
+running, that head starts whatever memory `vm_stat` reports, since macOS compresses and swaps rather than kill
+processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
+command also waits while memory pressure, the PSI `some avg10` of the host or of
+the `background.slice`, is 10% or more, since charges are estimates. A command
+holds its charge until it exits, and waiting commands check again every
+quarter second.
 
 On Linux, available memory includes reclaimable host and cgroup file cache and is bounded
 by the remaining budget of each enclosing memory cgroup and of the user manager's
-`background.slice`, which gated commands run in, so a slice at its `memory.high` or
-`memory.max` queues the next command, and a slice's cap below RAM sizes the budget.
-The slice has no cgroup until a command first runs in it, as after login; the
-gate then reads its cap from `systemctl --user show`, so the first build is
-bounded too, and fails on an answer it cannot read. Load and memory count
-work from every session and user. Windows reports no load average and macOS
-counts reclaimable cache as used memory, so those signals are skipped there.
+`background.slice`, so a slice at its `memory.high` or `memory.max` holds the
+next command. The slice has no cgroup until a command first runs in it, as after
+login; the gate then reads its cap from `systemctl --user show`, so the first
+build is bounded too, and fails on an answer it cannot read. Windows reports
+available memory directly. On macOS the gate reads `vm_stat`, counting file
+cache and purgeable memory as available, as Activity Monitor does.
 
-Both measures lag new work, so each command admitted recently counts
-as one more unit of load: in the last 15 seconds on Linux, whose busy CPUs show
-a new command within a sample, and in the last minute elsewhere, as the 1-minute
-load average lags that long (on Windows, with no load average, admissions alone
-measure the load). While it runs, each one also takes its reservation from
-available memory for a minute, as a build's setup can outlast that window: one budget, or what its recorded peaks call for (see
-below). A command that ended takes nothing, since available memory already
-shows what it freed. While the
-host has room even counting those, commands start at once: a burst of gated
-test runs on an idle host starts together. Once only the raw load and memory
-have room, commands start one at a time, 5 seconds after the previous admission.
+Waiting commands start in rank order. Work on an open PR sets
+`QUEST_GATE_STAGE=finish` (the `/quest-iterate` and `/quest-review` skills
+do), and its commands start ahead of every other waiting
+command (`QUEST_GATE_STAGE=start`, the default); any other value fails the
+gate. Otherwise commands start first come, first served, except that a `start`
+command that has waited 10 minutes ranks with `finish` work that arrived then,
+so new work still starts while PR work keeps arriving. A place is freed once
+its command starts, its gate is cancelled, or its gate process exits.
 
-Waiting commands start first come, first served. Each records its place in a
-queue when it starts waiting, and counts every command queued ahead of it as
-one more recent admission with its reservation: it starts before them only while the host has room
-for all of them, and only the first in line waits out the 5-second spacing. A
-command's wait is therefore bounded by the work queued ahead of it, never by
-commands that started waiting later. A place is freed once its command starts,
-its gate is cancelled, or its gate process exits.
-
-The load limit applies only while a gated command is still running. Otherwise
-the load comes from work the gate cannot wait out, so commands start one at a
-time as if the raw load had room. A freshly booted hosted macOS runner is one
-such host: work outside the job can hold its load above its limit for the
-whole job. Available memory is still required.
-
-A running command's load can lull, as between a build's phases, though it will
-soon take the whole host again. So where a systemd scope owns the command, its
-gate samples the scope's CPU use every 5 seconds and records the most CPUs the
-command kept busy over one sample in the last minute. While gated commands run,
-the load counts as at least the sum of those records, capped on Linux at the
-most CPUs the host kept busy over any 5-second span in the last minute, so
-builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. That counts as load like any other: commands start at
-once only while it, plus recent and queued admissions, stays under the limit. Its
-memory can lull the same way, so on Linux with cgroup v2 memory accounting the
-gate also records the scope's cgroup, from which every gate reads what the
-command holds now, and samples it every 5 seconds to record in the admission
-the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
-less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or its reservation if
-more, instead of its reservation on top of it. The kernel's own peak is not used
-for what a running command holds: it counts every file a command read or wrote
-as held, which for a build fills its slice. A spike shorter than 5 seconds can
-go unseen.
-
-A command's reservation comes from its recent runs. Once a command a systemd
-scope owns succeeds by itself, its gate records the kernel's peak for the scope
-(`memory.peak`, file cache included) under
-`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments, the
+Each outermost gate records what its command used when it succeeded or ran at
+least 10 seconds however it ended: how long it ran from admission to exit, the
+CPUs it kept busy on average, and its peak working set. On Linux in a systemd
+scope that is the scope's memory less its inactive file cache, sampled every
+half second, or its `memory.peak` for a run too short to sample; elsewhere the
+peak the command's owner reports: the Job Object's peak on Windows and the
+largest resident set otherwise. Runs are kept per host, as the ledger is, under
+`$XDG_CACHE_HOME/quest/gate/runs/<hostname>`, keyed by the command's arguments, the
 `QUEST_UNITS` that `quest test` selected, and its directory within the
-repository, which every worktree of the repository shares. The peak leaves out
-memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
-builders, which the gate's CPU count misses too. A cache that cannot be read or
-written only warns, and the command reserves a whole budget.
-A later run reserves the most of its last 8 recorded peaks from the last 7
-days, plus a quarter, at least 256 MiB and at most 4 GiB or a quarter of RAM. A command with
-none, such as a first run, one that never succeeded uncut, or one on a host
-with no scope, reserves a whole budget.
-Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per command admitted in the last minute and still running decides there, with the
-busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
-memory there and the load average alone decides.
+repository, which every worktree of the repository shares. A command is
+charged the most its last 8 runs in the last 7 days used.
+
+A light command, one with 8 recorded runs, each under 10 seconds on at most 1
+CPU and 512 MiB, waits in the queue like any other, but may also start ahead
+of its turn on room the head of the queue cannot use: its CPU charge must fit
+the CPU budget beside every running command's, and the head of the queue must not fit
+beside the running commands that are not light.
+A head that would fit the CPU budget waits at most for the light commands
+already running, which end within 10 seconds, and no new one starts ahead of
+it. A light command still waits for available memory of its own working set,
+though not for those of commands ranked ahead of it, so a head waiting for
+memory may see light commands start ahead of it, each holding back its memory
+for 10 seconds. A light command's charge counts against everyone else's while
+it runs.
+
+A run cache that cannot be read only warns, and the command is charged as
+cold and waits in the queue. One that cannot be written after the command
+exits only warns, and leaves the command's charge as it was.
 
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
-`quest usage`) also records `waited`: the milliseconds its admission waited
-because the CPUs (`load`) or `memory` had no room for it and the commands queued
-ahead of it. It stays on the host and is left out of session records.
+`quest usage`) also records `waited`: the milliseconds its admission waited in
+the queue for room in the CPU budget (`queue`) and, once there was room, for
+`memory`. It stays on the host and is left out of session records.
 
 A user's admissions on one host are recorded under
-`~/.cache/quest/admissions-v2/<hostname>`, whatever the caller's environment or
+`~/.cache/quest/admissions-v4/<hostname>`, whatever the caller's environment or
 login session. A gate judges whether another still runs by its process ID, so
 on Linux each PID namespace, such as a sandbox's, keeps a ledger of its own,
-named `<hostname>-pid<inode>`, and its gates do not count the host's. A gate
-that finds its running admission dropped fails. The home
+named `<hostname>-pid<inode>`, and its gates do not count the host's. The home
 directory comes from the user database, not `$HOME`; an account missing from
 it, as in arbitrary-UID containers, uses
-`/tmp/quest-<uid>/admissions-v2/<hostname>`, and refuses that directory unless
+`/tmp/quest-<uid>/admissions-v4/<hostname>`, and refuses that directory unless
 only its UID can write it. `quest agent` keeps its admissions beside them, in
-`agents-v2/<hostname>`.
+`agents-v4/<hostname>`.
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
-its environment, every gate inside the check waits
-for memory but never for load or the queue, whether or not other gated commands
-run, and its command gets `MBX_SCHEDULER_PRIORITY=normal` unless it sets its
-own, so [mbx](https://github.com/jdx/mr-boxington), where installed, schedules
-its compiles ahead of lower-priority builds. Its admissions are recorded, so
-the other callers count them against the host's headroom. Set the variable where the check starts, such as a merge queue
-build's workflow, rather than relying on a slot in
-the host's ledger: a container's gates keep a ledger of their own, yet wait on
-the host's load. `quest agent` drops the variable, as it drops an admission.
+its environment, every gate inside the check starts past the queue and the
+CPU budget, waiting only for available memory of its working set, at most one
+command's, and its command gets
+`MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
+[mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
+compiles ahead of lower-priority builds. Its admissions are recorded, so their
+charges count against every other caller. Set the variable where the check starts,
+such as a merge queue build's workflow, rather than relying on room in the
+host's ledger: a container's gates keep a ledger of their own. `quest agent`
+drops the variable, as it drops an admission.
 
 Each admission records the gate's process ID and, except on Windows, when the
-gate started, and counts as running until that process exits; a reused process
-ID counts as running only on Windows, where it makes a command wait for the
-load again. A place in the queue records the same, except that on Windows the
-waiting gate refreshes it, and it frees a minute after the last refresh, so a
-reused process ID cannot hold the queue. The gate holds no lock while the
+gate started, and holds its charge until the gate releases it once its command
+exits, or the gate process exits. On Windows, which reads no start, the gate
+refreshes its admission or place in the queue while it runs or waits, and an
+entry frees a minute after its last refresh, so a reused process ID cannot hold
+room in the CPU budget or a place in the queue. The gate holds no lock while the
 command runs, and it owns the
 command's descendants. Once the command exits, any descendant still running is
 killed, so a build or test run leaves nothing behind.
@@ -1834,27 +1810,6 @@ kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
 forward, kills at the second.
 
-## Sync mise with the Nix dev shell
-
-```sh
-quest mise                             # sync mise.toml and mise.lock
-quest mise --check                     # verify both files with cached Nix inputs
-quest mise --no-lock                   # sync only mise.toml
-quest mise --shell tools --platform linux-x64,macos-arm64
-```
-
-`quest mise` evaluates the named dev shell for the current Nix system and
-replaces `[tools]` in the root `mise.toml`. Quest classifies every named shell
-package centrally and fails when a package is unclassified. Git, mise, and
-Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
-
-Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
-provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
-and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
-platforms for the repository, or pass `--platform` for one sync or check. Mise
-skips platforms an upstream release does not provide. `--check` verifies the
-pins and requires downloads for mapped tools with known platform support.
-
 ## Run CI tests from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
@@ -1866,15 +1821,17 @@ the `justfile`.
 [repo]
 merge = "main"                    # the branch PRs merge into; main unless set
 stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
-cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
+cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
-shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
+dev_shell = "rust"
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
+tags = ["check"]                  # optional labels for quest test --tag
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1890,10 +1847,14 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
+
+[tests.test.unit_inputs]
+parser = ["fixtures/parser/*.json"]  # read by parser and crates that depend on it
 
 [tests.windows]
 tier = "nightly"
@@ -1908,6 +1869,7 @@ release_gate = false              # signal only: runs nightly, never holds a rel
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
+dev_shell = "rust"
 run = "cargo run -p codegen"      # writes files the tests after it read
 inputs = ["schema/"]              # a change here reaches only those tests
 ```
@@ -1919,26 +1881,34 @@ quest test --tier gate --no-phases         # start main-phase tests without wait
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
+quest test --only test --unit parser --unit cli  # exactly these two crates
+quest test --only test --units-empty       # an empty selection from a change router
+quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
-`quest test` diffs the working tree, untracked files included, against the
+By default `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A changed path selects a test when it matches one of
-its `paths` or `inputs`, each a path from the root where `*` and `?` stay within
+its `paths`, `inputs`, or `unit_inputs`, each a path from the root where `*` and `?` stay within
 one segment, a whole `**` segment spans any number, and a matched directory
 covers everything under it, and none of its `exclude` patterns. A changed path can also select tests that
 depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
-platform. With `paths = []`, `inputs` and affected producers can still select
+platform. With `paths = []`, inputs and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. A test
+can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
+`--tag` filters the selection (including `--only`) to tests matching any
+requested tag, then adds their prerequisites even if untagged. Repeat
+`--tag` to match more labels. Each tag must appear on at least one test in
+`quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
-on Nix tasks. Only tasks whose own `paths` or `inputs` match the change read its
+on Nix tasks. Only tasks whose own paths or inputs match the change read its
 bytes. The rest name the dev shell by its derivation, so a change that leaves
 the shell alone takes their cached passes. So `[repo] shell` suits files the
 flake evaluates, whose effect reaches the derivation; a file the shell's hook
@@ -1948,6 +1918,35 @@ repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
 other tier's run includes them, so a weekly suite never holds a release. A
 weekly test runs `after` only other weekly tests and setup steps.
+
+When a change router already knows the crates or packages to test, repeat
+`--unit <name>` to select that exact set without a diff. Each name must belong
+to every selected workspace task and pass its `exclude_units` filter.
+Duplicates count once. Use `--only` to target specific tasks if the tier
+also includes non-workspace tests. Prerequisites still run in full when needed,
+so don't also name them with `--only`. For an empty set, pass `--units-empty`
+with the same workspace targets. Quest validates the targets, then exits
+successfully with `no unit to run`, skipping prerequisites too.
+Neither form combines with `--all`, `--base` or `--query`.
+
+On a workspace task, `unit_inputs` maps exact member names to extra
+repository-relative patterns. A matching file selects that unit and its
+dependents and enters their cache digests, subject to `exclude`. Keep shared
+inputs in `inputs`. Quest checks the names when it loads the workspace.
+For example, a docs build may read libraries through a tool's dev-dependencies,
+which the default JS dependency traversal skips. Declare the sources it reads
+to include both those files and their owning packages' runtime resolutions
+from `bun.lock` in the docs package's digest.
+
+```toml
+[tests.build.unit_inputs]
+"@site/docs" = ["packages/lib-*/src/"]
+```
+
+Include every source tree the build reads, even a library's own workspace
+dependencies. If the tool also uses dev-dependencies whose versions affect
+the build, add `"bun.lock"` to this list. Any lockfile change will then
+invalidate the docs package and its dependents.
 
 A `nightly` test that sets `release_gate = false` gives signal only: a
 nightly run runs it, but a `release-gate` run skips it, so its failure never
@@ -1964,22 +1963,35 @@ dependencies can be direct or through other tasks. Its `inputs`, less its
 after only other setup steps. Tests and setup steps share one name space, so
 each `after` entry names one. In this section, a task is either.
 
+Tests and setup steps can set `dev_shell = "rust"` to run in
+`devShells.<system>.rust`. Use a single attribute name starting with a letter
+or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
+`nix develop` shell. A missing named shell fails the run. Tasks with
+`nix = false` cannot set `dev_shell`.
+
+Each task's digest includes its own shell derivation and the digests of its
+`after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
+unless that task also depends on a step using the Rust shell. `[repo] shell`
+still selects every Nix task when the flake's inputs change.
+
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it, otherwise in the dev shell's environment [the cache](#cached-passes) captured, over the
-caller's whole environment, as `nix develop` would run it, and through `nix develop --command` when the run
-captured none or the shell can only be entered live. The dev shell names the repository it was entered for by setting
+repository's `flake.nix`, a regular file, and runs in the task's selected
+shell. An uncached task runs directly when `quest test` is already inside
+that shell. Otherwise it uses the environment [the cache](#cached-passes)
+captured for that shell over the caller's whole environment. When there is
+no reusable capture, including with `--no-cache`, each such task starts
+its own `nix develop --command`. The shell names the checkout by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
 `quest test` checks that it holds every variable `nix derivation show` gives for
-the repository's dev shell (all but its name and outputs), reusing
+the task's `dev_shell` (all but its name and outputs), reusing
 [the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](#cached-passes) keys runs in the dev shell's captured
-environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
-`--all`), and its `environment`, exported inside the dev shell, and every line
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base,
+only when diffing), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
 [Quest's setup-mbx action](#shared-github-actions) sets it, a task in the dev
 shell runs with that directory back in front of the shell's tools, so mbx's
@@ -2025,7 +2037,7 @@ null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
@@ -2080,7 +2092,17 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-When the cache has no entry for the dev shell's derivation, `quest test`
+List files the dev shells read in `[repo] shell`. Quest already includes
+`flake.nix`, `flake.lock`, and for derivation lookup, the root files
+`mkFlake` probes. It checks that those tracked inputs alone reproduce each
+shell before reusing its derivation in this checkout. If the check fails,
+declare missing inputs or avoid embedding the whole flake in the shell.
+Without a tracked lockfile, or with local path inputs or custom existence
+probes, Quest can keep evaluation live.
+
+Quest evaluates each distinct shell needed for a digest once per run. The
+run's shell evaluation and capture times sum the work across those shells.
+When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2106,7 +2128,7 @@ shim changes. A capture that exports live-only variables, or receives an inline
 `NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
 whose hook exports live-only variables is marked so later runs capture it that
 way at once.
-`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+`--no-cache` bypasses all caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
@@ -2142,7 +2164,7 @@ runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
+- the derivation of the task's `dev_shell`, from `nix path-info --derivation`
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
@@ -2152,14 +2174,16 @@ The digest a pass is recorded under covers:
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
-- the Git ids of the files it reads: its `paths` and `inputs`, or every file
+- the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
 
 A modified or untracked file counts as its own bytes, unfiltered, as does a
 clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
-agent's worktree, counts as nothing.
+agent's worktree, counts as nothing. Git flakes omit untracked files, so
+`git add` on a new file or `git rm --cached` changes the digest even when
+the file's bytes stay the same.
 A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
 filed under the old contents: the run `lstat`s each file Git listed as it
@@ -2186,8 +2210,11 @@ crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
-`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
-`Cargo.lock` take every crate. So
+`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` take every
+crate. A `Cargo.lock` change selects the crates whose resolved packages it
+adds, removes, or changes, with their dependents, and every crate when the base
+has no lockfile, either side does not parse as format 3 or 4, tables besides
+the packages differ, or the lockfile and `cargo metadata` disagree. So
 does a task another task runs after, which needs all its work, and a task a
 change reaches through a task it runs after, such as generated code no crate's
 files hold.
@@ -2221,7 +2248,7 @@ The batch digest reads:
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
-- the task's `inputs`
+- the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
 - the digests of the tasks it runs `after`
 
 A batch runs uncached if any selected crate's closure declares a path crate
@@ -2237,8 +2264,11 @@ dependencies as its `package.json` declares them, as `bun install
 touches, and the packages that depend on them through any kind of dependency,
 by name or through a `workspace:` path under an alias;
 a package's own `bench/` reaches that package alone. A change to the root
-`bun.lock` takes every package, whose digests then tell which ones changed, as
-does a change that takes every crate above. Each package that misses runs at
+`bun.lock` selects the packages whose locked closure it changes, resolving each
+again through the base's `bun.lock`, and takes every package when the base has
+no `bun.lock`, either does not parse, or they differ outside their packages and
+workspaces (such as overrides or patches), as does a change that takes every
+crate above. Each package that misses runs at
 once in a run of the task of its own, with `QUEST_UNITS` naming it and
 `QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
 --elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
@@ -2270,7 +2300,8 @@ Each package's digest reads:
   any package may load them
 - the root `package.json`, `bunfig.toml`, and `.npmrc`
 - files outside the member packages that the task's `paths` select
-- the task's `inputs`, such as a preload `bunfig.toml` names
+- the task's `inputs`, such as a preload `bunfig.toml` names, and the package's and
+  its dependencies' `unit_inputs`, including their owners' runtime resolutions
 - the digests of the tasks it runs `after`
 
 A file a test reads only through a path its source builds at runtime, such as
@@ -2278,32 +2309,44 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out; sanitized non-secret dev-shell
-environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+most 256 MiB, least recently used first out. Shell derivation paths and
+sanitized environment deltas live beside them in `dev-shell-drv` and
+`dev-shell-env`, at most 16 MiB each. A cached pass is trusted as if the task ran, so these directories
 are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
 digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
-replays its reports and warms the disk cache. `--no-local-cache` reads and
-writes neither disk directory and uses the remote cache for reads only. A
+replays its reports and warms the disk cache. `--no-local-cache` skips
+all disk caches and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
 read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
 when no token is configured locally.
 
-`QUEST_TASK_CACHE_URL` points lookups and uploads at another cache server
-speaking the same `/tasks/lookup` and `/tasks/upload` protocol, such as one on
-loopback or the tailnet, in place of `https://kixel.quest`. It must use HTTPS,
+To share passes across accounts or hosts, start one server with a dedicated
+directory and two files, each holding a different random base64url token.
+
+```sh
+quest cache serve --listen 127.0.0.1:8080 --dir ~/.cache/quest/served-tasks \
+  --read-token-file /run/secrets/cache-read --write-token-file /run/secrets/cache-write
+```
+
+Use a direct loopback or Tailscale IP in `--listen` and set
+`QUEST_TASK_CACHE_URL` on clients to the URL the server prints. Both files are required
+outside loopback. Tokens apply to all repositories on this server. It keeps
+the most recently used passes up to `--max-bytes` (256 MiB by default).
+A pass larger than that budget is evicted immediately. SIGINT, SIGTERM and
+SIGHUP drain uploads before exit.
+
+`QUEST_TASK_CACHE_URL` replaces `https://kixel.quest`. It must use HTTPS,
 or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
-`fd7a:115c:a1e0::/48`). That server gets only its own tokens:
-`QUEST_TASK_CACHE_URL_TOKEN` to look up, or `QUEST_TASK_CACHE_URL_WRITE_TOKEN`
-to look up and upload each pass the run records (never under
-`--no-local-cache`); without one, a public repository looks up anonymously and a
-private one skips it. Give a write token only to accounts that never run code no
-one reviewed. A hit may name a URL below the server's base, fetched with its token, or a
-presigned Kixel Quest storage URL, fetched without. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
+`fd7a:115c:a1e0::/48`). Use `QUEST_TASK_CACHE_URL_TOKEN` for reads or
+`QUEST_TASK_CACHE_URL_WRITE_TOKEN` to read and upload passes. `--no-local-cache`
+disables uploads. Without a token, public repositories read anonymously and
+private ones skip the lookup. Give a write token only to accounts that never
+run unreviewed code. Only the configured server gets its token. A presigned
+Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 `https://kixel.quest`, is looked up read-only for what the first server misses,
 and its hits are not copied back. A fallback other than Kixel Quest gets no
 token, so it serves only public repositories, anonymously.
@@ -2322,12 +2365,14 @@ that a public repository whose owner Kixel Quest does not serve (as on a fork)
 logs one skip line, misses remotely for the rest of the run, and uploads
 nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
-both caches. A host's merge queue keeps its passes under its runner's own user,
+all caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
 also runs code no one reviewed.
 
 ### Publish to the Nix cache
 
+List each task shell in `[repo] cache` to publish it, for example
+`cache = ["devShells.default", "devShells.js", "devShells.lint"]`.
 `quest cache push` builds the flake outputs `[repo] cache` lists, each named
 without its system (`devShells.default` builds
 `devShells.<system>.default`, through `nix develop --profile` so the closure
@@ -2341,6 +2386,10 @@ Given store paths instead (`quest cache push /nix/store/...`), it builds
 nothing and publishes their closures: outputs the job built itself, such as
 with `--override-input` or from a flake outside the repository root, which
 `[repo] cache` cannot name. The job keeps each one rooted until the push ends.
+
+Run the job directly in the repository's `.github/workflows/nix-cache.yml`.
+The cache checks that both the caller and the job come from that file at the
+run's ref.
 
 ```yaml
 jobs:
@@ -2433,9 +2482,15 @@ a release tag's commit, never a branch:
   `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
   that expires six hours after it is minted, writing only
   from a protected `main`'s push or schedule; any other owner is refused with
-  403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
-  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
-  `mbx-write`. It refuses self-hosted runners, which keep their own cache.
+  403. Omit `mbx-write` for that policy or pass `false` to request a read-only
+  key even on `main`. OIDC rejects `mbx-write: true`. With `auth: static`, it
+  takes `mbx-remote`, `mbx-endpoint`, `mbx-region`, `mbx-access-key-id`, and
+  `mbx-secret-access-key`. Static jobs read unless you pass `mbx-write: true`.
+  Writers need full Git history at `path` (default `.`) so mbx can seed new
+  manifests from earlier `Cargo.lock` revisions. Readers can use shallow
+  checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
+  transient HTTP failures with jitter. The action refuses self-hosted runners,
+  which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
@@ -2483,6 +2538,8 @@ jobs:
       id-token: write # the OIDC token setup-mbx trades for a cache key
     steps:
       - uses: actions/checkout@<sha>
+        with:
+          fetch-depth: 0 # OIDC can grant writes on protected main.
       - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
       - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
         with:
@@ -2526,7 +2583,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
   (each replacing the preset of the same name) ahead of `quest`,
-  `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
@@ -2554,6 +2611,13 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
+- `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
+  language presets, and `devShells.lint` for the shell, Nix, TOML and
+  GitHub linters and formatters. Each includes Git, `util-linux` on Linux
+  and the checkout marker. Rust also runs the mbx hook. Interactive tools,
+  the combined `treefmt` wrapper and `shell.packages` overrides stay in `default`.
+  A `perSystem.devShells` entry can replace a preset or add a shell.
+  To extend a preset, use e.g. `devShells.server = pkgs.mkShell { inputsFrom = [ self.devShells.${system}.js ]; packages = [ pkgs.clickhouse ]; };`.
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
@@ -2598,49 +2662,21 @@ run = 'prettier --write "${@:-.}"'
 nix = false
 ```
 
-## Bootstrap and keep shared configs in sync
-
-`quest new <directory>` bootstraps a fresh repository wired directly to
-`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
-`.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
-with starter manifests for `--rust`, `--ts`, and `--python`, and runs
-`quest init --configs`:
-
-```sh
-quest new my-project --rust --ts
-```
-
-`quest init --configs` (pass `--force` to adopt existing hand-written files)
-writes Quest-managed shared configs auto-detected from root manifests
-(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
-`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
-configs), refusing files git ignores and naming every hand-written file
-`--force` would replace. Once opted in, plain `quest init` keeps them in sync across `quest`
-upgrades and `quest check` fails if any managed file drifts or becomes stale.
-
-`quest lint` checks managed config drift, repo-owned config invariants
-(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
-`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
-hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
-fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
-`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
-tracked `[patch]` overrides; justify a Rust exception inline with
-`// quest-lint: allow <reason>` on or above its line).
-
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
-Sol behind that:
+writes first on `XS`–`M` with Codex Astra behind it, Codex Astra writes first on
+`L` and `XL` with Claude Opus behind it, and Antigravity's Neon sits last on
+every size; no size writes with Fable:
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for quests with `## Role` naming
@@ -2653,12 +2689,10 @@ the same worktree.
 
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. Three
-single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
-high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
-high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
-splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
-high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+names `arm` and `cohort`, putting the arm's entry first in `models`. One
+single-size cohort runs: `m-backup-writer` splits `M` 75/25 between the table's
+first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
+`gpt-6.3-astra` `medium`). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
@@ -2671,12 +2705,13 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
-codex	gpt-6.2-sol	xhigh
+codex	gpt-6.3-astra	medium
+agy	gemini-4-neon	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
+codex	gpt-6.3-astra	xhigh
 claude	claude-fable-5-2	high
-codex	gpt-6.2-astra	xhigh
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -2690,7 +2725,7 @@ sessions recorded under a former name count:
 
 ```console
 $ quest writer 1234 XS
-claude	claude-opus-5-5	medium	B	m-writer-effort
+codex	gpt-6.3-astra	medium	B	m-backup-writer
 ```
 
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
@@ -2750,11 +2785,11 @@ fallback, the same for every repository:
 
 | Level | `(size, risk)` | Codex | Claude Code |
 |---|---|---|---|
-| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
-| `S` | `XS high`, `S medium`, `M low` | `gpt-6.2-sol` high | `claude-opus-5-5` medium |
-| `M` | `S high`, `M medium`, `L low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` medium |
-| `L` | `M high`, `L medium`, `XL low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` high |
-| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` xhigh |
+| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
+| `M` | `S high`, `M medium`, `L low` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
+| `L` | `M high`, `L medium`, `XL low` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
+| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
 
 Only Codex and Claude Code review, each rung stronger than the one below, and
 no level runs Opus at `low`.
@@ -2786,7 +2821,7 @@ finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
 names each reviewer that could not run, such as
-`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
+`too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
@@ -2825,7 +2860,7 @@ writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
-names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
+names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
 a listed model by any spelling too. A `--harness` run keeps the other
@@ -2922,21 +2957,24 @@ read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
-to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
-up and `medium` below, which upholds or dismisses each, says whether each is an
+to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
+Astra, then Fable), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
-neither able to run, the run fails as an outage. A dismissed medium finding that
+none able to run, the run fails as an outage. A dismissed medium finding that
 is not irreversible closes as refuted: it stays on its round, posted with its
 reviewer's score for calibration and printed unnumbered, the same post refutes
 it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round; until an attested `--accept` settles it, even with no
-finding left open, a later run of the same diff that cross-checks nothing keeps
-it. A cross-check that fails or replies unusably disputes nothing, leaving its
+whatever its round. On the same diff the lock requires an attested `--accept`,
+with one exception. After a contributor edits the PR body, a two-seat review
+with no open findings retires a hand-back if it required no redesign and the
+raising seats explicitly marked every disputed high or irreversible finding
+on that body fixed. A code ruling, a refutation, or `--new` cannot clear it.
+A cross-check that fails or replies unusably disputes nothing, leaving its
 peer's findings open. A `--harness` run alone has no peer to check against.
 Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
@@ -3225,11 +3263,11 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
 | Levels | First | Then | Then |
 |---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
 
 Neon and Fable run at the same effort and Codex one step above them, and
-neither runs at `low`.
+none runs at `low`.
 
 `agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
@@ -3237,8 +3275,18 @@ variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
-on a case-insensitive volume, such as macOS's default, it is passed over, as is
-an `agy` older than 1.5.18, whose rules miss a path given as a `file://` URI.
+on macOS it also runs under a Seatbelt (`sandbox-exec`) profile that lets it
+read only that directory, the system's libraries, its own install (under Nix,
+its store closure, from which its wrapper starts the real binary), state, and
+configuration, whatever spelling a path uses (any file's existence and size stay
+visible); write only its state; start no program outside its install but `/usr/sbin/scutil`, confined,
+to read the proxy settings, and the keychain helper `/usr/bin/security`, which
+runs unconfined to read its login;
+and connect only
+to port 443 and to local ports. There it is passed over while it keeps its login
+in a file rather than the keychain, as when signed in over ssh. On
+another case-insensitive volume it is passed over, as is an `agy` older than
+1.5.18, whose rules miss a path given as a `file://` URI.
 `--harness` asks only that harness's model at the level, never passing it over,
 and `--model` and `--effort` replace its listed ones.
 
@@ -3306,7 +3354,7 @@ checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
-[`quest records sender`](#session-records) would send, and its role comes from
+[`quest records flush`](#session-records) would send, and its role comes from
 it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
 seat, with its latest round and score and its tally of
 findings across every round, marked `shadow`, `second`, or `third` for those seats. The seats and the
@@ -3439,17 +3487,17 @@ its fixes show without tokens.
 When an agent session's turn ends in a checkout that uses Quest, `quest`
 sends Kixel Code one record of it, rebuilt each time, so a resend replaces
 the last and the store follows the session as it grows. The store keeps the
-latest upload, since one sender sends a session's uploads in order. The type is
+latest upload, since one flush at a time sends a session's uploads, in order. The type is
 `SessionRecord`, exported from `quest/core` with `parseRecord` and
 `parseUpload`, which refuse a malformed record whole:
 
 ```json
-{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":[{"calls":[{"command":"git status","start":"2026-11-14T00:21:58.004Z","end":"2026-11-14T00:21:58.051Z"}],"cpu":30,"shared":false}],"split":null,"routing":null,"rulesVersion":"v0.37.0"}
+{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
 - `pulls` are the PRs it worked on, attributed as `quest usage` attributes
   them; a session with none yet, such as planning before its PR opens, keeps
-  its `branch`, and the next record names the PR. The sender remembers a sent
+  its `branch`, and the next record names the PR. A flush remembers a sent
   session while its latest branch or the one it started on, or a sub-agent's,
   heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
@@ -3496,30 +3544,11 @@ latest upload, since one sender sends a session's uploads in order. The type is
   each run as one line among the waits, and the record takes its
   `gate-queue` and `gate-run` waits from it. `nix build` counts little here,
   since `nix-daemon` builds outside the scope.
-- `shell` lists its shell calls, each with its `command`, in groups: calls that
-  overlapped, in parallel or in the background, are one group. A group's
-  `cpu` is the milliseconds the session's own cgroup used from its first
-  call's start to its last call's end, which counts what ran outside the
-  gate, and the harness meanwhile, but no gated command, whose scope is
-  elsewhere. Quest's tool hooks sample that counter around each call into
-  `$XDG_STATE_HOME/quest/calls`, kept like the waits, and only where the
-  cgroup holds the session alone: one tree of processes whose top is the
-  harness, the process Claude Code names in `CLAUDE_PID` or one named
-  `codex`, as when an app such as T3 Code starts each agent session in a
-  systemd scope of its own. A terminal's scope has the terminal's shell on
-  top, so its groups, like those on macOS, have a null `cpu`.
-  A call Claude Code moved to the background runs until the first turn end
-  that no longer lists it; a call that never returned, as one denied, is
-  left out. Codex's calls end when the tool returns, so a command it left
-  running counts only until then. A group shared by sessions in one cgroup,
-  as a sub-agent's with its parent's, is in each of their records, listing
-  only that session's calls, with `shared` true. Both lists are null for a
-  session on another host; `gated` counts the runs that ended since the
-  window's start, and `shell` the groups that started since then. To find
-  where a group began, `quest usage` reads the call log from the day before
-  the window's, and earlier days while a call it read began on one; only a
-  background call handed off and finished within one turn of over a day can
-  still split a group at the window's start.
+- `shell` is null, as Quest samples no shell calls; records from an older
+  `quest` list each call's `command` in
+  groups of overlapping calls with the session's cgroup CPU. `gated` is null
+  for a session on another host and counts the runs that ended since the
+  window's start.
 - A `command` keeps only the programs it ran, in order and each once, with
   the subcommand of those that take one, such as `cd; cargo build; tail`:
   never arguments, assignments, redirections, or here-document bodies, since
@@ -3549,7 +3578,7 @@ the token is sent only to the URL the user's own file pairs it with. The URL is
 `https://kixel.quest`, or HTTPS (HTTP to `localhost`) `QUEST_KIXEL_URL` for
 another Kixel Quest, such as one running locally, as the hook's environment names it.
 A host not signed in to it sends nothing, and the next Stop or SubagentStop says once, as a system message, to run `quest login`.
-The hook queues each record with that URL, and the sender sends it there with that URL's token whatever
+The hook queues each record with that URL, and a flush sends it there with that URL's token whatever
 its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
 host signed out of that Kixel Quest or it refused the token.
 
@@ -3557,41 +3586,55 @@ No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex 
 the same way, each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
 beside the writer's. A round that reuses its sessions runs no turn and queues nothing; each later round starts a
 fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.
-Each carries the PR the round recorded on, the branch it reviewed, and its role, reviewing, which the
-sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
+Each carries the PR the round recorded on, the branch it reviewed, and its role, reviewing, which a
+flush takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. An `agy` session's
-queue entry also carries the tokens its turns reported, which the sender prices at the model's API list rate, marking the
+queue entry also carries the tokens its turns reported, which a flush prices at the model's API list rate, marking the
 cost incomplete where quest knows none, only where token-max lists no transcript for it; token-max's record, priced from
 the whole transcript, wins, so a session never counts twice. It keeps such a session until a PR opens on its branch.
 
 Kixel Quest refuses a whole upload naming a repository it does not index or
-the sender cannot read, so the sender asks `GET /forge` which repositories it
+a flush cannot read, so a flush asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
 With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
-naming the server and token, the sender posts
+naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
 runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 `/ingest/queue` (`{"repositoryId", "events"}`, the repository's GitHub ID read
-once, at its first event) without waiting on them. The ingest server lists no
-repositories, so records and reviews still need this host's `quest login`:
-Kixel Quest's `GET /forge` decides which repositories they cover, and a
-refused or missing sign-in drops queued records as on Kixel Quest. With ingest
-configured, the sender drains records queued for the production Worker at
+once, at its first event) without waiting on them.
+
+With the same ingest bearer token, `GET /ingest/repositories` returns
+`{"repositories":["owner/repo", ...]}` with the current lowercase names
+covered by the Kixel Quest App. On every record or review upload, including
+retries, the server checks the repository ID and name and every review
+outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
+which senders, unlike a 403, do not read as a revoked token. When the post's
+own repository is outside that coverage or its name and ID disagree, the 422
+refuses it whole: the records sender keeps that repository's records queued
+and backs off only its group. When only some review outcomes are on rounds of
+uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
+and `quest review` keeps them for the branch's next post and posts the run
+again without them.
+
+The CLI still uses Kixel Quest's `GET /forge` for preflight, so records and
+reviews still need this host's `quest login`. A refused or missing sign-in
+drops queued records as on Kixel Quest. With ingest
+configured, a flush drains records queued for the production Worker at
 `https://kixel.quest` to that ingest server and still checks eligibility at
 `https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended
 store before enabling ingest on a host with this backlog. Other queued uploads,
-including saved review runs, stay with their recorded destinations. The
-installed sender reads its own environment, not the hooks', so give its service
+including saved review runs, stay with their recorded destinations. A flush
+a timer starts reads the timer's environment, not the hooks', so give the timer
 both variables too, or set neither anywhere and keep the server and token in
 `$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
-"..."}`), which every hook, the sender, `quest review`, `quest land`, and
+"..."}`), which every hook, `quest records flush`, `quest review`, `quest land`, and
 `quest ci post` read when the environment sets neither variable, with no
 service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
 `QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
@@ -3605,49 +3648,66 @@ next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
-`SubagentStop` queues the parent in Claude Code so the sender also reads its
-children. In Codex it queues the child. One
-sender per user, `quest records sender`, sends the queue at startup and every
-15 minutes at low priority. Each pass scans transcripts at most once per
-queued destination, from its earliest eligible session start.
-Its service manager runs exactly one, so passes never overlap and a session's
-uploads reach the store in order:
+`SubagentStop` queues the parent in Claude Code so a flush also reads its
+children. In Codex it queues the child. Each hook that queues a record, and
+`quest review`, `quest advise`, and agent turns, then starts `quest records flush`
+in the background at low priority. Passes start at least 15 minutes apart, since
+a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
+until when. Each pass scans transcripts at most once per queued destination,
+from its earliest eligible session start. One flush runs per user at a time,
+under an OS file lock, so passes never overlap and a session's uploads reach the
+store in order; a flush that finds another running leaves it the request, which
+the running one takes up. The running one exits once no stop queued since its
+last pass, resend, or unfinished transcript asks for another pass, so a queued
+record waits at most 15 minutes with no other trigger. It never stays to wait
+out a failing group's backoff: the first flush a stop or timer starts after it
+tries that group again:
 
 ```console
-$ quest records install
-installed and restarted /home/me/.config/systemd/user/quest-records.service
-$ quest records install
-installed /home/me/.config/systemd/user/quest-records.service, its sender already current
+$ quest records flush
+2026-12-11T10:00:01.000Z sent 3 records and 0 decisions of acme/app to https://kixel.quest/records
+2026-12-11T10:00:01.500Z sent a heartbeat naming 3 ended sessions to https://kixel.quest/heartbeats
 ```
 
-`quest records install` registers a systemd user service on Linux, a launchd
-agent on macOS, or a per-user logon task in Windows Task Scheduler. It starts
-`quest records sender` with the current `PATH`. On Windows it finds `quest.exe` on
-`PATH` and starts it in the background without elevation.
+No service runs: a host with no agent running sends nothing until the next
+session stops. Hosts that should report while idle, such as always-on servers,
+run `quest records flush` from an hourly OS timer. A killed flush abandons only
+its current pass, which the next one repeats. A flush that fails outside a pass,
+as when it cannot take its lock, leaves the failure for the next stop to say.
 
-Rerunning the install leaves the sender running when the definition and
-executable are unchanged. Rerun it after upgrading `quest`. `quest records uninstall`
-removes the registration and stops the sender and its `token-max`. A stop
-abandons only the current pass, which the next sender repeats. While no sender
-runs, stops still queue, and the next stop says so once per outage.
+Releases before `quest records flush` ran a resident sender that
+`quest records install` set up. After upgrading a host that installed it, run
+`quest records install` once more: it is now a deprecated no-op that stops and
+removes that sender for the current user, keeping queued records, and exits 0
+when none is left. Or run `quest records uninstall` with the old release before
+upgrading, or remove it by hand: the
+systemd user unit `quest-records.service` (`systemctl --user disable --now
+quest-records.service`, then delete its file under `~/.config/systemd/user`), the
+launchd agent `dev.moq.quest.records` (`launchctl bootout
+gui/$(id -u)/dev.moq.quest.records`, then delete
+`~/Library/LaunchAgents/dev.moq.quest.records.plist`, which loads it again at the
+next login), or the Windows scheduled task `Quest Records <SID>`. Left in place, it fails each minute on the
+missing `records sender` command, or, pinned to an old binary, keeps sending
+beside the new flushes.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.
-Other sessions carry `null`. Every 45 to 60 minutes, the sender posts
-`{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
-possible. The heartbeat names the sessions the sender found served since the
+Other sessions carry `null`. A flush at least 45 minutes after the last
+heartbeat posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, after its
+records pass. The heartbeat names the sessions a flush found served since the
 last heartbeat, even if a record upload failed. This lets the factory show when
 a host goes quiet or a named record is missing. A failed heartbeat keeps its
-sessions, retries on the next minute tick, and is said by the next stop. A 401
+sessions, stays due for the next flush, and is said by the next stop. A 401
 or 403 stops records and heartbeats until `quest login` signs in again.
 
-The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
+A flush uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
 `GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
-with the preceding UTC hour's direct API attempts from Quest's account client,
+with a completed UTC hour's direct API attempts from Quest's account client, one
+for each hour since the last upload up to a week back, its `at` the next hour's start,
 including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
-are outside the count. The sender marks the first hour as partial if it started
+are outside the count. A flush marks the first hour as partial if it started
 counting partway through and recorded any attempts. Each attempt also appends
 a `<command>\t<route>\t<charge>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
 (hours since the epoch) once answered, such as `wait	POST /graphql repository.pullRequest.author	200 graphql 2`
@@ -3666,15 +3726,13 @@ an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, the
-sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
-alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
-kills, pressure stalls, disk and network bytes, and running gates and agents.
-macOS and Windows report CPU, memory, load, and disk space, with Linux-only
-fields null. After each UTC clock hour it posts that hour's rollup with the
-hardware spec and the `host-runs/` and `cache-savings/` entries logged since to
-`/ingest/host-metrics`, as `HostMetricsUpload` in
-`packages/core/src/core/host-metrics.ts` defines. A gate run's line also keeps
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
+flush also posts the `host-runs/` (gated command runs and agent admission waits)
+and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
+`HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
+only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
+which only an older `quest` sent. Quest samples no OS or cache-server metrics;
+run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under
@@ -3682,19 +3740,13 @@ scope), which stays on this host. Uploads stay queued under
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.
 
-Cgroups attribute to workload groups: `gated` (`quest-gate-*` scopes and the
-user manager's `background.slice`), `worktree` (`quest-worktree-*` scopes),
-`nix` (`nix-daemon.service`), `sender` (`quest-records.service`), and `other`.
-`telemetry.cgroupGroups` in `config.json` may map `land`, `ci`, `agents`, or
-`nix` to cgroup path prefixes, such as `{"ci": ["/ci.slice"]}`, checked first.
-
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
 branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
 with `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
-as the sender resolved its name, or for a review on a fork's own PR as `quest
+as a flush resolved its name, or for a review on a fork's own PR as `quest
 review` found it, so a name another repository takes before the upload arrives
 never moves its sessions; the legacy Kixel Quest Worker, which predates it, is
 posted the upload without it. Such a fork review reads its PRs under the name
@@ -3704,19 +3756,19 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or the sender finds an unfinished last
+stops it sent. If token-max skipped lines or a flush finds an unfinished last
 line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the
-production Worker backlog queued. For other rejected uploads, the sender drops
+production Worker backlog queued. For other rejected uploads, a flush drops
 the pending stops if the credential used for the upload is still current.
 Any other failure keeps them queued, and the next stop says so once. A failing
-repository retries on the first records pass after its backoff, which starts
-at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.
+repository retries on the first flush after its backoff, which starts
+at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
 
-After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), a flush posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -3984,20 +4036,17 @@ desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
-sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
-would admit a gated command with no recorded peak, which reserves a whole budget, at once, as `quest gate` counts it, with one more
-command's budget taken for every agent admitted in the last 5 minutes: an agent
-adds no gated work until its first build, and three quarters of those that build
-at all reach it by then. An agent `start` or `resume` runs stops counting when its
-turn ends. On Linux, where the gate runs commands in the user's `background.slice`, that
-slice counts too, as it does for the gate, so a slice at its cap holds agents back however much memory the host has
-free. CPU load and commands queued for the gate do not hold agents back: an
-agent mostly waits on its model, and its builds wait in the gate. On macOS,
-where the gate reads no memory, and on Windows, where memory alone does not
-bound agents, the host has room instead while `quest gate`
-would admit a command at once, counting every command queued for it and each
-agent admitted in the last 5 minutes as one recent admission; as in the gate, a
-host loaded only by work no gate holds still starts one agent at a time.
+sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while
+its available memory, as `quest gate` reads it, still leaves one command's
+budget after taking one budget for every agent admitted in the last 5 minutes:
+an agent adds no gated work until its first build, and three quarters of those
+that build at all reach it by then. On macOS, with no such agent, the next one
+starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent `start` or `resume` runs stops
+counting when its turn ends. On Linux, where the gate runs commands in the
+user's `background.slice`, that slice counts too, so a slice at its cap holds
+agents back however much memory the host has free. The gate's admissions
+and queue do not hold agents back: an agent mostly waits on its model, and its
+builds wait their turn in the gate.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.
@@ -4006,7 +4055,7 @@ Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
 with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
-tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
+tokens, and any `quest gate` admission, priority, or stage, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
 permission mode, Codex's sandbox mode, or Antigravity's `--mode`
 (`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent
@@ -4315,10 +4364,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
-`quest context` prints the rules agents follow in every task with the unconditional
-rule files that fit its limit, `quest context <pack...>`
-prints on-demand topic packs and `quest context rule:<name>` standard rule files
-(`--list` lists both), and `quest guide`
+`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -4337,11 +4384,12 @@ Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
   sent to the visibility server. These uploads default off. With
-  an ingest token configured, the sender keeps
+  an ingest token configured, a flush keeps
   transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
-  `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
-  and their local logs, including cache savings, even with the sender stopped.
+  `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
+  runs, agent admission waits, and cache savings. Disabling removes pending host
+  metrics and their local logs at once.
 - `--transcripts` and `--no-transcripts` set consent for the current
   Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
   decision records read from them. Enabling for an
@@ -4364,14 +4412,17 @@ when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
 `SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
-`Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
-than spilling them to a file, through the hook's `additionalContextLimit`.
-The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
-`~/.claude/rules/*.md`) that Claude Code loads itself, and both harnesses the
-user's `~/.agents/rules` and the repository's `.agents/rules`. Rules under
-`~/.agents/repo-rules` load only in checkouts whose GitHub `origin` their
-required `repos:` frontmatter names (`owner/repo` or `owner/*`); `quest context --help`
-says when. A new session's `SessionStart` (startup or clear) and a Claude Code
+`Quests: ` line, and nothing elsewhere. They also add the primary language
+packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
+for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
+for `flake.nix`), once per session; agents print other packs with
+`quest context <pack>` when their work needs them. Claude Code caps each hook's
+context at 10,000 characters, so its packs come from a second `SessionStart`
+and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
+packs in full, rather than spilling them to a file, through the hook's
+`additionalContextLimit`. Quest loads no rule files: Claude Code reads its
+native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
+overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
@@ -4388,38 +4439,22 @@ PRs too.
 [worktree hooks](#claude-code-checkouts).
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
-hook on shell commands, file edits, and question dialogs denies, with the rule
-as the reason:
+hook on shell commands and question dialogs denies, with the rule as the reason:
 
-- an edit, commit message, or new GitHub post that adds an em dash outside a
-  `>` quote line;
 - a `git push` whose refspecs lack a `:`;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- a new GitHub post (`gh pr create`, `comment`, or `review`, `gh issue create`
-  or `comment`, or `gh api` with a `body` field) without a `(Written by ...)`
-  line;
-- a scratch file written under `/tmp`, outside the checkout, by a redirection,
-  `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start`, `resume`, or `wait` in a shell call that uses
-  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
-  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
-  own harness-managed task and collect its completion notification or use the
-  harness's wait.
-- loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
-  which starves sibling agents;
-- `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
-  workspace whose `.config/nextest.toml` kills hung tests with
-  `terminate-after`, since plain `cargo test` skips it, unless the command
-  starts with `QUEST_USER_ASKED=1` because the user asked for it;
+- loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
   whose own tool description puts the mark first, starts or ends with it).
 
+It never runs on file reads or edits.
+
 Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
-its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
+its `run_command` and `ask_question` calls, since
 its hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --agy` denies the call instead, naming why; only a
@@ -4444,26 +4479,23 @@ subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
-queue the session's [record](#session-records). For that record, the `PreToolUse` hook and a
-`PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
-also sample the CPU each shell call used, and Claude Code's `Stop` and
-`SubagentStop` which background commands still run.
+queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument, so Bash permission rules matching the
-command's prefix, such as `Bash(quest review *)`, still match it; a pinned quest
-older than the hook rejects the argument on the latter two, so bump the pin.
+hidden `--claude-session` argument. The hook cannot see the `PATH` Bash will use,
+so a bare `quest` call also gets a `quest hook --pin` prefix, which the hook's own
+Quest runs inside Bash. If the Nix pin Bash resolves lacks the argument for that
+command, the call fails and names the pin: run the current Quest by full path,
+such as `~/.nix-profile/bin/quest review`, or update the pin with
+`nix flake update quest` and reload the dev shell. The prefix means a Bash
+permission rule such as `Bash(quest review *)` needs fresh approval for a bare
+`quest`, while a full-path call keeps matching.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
 
-The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
-`--body-file -` with a here-document, or a body file. A file
-is read only when its command is the only one on the command line; after
-another command, or piped into `gh`, a body passes unread, since it may hold
-something else by the time the command runs. `quest context` still prints these rules,
-under a last `Checked` section that the hook leaves out, for agents without
-it.
+`quest context` still prints these rules, under a last `Checked` section that
+the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with, as for the worktree
 hooks. Codex asks you to trust the hooks once, and after each upgrade that

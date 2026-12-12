@@ -6,10 +6,8 @@
 // body it read counts for whoever first posted it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
-import { questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/core";
+import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
 import { eachLine, parseLine } from "./messages";
-import { ghCommand, values } from "./rules";
-import { type Simple, parse } from "./shell";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
 export interface Posted {
@@ -225,11 +223,12 @@ function postArguments(call: Call): Arguments | null {
 const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0"]);
 
 /**
- * The first post a shell command line makes, read with the hook's shell parser, so here-documents, quoting, line
- * continuations, wrappers, and `sh -c` scripts read as the shell runs them.
+ * The first post a shell command line makes, read with core's shell tokenizer, so here-documents, quoting, line
+ * continuations, wrappers, command substitutions (as `url=$(gh pr create …)` runs), and `sh -c` scripts read as the
+ * shell runs them.
  */
 function shellPost(line: string): Arguments | null {
-	const { commands } = parse(line);
+	const commands = simpleCommands(line);
 	for (const [i, simple] of commands.entries()) {
 		const { argv } = unwrap(simple.argv);
 		const [path, ...args] = argv;
@@ -241,39 +240,52 @@ function shellPost(line: string): Arguments | null {
 				: ghPost(
 						name === "gh" ? ghCommand(args) : name === "quest" ? questCommand(args) : [],
 						simple,
-						commands[i - 1],
+						commands.slice(0, i),
 					);
 		if (post !== null) return post;
-		// A command substitution, as `url=$(gh pr create …)` runs, is a script of its own.
-		for (const script of simple.argv.flatMap(substitutions)) {
-			const inner = shellPost(script);
-			if (inner !== null) return inner;
-		}
 	}
 	return null;
 }
 
-/** The scripts of the `$(…)` command substitutions in a word, as the shell parser leaves them. */
-function substitutions(word: string): string[] {
+/**
+ * The values `args` gives the options in `names`, as `--name value`,
+ * `--name=value`, or, for the short options in `attached`, `-nvalue`.
+ */
+function values(args: string[], names: string[], { attached = [] as string[] } = {}): string[] {
 	const found: string[] = [];
-	for (let start = word.indexOf("$("); start >= 0; start = word.indexOf("$(", start + 2)) {
-		let depth = 0;
-		for (let i = start + 1; i < word.length; i++) {
-			if (word[i] === "(") depth++;
-			else if (word[i] === ")" && --depth === 0) {
-				found.push(word.slice(start + 2, i));
-				break;
-			}
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		const long = names.find((name) => name.startsWith("--") && arg.startsWith(`${name}=`));
+		if (names.includes(arg) && i + 1 < args.length) found.push(args[++i]!);
+		else if (long !== undefined) found.push(arg.slice(long.length + 1));
+		else {
+			const short = attached.find((name) => arg.startsWith(name) && arg.length > name.length);
+			if (short !== undefined) found.push(arg.slice(short.length));
 		}
 	}
 	return found;
 }
 
 /**
- * The post a `gh` or `quest` command's arguments make: a `pr create` or `pr edit` with a body, or a `gh api` write to
- * a pull request with a `body` field. `previous` is the command before it, which may be a `cat` piping its body.
+ * `gh`'s arguments with any `-R`/`--repo` before `gh pr`'s or `gh issue`'s subcommand moved after it, where
+ * `gh pr -R OWNER/REPO view 3` is `gh pr view -R OWNER/REPO 3`, since the flag is persistent there.
  */
-function ghPost(args: string[], simple: Simple, previous: Simple | undefined): Arguments | null {
+function ghCommand(args: string[]): string[] {
+	const [group, ...rest] = args;
+	if (group !== "pr" && group !== "issue") return args;
+	let i = 0;
+	while (rest[i] === "-R" || rest[i] === "--repo" || /^(-R.|--repo=)/.test(rest[i] ?? ""))
+		i += rest[i] === "-R" || rest[i] === "--repo" ? 2 : 1;
+	if (i === 0 || i >= rest.length) return args;
+	return [group, rest[i]!, ...rest.slice(0, i), ...rest.slice(i + 1)];
+}
+
+/**
+ * The post a `gh` or `quest` command's arguments make: a `pr create` or `pr edit` with a body, or a `gh api` write to
+ * a pull request with a `body` field. `before` holds the commands before it, which include its own command
+ * substitutions, such as a `$(cat FILE)` body, and may end with a `cat` piping its body.
+ */
+function ghPost(args: string[], simple: SimpleCommand, before: SimpleCommand[]): Arguments | null {
 	const [group, command, ...rest] = args;
 	if (group === "api") {
 		const fields = [command ?? "", ...rest];
@@ -299,25 +311,38 @@ function ghPost(args: string[], simple: Simple, previous: Simple | undefined): A
 	if (inline === undefined && read === undefined) return null;
 	const target = command === "edit" ? editTarget(firstPositional(rest)) : null;
 	return {
-		file: read === undefined ? catFile(inline!) : bodyFile(read, simple, previous),
+		file: read === undefined ? catFile(inline!, before) : bodyFile(read, simple, before),
 		number: target?.number ?? null,
 		repository: target?.repository ?? values(rest, ["-R", "--repo"], { attached: ["-R"] }).at(-1) ?? null,
 		create: command === "create",
 	};
 }
 
-/** The file a `--body "$(cat FILE)"` word, as the shell parser leaves it, reads, or null for a body given inline. */
-const catFile = (word: string) => /^\$\(\s*cat\s+(['"]?)([^\s'"()<]+)\1\s*\)$/.exec(word)?.[2] ?? null;
+/**
+ * The file a `--body "$(cat FILE)"` word reads, or null for a body given inline. The tokenizer leaves each substitution
+ * as a lone NUL and lists its commands just before the command holding it, so the trailing nested commands of `before`
+ * are the command's own substitutions. It reads FILE only when exactly one of them is a `cat FILE`, since it cannot
+ * tell which substitution a word held, as in `--body "$(cat FILE)" --title "$(git log …)"`.
+ */
+function catFile(word: string, before: SimpleCommand[]): string | null {
+	if (word !== "\0") return null;
+	let start = before.length;
+	while (start > 0 && before[start - 1]!.nested) start--;
+	const cats = before
+		.slice(start)
+		.filter((command) => command.argv[0] === "cat" && command.argv.length === 2 && command.stdin === undefined);
+	return cats.length === 1 ? cats[0]!.argv[1]! : null;
+}
 
 /**
  * The file a `--body-file` post reads: the file it names, or for stdin, the file redirected into it or piped from the
  * `cat` before it, or null for a here-document in the call's own text.
  */
-function bodyFile(read: string, simple: Simple, previous: Simple | undefined): string | null {
+function bodyFile(read: string, simple: SimpleCommand, before: SimpleCommand[]): string | null {
 	if (!STDIN.has(read)) return read;
-	if (simple.stdin !== undefined) return null;
-	const fed = simple.redirects.filter(({ op, fd }) => op === "<" && !fd).at(-1);
-	if (fed !== undefined) return fed.target;
+	if (simple.stdin !== undefined) return simple.stdin === "text" ? null : simple.stdin.file;
+	// The command before it at its own level, past its own command substitutions.
+	const previous = before.filter((command) => command.nested === simple.nested).at(-1);
 	const [name, ...files] = previous === undefined ? [] : unwrap(previous.argv).argv;
 	return name === "cat" && files.length === 1 ? files[0]! : null;
 }

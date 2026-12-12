@@ -138,7 +138,7 @@ fakes(
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
 			review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }),
-		).rejects.toThrow("too few level M reviewers could run: gpt-6.2-sol xhigh (codex failed: Connection failed");
+		).rejects.toThrow("too few level M reviewers could run: gpt-6.3-astra medium (codex failed: Connection failed");
 		expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
 		// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
 		expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));

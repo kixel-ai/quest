@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
 import { check, parse, render } from "../packages/core/src/core";
-import { BinaryFile, DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
+import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
 
@@ -393,17 +393,6 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		expect(git(dir, "ls-files", "-u", "quest/README.md")).toBe("");
 	});
 
-	test("init moves merge=quest off an older quest/** line, keeping its other attributes on every file", () => {
-		const dir = diverged();
-		writeFileSync(join(dir, ".gitattributes"), "* text=auto\r\n/quest/**  -text merge=quest\r\n# end\r\n");
-		init(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
-			"* text=auto\r\n/quest/** -text\r\nquest/**/*.md merge=quest\r\n# end\r\n",
-		);
-		uninstall(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\r\n/quest/** -text\r\n# end\r\n");
-	});
-
 	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
 		const dir = diverged();
 		init(dir);
@@ -483,7 +472,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 
 	test("any command registers a driver .gitattributes names, and uninstall removes only Quest's", () => {
 		const dir = diverged();
-		writeFileSync(join(dir, ".gitattributes"), "* text=auto\nquest/** merge=quest\n");
+		writeFileSync(join(dir, ".gitattributes"), "* text=auto\nquest/**/*.md merge=quest\n");
 		heal(dir);
 		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain("quest resolve");
 		uninstall(dir);
@@ -509,49 +498,13 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		expect(git(dir, "config", "--get", "merge.quest.name")).toBe("my driver");
 	});
 
-	test("any command upgrades a driver an older quest registered, but not a custom one", () => {
-		const dir = diverged();
-		writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest\n");
-		expect(OLD_DRIVERS).not.toContain(DRIVER);
-		for (const old of OLD_DRIVERS) {
-			git(dir, "config", "merge.quest.driver", old);
-			heal(dir);
-			expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(DRIVER);
-		}
-		// A copy of an old driver in another scope is shadowed, not edited.
-		const global = join(tempDir(), "gitconfig");
-		writeFileSync(global, `[merge "quest"]\n\tdriver = ${JSON.stringify(OLD_DRIVERS[0])}\n`);
-		git(dir, "config", "--local", "--unset", "merge.quest.driver");
-		const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
-		const read = (scope: string) =>
-			execFileSync("git", ["-C", dir, "config", scope, "--get", "merge.quest.driver"], {
-				encoding: "utf8",
-				env,
-			}).trim();
-		expect(read("--global")).toBe(OLD_DRIVERS[0]);
-		const saved = process.env.GIT_CONFIG_GLOBAL;
-		process.env.GIT_CONFIG_GLOBAL = global;
-		try {
-			heal(dir);
-		} finally {
-			if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-			else process.env.GIT_CONFIG_GLOBAL = saved;
-		}
-		expect(read("--local")).toBe(DRIVER);
-		expect(read("--global")).toBe(OLD_DRIVERS[0]);
-
-		git(dir, "config", "merge.quest.driver", `${OLD_DRIVERS[0]} # mine`);
-		heal(dir);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(`${OLD_DRIVERS[0]} # mine`);
-	});
-
 	test("nothing registers without attributes or outside a work tree", () => {
 		const dir = diverged();
 		heal(dir);
 		expect(spawnSync("git", ["-C", dir, "config", "--get", "merge.quest.driver"]).status).toBe(1);
 
 		const plain = tempDir();
-		writeFileSync(join(plain, ".gitattributes"), "quest/** merge=quest\n");
+		writeFileSync(join(plain, ".gitattributes"), "quest/**/*.md merge=quest\n");
 		heal(plain);
 		init(plain);
 		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/**/*.md merge=quest\n");

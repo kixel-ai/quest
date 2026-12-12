@@ -48,7 +48,7 @@ beforeAll(async () => {
 			pulls: [5],
 			start: iso(now - 3 * DAY),
 			arm: "B",
-			cohort: "m-writer-effort",
+			cohort: "m-backup-writer",
 			model: "claude-opus-5-5",
 			effort: "medium",
 			models: [spend("claude-opus-5-5", "medium", 4), spend(null, null, 10)],
@@ -83,7 +83,7 @@ beforeAll(async () => {
 			repository: "acme/widget",
 			pulls: [8],
 			arm: "B",
-			cohort: "m-writer-effort",
+			cohort: "m-backup-writer",
 			models: [],
 		}),
 		// PR 6's own writer, on the same model as the iterate's half.
@@ -219,14 +219,14 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 		{ env, fetch },
 	);
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
-	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-writer-effort" });
+	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
 	// An iterate after a resize keeps the arm's entry while its cohort runs.
 	expect(iterateEntry(writers!)).toEqual({
-		harness: "claude",
-		model: "claude-opus-5-5",
+		harness: "codex",
+		model: "gpt-6.3-astra",
 		effort: "medium",
 		arm: "B",
-		cohort: "m-writer-effort",
+		cohort: "m-backup-writer",
 	});
 	expect(
 		await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch }),
@@ -243,7 +243,7 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 	).toEqual({
 		models: [],
 		arm: "B",
-		cohort: "m-writer-effort",
+		cohort: "m-backup-writer",
 	});
 });
 

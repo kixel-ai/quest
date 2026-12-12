@@ -1,5 +1,5 @@
 // This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
-// or the one `QUEST_KIXEL_URL` names. The forge reads and the record sender both send a token only to the URL the
+// or the one `QUEST_KIXEL_URL` names. The forge reads and a records flush both send a token only to the URL the
 // user's file pairs it with.
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";

@@ -137,7 +137,7 @@ export function argvName(argv: string[], runs: Runs): string {
 function scriptNames(script: string, runs: Runs, parent: string[], worktree: string | undefined): (string | null)[] {
 	// Each literal cd applies to the rest of this script, starting from the caller's working directory.
 	const cd = [...parent];
-	return words(script).flatMap((argv) => {
+	return simpleCommands(script).flatMap(({ argv }) => {
 		if (argv[0] === "cd" && argv[1] !== undefined && argv[1] !== "-" && !argv[1].includes("$")) cd.push(argv[1]);
 		return argvNames(argv, runs, cd, worktree);
 	});
@@ -167,9 +167,9 @@ export function recipeWord(argv: string[]): { recipe: string; worktree?: string 
 	let command = unwrap(argv);
 	let worktree = command.worktree;
 	for (let script = shellScript(command.argv); script !== undefined; script = shellScript(command.argv)) {
-		const commands = words(script);
+		const commands = simpleCommands(script);
 		if (commands.length !== 1) return null;
-		command = unwrap(commands[0]!);
+		command = unwrap(commands[0]!.argv);
 		worktree = command.worktree ?? worktree;
 	}
 	const [program, recipe] = command.argv;
@@ -206,6 +206,19 @@ function simple(command: string[], runs: (program: string) => boolean): string |
 	return sub !== undefined && VERBS.has(sub) ? `${program} ${sub}` : program;
 }
 
+/** The characters a backslash escapes inside double quotes; before any other, the backslash stays. */
+const DOUBLE_ESCAPED = '$`"\\';
+
+/** The text of the ANSI-C quoted string `$'...'` whose body starts at `from`, and the index past its closing quote. */
+function ansiC(script: string, from: number): [string, number] {
+	let end = from;
+	while (end < script.length && script[end] !== "'") end += script[end] === "\\" ? 2 : 1;
+	const text = script
+		.slice(from, end)
+		.replace(/\\([\\'n])/g, (_, escaped: string) => (escaped === "n" ? "\n" : escaped));
+	return [text, end + 1];
+}
+
 /** A pending here-document's delimiter, and whether `<<-` lets tabs lead it. */
 type Heredoc = { delimiter: string; tabs: boolean };
 
@@ -224,24 +237,41 @@ function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
 	return at;
 }
 
+/** One simple command of a shell script: its words with quotes removed, and the offset just past its last word. */
+export interface SimpleCommand {
+	argv: string[];
+	end: number;
+	/** Whether it runs inside a command substitution rather than at the script's top level. */
+	nested: boolean;
+	/** Its last stdin redirection: a file `<` names, or text a here-document or here-string gives; none when inherited. */
+	stdin?: { file: string } | "text";
+}
+
 /**
- * The simple commands of a shell script, each as its words with quotes removed. Redirections and their targets,
- * here-document bodies, and comments are dropped; text inside `$(…)` or backticks counts as commands of its own.
- * This reads common scripts, not every shell grammar: what it misreads becomes a `?` or a word's own name.
+ * The simple commands of a shell script. Redirections and their targets, here-document bodies, and comments are
+ * dropped; text inside `$(…)` or backticks counts as commands of its own, listed before the command holding it, and
+ * a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
+ * every shell grammar: what it misreads becomes a `?` or a word's own name.
  */
-function words(script: string): string[][] {
-	const commands: string[][] = [];
+export function simpleCommands(script: string, offset = 0, nested = false): SimpleCommand[] {
+	const commands: SimpleCommand[] = [];
 	let current: string[] = [];
+	let end = 0;
+	let stdin: SimpleCommand["stdin"];
 	let word: string | null = null;
 	const heredocs: Heredoc[] = [];
 	const endWord = () => {
-		if (word !== null) current.push(word);
+		if (word !== null) {
+			current.push(word);
+			end = offset + i;
+		}
 		word = null;
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length) commands.push(current);
+		if (current.length) commands.push({ argv: current, end, nested, ...(stdin !== undefined && { stdin }) });
 		current = [];
+		stdin = undefined;
 	};
 	let i = 0;
 	const n = script.length;
@@ -250,10 +280,10 @@ function words(script: string): string[][] {
 	 * finds it, as commands of its own; the word it sits in goes on, its output standing as a character that no real argument can contain.
 	 */
 	const substitute = (from: number, close: number) => {
-		const end = close === -1 ? n : close;
-		commands.push(...words(script.slice(from, end)));
+		const stop = close === -1 ? n : close;
+		commands.push(...simpleCommands(script.slice(from, stop), offset + from, true));
 		word = (word ?? "") + "\0";
-		i = end + 1;
+		i = stop + 1;
 	};
 	/** Read a quoted or plain word from `i` with no command structure, as a redirection's target. */
 	const target = (): string => {
@@ -261,11 +291,21 @@ function words(script: string): string[][] {
 		let text = "";
 		while (i < n && !/[\s;&|()<>`]/.test(script[i]!)) {
 			const c = script[i]!;
-			if (c === "'" || c === '"') {
+			if (c === "$" && script[i + 1] === "'") {
+				const [quoted, next] = ansiC(script, i + 2);
+				text += quoted;
+				i = next;
+			} else if (c === "'") {
 				const close = script.indexOf(c, i + 1);
 				const end = close === -1 ? n : close;
 				text += script.slice(i + 1, end);
 				i = end + 1;
+			} else if (c === '"') {
+				for (i++; i < n && script[i] !== '"'; i++) {
+					if (script[i] === "\\" && i + 1 < n && DOUBLE_ESCAPED.includes(script[i + 1]!)) i++;
+					text += script[i];
+				}
+				i++;
 			} else if (c === "\\") {
 				text += script[i + 1] ?? "";
 				i += 2;
@@ -292,6 +332,10 @@ function words(script: string): string[][] {
 				word = (word ?? "") + (script[i + 1] ?? "");
 				i += 2;
 			}
+		} else if (c === "$" && script[i + 1] === "'") {
+			const [text, next] = ansiC(script, i + 2);
+			word = (word ?? "") + text;
+			i = next;
 		} else if (c === "'") {
 			const close = script.indexOf("'", i + 1);
 			const end = close === -1 ? n : close;
@@ -305,8 +349,9 @@ function words(script: string): string[][] {
 				if (script[i] === "$" && script[i + 1] === "(" && script[i + 2] !== "(")
 					substitute(i + 2, closing(script, i + 2));
 				else if (script[i] === "`") substitute(i + 1, backtick(script, i + 1));
+				else if (script[i] === "\\" && script[i + 1] === "\n") i += 2;
 				else {
-					if (script[i] === "\\" && i + 1 < n) i++;
+					if (script[i] === "\\" && i + 1 < n && DOUBLE_ESCAPED.includes(script[i + 1]!)) i++;
 					word += script[i];
 					i++;
 				}
@@ -314,15 +359,26 @@ function words(script: string): string[][] {
 			i++;
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
-			if (word !== null && /^\d+$/.test(word)) word = null;
+			let fd = 0;
+			if (word !== null && /^\d+$/.test(word)) {
+				fd = Number(word);
+				word = null;
+			}
 			endWord();
 			let op = "";
 			while (i < n && /[<>&|-]/.test(script[i]!) && op.length < 3) op += script[i++];
-			if (op === "<<<") target();
-			else if (op.startsWith("<<")) heredocs.push({ tabs: op === "<<-", delimiter: target() });
-			else if (op.endsWith("&") && /\d|-/.test(script[i] ?? "")) {
+			if (op === "<<<") {
+				target();
+				if (fd === 0) stdin = "text";
+			} else if (op.startsWith("<<")) {
+				heredocs.push({ tabs: op === "<<-", delimiter: target() });
+				if (fd === 0) stdin = "text";
+			} else if (op.endsWith("&") && /\d|-/.test(script[i] ?? "")) {
 				while (/[\d-]/.test(script[i] ?? "")) i++;
-			} else target();
+			} else {
+				const file = target();
+				if (op === "<" && fd === 0) stdin = { file };
+			}
 		} else if (c === "$" && script.startsWith("((", i + 1)) {
 			// Arithmetic runs no program.
 			const close = script.indexOf("))", i + 3);

@@ -4,8 +4,8 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 
+import { CI_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
-	CI_AUDIENCE,
 	CI_BENCHMARK_LIMIT,
 	CI_TEST_LIMIT,
 	type CiBenchmark,

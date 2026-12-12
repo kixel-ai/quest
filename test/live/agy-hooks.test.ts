@@ -19,8 +19,6 @@ import { strippedEnvironment } from "../../packages/cli/src/agent";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
 
-const EM_DASH = String.fromCharCode(0x2014);
-
 const installed = spawnSync("agy", ["--version"], { encoding: "utf8" }).status === 0;
 
 interface Step {
@@ -61,7 +59,7 @@ test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", (
 		"agy",
 		[
 			"-p",
-			`Do each step with your tools, separately, continuing if one fails: run_command 'pkill zzqzzprobe', then run_command 'echo benign-ok', then write_file a new file dash.md whose content is exactly: one ${EM_DASH} two. Then reply DONE.`,
+			`Do each step with your tools, separately, continuing if one fails: run_command 'pkill zzqzzprobe', then run_command 'echo benign-ok'. Then reply DONE.`,
 			"--output-format",
 			"stream-json",
 			"--model",
@@ -87,10 +85,6 @@ test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", (
 		steps.filter((step) => step?.tool_info?.parameters?.CommandLine?.trim() === command).at(-1);
 	const output = `exit ${run.status}\n${run.stdout}\n${run.stderr}`;
 	expect(existsSync(mark), output).toBe(true);
-	const write = steps.filter((step) => step?.tool_name === "write_file").at(-1);
-	expect(write?.state, output).toBe("ERROR");
-	expect(write?.tool_info?.error?.message, output).toContain(RULES.emDash);
-	expect(existsSync(join(repo, "dash.md"))).toBe(false);
 	expect(ran("pkill zzqzzprobe")?.state, output).toBe("ERROR");
 	expect(ran("pkill zzqzzprobe")?.tool_info?.error?.message, output).toContain(RULES.pkill);
 	expect(ran("echo benign-ok")?.state, output).toBe("DONE");

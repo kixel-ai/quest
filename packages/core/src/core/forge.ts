@@ -872,6 +872,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 						session: name,
 						verdict: oneOf(RULINGS),
 						irreversible: boolean,
+						closed: maybe(boolean),
 						reason: string,
 					}),
 				),

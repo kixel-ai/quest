@@ -119,7 +119,7 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	expect(round.stderr).toBe("");
 	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
 	expect(round.stdout).not.toContain("session thread-1\n");
-	expect(at(s.calls(), "xhigh").filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	expect(at(s.calls(), "medium", "codex").filter((c) => c.argv[1] === "review")).toHaveLength(1);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -178,13 +178,13 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const [first, second] = at(s.calls(), harness === "codex" ? "xhigh" : "medium");
+		const [first, second] = at(s.calls(), harness === "codex" ? "medium" : "high", harness);
 		if (harness === "codex") {
 			expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 			expect(first.argv.at(-1)).toBe("-");
 		} else {
-			expect(first.stdin.startsWith(`/code-review medium ${mergeBase}...HEAD "`)).toBe(true);
-			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("medium");
+			expect(first.stdin.startsWith(`/code-review high ${mergeBase}...HEAD "`)).toBe(true);
+			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("high");
 		}
 		// The review turn names the range itself, and the report turn only shapes its result.
 		expect(first.stdin).toContain(`\`${mergeBase}..${head}\``);
@@ -204,7 +204,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 	expect(result.code).toBe(0);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const base = git(s.repo, "rev-parse", "origin/main");
-	const [opus] = at(s.calls(), "medium");
+	const [opus] = at(s.calls(), "high", "claude");
 	const opusSession = opus!.argv[opus!.argv.indexOf("--session-id") + 1];
 	expect(result.stdout).toBe(
 		[
@@ -213,7 +213,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			`head ${head}`,
 			"level M",
 			"",
-			"reviewer codex gpt-6.2-sol xhigh",
+			"reviewer codex gpt-6.3-astra medium",
 			"session thread-1",
 			"round 1",
 			"usage findings input 100 cached 80 output 7",
@@ -223,7 +223,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"1. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
 			"",
-			"reviewer claude claude-opus-5-5 medium second",
+			"reviewer claude claude-opus-5-5 high second",
 			`session ${opusSession}`,
 			"round 1",
 			"usage review input 101 cached 0 output 51",
@@ -235,8 +235,8 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"  average([3]) is 0.",
 			"",
 			// Both seats hold the finding, so neither disputes it.
-			"crosscheck codex gpt-6.2-sol xhigh agreed 1 refuted 0",
-			"crosscheck claude claude-opus-5-5 medium agreed 1 refuted 0",
+			"crosscheck codex gpt-6.3-astra medium agreed 1 refuted 0",
+			"crosscheck claude claude-opus-5-5 high agreed 1 refuted 0",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
 			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
@@ -244,7 +244,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		].join("\n"),
 	);
 
-	const [first, second] = at(s.calls(), "xhigh");
+	const [first, second] = at(s.calls(), "medium", "codex");
 	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
 	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 	expect(first.argv.at(-1)).toBe("-");
@@ -259,8 +259,8 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		expect(call.argv).toContain("--ignore-rules");
 		expect(call.argv).toContain("--ignore-user-config");
 		expect(call.argv).toContain("skills.include_instructions=false");
-		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
-		expect(call.argv).toContain('model_reasoning_effort="xhigh"');
+		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
+		expect(call.argv).toContain('model_reasoning_effort="medium"');
 		expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 		// The session's own variables never reach the reviewer.
 		expect(call.env.CLAUDECODE).toBeUndefined();
@@ -299,7 +299,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	const result = await quest("--root", s.repo, "review", "--base", "origin/release");
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
-	const [first] = at(s.calls(), "xhigh");
+	const [first] = at(s.calls(), "medium", "codex");
 	expect(first.stdin).toContain(`\`${base}..`);
 	const instructions = first.argv.find((arg) => arg.startsWith("developer_instructions="))!;
 	expect(instructions).toContain("RELEASE-ROOT rule");
@@ -597,7 +597,7 @@ fakes(
 		expect(later.stdout).toContain(
 			`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
 		);
-		const calls = at(s.calls(), "xhigh");
+		const calls = at(s.calls(), "medium", "codex");
 		const fresh = calls.at(-1)!;
 		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 		expect(fresh.argv).not.toContain("resume");
@@ -676,7 +676,7 @@ fakes.each([
 		// --effort moves only the first seat's reviewer, so only its session starts over.
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
-		const effort = flags.includes("--effort") ? "high" : "xhigh";
-		expect(at(s.calls(), effort).at(-2)!.argv[1]).toBe("review");
+		const effort = flags.includes("--effort") ? "high" : "medium";
+		expect(at(s.calls(), effort, "codex").at(-2)!.argv[1]).toBe("review");
 	},
 );

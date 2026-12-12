@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A quota post pairs GitHub account limits from `GET /rate_limit` with a host's own Quest request count.
 

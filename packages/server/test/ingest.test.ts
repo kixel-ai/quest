@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
+import { INGEST, TRANSCRIPT_LINE_LIMIT } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
@@ -37,6 +38,7 @@ let jwksReads = 0;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
 	db = clickhouse.db;
+	await admit(db, "kixel-ai/quest");
 	key = (await crypto.subtle.generateKey(
 		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 		true,
@@ -146,7 +148,6 @@ const record = (fields: Record<string, unknown> = {}) => ({
 const QUEST_ID = repositoryId("kixel-ai/quest");
 
 test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
-	await admit(db, "kixel-ai/quest");
 	const incident = {
 		repository: "kixel-ai/quest",
 		culprit: null,
@@ -226,7 +227,6 @@ test("records land as sessions and breakages under the token's host, and a retry
 });
 
 test("a breaking session lands with its outcome, read back through v_priced_sessions", async () => {
-	await admit(db, "kixel-ai/quest");
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
 		records: [
@@ -281,7 +281,7 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		...interval(0, 100),
 		waits: null,
 	});
-	// acme/benchmark's ID has no name evidence yet, so its rows show the name the sessions gave.
+	await admit(db, "acme/benchmark");
 	const upload = { repositoryId: repositoryId("acme/benchmark"), records: [newer, historical], breakages: [] };
 	expect(await postTwice(INGEST.records.path, upload)).toEqual({
 		rows: { sessions: 2, breakage_reports: 0 },
@@ -359,7 +359,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(
-		await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [outcome, superseded] }),
+		await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [outcome, superseded] }),
 	).toEqual({
 		rows: {
 			review_runs: 1,
@@ -374,7 +374,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
 	).toEqual([
 		{
-			repository_id: 41,
+			repository_id: QUEST_ID,
 			run: "codex:r1:2",
 			tier: "medium",
 			classified: "low",
@@ -384,7 +384,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	]);
 	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ repository_id: 41, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
+		{ repository_id: QUEST_ID, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
@@ -396,7 +396,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	]);
 	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [],
 		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
 	});
@@ -422,25 +422,29 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		...(order !== undefined && { order }),
 		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
 	});
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [seated("newer", 200, ["kept"])], outcomes: [] });
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
+		runs: [seated("newer", 200, ["kept"])],
+		outcomes: [],
+	});
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
 		runs: [seated("older", 100, ["replaced", "fixed"])],
 		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
 	});
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [seated("unordered", undefined, ["open"])],
 		outcomes: [],
 	});
 	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
 	await postTwice(INGEST.reviews.path, {
-		repositoryId: 41,
+		repositoryId: QUEST_ID,
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
@@ -499,6 +503,7 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			session: "tiebreak",
 			verdict: "dismiss",
 			irreversible: false,
+			closed: true,
 			reason: "The lock at src/b.ts:1 serializes them.",
 		},
 	};
@@ -538,7 +543,7 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 		reason: dispute.ruling.reason,
 	};
 	expect(await select("SELECT count() AS n FROM review_runs FINAL WHERE number = 9")).toEqual([{ n: 0 }]);
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [refuted] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [refuted] });
 
 	const query = async (sql: string) => {
 		const response = await fetch(`${origin}/api/query?format=json`, {
@@ -608,7 +613,7 @@ test("a carried run lands with no rounds, naming the reviewed head it carries", 
 		rulesVersion: "quest 2.0.0",
 		carried: { from: sha(10), reason: "fix a typo" },
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
 	expect(
 		await select("SELECT head, outcome, tier, carried_from, carry_reason FROM review_runs FINAL WHERE number = 10"),
 	).toEqual([{ head: sha(11), outcome: "passed", tier: "high", carried_from: sha(10), carry_reason: "fix a typo" }]);
@@ -636,7 +641,7 @@ test("a run that sets no risk tier lands with its risk columns empty", async () 
 			},
 		],
 	};
-	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
 	expect(
 		await select(
 			"SELECT tier, classified, risk_reason, risk_file, classifier_session FROM review_runs FINAL WHERE number = 12",
@@ -1111,41 +1116,6 @@ test("ingest token lists name each holder by GitHub login, user ID, and host", (
 	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
-});
-
-test("the verifier keeps GitHub's cached keys through a failed read and reads again for a new key", async () => {
-	const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-	let now = NOW;
-	let down = false;
-	let reads = 0;
-	let kids = ["k1"];
-	const verify = verifier({
-		now: () => now,
-		fetch: (async () => {
-			reads++;
-			if (down) throw new Error("connection refused");
-			return Response.json({ keys: kids.map((kid) => ({ ...jwk, kid })) });
-		}) as unknown as typeof fetch,
-	});
-	const at = (ms: number) => ({ exp: (ms + 300_000) / 1000, nbf: ms / 1000 - 10 });
-	expect((await verify(await jwt({}))).runId).toBe(123456789);
-	// Past the keys' hour with GitHub down, the cached key still verifies, and the next read waits a minute.
-	now += 60 * 60 * 1000;
-	down = true;
-	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
-	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
-	expect(reads).toBe(2);
-	// A key GitHub rotated in is read once the minute passes, and refused only once a read lacks it.
-	down = false;
-	kids = ["k1", "k2"];
-	now += 60 * 1000;
-	const rekeyed = (kid: string) => jwt(at(now), key.privateKey, kid);
-	expect((await verify(await rekeyed("k2"))).runId).toBe(123456789);
-	expect(reads).toBe(3);
-	now += 60 * 1000;
-	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
-	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
-	expect(reads).toBe(4);
 });
 
 test("the CLI heartbeat reaches ClickHouse using the configured ingest credential", async () => {

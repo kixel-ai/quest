@@ -41,7 +41,7 @@ beforeAll(async () => {
 		error: () => new Response(null, { status: 500 }),
 		...routes({
 			query: { readonly: db, tokens: [] },
-			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
+			ingest: { db, tokens, oidc: null, now: Date.now, queueSenders: new Set(["owner@queue"]) },
 			webhook: {
 				db,
 				secret: "secret",

@@ -2124,6 +2124,7 @@ exec sh -c "$*"
 		expect([third.reviewed, third.tally.rounds, third.tally.settled]).toEqual([1, 1, 1]);
 		const ten = report.pulls.find((p) => p.number === 10)!;
 		expect([ten.posted, ten.review.map((r) => r.score)]).toEqual([true, [10]]);
+		expect(report.breakages.find((b) => b.culprit?.number === 10)!.culprit!.tier).toBeNull();
 		expect(report.pulls.find((p) => p.number === 11)!.posted).toBe(false);
 		// The out-of-window culprit's reviewers come from its posted run, its body's garbled record aside.
 		expect(report.breakages.find((b) => b.culprit?.number === 2)!.culprit).toMatchObject({
@@ -2786,7 +2787,7 @@ exec sh -c "$*"
 			"## Models",
 			"",
 			"- Size: L",
-			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-neon-writer)",
+			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-backup-writer)",
 			"",
 			"## Review",
 			"",
@@ -2810,7 +2811,7 @@ exec sh -c "$*"
 		const missingWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		expect(missingWriter.arms).toMatchObject([
 			{
-				cohort: "l-neon-writer",
+				cohort: "l-backup-writer",
 				size: "L",
 				arm: "B",
 				harness: "Antigravity",

@@ -160,11 +160,11 @@ fakes(
 				rulesVersion: "dev",
 				level: "S",
 			});
-			// The body's `## Models` record sizes the PR S (level S: Sol high and Opus medium).
+			// The body's `## Models` record sizes the PR S (level S: Astra medium and Opus medium).
 			const seat = {
 				harness: "codex",
-				model: "gpt-6.2-sol",
-				effort: "high",
+				model: "gpt-6.3-astra",
+				effort: "medium",
 				seat: "pick",
 				session: "thread-1",
 			};
@@ -333,13 +333,13 @@ fakes(
 fakes("a level L seat that cannot run, with no fallback, is an outage that stops the other seat", async () => {
 	const s = setup();
 	try {
-		stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+		stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 		stubEnv("FAKE_LIMITED", "reset");
-		const sol = await quest("--root", s.repo, "review", "--size", "L");
-		expect(sol.stderr).toBe(
-			`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset})\n`,
+		const astra = await quest("--root", s.repo, "review", "--size", "L");
+		expect(astra.stderr).toBe(
+			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})\n`,
 		);
-		expect(sol.code).toBe(3);
+		expect(astra.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
 		stubEnv("FAKE_FAILS", "claude-opus-5-5");
 		const pid = join(s.bin, "..", "sol.pid");
@@ -575,8 +575,8 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	const first = await quest("--root", s.repo, "review", "--size", "M");
 	expect(first.code, first.stderr).toBe(0);
 	expect(reviewersOf(first.stdout)).toEqual([
-		"reviewer codex gpt-6.2-sol xhigh",
-		"reviewer claude claude-opus-5-5 medium second",
+		"reviewer codex gpt-6.3-astra medium",
+		"reviewer claude claude-opus-5-5 high second",
 	]);
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
@@ -599,7 +599,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 });
 
 fakes(
-	"level XL seats Sol and Opus, numbering findings across seats, and a smaller later head stays at XL",
+	"level XL seats Astra and Opus, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -607,7 +607,7 @@ fakes(
 			const first = await quest("--root", s.repo, "review", "--size", "XL");
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer codex gpt-6.3-astra xhigh",
 				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
 			// Each seat's finding numbers after the seats before it.
@@ -633,7 +633,7 @@ fakes(
 			expect(settled.code, settled.stderr).toBe(0);
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer codex gpt-6.3-astra xhigh",
 				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
@@ -650,14 +650,14 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
 	expect(out.stderr).toContain(
-		"error: too few level XL reviewers could run: gpt-6.2-sol xhigh (codex is not logged in",
+		"error: too few level XL reviewers could run: gpt-6.3-astra xhigh (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
 	// --harness runs one reviewer alone, which a person may pass while too few can run.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(0);
-	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra xhigh"]);
 });
 
 fakes("a quarter of PRs each review a rung down or up, the same every round, under the level's floor", async () => {
@@ -665,11 +665,11 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	// acme/widget#5 draws a rung down.
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
-		// Level S, moved down to XS: Sol medium and Opus medium.
+		// Level S, moved down to XS: Astra low and Opus medium.
 		const first = await quest("--root", s.repo, "review", "--size", "S");
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain("\nlevel XS\nexplored -1\n");
-		const seats = ["reviewer codex gpt-6.2-sol medium", "reviewer claude claude-opus-5-5 medium second"];
+		const seats = ["reviewer codex gpt-6.3-astra low", "reviewer claude claude-opus-5-5 medium second"];
 		expect(reviewersOf(first.stdout)).toEqual(seats);
 		// The next round, on a later head, draws the same.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
@@ -739,7 +739,7 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 		const same = await asked("--root", s.repo, "review", "--size", "S", "--accept", "Fine.");
 		expect(same.code, same.stderr).toBe(0);
 		expect(reviewersOf(same.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol high",
+			"reviewer codex gpt-6.3-astra medium",
 			"reviewer claude claude-opus-5-5 medium second",
 		]);
 	} finally {

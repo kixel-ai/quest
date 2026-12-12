@@ -47,9 +47,9 @@ _test pattern *args:
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected test.
     picked=$(quest test --tier "$tier" --query ${args[@]+"${args[@]}"})
-    # These two checks need the Nix evaluator even when the contributor supplies the shell tools.
+    # This check needs the Nix evaluator even when the contributor supplies the shell tools.
     skip='^$'
-    if ((${#extra[@]})); then skip='^(package|quest-check-mise)$'; fi
+    if ((${#extra[@]})); then skip='^package$'; fi
     # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
     # no tier, are left to the tests that run after them.
     names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
@@ -74,21 +74,22 @@ check *args:
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
 test *args:
-    @just _test '^(test|shell-tests|lifecycle|windows-test)' "$@"
+    @just _test '^(test|lifecycle|windows-test)' "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, and Antigravity's for
 # `quest advise`. Uses each CLI's login
 # and spends its usage; run it after upgrading any of them. Arguments go to
-# `bun test`, such as `-t codex`.
-review-sandbox *args:
+# `bun test`, such as `-t codex`. Installs first, since it runs `bun test`
+# directly, without the setup steps `just test` runs.
+review-sandbox *args: install
     QUEST_LIVE=1 bun run test {{args}}
 
 # Apply formatters without changing program behavior.
 fix:
     bun run fix
     just _web-fix
-    shfmt -w scripts/*.sh
+    shfmt -w scripts/*/*.sh
     nixfmt flake.nix nix/*.nix
 
 # Build the bundled CLI into dist/quest.js.

@@ -64,6 +64,8 @@ export interface Tiebreak {
 	head: string;
 	/** The merge base of the diff it ruled on, so a retargeted PR's new diff of the same head is not held by it. */
 	mergeBase: string;
+	/** Digest of the contributor body, when one was judged with the diff. */
+	body?: string;
 	/**
 	 * Each seat's cross-check turn, in the run's seat order; null where its peer held no finding. One that failed or
 	 * replied unusably names why, and disputes nothing, so its peer's findings stay open.
@@ -89,6 +91,8 @@ export interface Tiebreak {
 	decide: boolean;
 	/** The maintainer's reason for accepting the hand-back, once an attested `--accept` settles it. */
 	accepted?: string;
+	/** The raising seats verified fixes to all blocking rulings on an edited contributor body. */
+	retired?: true;
 }
 
 const LETTERS = "ABCDEFGH";
@@ -314,6 +318,9 @@ export function disputed(rounds: Pick<Round, "findings" | "closed">[], checks: (
 	});
 }
 
+/** A disputed finding only the maintainer can dismiss, regardless of the tiebreaker's verdict. */
+export const needsDecision = (ruling: Ruled) => ruling.severity === "high" || ruling.irreversible;
+
 /**
  * What the tiebreaker's `reply` does to `disputes`: a dismissed medium finding that is not irreversible closes as
  * refuted, while any disputed high or irreversible finding, upheld or dismissed, or a redesign hands the head back.
@@ -335,6 +342,5 @@ export function ruled(disputes: Dispute[], reply: TiebreakReply): { rulings: Rul
 			closed: ruling.verdict === "dismiss" && each.finding.severity === "medium" && !ruling.irreversible,
 		};
 	});
-	const handed = rulings.some((each) => each.severity === "high" || each.irreversible);
-	return { rulings, decide: handed || reply.redesign.needed };
+	return { rulings, decide: rulings.some(needsDecision) || reply.redesign.needed };
 }

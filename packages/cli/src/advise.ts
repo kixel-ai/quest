@@ -176,7 +176,7 @@ export type AdviseQuestDependencies = Omit<AdviseDependencies, "pull" | "merged"
 	resolveBase?(root: string, signal?: AbortSignal): Promise<{ ref: string; sha: string }>;
 };
 
-/** A session an advise run started, for the record sender, with the tokens an agy one reported. */
+/** A session an advise run started, for a records flush, with the tokens an agy one reported. */
 export interface Advising {
 	harness: string;
 	session: string;
@@ -200,7 +200,7 @@ export interface AdviseDependencies {
 	): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null>;
 	/** Whether a PR merged, as `quest review` asks it of the PR its saved rounds belong to; throws where the forge cannot say, and none is merged without it. */
 	merged?(pull: { repository: string; number: number }): Promise<boolean>;
-	/** Queues a session for the record sender; must not throw. */
+	/** Queues a session for a records flush; must not throw. */
 	queue(session: Advising): void;
 	now?(): number;
 	/** Aborted when the user interrupts the command, which stops the turn and asks no further advisor. */

@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
+import { type PostedRuling, QUERY_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
@@ -1075,10 +1075,9 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 	]);
 });
 
-/** A tiebreaker's dismissal of `roundId`'s first finding, as `quest review` posts it. */
-const dismissal = (roundId: string, path: string, verdict = "dismiss", irreversible = false) => ({
+const dispute = (roundId: string, path: string, ruling: Partial<PostedRuling>, finding = 1) => ({
 	roundId,
-	finding: 1,
+	finding,
 	path,
 	start: 1,
 	end: 1,
@@ -1091,13 +1090,14 @@ const dismissal = (roundId: string, path: string, verdict = "dismiss", irreversi
 		model: "tiebreak-model",
 		effort: "high",
 		session: "tiebreak",
-		verdict,
-		irreversible,
+		verdict: "dismiss",
+		irreversible: false,
 		reason: "The peer is right.",
+		...ruling,
 	},
 });
 
-test("ui_tiebreaker_escapes joins reversible dismissals to later escapes in the same PR across a rename, with 7-day maturity", async () => {
+test("ui_tiebreaker_escapes joins only closed dismissals to later escapes in the same PR across a rename, with 7-day maturity", async () => {
 	const id = repositoryId("tie/new");
 	const now = Date.now();
 	await insert(db, "repository_names", [
@@ -1128,34 +1128,41 @@ test("ui_tiebreaker_escapes joins reversible dismissals to later escapes in the 
 			...old,
 			number: 1,
 			head: sha(1),
-			disputes: JSON.stringify([dismissal("codex:tie-a:1", "src/a.ts")]),
+			disputes: JSON.stringify([
+				// The reversible medium finding closed. The reversible high one went back to the maintainer.
+				dispute("codex:tie-a:1", "src/a.ts", { closed: true }),
+				dispute("codex:tie-a:1", "src/high.ts", { closed: false }, 2),
+			]),
 		}),
 		reviewRun({
 			repository: "tie/new",
 			number: 2,
 			head: sha(2),
-			disputes: JSON.stringify([dismissal("codex:tie-b:1", "src/b.ts")]),
+			disputes: JSON.stringify([dispute("codex:tie-b:1", "src/b.ts", { closed: true })]),
 		}),
 		// Upheld findings are no dismissal.
 		reviewRun({
 			repository: "tie/new",
 			number: 3,
 			head: sha(3),
-			disputes: JSON.stringify([dismissal("codex:tie-c:1", "src/c.ts", "uphold")]),
+			disputes: JSON.stringify([dispute("codex:tie-c:1", "src/c.ts", { verdict: "uphold", closed: false })]),
 		}),
 		// No bug was ever found in PR 4.
 		reviewRun({
 			repository: "tie/new",
 			number: 4,
 			head: sha(4),
-			disputes: JSON.stringify([dismissal("codex:tie-d:1", "src/d.ts")]),
+			disputes: JSON.stringify([
+				dispute("codex:tie-d:1", "src/d.ts", { closed: true }),
+				dispute("codex:tie-d:1", "src/unknown.ts", {}, 2),
+			]),
 		}),
 		// An irreversible finding stays the maintainer's to close, whatever the tiebreaker rules.
 		reviewRun({
 			repository: "tie/new",
 			number: 5,
 			head: sha(5),
-			disputes: JSON.stringify([dismissal("codex:tie-e:1", "src/e.ts", "dismiss", true)]),
+			disputes: JSON.stringify([dispute("codex:tie-e:1", "src/e.ts", { irreversible: true, closed: false })]),
 		}),
 	]);
 	await insert(db, "pulls", [

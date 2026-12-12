@@ -662,10 +662,43 @@ ${requeueScript}
 	test("accepts a one-line failure signature on any PR result", () => {
 		const accepted = { number: 1, action: "requeue", reason: "fine", failure: "cargo test: interop::render" };
 		expect(parseFixResult(JSON.stringify([accepted]), [1], [])).toEqual([accepted]);
-		for (const failure of [7, "", "  ", "x".repeat(201), "a\nb", "tab\t"])
+		const rejected = [
+			[7, "7", "be a string"],
+			["", '""', "not be empty"],
+			["  ", '"  "', "not be empty"],
+			["a\nb", '"a\\nb"', "not contain control characters"],
+			["tab\t", '"tab\\t"', "not contain control characters"],
+			["bell\u0007", '"bell\\u0007"', "not contain control characters"],
+		] as const;
+		for (const [failure, quoted, reason] of rejected)
 			expect(() =>
 				parseFixResult(JSON.stringify([{ number: 1, action: "requeue", reason: "fine", failure }]), [1], []),
-			).toThrow("invalid fixer failure");
+			).toThrow(`invalid fixer failure ${quoted}: must ${reason}`);
+	});
+	test("truncates a failure signature over 200 characters instead of rejecting it", () => {
+		const parse = (failure: string) =>
+			parseFixResult(JSON.stringify([{ number: 1, action: "requeue", reason: "fine", failure }]), [1], [])[0]!
+				.failure;
+		expect(parse("x".repeat(200))).toBe("x".repeat(200));
+		expect(parse("x".repeat(201))).toBe("x".repeat(200));
+		expect(parse("x".repeat(5000))).toBe("x".repeat(200));
+		// Truncation follows normalization: quotes and repeated whitespace do not count toward the limit.
+		expect(parse(`"${"a  ".repeat(100)}"`)).toBe(`${"a ".repeat(100)}`.trimEnd());
+		// The cut never leaves trailing whitespace or splits a surrogate pair.
+		expect(parse(`${"x".repeat(199)} tail`)).toBe("x".repeat(199));
+		expect(parse("😀".repeat(201))).toBe("😀".repeat(200));
+	});
+	test("quotes only the start of a long rejected failure in the error", () => {
+		const failure = `${"y".repeat(500)}\n`;
+		let message = "";
+		try {
+			parseFixResult(JSON.stringify([{ number: 1, action: "requeue", reason: "fine", failure }]), [1], []);
+		} catch (error) {
+			message = (error as Error).message;
+		}
+		expect(message).toBe(
+			`invalid fixer failure "${"y".repeat(60)}…": must not contain control characters, newlines included`,
+		);
 	});
 	test("compares failure signatures without quoting or repeated whitespace", () => {
 		const [result] = parseFixResult(
@@ -676,7 +709,7 @@ ${requeueScript}
 		expect(result.failure).toBe("cargo test: render");
 		expect(() =>
 			parseFixResult(JSON.stringify([{ number: 1, action: "requeue", reason: "fine", failure: "``" }]), [1], []),
-		).toThrow("invalid fixer failure");
+		).toThrow('invalid fixer failure "``": must not be empty');
 	});
 	test("accepts a cause only on a requeue, as one of the known causes", () => {
 		for (const cause of ["flaky", "base", "environment"]) {

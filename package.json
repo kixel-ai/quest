@@ -15,11 +15,11 @@
 	},
 	"packageManager": "bun@1.4.4",
 	"scripts": {
-		"build": "bun run bundle && bun scripts/executable.mjs dist/quest.js",
+		"build": "bun run bundle && bun scripts/release/executable.ts dist/quest.js",
 		"bundle": "bun build packages/cli/src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile dist/quest.js",
 		"compile": "mkdir -p dist && cd dist && bun --config=../bunfig.toml build ../packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile quest",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && tsc -p packages/server && prettier --cache --check .",
+		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && tsc -p packages/protocol && tsc -p packages/server && prettier --cache --check .",
 		"test": "bun scripts/test.ts",
 		"fix": "prettier --write ."
 	},

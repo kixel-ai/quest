@@ -12,6 +12,8 @@ import { json, text } from "./shared/http";
 const TIMEOUT = 5_000;
 /** The default age past which an expected host's latest heartbeat is stale. */
 export const STALE_MINUTES = 120;
+/** How long a queue may wait for progress or a fresh snapshot, in minutes. */
+const QUEUE_STALL_MINUTES = 60;
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */
 const MAX_STALE_MINUTES = 7 * 24 * 60;
 /** The recent window a cache hit rate is compared against its baseline over. */
@@ -31,6 +33,8 @@ export interface HealthConfig {
 	expectedHosts: string[];
 	/** The default staleness threshold in minutes. */
 	staleMinutes: number;
+	/** Independent of the heartbeat threshold and its request override. */
+	queueStallMinutes?: number;
 	redelivery: () => RedeliveryState;
 }
 
@@ -67,6 +71,13 @@ interface CacheRate {
 	ok: boolean;
 }
 
+interface QueueCheck {
+	ok: boolean;
+	stallMinutes: number;
+	stale: { repository: string; base: string; at: string }[];
+	stalled: { repository: string; base: string; number: number; state: "queued" | "testing"; ageMinutes: number }[];
+}
+
 /** The `/api/health` body. */
 export interface Health {
 	ok: boolean;
@@ -95,6 +106,7 @@ export interface Health {
 					unresolvedGuids: string[];
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
+		queue: QueueCheck | { ok: false; error: string };
 	};
 }
 
@@ -172,6 +184,49 @@ async function heartbeats(
 		expected,
 		informational,
 	};
+}
+
+async function queue(
+	readonly: Connection,
+	stallMinutes = QUEUE_STALL_MINUTES,
+	now: number,
+	signal: AbortSignal,
+): Promise<QueueCheck> {
+	const snapshots = await select<{
+		repository: string;
+		base: string;
+		at: string;
+		candidates: [number, string, string | null][];
+	}>(
+		readonly,
+		`SELECT repository, base, toUnixTimestamp64Milli(at) AS at,
+		arrayMap(e -> (e.number, toUnixTimestamp64Milli(e.enqueued_at), toUnixTimestamp64Milli(e.testing_since)), entries) AS candidates
+		FROM ui_queue_backlog ORDER BY repository, base`,
+		{},
+		signal,
+	);
+	const stale: QueueCheck["stale"] = [];
+	const stalled: QueueCheck["stalled"] = [];
+	const cutoff = now - stallMinutes * 60_000;
+	for (const { repository, base, at, candidates } of snapshots) {
+		// Once the daemon falls silent we no longer know which candidates are still in the queue.
+		if (Number(at) < cutoff) {
+			stale.push({ repository, base, at: new Date(Number(at)).toISOString() });
+			continue;
+		}
+		for (const [number, enqueued, testing] of candidates) {
+			const since = Number(testing ?? enqueued);
+			if (since < cutoff)
+				stalled.push({
+					repository,
+					base,
+					number,
+					state: testing === null ? "queued" : "testing",
+					ageMinutes: Math.floor((now - since) / 60_000),
+				});
+		}
+	}
+	return { ok: stale.length === 0 && stalled.length === 0, stallMinutes, stale, stalled };
 }
 
 const rate = (lookups: number, hits: number) => ({
@@ -269,19 +324,21 @@ export async function handleHealth(
 		ok: false as const,
 		error: message(error),
 	});
-	const [clickhouse, beats, caches] = await Promise.all([
+	const [clickhouse, beats, caches, backlog] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
 			ok: config.expectedHosts.length === 0,
 		})),
 		cacheHitRate(query.readonly, signal).catch(failed),
+		queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
 	]);
 	const checks: Health["checks"] = {
 		clickhouse,
 		heartbeats: beats,
 		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
+		queue: backlog,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };

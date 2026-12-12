@@ -1,4 +1,4 @@
-import type { TaskVisibility } from "@kixel-ai/quest-core/core";
+import type { TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import * as oidc from "./oidc";
 import { json } from "./response";
 
@@ -29,14 +29,9 @@ export interface Job {
 }
 
 /** Verifies a job's signature and binds both its owner name and signed account ID to the allowlist. */
-export async function job(env: Owners, authorization: string | undefined, now: number): Promise<Job | Response> {
-	let claims: oidc.Claims;
-	try {
-		claims = await oidc.verify(authorization, now);
-	} catch (err) {
-		if (err instanceof oidc.Refused) return json({ error: err.message }, 401);
-		throw err;
-	}
+export async function job(env: Owners, authorization: string | undefined): Promise<Job | Response> {
+	const claims = await oidc.verify(authorization);
+	if (claims instanceof Response) return claims;
 	const owner = allowedOwner(env, claims.repository, claims.ownerId);
 	if (owner === undefined) return json({ error: "This GitHub owner is not allowed to use the cache." }, 403);
 	return { kind: "job", claims, owner };
@@ -88,15 +83,11 @@ export async function orgsFor(env: Omit<Tokens, "TASKS_RUNNER_TOKEN_SHA256">, to
 export type Caller = Job | { kind: "anonymous" } | { kind: "reader"; orgs: Set<string> } | { kind: "runner" };
 
 /** Authenticates a task-cache caller before picking its bucket. */
-export async function identify(
-	env: Tokens,
-	authorization: string | undefined,
-	now: number,
-): Promise<Caller | Response> {
+export async function identify(env: Tokens, authorization: string | undefined): Promise<Caller | Response> {
 	if (authorization === undefined) return { kind: "anonymous" };
 	const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(authorization)?.[1];
 	if (token === undefined) return json({ error: "Expected Authorization: Bearer <token>." }, 401);
-	if (token.includes(".")) return job(env, authorization, now);
+	if (token.includes(".")) return job(env, authorization);
 	const orgs = await orgsFor(env, token);
 	if (orgs.size !== 0) return { kind: "reader", orgs };
 	if (matches(await digest(token), env.TASKS_RUNNER_TOKEN_SHA256.trim(), "TASKS_RUNNER_TOKEN_SHA256")) {

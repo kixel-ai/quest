@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, expect, test } from "bun:test";
 
@@ -26,6 +26,7 @@ import { lockFile } from "../packages/cli/src/lock";
 import { SIZES } from "../packages/core/src/core";
 import { ADVICE as LADDER, preStartAdvice } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
+import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -76,13 +77,13 @@ async function asked(
 	return { advised, queued };
 }
 
-test("the advice ladder asks Neon, then Fable, then Astra, at medium and high below and from level M", () => {
+test("the advice ladder asks Neon, then Astra, then Fable, at medium and high below and from level M", () => {
 	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XS", "S"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium", "gpt-6.2-astra high"]);
+		expect(ask(level)).toEqual(["gemini-4-neon medium", "gpt-6.3-astra high", "claude-fable-5-2 medium"]);
 	for (const level of ["M", "L", "XL"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high", "gpt-6.2-astra xhigh"]);
-	// Neither Neon nor Fable ever runs at low.
+		expect(ask(level)).toEqual(["gemini-4-neon high", "gpt-6.3-astra xhigh", "claude-fable-5-2 high"]);
+	// No advisor ever runs at low.
 	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
@@ -91,7 +92,7 @@ test("--harness asks only that harness's entry at the level, over which --model 
 		{ harness: "claude", model: "claude-fable-5-2", effort: "xhigh" },
 	]);
 	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
-	expect(() => advisors({ model: "gpt-6.2-astra" }, "M")).toThrow(ReviewInputError);
+	expect(() => advisors({ model: "gpt-6.3-astra" }, "M")).toThrow(ReviewInputError);
 });
 
 test("advice must compare at least two approaches and recommend one of them", () => {
@@ -189,7 +190,6 @@ test("an advising session is attributed to its pinned PR with the advising role"
 		evidence: [],
 		pulls: [pull],
 		waits: [],
-		calls: [],
 		since: 0,
 		pins: new Map([["agy\0conv", { pull: pull.url, branch: "quest/m0/a", role: "advising", origin: "acme/proj" }]]),
 	});
@@ -227,6 +227,10 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 	const files = turn!.workspace!;
 	expect(files["head/src/lib.ts"]).toBe("export const x = 2;\n");
 	expect(files["diff-1.diff"]).toContain("+export const x = 2;");
+	// The reply's schema lies in the turn's directory, the only one Seatbelt lets agy read on macOS.
+	const schema = turn!.argv[turn!.argv.indexOf("--json-schema") + 1]!;
+	expect(schema).toBe(join(dirname(turn!.cwd), "schema.json"));
+	expect(JSON.parse(files["schema.json"]!).required).toContain("recommendation");
 	const rules = JSON.parse(files["settings.json"]!).permissions.deny as string[];
 	expect(rules).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "read_url(*)", "mcp(*)"]));
 	// The base's instructions, not the head's, and the question, PR, and REVIEW.md reach the advisor.
@@ -374,7 +378,7 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	stubEnv("FAKE_OFFLINE", "1");
 	const offline = await asked(s);
-	expect(offline.advised.entry.harness).toBe("claude");
+	expect(offline.advised.entry.harness).toBe("codex");
 	// Codex reads the change from a diff written as a review's is, not a plain `git diff`.
 	const codex =
 		(await asked(s, { harness: "codex" })).advised && s.calls().find((call) => call.argv.includes("exec"));
@@ -382,26 +386,48 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	stubEnv("FAKE_OFFLINE", undefined);
 	// An agy older than 1.5.18 reads a `file://` URI past its read rules.
 	stubEnv("FAKE_AGY_VERSION", "1.5.17");
-	expect((await asked(s)).advised.entry.harness).toBe("claude");
+	expect((await asked(s)).advised.entry.harness).toBe("codex");
 	stubEnv("FAKE_AGY_VERSION", undefined);
 	// A workspace inside a repository would load that repository's agent configuration.
 	const inside = join(s.repo, ".tmp", "run");
 	mkdirSync(inside, { recursive: true, mode: 0o700 });
 	stubEnv("XDG_RUNTIME_DIR", inside);
 	const confined = await asked(s);
-	expect(confined.advised.entry.harness).toBe("claude");
+	expect(confined.advised.entry.harness).toBe("codex");
 	// agy never ran a turn in either case.
 	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 });
 
-test.if(process.platform !== "win32" && caseInsensitive)(
+test.if(!["win32", "darwin"].includes(process.platform) && caseInsensitive)(
 	"agy passes the question on where it cannot be confined, as on a case-insensitive volume",
 	async () => {
 		const s = setup();
 		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const { advised } = await asked(s);
-		expect(advised.entry.harness).toBe("claude");
+		expect(advised.entry.harness).toBe("codex");
 		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+	},
+);
+
+test.if(process.platform === "darwin")(
+	"on macOS agy runs under Seatbelt, which refuses a login kept in a file and starts no other program",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		// Seatbelt confines the status check too, which starts the fake script's interpreter, so the check fails
+		// rather than the volume's case refusing agy.
+		const confined = await asked(s);
+		expect(confined.advised.entry.harness).toBe("codex");
+		expect(confined.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "unavailable" });
+		expect(s.calls().filter((call) => call.argv[0] === "models")).toHaveLength(0);
+		// agy must read a login kept in a file, which its file tool could then read under another spelling.
+		const token = agyToken(process.env.HOME!);
+		mkdirSync(dirname(token), { recursive: true });
+		writeFileSync(token, "token\n");
+		const filed = await asked(s);
+		expect(filed.advised.entry.harness).toBe("codex");
+		expect(filed.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+		expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 	},
 );
 
@@ -410,7 +436,7 @@ agyFakes("an agy turn cut off mid-stream passes the question on and keeps what i
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	stubEnv("FAKE_CUT", "1");
 	const { advised, queued } = await asked(s);
-	expect(advised.entry.harness).toBe("claude");
+	expect(advised.entry.harness).toBe("codex");
 	expect(queued[0]).toMatchObject({
 		harness: "agy",
 		session: "conversation-ask",
@@ -439,27 +465,27 @@ fakes("a missing or logged-out advisor passes the question on, each read-only", 
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
-	// With agy missing, Fable answers.
-	const fable = await asked(s);
-	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
-	expect(fable.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
-	const claude = s.calls().find((call) => call.argv.includes("-p"))!;
-	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
-	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
-	// Logged out of Claude Code too, Astra answers.
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv("FAKE_FAILS", "claude");
-	const { advised, queued } = await asked(s);
-	expect(advised.entry).toEqual(LADDER.M.models[2]);
-	expect(advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy", "claude"]);
+	// With agy missing, Astra answers.
+	const astra = await asked(s);
+	expect(astra.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(astra.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
 	const codex = s.calls().find((call) => call.argv[0] === "exec")!;
 	expect(codex.argv).toEqual(expect.arrayContaining(['sandbox_mode="read-only"', 'approval_policy="never"']));
 	// The answer's session is queued; Codex's transcript is token-max's to read.
-	expect(queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
+	expect(astra.queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
 		"codex",
 		"advising",
 		undefined,
 	]);
+	// Logged out of Codex too, Fable answers.
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_FAILS", "codex");
+	const { advised } = await asked(s);
+	expect(advised.entry).toEqual(LADDER.M.models[2]);
+	expect(advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy", "codex"]);
+	const claude = s.calls().find((call) => call.argv.includes("-p"))!;
+	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
+	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
 });
 
 agyFakes("when no advisor can run, the question fails as unavailable and saves no call", async () => {
@@ -613,7 +639,7 @@ agyFakes(
 		git(s.repo, "push", "origin", "main");
 		const baseSha = git(s.repo, "rev-parse", "origin/main");
 
-		// Make the working checkout dirty and on another branch, and skip agy so Claude (fallback) runs.
+		// Make the working checkout dirty and on another branch, and skip agy so Codex (fallback) runs.
 		git(s.repo, "checkout", "feature");
 		write(s.repo, "sub/code.txt", "dirty-feature\n");
 		stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
@@ -633,10 +659,10 @@ agyFakes(
 		);
 		expect(resolvedUpstream).toBe(true);
 		expect(advised.entry).toEqual(LADDER.L.models[1]);
-		const claudeCall = s.calls().find((call) => call.argv.includes("claude-fable-5-2"))!;
-		expect(claudeCall.stdin).toContain('<quest path="sub/quest/m1/sub.md">');
+		const codexCall = s.calls().find((call) => call.argv[0] === "exec")!;
+		expect(codexCall.stdin).toContain('<quest path="sub/quest/m1/sub.md">');
 		// Fallback ran in a detached worktree at baseSha (not the dirty feature checkout), and cleaned it up.
-		expect(claudeCall.cwd).not.toBe(s.repo);
+		expect(codexCall.cwd).not.toBe(s.repo);
 		expect(git(s.repo, "worktree", "list")).not.toContain("base-");
 	},
 );

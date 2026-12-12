@@ -21,4 +21,3 @@ Implementation notes:
 ## Required
 
 - [Retire legacy Cloudflare Worker monolith](/quest/m0/visibility/retire-cf-worker.md) - removes `/forge` proxy and legacy Worker review-post path
-- [Delete CLI host/cache metrics and replace sender daemon with one-shot quest records flush](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - ships `quest records flush` to drain queued review uploads during Kixel Quest outages

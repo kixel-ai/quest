@@ -27,11 +27,11 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	// Each level seats one Codex and one Claude model, with no fallback, strictly stronger rung over rung.
 	const named = (models: readonly Model[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(SIZES.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
-		["S", 2, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
-		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"]],
-		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
-		["XL", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 xhigh"]],
+		["XS", 2, ["codex gpt-6.3-astra low", "claude claude-opus-5-5 medium"]],
+		["S", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 medium"]],
+		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high"]],
+		["L", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-5 high"]],
+		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
@@ -44,7 +44,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		// No seat weakens and at least one strengthens.
 		const [codex, claude] = models;
 		const [lowerCodex, lowerClaude] = REVIEWS[SIZES[i - 1]!].models;
-		expect(models.map((e) => e.model)).toEqual(["gpt-6.2-sol", "claude-opus-5-5"]);
+		expect(models.map((e) => e.model)).toEqual(["gpt-6.3-astra", "claude-opus-5-5"]);
 		expect(rank(codex!)).toBeGreaterThanOrEqual(rank(lowerCodex!));
 		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
 		expect(rank(codex!) + rank(claude!)).toBeGreaterThan(rank(lowerCodex!) + rank(lowerClaude!));
@@ -61,7 +61,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		expect(seated(level, without("codex"))).toEqual(["claude-opus-5-5"]);
 		expect(seated(level, without("claude"))).toHaveLength(1);
 	}
-	expect(seated("XL", () => true)).toEqual(["gpt-6.2-sol", "claude-opus-5-5"]);
+	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-5"]);
 
 	// A quarter of PRs review a rung down and a quarter a rung up, drawn per PR so every round of it draws the same.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
@@ -91,37 +91,37 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XS", none)).toBe("codex gpt-6.2-sol medium");
-	expect(at("S", none)).toBe("codex gpt-6.2-sol high");
-	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
-	expect(at("XL", none)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("XS", none)).toBe("codex gpt-6.3-astra low");
+	expect(at("S", none)).toBe("codex gpt-6.3-astra medium");
+	expect(at("L", none)).toBe("codex gpt-6.3-astra high");
+	expect(at("XL", none)).toBe("codex gpt-6.3-astra xhigh");
 
-	// The writer's own model may review: Opus's and Sol's work keep each level's first entry.
+	// The writer's own model may review: Opus's and Astra's work keep each level's first entry.
 	const byOpus = authored({}, ["claude-opus-5-5"]);
-	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol medium");
-	expect(at("XS", authored({}, ["gpt-6.2-sol"]))).toBe("codex gpt-6.2-sol medium");
+	expect(at("XS", byOpus)).toBe("codex gpt-6.3-astra low");
+	expect(at("XS", authored({}, ["gpt-6.3-astra"]))).toBe("codex gpt-6.3-astra low");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-5", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
-	expect(at("M", authored({}, ["unknown"]))).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("M", authored({}, ["unknown"]))).toBe("codex gpt-6.3-astra medium");
 	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-5");
-	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol medium");
-	expect(at("XS", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
+	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.3-astra low");
+	expect(at("XS", authored({ exclude: ["gpt-6.3-astra"] }))).toBe("claude claude-opus-5-5 medium");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
-	expect(at("XS", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
-	// Sol reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.2-sol medium");
-	expect(weaker("gpt-6.2-sol", "claude-fable-5-2")).toBe(false);
+	expect(at("XS", authored({ exclude: ["openai/gpt-6.3-astra"] }))).toBe("claude claude-opus-5-5 medium");
+	// Astra reviews what any model wrote; only Sonnet is too weak for another's work.
+	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra low");
+	expect(weaker("gpt-6.3-astra", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
-	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.2-sol" }, () => false)).toEqual({
-		picked: { harness: "codex", model: "openai/gpt-6.2-sol", effort: "xhigh" },
+	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" }, () => false)).toEqual({
+		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "high" },
 		at: 0,
 	});
 	// A saved session spelled another way is still the excluded model.
 	expect(
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
-	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.2-sol high");
+	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra medium");
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-5"] })(sonnet)).toBe(true);
@@ -131,7 +131,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(both(sonnet)).toBe(true);
 	expect(both({ ...sonnet, model: "claude-opus-5-5" })).toBe(false);
 	expect(authored({}, ["claude-sonnet-5-5"])(sonnet)).toBe(false);
-	const all = authored({ exclude: ["gpt-6.2-sol", "claude-opus-5-5"] });
+	const all = authored({ exclude: ["gpt-6.3-astra", "claude-opus-5-5"] });
 	expect(() => pickReviewer("S", {}, all)).toThrow("is avoided; pass --harness and --model");
 	// A model name is looked up as data, never as one of an object's inherited keys.
 	expect(weaker("constructor", "claude-opus-5-5")).toBe(false);
@@ -145,22 +145,26 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }, byOpus).picked).toEqual({
 		harness: "claude",
 		model: "claude-fable-5-2",
-		effort: "medium",
+		effort: "high",
 	});
-	// With Sol excluded, no Codex entry is left.
-	const sol = authored({ harness: "codex", exclude: ["gpt-6.2-sol"] });
-	expect(() => pickReviewer("S", { harness: "codex" }, sol)).toThrow(
-		"gpt-6.2-sol is avoided, as excluded or weaker than a writer; pass --model",
+	// With Astra excluded, no Codex entry is left.
+	const astraExcluded = authored({ harness: "codex", exclude: ["gpt-6.3-astra"] });
+	expect(() => pickReviewer("S", { harness: "codex" }, astraExcluded)).toThrow(
+		"gpt-6.3-astra is avoided, as excluded or weaker than a writer; pass --model",
 	);
-	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, sol).picked.model).toBe("gpt-6-astra");
+	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, astraExcluded).picked.model).toBe(
+		"gpt-6-astra",
+	);
 	// Nor does --model bring back an avoided model.
-	expect(() => pickReviewer("S", { harness: "codex", model: "gpt-6.2-sol" }, sol)).toThrow("gpt-6.2-sol is avoided");
+	expect(() => pickReviewer("S", { harness: "codex", model: "gpt-6.3-astra" }, astraExcluded)).toThrow(
+		"gpt-6.3-astra is avoided",
+	);
 	const opusExcluded = authored({ exclude: ["claude-opus-5-5"] });
 	expect(() => pickReviewer("S", { model: "claude-opus-5-5" }, opusExcluded)).toThrow("claude-opus-5-5 is avoided");
 	// --model and --effort override the picked entry.
 	expect(pickReviewer("XS", { effort: "high" }, none).picked).toEqual({
 		harness: "codex",
-		model: "gpt-6.2-sol",
+		model: "gpt-6.3-astra",
 		effort: "high",
 	});
 
@@ -284,14 +288,14 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.stdout).toMatch(/^size L quest\/m0\/big.md\n/);
-	expect(result.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
+	expect(result.stdout).toContain("\nreviewer codex gpt-6.3-astra high\n");
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 
 	// --size overrides the quest's, though never below the level the branch already reviewed at, even with --new.
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
 	expect(sized.stdout).toContain("\nlevel L held\n");
-	expect(sized.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
+	expect(sized.stdout).toContain("\nreviewer codex gpt-6.3-astra high\n");
 	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
@@ -307,8 +311,8 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 
 fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
 	const s = setup(null);
-	// Every level seats Sol or Astra beside Opus, so excluding one family leaves too few to fill its seats.
-	const short = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.2-sol");
+	// Every level seats Astra beside Opus, so excluding one family leaves too few to fill its seats.
+	const short = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.3-astra");
 	expect(short.code).toBe(2);
 	expect(short.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
 	expect(s.calls()).toEqual([]);
@@ -318,7 +322,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 		s.repo,
 		"review",
 		"--exclude-model",
-		"gpt-6.2-sol",
+		"gpt-6.3-astra",
 		"--harness",
 		"claude",
 		"--json",
@@ -350,9 +354,9 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	);
 	expect(qualified.stderr).toBe("");
 	const [astra] = JSON.parse(qualified.stdout).rounds;
-	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "xhigh"]);
+	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "medium"]);
 
-	const all = ["gpt-6.2-sol", "claude-opus-5-5"].flatMap((m) => ["--exclude-model", m]);
+	const all = ["gpt-6.3-astra", "claude-opus-5-5"].flatMap((m) => ["--exclude-model", m]);
 	const none = await quest("--root", s.repo, "review", ...all, "--new");
 	expect(none.code).toBe(2);
 	expect(none.stderr).toContain("level M seats 2 reviewers, and only 0 of its models are not avoided");
@@ -436,8 +440,8 @@ fakes.each([
 fakes.each([
 	[
 		"reset",
-		"gpt-6.2-sol",
-		`too few level M reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset})`,
+		"gpt-6.3-astra",
+		`too few level M reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset})`,
 	],
 	[
 		"unknown",
@@ -458,7 +462,7 @@ fakes.each([
 		for (const call of s.calls()) {
 			const at = call.argv.findIndex((arg) => arg === "-m" || arg === "--model");
 			if (at !== -1 && effortOf(call) !== null)
-				expect(["gpt-6.2-sol", "claude-opus-5-5"]).toContain(call.argv[at + 1]);
+				expect(["gpt-6.3-astra", "claude-opus-5-5"]).toContain(call.argv[at + 1]);
 		}
 		stubEnv("FAKE_LIMITED", undefined);
 		// No round was recorded, so the next one needs no responses.
@@ -468,22 +472,22 @@ fakes.each([
 
 fakes("a reviewer's first turn that hit its usage limit after its session opened is still queued", async () => {
 	const s = setup(null);
-	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 	stubEnv("FAKE_LIMITED", "reset");
 	const queued: { harness: string; session: string }[] = [];
 	const failed = await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(
 		(error: unknown) => error,
 	);
-	// No model stands in for Sol, so the run is an outage.
+	// No model stands in for Astra, so the run is an outage.
 	expect(failed).toBeInstanceOf(ReviewOutageError);
-	// Sol's session spent tokens before the limit ended its turn, so it is queued with the level that seated it.
+	// Astra's session spent tokens before the limit ended its turn, so it is queued with the level that seated it.
 	expect(queued).toContainEqual(
 		expect.objectContaining({
 			harness: "codex",
 			session: "thread-1",
 			routing: {
 				size: "M",
-				picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+				picked: { harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
 				arm: null,
 				cohort: null,
 				passed: [],
@@ -497,8 +501,8 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	// Sol hits its limit after opening thread-1, once Claude's review turn is running.
-	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	// Astra hits its limit after opening thread-1, once Claude's review turn is running.
+	stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 	stubEnv("FAKE_LIMITED", "reset");
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
@@ -511,7 +515,7 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 
 fakes.each([
 	["--harness", "codex"],
-	["--model", "gpt-6.2-sol"],
+	["--model", "gpt-6.3-astra"],
 	["--effort", "high"],
 ])("a reviewer named with %s %s never falls through", async (flag, value) => {
 	const s = setup(null);
@@ -523,7 +527,7 @@ fakes.each([
 	// Codex never runs another model in the named reviewer's place.
 	const codex = s.calls().filter((c) => c.argv[0] === "exec");
 	expect(codex.length).toBeGreaterThan(0);
-	for (const call of codex) expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
+	for (const call of codex) expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
 	if (flag === "--harness")
 		expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
 });
@@ -550,7 +554,7 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	const pooled = await quest("--root", s.repo, "review");
 	expect(pooled.stderr).toBe(
-		"error: too few level M reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown)\n",
+		"error: too few level M reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets unknown)\n",
 	);
 	expect(pooled.code).toBe(3);
 	stubEnv("FAKE_LIMITED", undefined);
@@ -584,7 +588,7 @@ fakes(
 		stubEnv("FAKE_LIMITED", "retried");
 		const throttled = await quest("--root", s.repo, "review");
 		const rejected =
-			"error: too few level M reviewers could run: gpt-6.2-sol xhigh (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)\n";
+			"error: too few level M reviewers could run: gpt-6.3-astra medium (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)\n";
 		expect(throttled.stderr).toBe(rejected);
 		// The turn's own credential refusal outranks an earlier attempt's cooldown left on stderr.
 		stubEnv("FAKE_LIMITED", undefined);
