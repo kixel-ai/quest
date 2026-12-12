@@ -100,6 +100,7 @@ function stubs(): { bin: string; log: string } {
 			[
 				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
 				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
+				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
@@ -177,6 +178,7 @@ async function runIn(
 			tier: "pr",
 			all: false,
 			only: null,
+			tags: null,
 			base: undefined,
 			os: [nativeOs()],
 			failFast: false,
@@ -531,20 +533,49 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 		"flake.nix": "{}",
 		"quest.toml": [
 			'[tests.build]\ntier = "pr"\nrun = "touch ran"\ncaches = ["mbx"]\n',
-			'[tests.test]\ntier = "gate"\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
+			'[tests.test]\ntier = "gate"\ntags = ["test"]\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
 		].join(""),
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
 	expect(JSON.parse(out.stdout)).toEqual({
 		include: [
-			{ task: "build", os: "linux", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
-			{ task: "test", os: "linux", tier: "gate", after: ["build"], nix: true, capabilities: ["kvm"], caches: [] },
-			{ task: "build", os: "macos", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{
+				task: "build",
+				os: "linux",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
+			{
+				task: "test",
+				os: "linux",
+				tier: "gate",
+				tags: ["test"],
+				after: ["build"],
+				nix: true,
+				capabilities: ["kvm"],
+				caches: [],
+			},
+			{
+				task: "build",
+				os: "macos",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
 		],
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
 	expect(out.log).toEqual([]);
+	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"], tags: ["test"] });
+	expect(JSON.parse(tagged.stdout).include.map(({ task }: { task: string }) => task)).toEqual(["build", "test"]);
 });
 
 test.if(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
@@ -962,6 +993,59 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	// A source outside any checkout, as a flake's checks.quest sees the Nix store's copy, is still the repository's.
 	rmSync(join(dir, ".git"), { recursive: true });
 	expect((await check()).stderr).toContain("flake.nix's nixConfig must list https://nix.kixel.quest");
+});
+
+test.if(posix)("a task keys both the working bytes and whether Git tracks them", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.read]\ntier = "pr"\nrun = "cat src/a"\npaths = ["src/"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	write(dir, { "src/a": "one\n" });
+	expect((await go()).stdout).toBe("read | one\n");
+	expect((await go()).stderr).toContain("cached (hit) read");
+	write(dir, { "src/a": "two\n" });
+	expect((await go()).stdout).toBe("read | two\n");
+	execFileSync("git", ["-C", dir, "add", "src/a"]);
+	expect((await go()).stdout).toBe("read | two\n");
+	write(dir, { "src/a": "three\n" });
+	expect((await go()).stdout).toBe("read | three\n");
+	execFileSync("git", ["-C", dir, "add", "src/a"]);
+	expect((await go()).stderr).toContain("cached (hit) read");
+	execFileSync("git", ["-C", dir, "rm", "--cached", "src/a"]);
+	expect((await go()).stdout).toBe("read | three\n");
+});
+
+test.if(posix)("a pass is not recorded if Git starts or stops tracking an input while the task runs", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tests.stage]
+tier = "pr"
+paths = ["src/"]
+run = "if git ls-files --error-unmatch src/a 2>/dev/null; then git rm --cached src/a; else git add src/a; fi"
+`,
+	});
+	write(dir, { "src/a": "" });
+	const env = { XDG_CACHE_HOME: tempDir() };
+	for (const state of ["add", "remove", "add again"]) {
+		const out = await runIn(dir, { all: true, cache: true }, env);
+		expect(out.stderr, state).toContain("quest: stage is not cached, since its inputs changed while it ran");
+	}
+});
+
+test.if(posix)("the package task invalidates a pass when only its Nix derivation changes", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"nix/package.nix": "{}",
+		"quest.toml": readFileSync(new URL("../quest.toml", import.meta.url), "utf8"),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { tier: "gate", only: ["package"], all: true, cache: true }, env);
+	expect((await go()).stdout).toBe("package | built\n");
+	expect((await go()).stderr).toContain("cached (hit) package");
+	write(dir, { "nix/package.nix": "{ changed = true; }" });
+	expect((await go()).stdout).toBe("package | built\n");
 });
 
 test.if(posix)("a pass whose inputs changed while the task ran is not recorded", async () => {
@@ -3602,6 +3686,7 @@ test.if(posix)(
 					tier: "pr",
 					all: true,
 					only: null,
+					tags: null,
 					base: undefined,
 					os: [nativeOs()],
 					failFast: false,

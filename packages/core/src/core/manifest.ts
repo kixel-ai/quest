@@ -146,6 +146,8 @@ export interface ManifestTask {
 	tier: TaskTier | null;
 	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
 	phase: TaskPhase | null;
+	/** The labels `quest test --tag` selects a test by, such as `check`; none for a setup step. */
+	tags: string[];
 	/** The Bash script the task runs from the repository root. */
 	run: string;
 	/** The tasks that must pass first, which a run of this one also runs. */
@@ -230,7 +232,7 @@ const SETUP_KEYS = [
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "paths", "cache", "release_gate"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
@@ -522,6 +524,11 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		kind,
 		tier: kind === "setup" ? null : (tier ?? "pr"),
 		phase: kind === "setup" ? null : phase,
+		tags: list("tags", (where, value) => {
+			const tags = read.labels(where, value);
+			if (Array.isArray(value) && value.length === 0) read.problem(where, "expected at least one tag");
+			return tags;
+		}),
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
@@ -737,6 +744,8 @@ export interface TaskPick {
 	tier: TaskTier;
 	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
+	/** Keep only the picked tasks carrying any of these tags, before adding what they run after, or null for all. */
+	tags: readonly string[] | null;
 	/** The paths the change touched, both sides of a rename included, or null to pick every task of the tier. */
 	changed: readonly string[] | null;
 	/** The operating systems to run on; a task runs where it lists one of them. */
@@ -821,7 +830,7 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell:
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
  * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
  * `[repo] shell` path picks every Nix task.
- * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
+ * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
@@ -849,6 +858,13 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
 			tested,
 		);
+	}
+	const tags = pick.tags;
+	if (tags !== null) {
+		// A misspelt tag would otherwise read as no affected test.
+		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
+		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
+		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();

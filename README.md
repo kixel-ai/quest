@@ -1837,6 +1837,7 @@ shell_env_cache = true            # set false if a custom shellHook reads untrac
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
 phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
+tags = ["check"]                  # optional labels for quest test --tag
 run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
@@ -1886,6 +1887,7 @@ quest test --only test                     # one test, whatever its tier
 quest test --only test --all               # every unit of a workspace test
 quest test --only test --unit parser --unit cli  # exactly these two crates
 quest test --only test --units-empty       # an empty selection from a change router
+quest test --tier gate --tag check         # the affected gate tests tagged check
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
@@ -1901,7 +1903,12 @@ depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, inputs and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. A test
+can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
+`--tag` filters the selection (including `--only`) to tests matching any
+requested tag, then adds their prerequisites even if untagged. Repeat
+`--tag` to match more labels. Each tag must appear on at least one test in
+`quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own paths or inputs match the change read its
@@ -2020,7 +2027,7 @@ null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
@@ -2147,14 +2154,16 @@ The digest a pass is recorded under covers:
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves a keyed task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
-- the Git ids of the files it reads: its `paths` and `inputs`, or every file
+- the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
 
 A modified or untracked file counts as its own bytes, unfiltered, as does a
 clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
-agent's worktree, counts as nothing.
+agent's worktree, counts as nothing. Git flakes omit untracked files, so
+`git add` on a new file or `git rm --cached` changes the digest even when
+the file's bytes stay the same.
 A pass is recorded only if the task's inputs, and those of the tasks it runs
 after, are unchanged once it finishes, so an edit saved while it ran is never
 filed under the old contents: the run `lstat`s each file Git listed as it

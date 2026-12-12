@@ -376,7 +376,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"includes them, and a release-gate run skips each nightly test that sets release_gate = false, which " +
 				"no release-gating test may run after. --only selects the " +
 				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
-				"task's units, and --all with it takes every unit. A selected task also selects its prerequisites.\n\n" +
+				"task's units, and --all with it takes every unit. --tag filters the selection (including --only) " +
+				"to tests matching any requested tag. Each tag must appear on at least one test in quest.toml. " +
+				"Quest then adds all prerequisites, including untagged tasks.\n\n" +
 				"Repeat --unit to run exactly those units of each selected workspace task, without a diff. " +
 				"Prerequisites run as usual, in full. Unknown or excluded names fail the run. --units-empty skips " +
 				"the entire run. Neither form combines with --all, --base or --query. A workspace task's unit_inputs " +
@@ -442,7 +444,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"user; the sanitized non-secret dev-shell environment delta is cached beside it under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
 				"QUEST_NO_SHELL_ENV_CACHE=1) and merged with live carried credentials at runtime. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
-				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
+				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids and tracked state of " +
 				"the files it reads: its paths and inputs, or every file without paths, less exclude, plus " +
 				"invalidate_all, hashing uncommitted and untracked files' own bytes and leaving out untracked nested " +
 				"repositories; a task reading a submodule with uncommitted changes, and those after it, run " +
@@ -470,7 +472,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
-				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
+				"{include: [{task, os, tier, tags, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
@@ -490,6 +492,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option(
 			"--only <task>",
 			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
+			(value: string, previous: string[]) => [...previous, value],
+			[],
+		)
+		.option(
+			"--tag <tag>",
+			"Keep only the picked tests carrying this tag, or any other --tag given (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)
@@ -517,6 +525,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				unit?: string[];
 				unitsEmpty?: boolean;
 				only: string[];
+				tag: string[];
 				base?: string;
 				os: Host[];
 				failFast?: boolean;
@@ -534,6 +543,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						all: options.all ?? false,
 						units: options.unitsEmpty || options.unit ? new Set(options.unit) : undefined,
 						only: options.only.length === 0 ? null : options.only,
+						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
 						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
 						failFast: options.failFast ?? false,
@@ -1288,7 +1298,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Hand a PR this session holds to reviewers")
 		.description(
 			"Hand a PR this session holds to reviewers: remove the body's Waiting section and mark a " +
-				"draft ready for review. The hold stays; it prints the token again. Without a token, it only marks " +
+				"draft ready for review. Refuses a PR whose ## Caused by section names a culprit without an allowed finder. " +
+				"The hold stays; it prints the token again. Without a token, it only marks " +
 				`a draft ready, refusing while any session holds the PR, and prints nothing.\n\n${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -1312,7 +1323,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
-				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
+				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests, or whose ## Caused by section names a culprit without an allowed finder. It also refuses while an unanswered finding on the head from an online reviewer " +
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
