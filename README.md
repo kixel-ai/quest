@@ -1831,7 +1831,7 @@ stable = "stable"                 # the branch main promotes into and releases p
 cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
 task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
-shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
+shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 
 [tests.lint]
@@ -2064,9 +2064,17 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
+List files the dev shells read in `[repo] shell`. Quest already includes
+`flake.nix`, `flake.lock`, and for derivation lookup, the root files
+`mkFlake` probes. It checks that those tracked inputs alone reproduce each
+shell before reusing its derivation in this checkout. If the check fails,
+declare missing inputs or avoid embedding the whole flake in the shell.
+Without a tracked lockfile, or with local path inputs or custom existence
+probes, Quest can keep evaluation live.
+
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
-When the cache has no entry for a shell's derivation, `quest test`
+When the cache has no environment for a shell's derivation, `quest test`
 captures its environment with `nix develop --command env -0`, after the shell's
 hook runs, starting from only the stable non-secret inputs below, less the
 temporary directories `nix develop` removes when it exits. It persists only the
@@ -2092,7 +2100,7 @@ shim changes. A capture that exports live-only variables, or receives an inline
 `NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
 whose hook exports live-only variables is marked so later runs capture it that
 way at once.
-`--no-cache` bypasses both caches. Each keyed task, and `cargo metadata` while
+`--no-cache` bypasses all caches. Each keyed task, and `cargo metadata` while
 the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
@@ -2266,15 +2274,15 @@ A file a test reads only through a path its source builds at runtime, such as
 one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
-most 256 MiB, least recently used first out; sanitized non-secret dev-shell
-environment deltas live beside them in `$XDG_CACHE_HOME/quest/dev-shell-env`, at
-most 16 MiB. A cached pass is trusted as if the task ran, so both directories
+most 256 MiB, least recently used first out. Shell derivation paths and
+sanitized environment deltas live beside them in `dev-shell-drv` and
+`dev-shell-env`, at most 16 MiB each. A cached pass is trusted as if the task ran, so these directories
 are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same
 digest in Kixel Quest by GitHub repository, OS, and CPU, and a remote hit
-replays its reports and warms the disk cache. `--no-local-cache` reads and
-writes neither disk directory and uses the remote cache for reads only. A
+replays its reports and warms the disk cache. `--no-local-cache` skips
+all disk caches and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
@@ -2322,7 +2330,7 @@ that a public repository whose owner Kixel Quest does not serve (as on a fork)
 logs one skip line, misses remotely for the rest of the run, and uploads
 nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
-both caches. A host's merge queue keeps its passes under its runner's own user,
+all caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
 also runs code no one reviewed.
 
@@ -2343,6 +2351,10 @@ Given store paths instead (`quest cache push /nix/store/...`), it builds
 nothing and publishes their closures: outputs the job built itself, such as
 with `--override-input` or from a flake outside the repository root, which
 `[repo] cache` cannot name. The job keeps each one rooted until the push ends.
+
+Run the job directly in the repository's `.github/workflows/nix-cache.yml`.
+The cache checks that both the caller and the job come from that file at the
+run's ref.
 
 ```yaml
 jobs:
@@ -2916,9 +2928,12 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round; until an attested `--accept` settles it, even with no
-finding left open, a later run of the same diff that cross-checks nothing keeps
-it. A cross-check that fails or replies unusably disputes nothing, leaving its
+whatever its round. On the same diff the lock requires an attested `--accept`,
+with one exception. After a contributor edits the PR body, a two-seat review
+with no open findings retires a hand-back if it required no redesign and the
+raising seats explicitly marked every disputed high or irreversible finding
+on that body fixed. A code ruling, a refutation, or `--new` cannot clear it.
+A cross-check that fails or replies unusably disputes nothing, leaving its
 peer's findings open. A `--harness` run alone has no peer to check against.
 Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved

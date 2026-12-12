@@ -100,14 +100,16 @@ function stubs(): { bin: string; log: string } {
 			[
 				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
 				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
-				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				'if [ "$1" = path-info ]; then',
+				'  if [ -n "$STUB_READ" ] && [ ! -f "$STUB_READ" ]; then echo "missing $STUB_READ" >&2; exit 1; fi',
+				'  if [ -n "$STUB_PROBE" ] && [ -e "$STUB_PROBE" ]; then echo /nix/store/other.drv; exit 0; fi',
 				'  case "$3" in',
 				'    *.default) echo "${STUB_SHELL:-/nix/store/stub-shell.drv}" ;;',
 				'    *.missing) echo "does not provide attribute" >&2; exit 1 ;;',
-				'    *) name=${3##*.}; cat "$PWD/.git/$name.drv" 2>/dev/null || echo "/nix/store/$name.drv" ;;',
+				'    *) name=${3##*.}; cat "$PWD/.git/$name.drv" 2>/dev/null || echo "${STUB_SHELLS:-/nix/store}/$name.drv" ;;',
 				"  esac; exit 0",
 				"fi",
+				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
@@ -1549,6 +1551,85 @@ test.if(posix)(
 	},
 );
 
+// Keep the same Nix executable across invocations. runIn normally creates fresh stubs with every call.
+function shellLookup() {
+	const { bin, log } = stubs();
+	const drv = join(bin, "shell.drv");
+	writeFileSync(drv, "");
+	const env = { XDG_CACHE_HOME: tempDir(), STUB_SHELL: drv, PATH: `${bin}:${process.env.PATH}` };
+	const calls = async (dir: string, extra: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}) => {
+		writeFileSync(log, "");
+		const out = await runIn(dir, { all: true, cache: true, ...options }, { ...env, ...extra });
+		expect(out.code, out.stderr).toBe(0);
+		return readFileSync(log, "utf8")
+			.split("\n")
+			.filter((line) => line.startsWith("nix path-info")).length;
+	};
+	return { env, calls };
+}
+
+const shellFiles = {
+	"flake.nix": "{}",
+	"flake.lock": "{}",
+	"nix/tool.nix": "{}",
+	"package.json": "{}",
+	"src/a": "1",
+	"quest.toml": '[repo]\nshell = ["nix/"]\n[tests.check]\ntier = "pr"\nrun = "true"\npaths = ["src/"]\n',
+};
+
+test.if(posix)(
+	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and checkout",
+	async () => {
+		const dir = repository(shellFiles);
+		const { env, calls } = shellLookup();
+		expect(await calls(dir)).toBe(2);
+		write(dir, { "src/a": "dirty", "package.json": '{"name":"new"}' });
+		expect(await calls(dir)).toBe(0);
+		expect(await calls(repository(shellFiles))).toBe(2);
+		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_PATH", "QUEST_NO_SHELL_ENV_CACHE"])
+			expect(await calls(dir, { [name]: "1" }), name).toBe(1);
+		for (const options of [{ cache: false }, { localCache: false }])
+			expect(await calls(dir, entered(dir, env.STUB_SHELL), options)).toBe(1);
+		write(dir, { "quest.toml": shellFiles["quest.toml"].replace("[repo]", "[repo]\nshell_env_cache = false") });
+		expect(await calls(dir)).toBe(1);
+	},
+);
+
+test.if(posix)("dev-shell lookup keeps each named shell's verified derivation apart", async () => {
+	const dir = repository({
+		...shellFiles,
+		"quest.toml": `${shellFiles["quest.toml"]}[tests.rust]\ntier = "pr"\nrun = "true"\npaths = ["src/"]\ndev_shell = "rust"\n`,
+	});
+	const { env, calls } = shellLookup();
+	const shells = dirname(env.STUB_SHELL);
+	writeFileSync(join(shells, "rust.drv"), "");
+	// Each shell is looked up and verified against the filtered flake once, then both hit.
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(4);
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(0);
+});
+
+test.if(posix)(
+	"dev-shell lookup diagnoses undeclared reads and probes, including a probe absent on the first run",
+	async () => {
+		const dir = repository({
+			...shellFiles,
+			"flake.nix": "builtins.pathExists ./optional",
+			"missing.lock": "tracked",
+		});
+		const { calls } = shellLookup();
+		const run = () => calls(dir, { STUB_PROBE: "optional" });
+		expect(await run()).toBe(2);
+		write(dir, { optional: "tracked" });
+		execFileSync("git", ["-C", dir, "add", "optional"]);
+		await expect(run()).rejects.toThrow(/\[repo\] shell/);
+		write(dir, { "flake.nix": "builtins.readFile ./missing.lock" });
+		await expect(calls(dir, { STUB_READ: "missing.lock" })).rejects.toThrow(/\[repo\] shell[\s\S]*missing.lock/);
+		write(dir, { "quest.toml": shellFiles["quest.toml"].replace('"nix/"', '"nix/", "missing.lock"') });
+		expect(await calls(dir, { STUB_READ: "missing.lock" })).toBe(2);
+		expect(await calls(dir)).toBe(0);
+	},
+);
+
 test.if(posix)(
 	"a change to the flake picks every Nix test, and only a new shell or the test's own files miss its pass",
 	async () => {
@@ -2449,6 +2530,7 @@ test.if(posix)(
 	async () => {
 		const dir = repository({
 			"flake.nix": '{ nixConfig.extra-substituters = [ "https://nix.example.com" ]; }',
+			"flake.lock": "{}",
 			"quest.toml": `[tests.test]\ntier = "pr"\nrun = "echo ran"\n`,
 		});
 		const { state, entry, env } = optedIn();
@@ -2491,8 +2573,8 @@ test.if(posix)(
 		expect(out.code, out.stderr).toBe(0);
 		expect(
 			out.log.filter((line) => /^nix (path-info|develop) --log-format internal-json /.test(line)),
-		).toHaveLength(2);
-		// Each of the two Nix runs, evaluating and capturing the shell, logged the same substitutions.
+		).toHaveLength(3);
+		// Only the real checkout logs these substitutions, once at evaluation and once at capture.
 		expect(savingsLog(state)[0]!.nix).toEqual({
 			substituters: {
 				"nix.example.com": { paths: 2, downloadBytes: 1400 },

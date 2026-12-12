@@ -5,12 +5,12 @@
 
 [repo]
 # What every test reads without a path of its own: the runtime's config. A change to this manifest runs every test too.
-# The root package.json and bun.lock are each root-level task's inputs instead, so test-packages caches each package
+# The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.
 invalidate_all = ["bunfig.toml"]
-# The Nix the flake imports. This and flake.nix and flake.lock always run every Nix test, whose digest names the dev
-# shell's derivation rather than those files, so an edit that leaves the shell alone reuses its passes.
-shell = ["nix/"]
+# The Nix the flake imports and the lock it reads for Prettier. These and flake.nix and flake.lock select every
+# Nix test. Its digest names the derivation, so an edit that leaves the shell alone reuses its passes.
+shell = ["nix/", "bun.lock"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
 cache = ["devShells.default"]
 

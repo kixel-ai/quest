@@ -61,6 +61,7 @@ import {
 	type WorkspaceUnit,
 	type TreeFile,
 	applyShellEnvironmentDelta,
+	cachedDevShell,
 	cachedShellEnvironment,
 	cargoConfigs,
 	cargoWorkspace,
@@ -452,7 +453,7 @@ export function inDevShell(
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell({ nix, top, name, log }, env), env);
+	const exported = shellVariables(nix, drv ?? devShell({ nix, top, name, env, log }), env);
 	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
@@ -613,7 +614,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const captureShell = async (name: string) => {
 		const target = { nix: nixProgram(), top, name, log };
 		const started = io.now();
-		const drv = devShell(target, taskEnv);
+		const drv = await cachedDevShell({ ...target, env: taskEnv, patterns: shellPatterns(manifest.repo), useCache });
 		const evaluated = io.now();
 		devShellEvalMs = (devShellEvalMs ?? 0) + (evaluated - started);
 		const { keyed, delta } = await cachedShellEnvironment({
