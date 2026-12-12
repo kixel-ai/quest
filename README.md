@@ -2868,9 +2868,12 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round; until an attested `--accept` settles it, even with no
-finding left open, a later run of the same diff that cross-checks nothing keeps
-it. A cross-check that fails or replies unusably disputes nothing, leaving its
+whatever its round. On the same diff the lock requires an attested `--accept`,
+with one exception. After a contributor edits the PR body, a two-seat review
+with no open findings retires a hand-back if it required no redesign and the
+raising seats explicitly marked every disputed high or irreversible finding
+on that body fixed. A code ruling, a refutation, or `--new` cannot clear it.
+A cross-check that fails or replies unusably disputes nothing, leaving its
 peer's findings open. A `--harness` run alone has no peer to check against.
 Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
