@@ -11,7 +11,8 @@ Non-goals: bypassing claim checks, permanent-milestone guards, self-holding clea
 Decided 2026-12-11 (maintainer, `/quest-import` on [kixel-ai/quest#1842](https://github.com/kixel-ai/quest/issues/1842)):
 
 - ✅ **Single-snapshot batch move**: validate the full batch up front (one `sources(root)` read and one `claims()` lookup across all moving quests and descendants), rewrite all links in one pass against the original-to-final map, apply the `git mv` operations and edited files, run self-holding cleanup and plain-text mention detection once, and validate the resulting tree with `quest check` once at the end.
-- **Open CLI shape**: do not decide between `quest mv <src>... <dest-dir>` (`git mv` style) and stdin pairs yet — resolve the `## Waiting` decision below before implementing.
+
+Decided 2026-12-12 (maintainer, `/quest-run`): ✅ `quest mv <src>... <dest-dir>`, matching `git mv` for moving many quests or epics into one existing destination directory while single `<from> <to>` renames stay unchanged (rejected: `--stdin` pairs, a new input syntax with escaping rules; both forms, a second input form to document and test).
 
 Implementation guidance:
 
@@ -26,13 +27,6 @@ Implementation guidance:
 - **Tests and measurement (`test/move.test.ts`)**:
   - Cover cross-linked batches (quests linking each other, epic moves, fragment links), self-holding `Required` cleanup, single-call claim lookup verification, and atomicity on a bad final entry (missing source, existing destination, overlapping move, or claimed descendant) leaving every file and the git index unchanged.
   - Measure before and after on a large synthetic batch (e.g., ~850-quest tree moving ~80 quests) and record the numbers in PR `## Validation`.
-
-## Waiting
-
-- Maintainer: Which CLI input shape should batch `quest mv` support? Bulk milestone reorganizations usually move many quests/epics into one destination directory, while occasional reorganizations rename or fan out across multiple directories.
-  - `quest mv <src>... <dest-dir>` (Recommended) - matches `git mv` for moving multiple quests or epics into an existing destination directory while keeping single `<from> <to>` renames unchanged and avoiding a new stdin syntax
-  - Stdin pairs (`--stdin` reading `from to` / tab-separated pairs) - supports arbitrary cross-directory moves and renames in one invocation at the cost of a new input syntax and escaping rules
-  - Both `<src>... <dest-dir>` and stdin pairs - covers both bulk directory moves and heterogeneous cross-directory renames in one command, adding a second CLI input form to document and test
 
 ## Closes
 
