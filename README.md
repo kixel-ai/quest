@@ -3726,10 +3726,28 @@ With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
 naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
-with the ingest token, and uploads no transcripts; `quest review` posts its
+with the ingest token; `quest review` posts its
 runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 `/ingest/queue` (`{"repositoryId", "events"}`, the repository's GitHub ID read
 once, at its first event) without waiting on them.
+
+After `quest setup --transcripts` with ingest configured, a flush also uploads
+the transcripts of sessions started from then on, sub-agents' included, to
+`POST /ingest/transcripts` once the server stores their records. Consent, kept
+in `config.json` as `telemetry.transcripts`, names that ingest origin and the
+instant of the opt-in, so a changed origin uploads nothing until a new opt-in,
+and a session started earlier is never uploaded. Each file goes up as
+append-only chunks of complete lines from a per-file cursor, so a later flush
+posts only the lines added since; a line over the endpoint's limit, or that is
+not UTF-8, is dropped and said, and a file shorter than its cursor is said once
+and skipped. A server without the endpoint (404) leaves them pending, said
+once, until it has one; a failure that may pass leaves them for a later pass,
+and a repository the server does not admit (403) drops its sessions' pending
+uploads. Transcripts never hold back records. The server keys each line by its
+file and byte offset in the `transcripts` table, which every `quest_ro` token
+reads and whose rows never expire. `quest setup --no-transcripts` stops uploads
+before the next chunk, drops this host's cursors and pending uploads, and
+deletes nothing already stored.
 
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
@@ -4504,18 +4522,21 @@ to answer again. Without a terminal, setup leaves unanswered preferences unset.
 Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
-  sent to the visibility server. These uploads default off. With
-  an ingest token configured, a flush keeps
-  transcripts local.
+  sent to the visibility server. These uploads default off.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
   runs, agent admission waits, and cache savings. Disabling removes pending host
   metrics and their local logs at once.
-- `--transcripts` and `--no-transcripts` set consent for the current
-  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
-  decision records read from them. Enabling for an
+- `--transcripts` and `--no-transcripts` set transcript consent. With ingest
+  configured, they address the ingest origin: `--transcripts` saves it and the
+  instant of the opt-in in `config.json`, so only sessions started from then on
+  upload (see [Session records](#session-records)), and a rerun
+  for the same origin keeps that instant. Otherwise they set consent for the
+  current Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for
+  transcripts and the decision records read from them; enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
-  An explicit decline is saved in `transcript-declines.json` beside `login.json`,
+  `--no-transcripts` declines both, dropping pending ingest uploads, and an
+  explicit decline is saved in `transcript-declines.json` beside `login.json`,
   so it takes effect locally while a token collection is still in flight.
 
 Explicit flags take effect before any prompt or hook change. If another host

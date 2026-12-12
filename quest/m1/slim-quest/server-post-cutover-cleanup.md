@@ -4,7 +4,7 @@
 
 After `packages/web` retires, delete the one-time R2 backfill code (`packages/server/src/backfill.ts`, `archive.ts`, `test/backfill.test.ts` -- 3,034 LOC), move `quest sync-tree` out of the public `quest` CLI into `packages/server` (so `nix/package.nix` stops bundling `packages/server/src/shared` into the CLI), drop dead ClickHouse tables (`otel_spans` and superseded `breakages`), and consolidate the 29 ClickHouse migrations (4,777 LOC) into clean table DDL plus an idempotent `views.sql` (`CREATE OR REPLACE VIEW`) that starts cleanly on both fresh and already-migrated ClickHouse databases.
 
-Non-goals: removing ClickHouse transcript uploads ([kixel-ai/quest#1740](https://github.com/kixel-ai/quest/pull/1740) and [transcript-upload.md](/quest/m1/transcript-upload.md)) or changing `packages/cache`.
+Non-goals: removing ClickHouse transcript uploads ([kixel-ai/quest#1740](https://github.com/kixel-ai/quest/pull/1740) and `packages/cli/src/ingest-transcripts.ts`) or changing `packages/cache`.
 
 ## Plan
 

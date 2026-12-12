@@ -12,6 +12,7 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 import { queueReporter } from "../../cli/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
 import { sendReviews } from "../../cli/src/review-record";
+import { postTranscript } from "../../cli/src/ingest-transcripts";
 import { postIngest } from "../../cli/src/send";
 import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
 import { ingestTokens, tokenDigests } from "../src/auth";
@@ -136,16 +137,8 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		}
 	for (const event of CANONICAL["task-cache"])
 		expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
-	// No sender posts transcripts yet (wire.ts's `Unposted`), so the endpoint lands a chunk of its own.
-	const transcript = {
-		repositoryId: REPOSITORY_ID,
-		harness: "claude",
-		session: "s1",
-		file: "s1.jsonl",
-		offset: 0,
-		text: '{"type":"user"}\n{"type":"assistant","text":"é"}\n',
-	};
-	expect((await post("transcripts", transcript, INGEST_SECRET)).status).toBe(200);
+	for (const upload of CANONICAL.transcripts)
+		expect((await postTranscript(fetch, origin, INGEST_SECRET, upload)).status).toBe(200);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
 	expect(await read("SELECT session, host, rules_version FROM v_sessions ORDER BY session")).toEqual([

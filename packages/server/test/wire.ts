@@ -65,7 +65,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = "transcripts";
+type Unposted = never;
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -705,7 +705,16 @@ export const CANONICAL = {
 			],
 		},
 	],
-	transcripts: [],
+	transcripts: [
+		{
+			repositoryId: REPOSITORY_ID,
+			harness: "claude",
+			session: "s1",
+			file: "s1.jsonl",
+			offset: 0,
+			text: '{"type":"user"}\n{"type":"assistant","text":"é"}\n',
+		},
+	],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
