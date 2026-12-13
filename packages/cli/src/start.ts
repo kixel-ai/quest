@@ -264,6 +264,7 @@ async function place(
 	const path = join(main, ".worktrees", branchCheckout(branch));
 	const ref = `refs/heads/${branch}`;
 	const resume = succeeds(main, ["rev-parse", "--verify", "--quiet", ref]);
+	const target = resume ? ref : sha;
 	const existing = lstatSync(path, { throwIfNoEntry: false });
 	if (existing) {
 		// A released claim may have been detached. Never switch an unrelated checkout or adopt a stale directory.
@@ -274,25 +275,27 @@ async function place(
 			canonical(git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !==
 				canonical(git(main, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ||
 			canonical(git(path, ["rev-parse", "--show-toplevel"])) !== canonical(path) ||
-			(!succeeds(path, ["merge-base", "--is-ancestor", "HEAD", sha]) && !emptyClaim(path, "HEAD", sha))
+			(!succeeds(path, ["merge-base", "--is-ancestor", "HEAD", target]) && !emptyClaim(path, "HEAD", sha))
 		)
 			throw new Error(`refusing to adopt an existing checkout: ${path}`);
-		git(path, ["switch", "--quiet", "--no-overwrite-ignore", ...(resume ? [branch] : ["-c", branch, sha])]);
+		git(path, ["switch", "--detach", "--quiet", "--no-overwrite-ignore", target]);
 	} else {
 		exclude(main);
-		git(main, ["worktree", "add", ...(resume ? [path, branch] : ["-b", branch, path, sha])]);
-		if (
-			git(path, ["ls-files", "--stage", "-z"])
-				.split("\0")
-				.some((record) => record.startsWith("160000 "))
-		) {
-			const [args, env] = SUBMODULE_UPDATE;
-			await promisify(execFile)("git", ["-C", path, ...args], {
-				env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0", ...env },
-				maxBuffer: 64 * 1024 * 1024,
-			});
-		}
+		git(main, ["worktree", "add", "--detach", path, target]);
 	}
+	// Attach the branch only after every clone succeeds. A retry must not mistake a partial checkout for a ready one.
+	if (
+		git(path, ["ls-files", "--stage", "-z"])
+			.split("\0")
+			.some((record) => record.startsWith("160000 "))
+	) {
+		const [args, env] = SUBMODULE_UPDATE;
+		await promisify(execFile)("git", ["-C", path, ...args], {
+			env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0", ...env },
+			maxBuffer: 64 * 1024 * 1024,
+		});
+	}
+	git(path, ["switch", "--quiet", "--no-overwrite-ignore", ...(resume ? [branch] : ["-c", branch, sha])]);
 	if (resume && git(path, ["rev-parse", ref]) !== sha)
 		warn(
 			`claimed, but local branch ${branch} already exists from an earlier attempt; ` +

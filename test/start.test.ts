@@ -456,7 +456,7 @@ describe("start on GitHub", () => {
 		expect(git(path, "symbolic-ref", "HEAD")).toBe("refs/heads/other");
 	});
 
-	test("initializes nested submodules in the new checkout", async () => {
+	test("retries recursive submodule initialization before attaching the claim branch", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 		const sub = Tree.committed().path;
@@ -470,7 +470,17 @@ describe("start on GitHub", () => {
 			git(repo, "commit", "-qm", "pin lib");
 		}
 		git(work, "push", "-q", "origin", "main");
-		const path = (await start(work, new FakeGitHub())).worktree!;
+		const github = new FakeGitHub();
+		git(work, "config", "submodule.lib.url", join(work, "missing"));
+		await expect(start(work, github)).rejects.toThrow(/no checkout is on/);
+		const path = worktreeOf(work);
+		expect(git(path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+		await releaseQuest(work, ONE, "origin", deps(github));
+		git(work, "config", "submodule.lib.url", sub);
+		const started = await start(work, github);
+		expect(started.worktree).toBe(path);
+		expect(git(path, "rev-parse", "HEAD")).toBe(started.sha);
+		expect(git(path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(readFileSync(join(path, "lib", "lib", ONE), "utf8")).toBe(readFileSync(join(inner, ONE), "utf8"));
 	});
 

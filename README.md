@@ -4119,10 +4119,11 @@ executable named `admit`.
 
 `quest start` uses Git worktrees and initializes submodules recursively in a
 new checkout. At the expected path, it reuses a detached checkout of the
-same repository only at a commit in the new claim's history or an empty claim
-on that history. An unrelated directory or another branch blocks checkout.
+same repository only at an ancestor of the target branch or an empty claim
+on the base. An unrelated directory or another branch blocks checkout.
 Use `git worktree remove <path>` for cleanup. Quest does not prune checkouts
-or their build artifacts.
+or their build artifacts. Older Quest checkouts may be locked. Verify that no
+session still uses one before running `git worktree unlock <path>`.
 
 ## Work with your agents
 
