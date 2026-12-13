@@ -8,20 +8,13 @@ import {
 	admit,
 	processAdmission,
 } from "../packages/cli/src/admission";
-import {
-	type Admission,
-	type Entry,
-	type Host,
-	entryHost,
-	fileHost,
-	processStart,
-	room,
-} from "../packages/cli/src/gate";
+import { type Admission, type Entry, type Host, entryHost, fileHost, room } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const signal = new AbortController().signal;
-const me = { pid: process.pid, start: processStart(process.pid) };
+// A known start keeps simulated callers live without real gate heartbeats as the clock advances.
+const me = { pid: 1, start: "live" };
 
 /** Real ledgers, with available memory, a clock, and process liveness the test controls. */
 function host() {
@@ -113,12 +106,12 @@ test("agents start whatever the gate's admissions hold, while memory has room an
 });
 
 /** `count` queued callers charged `cpu` each. */
-const queued = (count: number, cpu: number, pid = process.pid): Admission[] =>
+const queued = (count: number, cpu: number, pid = me.pid): Admission[] =>
 	Array.from({ length: count }, (_, i) => ({
 		id: `queued-${i}`,
 		at: 0,
 		pid,
-		start: pid === process.pid ? me.start : "gone",
+		start: pid === me.pid ? me.start : "gone",
 		cpu,
 		memory: GiB,
 		queued: "start" as const,
