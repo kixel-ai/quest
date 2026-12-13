@@ -4,8 +4,8 @@ Give your repository a quest log that you and your agents share: plans as
 Markdown files, dependencies that `quest check` keeps honest, and work that
 arrives as pull requests you review.
 
-The binary carries the skills, the quest guide, and the engineering context, so your repository only pins a
-version and installs small stubs that call it.
+The binary carries the skills, the quest guide, and the engineering context, so your
+repository only needs small stubs that call it.
 
 ## Set it up
 
@@ -15,8 +15,10 @@ Paste this into Claude Code or Codex from your repository root:
 Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here.
 ```
 
-[SETUP.md](../SETUP.md) has the agent install and pin the binary with mise or a
-nix flake, run `quest init`, and fit Quest into your root `AGENTS.md` or
+[SETUP.md](../SETUP.md) has the agent ask before installing Quest once per host
+with `nix profile add github:kixel-ai/quest`, `mise use -g github:kixel-ai/quest@latest`,
+the standalone installer or a verified Windows ZIP. The agent then runs
+`quest init` and fits Quest into your root `AGENTS.md` or
 `CLAUDE.md`. Init writes a stub per skill under both `.claude/skills/` and
 `.agents/skills/` without requiring symbolic links, and one line
 starting with `Quests: ` in your root instructions; reword the rest of that
@@ -77,11 +79,10 @@ can become ready.
 
 ## Update or remove it
 
-For a standalone install, run `quest upgrade`. For a managed install, change
-the pin. Then rerun `quest init` to add stubs for new
+For a standalone or ZIP install, run `quest upgrade`. For Nix or mise, use
+your package manager. Run `quest init` to add stubs for new
 skills, refresh the unmodified stubs whose description or setup link changed,
 and remove the unmodified stubs of retired ones; a stub you edited stays as it
-is. To remove Quest, ask
-your agent to follow SETUP.md to remove Quest. It exports active quests to
-GitHub issues, runs `quest uninstall`, and drops the pin. Uninstall never
+is. To remove Quest, ask your agent to follow SETUP.md. It runs `quest uninstall`
+and keeps the host install while other repositories use it. Uninstall never
 deletes your quest tree, and completed plans remain in Git history.
