@@ -60,7 +60,7 @@ const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
 	reason: "Checked against the head.",
 }));
-let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
+let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
@@ -126,7 +126,7 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */

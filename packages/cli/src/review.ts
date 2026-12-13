@@ -3021,6 +3021,24 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 	].join("\n\n");
 }
 
+/** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
+export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
+	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
+	return [
+		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
+		"Read no files, run no commands, and do not review again: report the review you already completed as JSON " +
+			"matching exactly this schema, with its field names as given:\n\n" +
+			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
+		...(earlier > 0
+			? [
+					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
+						"with a `disposition` and a `reason`, and for each one left `open`, report a finding above low whose " +
+						"`carries` is that number.",
+				]
+			: []),
+	].join("\n\n");
+}
+
 /** What a later round tells its fresh session, which checks only what changed since `previous` and the open findings. */
 export interface LaterRound extends Change {
 	/** The base's REVIEW.md, if any. */
@@ -4841,6 +4859,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		return done;
 	};
 	let reply: Reply;
+	let checked: Verdict;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
@@ -4884,6 +4903,15 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = reply.session;
 		}
+		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
+		// failure throws, saving no round so the head stays eligible for retry.
+		try {
+			checked = verdict(reply, earlier.length, first);
+		} catch (error) {
+			const prompt = repairPrompt((error as Error).message, replySchema, earlier.length, first);
+			reply = await step(reviewer.resume(context, session, prompt), "findings");
+			checked = verdict(reply, earlier.length, first);
+		}
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
@@ -4902,7 +4930,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	}
 	// Either turn that failed threw, so a session is open here.
 	const sessionId = session!;
-	const { score, rationale, recommendation, findings: all, earlier: answers } = verdict(reply, earlier.length, first);
+	const { score, rationale, recommendation, findings: all, earlier: answers } = checked;
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");
