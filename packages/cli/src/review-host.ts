@@ -42,12 +42,13 @@ export function reviewerEntries(): ReviewModel[] {
 
 /**
  * Why a harness cannot run: its CLI is `missing`, it is `logged-out` (or its login or gateway credential is refused),
- * this host cannot run it `unconfinable` as quest sandboxes it, its model is `limited` until `resets` (ISO 8601 UTC, or
+ * this host or install cannot run it as quest runs it (`unsupported`: it cannot be confined, its routing config is one
+ * quest cannot carry, or its command line is too long), its model is `limited` until `resets` (ISO 8601 UTC, or
  * null when the CLI named no reset), or it is otherwise `unavailable`, as when its provider cannot be reached.
  */
 export type Unavailable =
 	| { harness: ReviewHarness; state: "limited"; model: string; resets: string | null; error: string }
-	| { harness: ReviewHarness; state: "missing" | "logged-out" | "unconfinable" | "unavailable"; error: string };
+	| { harness: ReviewHarness; state: "missing" | "logged-out" | "unsupported" | "unavailable"; error: string };
 
 /** Whether a harness can run here, as `quest review --reviewers` reports it. */
 export type Readiness = { harness: ReviewHarness; state: "ready" } | Unavailable;
@@ -67,7 +68,7 @@ export function unavailable(error: ReviewerUnavailableError): Unavailable {
 				  error.reason === "gateway without credential"
 				? "logged-out"
 				: error.reason === "not supported"
-					? "unconfinable"
+					? "unsupported"
 					: "unavailable";
 	return { harness, state, error: error.message };
 }
@@ -130,16 +131,19 @@ function commit(root: string, rev: string, flag: string): string {
 /**
  * Review `mergeBase..head` with the named reviewer alone, in a new session, offline: no fetch, PR, sign-in, or level,
  * and no review session, record, or checkout left behind. The reviewer reads a temporary copy of the head in a scratch
- * repository that borrows `root`'s objects and reads no configuration, attributes, or hooks, and follows the base's
- * instructions and REVIEW.md, as a branch's round does.
+ * repository that borrows `root`'s objects (see `exportHead`), and follows the base's instructions and REVIEW.md, as a
+ * branch's round does.
  */
 export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv): Promise<RangeReview> {
-	const { root, reviewer: picked } = options;
+	const { reviewer: picked } = options;
+	let inside: string;
 	try {
-		git(root, ["rev-parse", "--git-dir"]);
+		inside = git(options.root, ["rev-parse", "--is-inside-work-tree"]);
 	} catch {
-		throw new ReviewInputError(`${root} is not a Git repository`);
+		throw new ReviewInputError(`${options.root} is not a Git repository`);
 	}
+	// A checkout's rules are read from its top, wherever in it --root points, as a branch's round reads them.
+	const root = inside === "true" ? git(options.root, ["rev-parse", "--show-toplevel"]) : options.root;
 	requireAttrSource();
 	const base = commit(root, options.base, "--base");
 	const head = commit(root, options.head, "--head");
@@ -156,9 +160,11 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 
 	const dir = workspace({}, env, picked.harness);
 	try {
+		// The login check runs in the workspace, not the head's files, and before the head is written, so a reviewer
+		// that cannot run fails first.
+		const cli = await prepare(picked.harness, dir, env);
 		const checkout = join(dir, "checkout");
 		exportHead(root, head, checkout, "keep");
-		const cli = await prepare(picked.harness, checkout, env);
 		const replySchema = schema(0);
 		const readable = join(dir, "diff");
 		mkdirSync(readable);

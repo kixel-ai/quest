@@ -1926,9 +1926,9 @@ function agySettings(dir: string, env: NodeJS.ProcessEnv): string {
  * borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
  * could otherwise run a filter driver or hide a file, as an archive leaves out what it marks `export-ignore`, and the
  * user's could run one the head's own attributes turn off, or a hook path run a hook. The checkout's own index stays
- * untouched. A symlink becomes a file holding its target, so no read follows one. The scratch directory is `into`'s
- * `.git` with its HEAD detached at `head` when `git` is `keep`, so a reviewer reading `into` can run `git` there, and
- * is removed with `drop`.
+ * untouched. A symlink becomes a file holding its target, so no read follows one. The scratch directory's HEAD is detached at
+ * `head`; with `keep` as `"keep"` it is `into`'s `.git`, so a reviewer reading `into` can run `git` there, and with
+ * `"drop"` it is removed.
  */
 function exportHead(root: string, head: string, into: string, keep: "keep" | "drop"): void {
 	// The scratch directory has no refs, so the head is named by its commit.
@@ -1946,12 +1946,14 @@ function exportHead(root: string, head: string, into: string, keep: "keep" | "dr
 	mkdirSync(join(scratch, "refs"), { mode: 0o700 });
 	writeFileSync(join(scratch, "HEAD"), `${commit}\n`);
 	writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
-	// The files hold symlinks as their targets, which a kept repository's own `git` must read the same way.
+	// The files hold symlinks as their targets, which a kept repository's own `git` must read the same way. Its own
+	// configuration outranks the user's, so a reviewer's `git` there runs no hook or fsmonitor the user's names, and
+	// Git reads no attributes file of the user's, which it otherwise does even with no configuration.
 	writeFileSync(
 		join(scratch, "config"),
-		format === "sha1"
-			? "[core]\n\trepositoryformatversion = 0\n\tsymlinks = false\n"
-			: `[core]\n\trepositoryformatversion = 1\n\tsymlinks = false\n[extensions]\n\tobjectFormat = ${format}\n`,
+		`[core]\n\trepositoryformatversion = ${format === "sha1" ? 0 : 1}\n\tsymlinks = false\n` +
+			"\thooksPath = /dev/null\n\tfsmonitor = false\n\tattributesFile = /dev/null\n" +
+			(format === "sha1" ? "" : `[extensions]\n\tobjectFormat = ${format}\n`),
 	);
 	// None of the caller's Git variables, such as GIT_CONFIG_PARAMETERS, carries configuration in.
 	const env = {
@@ -1976,15 +1978,7 @@ function exportHead(root: string, head: string, into: string, keep: "keep" | "dr
 	};
 	try {
 		run("read-tree", ["read-tree", commit]);
-		run("checkout-index", [
-			// Git reads the user's own attributes file even with no configuration, so none is named.
-			"-c",
-			"core.attributesFile=/dev/null",
-			`--attr-source=${empty}`,
-			"checkout-index",
-			"--all",
-			`--prefix=${into}/`,
-		]);
+		run("checkout-index", [`--attr-source=${empty}`, "checkout-index", "--all", `--prefix=${into}/`]);
 	} finally {
 		if (keep === "drop") rmSync(scratch, { recursive: true, force: true });
 	}

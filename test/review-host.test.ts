@@ -1,11 +1,12 @@
 // `quest review --head` reviewing a commit range offline, as a reviewer host does, and `--reviewers`.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { REVIEW_HARNESSES } from "../packages/cli/src/agent";
 import { REVIEWS } from "../packages/cli/src/models";
+import { exportHead } from "../packages/cli/src/review";
 import { SIZES } from "../packages/core/src/core";
 import { FINDING, type Setup, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -242,4 +243,36 @@ fakes("--reviewers reports a harness missing whatever gateway it would take", as
 		state: "missing",
 		error: expect.stringContaining("codex"),
 	});
+});
+
+fakes("a range review from inside a checkout follows the rules at its top", async () => {
+	const { s } = mirror("claude");
+	const sub = join(s.repo, "sub");
+	mkdirSync(sub);
+	const run = await quest("--root", sub, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--json");
+	expect(run.stderr).toBe("");
+	expect(run.code).toBe(0);
+	const [first] = s.calls().filter((call) => call.argv[0] !== "auth");
+	expect(first!.instructions).toContain("BASE-ROOT rule");
+	expect(first!.stdin).toContain("BASE-REVIEW rule");
+});
+
+fakes("the reviewer's own git in a kept head checkout runs no hook the user's configuration names", () => {
+	const { s, home } = mirror();
+	git(s.repo, "checkout", "-q", "feature");
+	const ran = join(home, "ran");
+	write(s.repo, ".githooks/post-index-change", `#!/bin/sh\necho ran >> ${ran}\n`);
+	chmodSync(join(s.repo, ".githooks/post-index-change"), 0o755);
+	git(s.repo, "add", "-A");
+	git(s.repo, "commit", "-qm", "plant");
+	const global = join(home, "gitconfig");
+	writeFileSync(global, "[core]\n\thooksPath = .githooks\n");
+	stubEnv("GIT_CONFIG_GLOBAL", global);
+	const checkout = join(home, "checkout");
+	exportHead(s.repo, "feature", checkout, "keep");
+	// Refreshing the export's index, as a reviewer's `git status` does, writes it, which runs post-index-change.
+	git(checkout, "update-index", "--refresh");
+	expect(git(checkout, "status", "--porcelain")).toBe("");
+	expect(git(checkout, "rev-parse", "HEAD")).toBe(git(s.repo, "rev-parse", "feature"));
+	expect(existsSync(ran)).toBe(false);
 });

@@ -3267,12 +3267,13 @@ commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
 itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
 level, cross-check, status, or post, and it saves no review session and leaves
 no record or checkout behind. The reviewer reads a temporary copy of the head in
-a scratch repository that borrows the repository's objects and reads no Git
-configuration, attributes, or hooks. A commit the repository lacks, or a head
+a scratch repository that borrows the repository's objects: Quest writes it
+reading no Git configuration, attributes, or hooks, and the reviewer's own `git`
+there runs no hook or fsmonitor and reads no attributes file of the user's. A commit the repository lacks, or a head
 the base already holds, is a usage error. `--json` prints `reviewer`, `base`,
 `mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
 reviewer that cannot run also prints `{"unavailable": {...}}` with its
-`harness`, `state` (`missing`, `logged-out`, `unconfinable`, `unavailable`, or
+`harness`, `state` (`missing`, `logged-out`, `unsupported`, `unavailable`, or
 `limited` with `model` and `resets`), and `error`, exiting 3.
 
 `quest review --reviewers --json` prints every `{harness, model, effort}` a level
