@@ -127,7 +127,8 @@ const logged = (call) => {
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
  * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
+ * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
@@ -258,6 +259,7 @@ if (pid ? !fs.existsSync(pid) : ready) {
 		if (ready) fs.readFileSync(ready + ".waiting");
 		else slowExit();
 		fs.writeFileSync(pid, String(process.pid));
+		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
@@ -520,6 +522,7 @@ export function setup(
 		"FAKE_HANG",
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",
+		"FAKE_HANG_READY",
 		"FAKE_DISPOSITION",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",

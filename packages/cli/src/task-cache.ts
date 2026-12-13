@@ -517,7 +517,7 @@ export async function cachedDevShell(
 	const { nix, env, patterns } = options;
 	if (
 		!options.useCache ||
-		["NIX_CONFIG", "NIX_PATH", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
+		["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
 	)
 		return devShell(options);
 	const top = canonicalPath(options.top);
@@ -527,10 +527,15 @@ export async function cachedDevShell(
 	// A probe inside a path input sees files no key covers, so the shell can never be reused.
 	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
 		return devShell(options);
+	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
+	// give the derivation. Distinct clones still keep their own.
+	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 1,
-		top,
+		version: 2,
+		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
+		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
+		nixPath: env.NIX_PATH ?? null,
 		system: nixSystem(),
 		output: options.name,
 		patterns,
