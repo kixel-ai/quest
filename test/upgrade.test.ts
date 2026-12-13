@@ -84,7 +84,8 @@ test("release redirect, check, verified replacement and corrupt download", async
 		const before = readdirSync(dir);
 		expect(await upgrade({ check: true }, install)).toContain("v1.2.3");
 		expect(await upgrade({ version: "v1.2.3" }, { ...install, current: "1.2.3" })).toContain("already up to date");
-		expect(requests).toEqual(["/releases/latest"]);
+		expect(requests).toEqual(["/releases/latest", "/releases/download/v1.2.3/SHA256SUMS"]);
+		await expect(upgrade({ check: true, version: "v999.0.0" }, install)).rejects.toThrow("HTTP 404");
 		expect(readdirSync(dir)).toEqual(before);
 		await expect(upgrade({ version: "v1.2.3" }, install)).rejects.toThrow("SHA-256");
 		expect(readFileSync(path, "utf8")).toBe("old");

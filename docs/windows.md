@@ -124,8 +124,8 @@ repository or in the global mise config. For a ZIP install, run `quest upgrade -
 to see the latest release. Run `quest upgrade` to install it or
 `quest upgrade --version <tag>` to select a release. Quest verifies the ZIP
 against `SHA256SUMS`, extracts it with Windows’ `tar.exe`, and moves the
-running executable aside before installing the new one. If Quest reports a
-remaining `.old` file, delete it once all old Quest processes have exited.
+running executable aside before installing the new one. Windows may keep the old image locked
+until exit. The next upgrade cleans up unlocked `.quest-upgrade-*.old` files.
 For older versions without this command, repeat the verified ZIP installation.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)

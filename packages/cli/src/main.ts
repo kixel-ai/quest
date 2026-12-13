@@ -3869,7 +3869,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
+			heal(root());
 	});
 
 	try {

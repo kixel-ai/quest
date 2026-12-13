@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { questExecutable, system32 } from "./program";
 import { version } from "./version";
 
@@ -50,7 +50,6 @@ export async function upgrade(
 	const tag = options.version ?? (await latest(releases));
 	if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`Expected a release tag like v1.2.3, got ${tag}`);
 	if (tag === "v" + current) return `Quest ${tag} is already up to date`;
-	if (options.check) return `Quest v${current} → ${tag} available`;
 
 	const windows = process.platform === "win32";
 	const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : null;
@@ -69,6 +68,7 @@ export async function upgrade(
 	const expected = matches[0]?.slice(0, 64);
 	if (matches.length !== 1 || !/^[a-f0-9]{64}$/.test(expected))
 		throw new Error(`Missing or ambiguous SHA-256 for ${asset}`);
+	if (options.check) return `Quest v${current} → ${tag} available`;
 
 	const stage = mkdtempSync(join(dirname(path), ".quest-"));
 	const name = windows ? "quest.exe" : "quest";
@@ -95,7 +95,8 @@ export async function upgrade(
 			return result;
 		}
 		// A running Windows image can be renamed but may stay locked until exit.
-		const aside = path + "." + randomUUID() + ".old";
+		const prefix = basename(path) + ".quest-upgrade-";
+		const aside = join(dirname(path), prefix + randomUUID() + ".old");
 		renameSync(path, aside);
 		try {
 			renameSync(binary, path);
@@ -103,10 +104,19 @@ export async function upgrade(
 			renameSync(aside, path);
 			throw error;
 		}
-		try {
-			unlinkSync(aside);
-		} catch {
-			return result + `\nRemove ${aside} after all old Quest processes exit.`;
+		// Sweep our previous images too, once the processes that locked them have exited.
+		for (const file of readdirSync(dirname(path))) {
+			if (
+				!file.startsWith(prefix) ||
+				!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.old$/.test(file.slice(prefix.length))
+			)
+				continue;
+			try {
+				unlinkSync(join(dirname(path), file));
+			} catch (error) {
+				if (!["ENOENT", "EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? ""))
+					throw error;
+			}
 		}
 		return result;
 	} finally {

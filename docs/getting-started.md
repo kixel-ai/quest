@@ -77,7 +77,8 @@ can become ready.
 
 ## Update or remove it
 
-Upgrade by changing the pin, then rerun `quest init` to add stubs for new
+For a standalone install, run `quest upgrade`. For a managed install, change
+the pin. Then rerun `quest init` to add stubs for new
 skills, refresh the unmodified stubs whose description or setup link changed,
 and remove the unmodified stubs of retired ones; a stub you edited stays as it
 is. To remove Quest, ask
