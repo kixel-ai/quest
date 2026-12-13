@@ -2,7 +2,16 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Model, REVIEWS, fill, higher, reviewShift, shifted, weaker } from "../packages/cli/src/models";
+import {
+	type Model,
+	REVIEWS,
+	fill,
+	higher,
+	outrankable,
+	reviewShift,
+	shifted,
+	weaker,
+} from "../packages/cli/src/models";
 import {
 	SIZES,
 	type Size,
@@ -112,6 +121,13 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra low");
 	expect(weaker("gpt-6.3-astra", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
+	// No listed reviewer can be outranked, so no default review needs the PR's writers.
+	expect(
+		Object.values(REVIEWS)
+			.flatMap((l) => l.models)
+			.some((e) => outrankable(e.model)),
+	).toBe(false);
+	expect(outrankable("claude-sonnet-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
 	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" }, () => false)).toEqual({
 		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "high" },
