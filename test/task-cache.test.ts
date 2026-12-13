@@ -1,6 +1,16 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -569,6 +579,34 @@ test("a run reads each Cargo home's configuration once, and a check without its 
 	expect(cargoConfigs(top, { CARGO_HOME: a, CARGO_RESOLVER_LOCKFILE_PATH: "other.lock" }, memo)).toEqual({
 		uncached: "it uses a Cargo lockfile override",
 	});
+});
+
+test("the Cargo home config keys alike for checkouts at any depth under it or outside it", () => {
+	const home = realpathSync(tempDir());
+	mkdirSync(join(home, ".cargo"));
+	writeFileSync(join(home, ".cargo", "config.toml"), "[net]\nretry = 2\n");
+	const shallow = join(home, "repo");
+	const deep = join(home, "worktrees", "repo", "t3-x");
+	const outside = join(tempDir(), "repo");
+	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
+	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
+	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
+	expect(keys[1]).toEqual(keys[0]);
+	expect(keys[2]).toEqual(keys[0]);
+	// A home reached through a symlink still labels the ancestor it resolves to.
+	const alias = join(tempDir(), "cargo");
+	symlinkSync(join(home, ".cargo"), alias);
+	expect(cargoConfigs(deep, { CARGO_HOME: alias })).toEqual([
+		["home:config.toml", "[net]\nretry = 2\n", null],
+		["home:ancestor-link:config.toml", "[net]\nretry = 2\n", null],
+	]);
+	// An ancestor config between the checkout and the home keeps its own place ahead of the home.
+	mkdirSync(join(home, "worktrees", ".cargo"));
+	writeFileSync(join(home, "worktrees", ".cargo", "config.toml"), "[net]\nretry = 3\n");
+	expect(cargoConfigs(deep, { HOME: home })).toEqual([
+		["parent:2:config.toml", "[net]\nretry = 3\n", null],
+		["home:config.toml", "[net]\nretry = 2\n", null],
+	]);
 });
 
 test("the Nix system names the host's CPU and OS as flakes do", () => {
