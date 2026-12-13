@@ -151,7 +151,7 @@ Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -1374,7 +1374,8 @@ armed, until its hold clears.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
 A line that names a culprit needs a recognized finder. After `found by reviewer`,
-give the name of the reviewer who found the bug. The ejection comment
+give the name of the reviewer who found the bug. It also needs a `severity`
+(`low`, `medium`, or `high`). The ejection comment
 identifies the lines to fix. Edit the description and pick the same head again.
 
 In the daemon's private repository it merges each pick's head onto the one
@@ -1884,6 +1885,7 @@ capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 ci = false                        # never gets CI, so hosts and CI runners share its passes
+cpu_features = true               # key passes on this host's CPU instruction-set features too
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
@@ -2123,6 +2125,14 @@ terminal JUnit failure or error is a cache miss.
 
 A setup step is never cached.
 
+A pass names the host's CPU architecture and OS. A task whose code picks
+paths at runtime by CPU feature, such as SIMD dispatch, sets `cpu_features =
+true` so its digest also names the host's instruction-set features: from
+`/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
+macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
+taking the same paths. Its pass then replays only on such hosts, and `quest
+test` fails when it cannot read them. A task without Nix cannot set it.
+
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
 runs with only the variables its digest names or the dev shell sets, so nothing
@@ -2135,11 +2145,15 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 shell before reusing its derivation in every worktree of the same clone;
 other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-For relative path inputs rooted in the checkout, Quest includes the tracked
-working files, including edits inside a submodule. If the filtered copy can't
-reproduce a shell with a path input, Quest keeps evaluating it live. External
-paths, inputs Git cannot identify, missing lockfiles and custom existence
-probes also keep evaluation live.
+For relative path inputs rooted in the checkout, such as `path:./sub` naming a
+submodule, Quest keys and copies the input's whole tracked working tree, so
+existence checks of literal relative paths inside it are covered. Nix reads a
+submodule's working tree only while the checkout's own tracked files differ
+from its commit, so a clean checkout leaves the lookup to Nix's evaluation
+cache. If the filtered copy can't reproduce a shell with a path input, Quest
+keeps evaluating it live. External paths, nested or uninitialized submodules,
+links out of an input, missing lockfiles and other custom existence probes also
+keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
@@ -2844,7 +2858,7 @@ No writer A/B is running. New quests have `null` for `arm` and `cohort`.
 PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
 Iterates on either arm now use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2947,19 +2961,20 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
 before it; `--accept` runs no diff and is exempt. Every level seats two
-reviewers of different families, one Codex and one Claude Code, with no
-fallback, the same for every repository:
+reviewers of different families, Codex and Claude Code first, with Antigravity
+Neon as a backup when either primary seat cannot run (missing, logged out, or at
+its usage limit), the same for every repository:
 
-| Level | Codex | Claude Code |
-|---|---|---|
-| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
-| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
-| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
-| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
+| Level | Codex | Claude Code | Backup (Antigravity) |
+|---|---|---|---|
+| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | `gemini-4-neon` high |
 
-Only Codex and Claude Code review, each rung stronger than the one below, and
-no level runs Opus at `low`.
+Each primary rung is stronger than the one below, and no level runs Opus at
+`low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2982,8 +2997,9 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-A reviewer that cannot run fails the run as an outage, exiting 3 with its
-error, since no level has a fallback. That is a failure the CLI or provider reports before any
+When fewer than two reviewers can run (so even with the Neon backup a seat stays
+empty), the run fails as an outage, exiting 3 with its error. That is a failure
+the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
@@ -3333,7 +3349,8 @@ the head, in a new session, in the same read-only sandbox and with the base
 commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
 itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
 level, cross-check, status, or post, and it saves no review session and leaves
-no record or checkout behind. The reviewer reads a temporary copy of the head in
+no record or checkout behind. Antigravity reads an isolated export of the head
+and its diff. Claude Code and Codex read a temporary copy of the head in
 a scratch repository that borrows the repository's objects: Quest writes it
 reading no Git configuration, attributes, or hooks, and the reviewer's own `git`
 there runs no hook or fsmonitor and reads no attributes file of the user's. A commit the repository lacks, or a head
@@ -3422,7 +3439,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3474,7 +3491,7 @@ parentheses):
 Neon and Fable run at the same effort and Codex one step above them, and
 none runs at `low`.
 
-`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3883,7 +3900,7 @@ from its earliest eligible session start. One flush runs per user at a time,
 under an OS file lock, so passes never overlap and a session's uploads reach the
 store in order; a flush that finds another running leaves it the request, which
 the running one takes up. The running one exits once no stop queued since its
-last pass, resend, or unfinished transcript asks for another pass, so a queued
+last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
@@ -3981,9 +3998,9 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or a flush finds an unfinished last
-line in a session or its sub-agents, it keeps the stop for one more pass so the
-next upload can replace the partial record. A fully read transcript with unknown
+stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+read when it scanned) in a session or its sub-agents, it keeps the stop for one more
+pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the
@@ -4295,9 +4312,11 @@ starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent
 counting when its turn ends. On Linux, where the gate runs commands in the
 user's `background.slice`, admission uses that slice's budget for the agent's
 builds. A full slice holds agents back even when the host has memory free.
-The coordinator's private scope cap does not constrain those builds. The gate's
-admissions and queue do not hold agents back. An agent mostly waits on its
-model, and its builds wait their turn in the gate.
+The coordinator's private scope cap does not constrain those builds. With memory to
+spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
+budgets and the head of its queue has no room beside the commands running, so
+builds already queued drain first; a queue waiting only for memory, with CPUs
+idle, does not hold agents back.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.

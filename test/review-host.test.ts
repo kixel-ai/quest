@@ -173,6 +173,7 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	expect(harnesses).toEqual([
 		{ harness: "claude", state: "ready" },
 		{ harness: "codex", state: "missing", error: expect.stringContaining("codex") },
+		{ harness: "agy", state: "missing", error: expect.stringContaining("agy") },
 	]);
 	// Only the login check ran.
 	expect(s.calls().map((call) => call.argv.slice(0, 2))).toEqual([["auth", "status"]]);

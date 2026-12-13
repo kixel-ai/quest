@@ -19,7 +19,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
@@ -34,7 +34,7 @@ import {
 	workspaceRoot,
 } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
 import { pathExecutable } from "./program";
 
@@ -257,17 +257,24 @@ export function stamp(top: string, path: string): string | null {
  * Every file of the working tree at `top` that Git tracks or would add, sorted by path, with the ids Git gives
  * them: the index's where the file matches it byte for byte, so a clean checkout reads no file, and hashed from the
  * working tree's own bytes, without Git's filters, where it is modified, untracked, or one whose bytes checkout may
- * convert. Ignored and deleted files and untracked nested repositories are left out. Each listed path is stamped
- * before Git compares or hashes it, so an edit after its id was read changes its stamp.
+ * convert. Ignored and deleted files and untracked nested repositories are left out, and with `tracked` every
+ * untracked file. Each listed path is stamped before Git compares or hashes it, so an edit after its id was read
+ * changes its stamp.
  */
-export function treeFiles(top: string): Tree {
+export function treeFiles(top: string, { tracked = false }: { tracked?: boolean } = {}): Tree {
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
 	const untracked: string[] = [];
 	const stamps = new Map<string, string | null>();
 	// One index snapshot. With -t only untracked entries start with "? " and lack stage data.
-	for (const line of list(["ls-files", "-t", "-z", "--stage", "--others", "--exclude-standard"])) {
+	for (const line of list([
+		"ls-files",
+		"-t",
+		"-z",
+		"--stage",
+		...(tracked ? [] : ["--others", "--exclude-standard"]),
+	])) {
 		if (line.startsWith("? ")) {
 			const path = line.slice(2);
 			stamps.set(path, stamp(top, path));
@@ -440,14 +447,17 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
-/** A path input's file, holding the exact bytes (or link target) both its key and the filtered copy use. */
-interface PathFile {
-	path: string;
-	mode: string;
-	bytes: Buffer;
+/** A tracked file of the directory `input` a relative path input names, keyed by the id Git gives its working bytes. */
+interface PathFile extends TreeFile {
+	input: string;
 }
 
-/** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
+/**
+ * Every tracked file of the directories relative path inputs in `lock` name, or null when no copy of the checkout
+ * reproduces one: absolute, outside the checkout, chained from another input, an uninitialized or nested submodule, a
+ * link out of its input, or an empty directory. Also null while the checkout's own tracked files match its commit.
+ * A relative input inherits the parent flake's Git filtering, so untracked files are left out.
+ */
 function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 	const paths = new Map<string, PathFile>();
 	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
@@ -459,6 +469,7 @@ function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 		return null;
 	}
 	if (!nodes) return null;
+	const inputs = new Set<string>();
 	for (const node of Object.values(nodes)) {
 		if (node.locked?.type !== "path") continue;
 		const path = node.locked.path;
@@ -467,35 +478,80 @@ function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 		const dir = relative(top, full);
 		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
 			return null;
-		const submodule = gitlinks.has(dir);
-		if (submodule && !existsSync(join(full, ".git"))) return null;
-		// Git decides membership; the working tree supplies each file's bytes and mode.
-		const entries = submodule
-			? git(full, ["ls-files", "-z"])
-					.split("\0")
-					.filter(Boolean)
-					.map((path) => `${dir}/${path}`)
-			: git(top, ["ls-files", "-z", "--", `:(literal)${dir}`])
-					.split("\0")
-					.filter(Boolean);
-		if (submodule) gitlinks.set(dir, false);
+		// Git would list the parent's files from an uninitialized submodule's empty directory.
+		if (gitlinks.has(dir) && !existsSync(join(full, ".git"))) return null;
+		inputs.add(dir.split(sep).join("/"));
+	}
+	if (!inputs.size) return paths;
+	// While the checkout's own tracked files match its commit, Nix fetches that commit's submodules rather than their
+	// working trees, and its evaluation cache already serves a repeated lookup. An unborn HEAD has no commit to match.
+	try {
+		git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	} catch (error) {
+		if (error instanceof GitError && error.status === 1) return null;
+		throw error;
+	}
+	if (!git(top, ["diff", "--name-only", "HEAD", "--ignore-submodules=all"])) return null;
+	let format: string | undefined;
+	for (const input of inputs) {
+		const full = join(top, input);
+		let entries: TreeFile[];
+		if (gitlinks.has(input)) {
+			gitlinks.set(input, false);
+			// Clean files keep the index's ids, so a hit reads none of the submodule's files.
+			entries = treeFiles(full, { tracked: true }).files;
+		} else {
+			format ??= git(top, ["rev-parse", "--show-object-format"]);
+			entries = [];
+			for (const path of git(full, ["ls-files", "-z"]).split("\0")) {
+				if (!path) continue;
+				const info = lstatSync(join(full, path), { throwIfNoEntry: false });
+				if (!info) continue;
+				// A nested gitlink checks out as a directory.
+				if (!info.isFile() && !info.isSymbolicLink()) return null;
+				const bytes = info.isSymbolicLink()
+					? Buffer.from(readlinkSync(join(full, path)))
+					: readFileSync(join(full, path));
+				const mode = info.isSymbolicLink() ? "120000" : info.mode & 0o100 ? "100755" : "100644";
+				entries.push({ path, mode, oid: blobId(bytes, format) });
+			}
+		}
 		if (!entries.length) return null;
-		for (const name of entries) {
-			const file = join(top, name);
-			// A deleted file or nested gitlink (a directory) can't be snapshotted.
-			const info = lstatSync(file, { throwIfNoEntry: false });
-			if (info?.isSymbolicLink())
-				paths.set(name, { path: name, mode: "120000", bytes: Buffer.from(readlinkSync(file, "utf8")) });
-			else if (info?.isFile())
-				paths.set(name, {
-					path: name,
-					mode: info.mode & 0o100 ? "100755" : "100644",
-					bytes: readFileSync(file),
-				});
-			else return null;
+		for (const entry of entries) {
+			if (entry.mode === "160000") return null;
+			if (entry.mode === "120000") {
+				// A link out of the input reads bytes no key covers.
+				const target = readlinkSync(join(full, entry.path), "utf8");
+				if (posix.isAbsolute(target) || !inside(posix.join(posix.dirname(entry.path), target))) return null;
+			}
+			const path = `${input}/${entry.path}`;
+			paths.set(path, { ...entry, path, input });
 		}
 	}
 	return paths;
+}
+
+/** Whether `path`, relative to a directory, stays inside it. */
+function inside(path: string): boolean {
+	return !posix.isAbsolute(path) && path !== ".." && !path.startsWith("../");
+}
+
+/** The id Git gives a blob of `bytes` under the object `format`. */
+function blobId(bytes: Buffer, format: string): string {
+	return createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+/** The working bytes (or link target) of `file` under `top` if they still have the id its key recorded. */
+function readPathFile(top: string, { path, mode, oid }: PathFile): Buffer | undefined {
+	const full = join(top, path);
+	let bytes: Buffer;
+	try {
+		bytes = mode === "120000" ? Buffer.from(readlinkSync(full)) : readFileSync(full);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== undefined) return undefined;
+		throw error;
+	}
+	return blobId(bytes, oid.length === 64 ? "sha256" : "sha1") === oid ? bytes : undefined;
 }
 
 /** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
@@ -529,12 +585,16 @@ function shellInputs(top: string, patterns: string[]) {
 	return paths && { files, present, paths };
 }
 
+const PROBE =
+	/\b(?:pathExists|readDir|readFileType|tryEval|pathIsDirectory|pathIsRegularFile|pathType|maybeMissing)\b/g;
+
 /**
  * A successful comparison cannot distinguish a negative existence check from no check at all.
  * Keep custom probes live, including those in imported expressions. Quest itself imports mkFlake
- * locally, whose sole probe helper reads the root names above.
+ * locally, whose sole probe helper reads the root names above. In a file of the path input `input`, whose
+ * whole tracked tree is keyed, a probe of a literal relative path that stays inside the input is covered.
  */
-function customProbe(path: string, bytes: Buffer): boolean {
+function customProbe(path: string, bytes: Buffer, input?: string): boolean {
 	let source = bytes.toString();
 	if (path === "nix/mk-flake.nix") {
 		source = source.replace('has = path: builtins.pathExists (self + "/${path}");', "");
@@ -542,9 +602,12 @@ function customProbe(path: string, bytes: Buffer): boolean {
 		for (const name of [...SHELL_PROBES, "rust-toolchain.toml"]) source = source.replaceAll(`has "${name}"`, "");
 		if (/\bhas\b/.test(source)) return true;
 	}
-	return /\b(?:pathExists|readDir|readFileType|tryEval|pathIsDirectory|pathIsRegularFile|pathType|maybeMissing)\b/.test(
-		source,
-	);
+	for (const match of source.matchAll(PROBE)) {
+		if (input === undefined || match[0] === "tryEval" || match[0] === "maybeMissing") return true;
+		const literal = /^\s+(\.\.?\/[\w.+\-/]*)(?=[\s;)\]}]|$)/.exec(source.slice(match.index + match[0].length));
+		if (!literal || !inside(posix.relative(input, posix.join(posix.dirname(path), literal[1]!)))) return true;
+	}
+	return false;
 }
 
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
@@ -564,14 +627,11 @@ export async function cachedDevShell(
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
 	const { files, present, paths } = inputs;
-	// A probe inside a path input sees files no key covers, so the shell can never be reused.
-	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
-		return devShell(options);
 	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
 	// give the derivation. Distinct clones still keep their own.
 	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 2,
+		version: 3,
 		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
 		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
@@ -580,13 +640,8 @@ export async function cachedDevShell(
 		output: options.name,
 		patterns,
 		present: [...present],
-		paths: paths.size
-			? [...paths.values()].map(({ path, mode, bytes }) => [
-					path,
-					mode,
-					createHash("sha256").update(bytes).digest("hex"),
-				])
-			: undefined,
+		// Each path input's whole tracked tree, so membership keys any existence check inside it.
+		paths: paths.size ? [...paths.values()].map(fileKey) : undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -616,8 +671,14 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
-		for (const { path, mode, bytes } of paths.values()) {
+		for (const file of paths.values()) {
+			const { path, mode, input } = file;
 			if (files.has(path)) continue;
+			const bytes = readPathFile(top, file);
+			// An edit since the key was read leaves no snapshot to check or cache, so this lookup stays live.
+			if (!bytes) return drv;
+			// A probe the key doesn't cover can never be reused, so skip the filtered evaluation.
+			if (mode !== "120000" && customProbe(path, bytes, input)) return drv;
 			const dest = join(dir, path);
 			mkdirSync(dirname(dest), { recursive: true });
 			if (mode === "120000") symlinkSync(bytes.toString(), dest);

@@ -21,8 +21,8 @@ import {
 	freshRound,
 	instructionsPrompt,
 	located,
-	modelDiff,
 	prepare,
+	roundDiff,
 	requireAttrSource,
 	saveSchema,
 	schema,
@@ -163,13 +163,11 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 		// The login check runs in the workspace, not the head's files, and before the head is written, so a reviewer
 		// that cannot run fails first.
 		const cli = await prepare(picked.harness, dir, env);
-		const checkout = join(dir, "checkout");
-		exportHead(root, head, checkout, "keep");
+		const checkout = cli.reviewer.isolated ? root : join(dir, "checkout");
+		if (!cli.reviewer.isolated) exportHead(root, head, checkout, "keep");
 		const replySchema = schema(0);
 		const readable = join(dir, "diff");
 		mkdirSync(readable);
-		const patch = join(readable, "change.patch");
-		modelDiff(root, empty, ["--patch", `--output=${patch}`, `${mergeBase}..${head}`]);
 		const context: Context = {
 			mergeBase,
 			root: checkout,
@@ -181,13 +179,17 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 			env: cli.env,
 			...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 			readable,
+			...(cli.reviewer.isolated && { head, ranges: [], isolatedDir: {} }),
 		};
+		const diff = roundDiff(context, empty, "change.patch", `${mergeBase}..${head}`);
 		const { checked, usage } = await freshRound({
 			cli,
 			harness: picked.harness,
 			context,
 			cwd: checkout,
-			opening: { full: { base, mergeBase, head, empty, diff: `\`${patch}\``, rules, earlier: [] } },
+			opening: {
+				full: { base, mergeBase, head, empty, diff, rules, earlier: [] },
+			},
 			earlier: [],
 			first: 1,
 		});
