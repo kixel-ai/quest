@@ -16,7 +16,20 @@ import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
  * streams by name, then the admitted repositories. */
@@ -456,7 +469,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("models")).rows).toContainEqual(
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
-	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
+	// The retired shadow seat stays out of reviewer ROI.
+	expect((await data("reviewers", filter)).rows).toEqual([]);
 	for (const id of ["prCost", "questCost"] as const)
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
 	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
@@ -543,6 +557,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		round({ repository, number: 3, session: "partial", model }),
 		round({ repository, number: 3, session: "missing", model }),
 	]);
+	await insert(db, "review_findings", [finding({ repository, number: 2, session: "partial" })]);
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
@@ -579,9 +594,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		spend_usd: 6,
 		spend_usd_complete: false,
 		per_pr_usd: 3,
-		per_pr_usd_complete: false,
 		per_fix_usd: 6,
-		per_fix_usd_complete: false,
 	});
 	expect(reviews.find((r) => r.size === null)).toMatchObject({
 		spend_usd: 0,
@@ -2114,6 +2127,11 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 			findings: 1,
 		}),
 	]);
+	await insert(
+		db,
+		"review_findings",
+		[1, 2].map((n) => finding({ repository: repo, number: 1, session: "sub-astra", finding: n })),
+	);
 	await insert(db, "finding_outcomes", [
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 1, outcome: "fixed" },
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
@@ -2131,7 +2149,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
 	expect(unlistedModel.sub_spend_usd).toBeNull();
 
-	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
+	// ui_reviewer_pulls: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
 	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
 	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
 	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);

@@ -18,8 +18,9 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
+// `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
-	records: "breakerVerdict";
+	records: "breakerVerdict" | "planAdvice";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes" | "dialogId";
 };

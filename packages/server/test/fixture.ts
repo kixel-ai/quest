@@ -4,13 +4,22 @@
 import { type Connection, exec } from "../src/shared/clickhouse";
 import { admit, repositoryId } from "./seed";
 
+/** A writer experiment available only to seeded dashboard queries. */
+export const syntheticWriter = {
+	cohort: "fixture-writer",
+	control: "A",
+	arms: { A: 64, B: 192 },
+	sizes: ["M"],
+	start: "2026-12-01",
+};
+
 const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
 const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
 // Each repository's ID at the same index, which writers carry beside its name.
 const ids = `[${names.map(repositoryId).join(", ")}]`;
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
 /** Quest builds, `unknown` standing for a post that named none. */
-const BUILDS = "['quest 1.0.0', 'quest 1.1.0', 'unknown']";
+const BUILDS = "['0.39.13', '0.40.0', 'unknown']";
 /** Insert the populated fixture, its instants relative to now. `scale` scales per-day volume across tables. */
 export async function populate(db: Connection, scale = 1, days = 90): Promise<void> {
 	const treesPerRepoDay = Math.max(1, Math.round(4 * scale));
@@ -47,18 +56,22 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, ${questsPerTree}) AS t, number % ${questsPerTree} AS q FROM numbers(${4 * treesPerRepoDay * days * questsPerTree}))
 		WHERE q < ${questsPerTree} - intDiv(t, 16)`,
-		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
+		// Every tenth session, an iterate on a PR, runs a synthetic writer arm and records a plan-advice draw, and every
+		// thirteenth fell past a routed entry.
+		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, arm, cohort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % ${questsPerTree}), '.md')),
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
-			${pick("['low', 'medium', 'high']", "number")}, ${pick(BUILDS, "intDiv(number, 7)")},
+			${pick("['low', 'medium', 'high']", "number")}, if(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), NULL),
+			if(number % 10 = 2, '${syntheticWriter.cohort}', NULL), ${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
 			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
-			${pick(hosts, "number")}, '{}',
+			${pick(hosts, "number")}, multiIf(number % 13 = 0, '{"routing":{"passed":[{"harness":"codex"}]}}',
+				number % 10 = 2, concat('{"routing":{"planAdvice":', if(number % 20 = 2, 'true', 'false'), '}}'), '{}'),
 			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
 				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
 		FROM numbers(${sessions})`,
@@ -91,6 +104,10 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			'codex', toString(number % ${sessions}), number % 2 + 1, 'gpt-6.2-astra', 'high', ${pick("['pick', 'shadow', 'second']", "number")},
 			number % 4, 0
 		FROM numbers(${4 * pulls})`,
+		// Each round's findings, every other one on the line its peer seat flagged.
+		`INSERT INTO review_findings (repository, number, harness, session, round, note, finding, path, line_start, severity, title)
+		SELECT repository, number, harness, session, round, false, f, 'src/a.ts', 10 * (f + round % 2), 'medium', 'A finding'
+		FROM review_rounds ARRAY JOIN range(1, findings + 1) AS f WHERE findings > 0`,
 		`INSERT INTO finding_outcomes (repository, number, harness, session, round, finding, outcome, reason)
 		SELECT ${pick(repos, "intDiv(number, 4)")}, intDiv(number, 4) + 1, 'codex', toString(number % ${sessions}), number % 2 + 1, 1,
 			${pick("['fixed', 'refuted', 'deferred']", "number")}, ''
@@ -153,9 +170,9 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 		`INSERT INTO heartbeats (host, at, ended)
 		SELECT ${pick(hosts, "number")}, ${ago(`intDiv(number, 4) * 3600000`)}, []
 		FROM numbers(${4 * 24 * days})`,
-		`INSERT INTO decisions (repository, harness, session, surfaced, ordinal, at, title, role, model, effort, category, prompts, waiting, rules_version)
-		SELECT ${pick(repos, "number * 4")}, ${pick("['claude', 'codex']", "number * 4")},
-			if(number % 10 = 0, concat('lost-', toString(number)), toString(number * 4)), false, 0,
+		`INSERT INTO decisions (repository, number, harness, session, surfaced, ordinal, at, title, role, model, effort, category, prompts, waiting, rules_version)
+		SELECT ${pick(repos, "number * 4")}, toUInt32(number * 4 % ${pulls} + 1), ${pick("['claude', 'codex']", "number * 4")},
+			if(number % 10 = 0, concat('lost-', toString(number)), toString(number * 4)), number % 3 = 0, 0,
 			${ago(`(number * 4 * ${Math.floor((days * day) / sessions)})`)}, 'Pick', 'implementing', 'claude-opus-5-5', 'high', 'scope', 1, 0, '1'
 		FROM numbers(${sessions / 4})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)

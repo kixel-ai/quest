@@ -3361,6 +3361,38 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
+### Review a commit range offline
+
+A reviewer host, such as a mesh node that claims reviews by harness, model, and
+effort, reviews a commit range already in a local repository, bare or not, with
+no remote:
+
+```sh
+quest --root mirror.git review --head <commit> --base <commit> \
+  --harness claude --model claude-opus-5-5 --effort medium --json
+```
+
+The named reviewer alone reviews the change from the two commits' merge base to
+the head, in a new session, in the same read-only sandbox and with the base
+commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
+itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
+level, cross-check, status, or post, and it saves no review session and leaves
+no record or checkout behind. Antigravity reads an isolated export of the head
+and its diff. Claude Code and Codex read a temporary copy of the head in
+a scratch repository that borrows the repository's objects: Quest writes it
+reading no Git configuration, attributes, or hooks, and the reviewer's own `git`
+there runs no hook or fsmonitor and reads no attributes file of the user's. A commit the repository lacks, or a head
+the base already holds, is a usage error. `--json` prints `reviewer`, `base`,
+`mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
+reviewer that cannot run also prints `{"unavailable": {...}}` with its
+`harness`, `state` (`missing`, `logged-out`, `unsupported`, `unavailable`, or
+`limited` with `model` and `resets`), and `error`, exiting 3.
+
+`quest review --reviewers --json` prints every `{harness, model, effort}` a level
+seats, and for each harness whether it can run on this host, as a round checks
+before its first turn and with no model call: `ready`, or a state above with its
+error.
+
 ### Protected paths
 
 Every head gets the same review whatever it changes: its level comes from the
@@ -4100,7 +4132,12 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. A query may read the raw
+their price is complete), and `v_session_pulls`. The dashboard's Models tab
+reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
+assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
+28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
+outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
+landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 The `transcripts` table holds the session transcripts hosts upload, one line
@@ -4257,7 +4294,7 @@ quest agent start --harness claude --model claude-opus-5-5 --effort high --permi
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
-quest agent admit
+quest agent admit [--try]
 ```
 
 `start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
@@ -4316,6 +4353,12 @@ spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
 budgets and the head of its queue has no room beside the commands running, so
 builds already queued drain first; a queue waiting only for memory, with CPUs
 idle, does not hold agents back.
+
+`quest agent admit --try` claims one slot and exits 0 if there is room. Otherwise
+it prints `quest: busy (memory)` or `quest: busy (queue)` to stderr and exits 3
+without waiting. A coordinator can then run one blocking `quest agent admit` in
+the background. Both modes exit 128 plus the signal number when interrupted,
+2 for invalid arguments, and 1 for other failures.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.

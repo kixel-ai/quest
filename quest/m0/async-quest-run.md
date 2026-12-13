@@ -16,10 +16,6 @@ Decided 2026-12-13 (maintainer, `/quest-plan` grounded in multi-host `/quest-run
 - **Background `quest advise`, background independent merges, batched `quest status`, and no delegate polling** (`assets/skills/run.md`, `assets/skills/yolo.md`, `assets/AGENTS.md`): ✅ launch all ready pre-start `quest advise --quest` critiques in parallel in the background, run independent `quest merge --land` calls in the background (handling any refusal when the background command completes), reinforce single batched `quest status <pr>...` calls over serial loops, and keep coordinators from polling delegated threads (e.g. `t3_thread_wait` loops seen in Codex transcripts) instead of ending the turn to let completions wake them (rejected: adding multi-PR CLI flags to `quest merge --land`; keeping `quest merge --land` synchronous in the coordinator).
 - **Coexistence & tests**: follow `assets/AGENTS.md` `## Prompting` to keep composed skill sizes under the 30,000-char inline limit, align wording cleanly with [kixel-ai/quest#1996](https://github.com/kixel-ai/quest/pull/1996) and [kixel-ai/quest#1979](https://github.com/kixel-ai/quest/pull/1979) if either has landed on `main`, and verify `just check` and `just test` (including `test/skills.test.ts` and `test/rules.test.ts`) pass.
 
-## Required
-
-- [Add non-blocking --try mode to agent admission](/quest/m0/admit-try.md) - provides `admit --try` for non-blocking coordinator dispatch
-
 ## Related
 
 - [Delete quest worktree registry/hooks and quest agent launcher](/quest/m1/slim-quest/delete-worktree-and-agent.md) - moves `quest agent admit` to `quest gate admit` ([kixel-ai/quest#1979](https://github.com/kixel-ai/quest/pull/1979))
