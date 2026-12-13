@@ -2,6 +2,7 @@ import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
+import { selectPull } from "../packages/cli/src/review-record";
 import { type Started, review, savedReview } from "../packages/cli/src/review";
 import { asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -46,6 +47,47 @@ function fixture() {
 	const args = ["--root", repo, "review"];
 	return { ...s, pull, writes, head, args };
 }
+
+fakes("--pr selects the repository, permission, PR and base tip in one GraphQL request", async () => {
+	const { repo, writes, head, pull } = fixture();
+	writes.pushAccess["upstream/widget"] = true;
+	const requests: string[] = [];
+	const fetch = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		requests.push(new URL(input).pathname);
+		return fetch(input, init);
+	});
+	const selected = await selectPull(repo, url, undefined, {
+		github: () => ({
+			token: "token",
+			fetch: globalThis.fetch,
+			now: Date.now,
+			sleep: async () => {},
+			warn: () => {},
+			quota: "fail",
+		}),
+		forge: async () => {
+			throw Error("unexpected list");
+		},
+		warn: () => {},
+	});
+	expect(selected).toMatchObject({
+		repositoryId: 3002,
+		canPush: true,
+		baseTip: git(repo, "rev-parse", "main"),
+		head,
+	});
+	expect(await selected.body()).toBe(pull.body!);
+	expect(requests).toEqual(["/graphql"]);
+	pull.body = "edited";
+	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
+	await selected.latest(head);
+	await selected.newest(head, git(repo, "rev-parse", "main"));
+	expect(requests.slice(1)).toEqual([
+		"/repos/upstream/widget/pulls/7",
+		...Array(2).fill(`/repos/upstream/widget/commits/${head}/statuses`),
+	]);
+});
 
 fakes("--pr reviews a fork's main in isolation, using the exact upstream head and body", async () => {
 	const { repo, bin, args, writes, head, pull, calls } = fixture();
