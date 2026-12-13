@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import prompt from "../../../assets/land-fix.md";
 import { discoveryEnv } from "./git";
@@ -446,6 +447,24 @@ function generateInput(root: string): { paths: string[]; command: string[] } | n
 }
 
 /**
+ * Relay a `[land.generated]` command's output to ours until it exits, failing unless it exits 0. It reads Bun's retained
+ * exit rather than a `close` event, which a child exiting during spawn can emit before a listener is attached.
+ */
+export async function relayGenerator(
+	child: { exited: Promise<number>; signalCode: NodeJS.Signals | null; stdout: ReadableStream; stderr: ReadableStream },
+	out: NodeJS.WritableStream = process.stdout,
+	err: NodeJS.WritableStream = process.stderr,
+) {
+	const [code] = await Promise.all([
+		child.exited,
+		pipeline(child.stdout, out, { end: false }),
+		pipeline(child.stderr, err, { end: false }),
+	]);
+	if (code !== 0)
+		throw new Error(`the [land.generated] command exited ${child.signalCode ? `on ${child.signalCode}` : code}`);
+}
+
+/**
  * Run the base's `[land.generated]` command on the daemon's merge with no agent and commit the declared paths on the
  * `generate` branch, even unchanged, so the daemon always gets a commit to compare. The daemon checks the tree and
  * writes the commit it publishes itself, so nothing here is trusted: the command runs the PR's code.
@@ -469,17 +488,18 @@ async function regenerate(root: string, numbers: number[], input: { paths: strin
 	delete env.ANTHROPIC_BASE_URL;
 	const [name, ...args] = input.command as [string, ...string[]];
 	const program = name.includes("/") ? resolve(root, name) : requireProgram(name, env);
-	await new Promise<void>((done, reject) => {
-		// Piped rather than inherited, as the agent's output is, so the command cannot mark our pipes non-blocking.
-		// A multi-call program, such as nix-shell, a link to nix, picks what it runs by the name it was called by.
-		const child = spawn(program, args, { argv0: name, cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
-		child.stdout.pipe(process.stdout, { end: false });
-		child.stderr.pipe(process.stderr, { end: false });
-		child.once("error", reject);
-		child.once("close", (code) =>
-			code === 0 ? done() : reject(new Error(`the [land.generated] command exited ${code ?? "on a signal"}`)),
-		);
+	// Piped rather than inherited, as the agent's output is, so the command cannot mark our pipes non-blocking.
+	// A multi-call program, such as nix-shell, a link to nix, picks what it runs by the name it was called by.
+	const child = Bun.spawn([program, ...args], {
+		argv0: name,
+		cwd: root,
+		env,
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+		windowsHide: true,
 	});
+	await relayGenerator(child);
 	// A declared path the command left absent, with nothing tracked there, is no pathspec Git accepts.
 	const present = input.paths.filter((path) => existsSync(join(root, path)) || git("ls-files", "--", path) !== "");
 	if (present.length) git("add", "--all", "--", ...present);

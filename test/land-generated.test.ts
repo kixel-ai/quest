@@ -1,7 +1,8 @@
 // `[land.generated]`: the host's merge for a generate pass, the pass itself as `quest land fix` runs it in the fixer's
 // sandbox, and the host's check of what it returns.
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import { describe, expect, test } from "bun:test";
 
@@ -13,6 +14,7 @@ import {
 	GENERATE_INPUT,
 	GENERATOR,
 	parseFixResult,
+	relayGenerator,
 } from "../packages/cli/src/land-fix";
 import { prepare } from "../packages/cli/src/land-fixer";
 import {
@@ -260,5 +262,47 @@ describe("a generate pass", () => {
 			JSON.stringify({ paths: ["nix"], command: ["sh", "-c", "exit 3"] }),
 		);
 		await expect(run()).rejects.toThrow("the [land.generated] command exited 3");
+		expect(existsSync(join(checkout, FIX_RESULT))).toBe(false);
+		writeFileSync(
+			join(checkout, ".git", GENERATE_INPUT),
+			JSON.stringify({ paths: ["nix"], command: ["sh", "-c", "kill -TERM $$"] }),
+		);
+		await expect(run()).rejects.toThrow("the [land.generated] command exited on SIGTERM");
+		expect(existsSync(join(checkout, FIX_RESULT))).toBe(false);
+	});
+});
+
+describe("a generator's exit", () => {
+	/** Relay a command that has already exited, its output still unread in the pipes, as a fast child leaves it. */
+	async function exited(script: string) {
+		const child = Bun.spawn(["sh", "-c", script], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		await child.exited;
+		const capture = () => {
+			const stream = new PassThrough();
+			let text = "";
+			stream.on("data", (chunk: Buffer) => (text += chunk));
+			return { stream, text: () => text };
+		};
+		const [out, err] = [capture(), capture()];
+		const relayed = relayGenerator(child, out.stream, err.stream).then(
+			() => "ok",
+			(error: Error) => error.message,
+		);
+		return { result: await relayed, out: out.text(), err: err.text() };
+	}
+
+	test("still drains both pipes and reports the status of a child that exited before it was awaited", async () => {
+		const script = (exit: string) => `printf out; printf err >&2; ${exit}`;
+		expect(await exited(script("exit 0"))).toEqual({ result: "ok", out: "out", err: "err" });
+		expect(await exited(script("exit 3"))).toEqual({
+			result: "the [land.generated] command exited 3",
+			out: "out",
+			err: "err",
+		});
+		expect(await exited(script("kill -TERM $$"))).toEqual({
+			result: "the [land.generated] command exited on SIGTERM",
+			out: "out",
+			err: "err",
+		});
 	});
 });
