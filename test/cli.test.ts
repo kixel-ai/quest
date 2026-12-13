@@ -340,7 +340,7 @@ test("unblocked leaves unarmed sizes out of a running cohort and always ranks th
 	expect(items.every((q) => q.models[0]!.harness === "claude")).toBe(true);
 });
 
-test("unblocked splits M code quests 75/25 between Opus high and Astra medium, leaving L, XL, and advice quests unarmed", () => {
+test("unblocked splits M code quests 25/75 between Opus high and Astra medium, leaving L, XL, and advice quests unarmed", () => {
 	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
 	for (let n = 0; n < 200; n++) tree.write(`quest/m0/epic/m${n}.md`, `# [M] M${n}\n\n## Goal\n\nWork.\n`);
 	tree.write("quest/m0/epic/l.md", "# [L] Large\n\n## Goal\n\nWork.\n");
@@ -393,9 +393,9 @@ test("unblocked splits M code quests 75/25 between Opus high and Astra medium, l
 			expect(each.models).toEqual(WRITERS.M);
 		}
 	}
-	// Exact 25% expected (50 of 200); sanity-check well within normal variation around 0.25.
-	expect(armB).toBeGreaterThanOrEqual(35);
-	expect(armB).toBeLessThanOrEqual(65);
+	// Exact 75% expected (150 of 200); sanity-check well within normal variation around 0.75.
+	expect(armB).toBeGreaterThanOrEqual(135);
+	expect(armB).toBeLessThanOrEqual(165);
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

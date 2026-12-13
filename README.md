@@ -2777,9 +2777,9 @@ the same worktree.
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
 names `arm` and `cohort`, putting the arm's entry first in `models`. One
-single-size cohort runs: `m-backup-writer` splits `M` 75/25 between the table's
+single-size cohort runs: `m-backup-writer` splits `M` 25/75 between the table's
 first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
-`gpt-6.3-astra` `medium`). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+`gpt-6.3-astra` `medium`), so most `M` quests start on Astra. Outside a cohort (and for `advice` quests), `arm` and `cohort` are
 `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,

@@ -186,7 +186,7 @@ export const COHORTS: readonly WriterCohort[] = [
 	{
 		cohort: "m-backup-writer",
 		size: "M",
-		shareB: 64,
+		shareB: 192,
 		arms: { A: WRITERS.M[0]!, B: WRITERS.M[1]! },
 	},
 ];
