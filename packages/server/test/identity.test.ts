@@ -18,14 +18,9 @@ import { routes } from "../src/main";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
-import { queries } from "../dashboards/queries";
+import { parameters, queries } from "../dashboards/queries";
 import { sharedClickHouse } from "./clickhouse";
-import { ALL, interpolate } from "./grafana";
 import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
-
-/** A dashboard query as Grafana sends it over the last 7 days, filtered to `repo` or All. */
-const panelSql = (id: "drops" | "shellExits" | "promptCache", repo?: string) =>
-	interpolate(queries[id].sql, { days: "7", host: ALL, repo: repo ?? ALL });
 
 let db: Connection;
 let reader: Connection;
@@ -82,6 +77,9 @@ beforeAll(async () => {
 				secret: "secret",
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
+				tagCommit: async () => {
+					throw new Error("unexpected release");
+				},
 				onRef: async () => {},
 				culprits: () => void culprits.schedule(),
 			},
@@ -1338,6 +1336,29 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.hopper, name: "kq/hop", at: iso(now - 6 * DAY), source: "repository.renamed" },
 		{ repository_id: ID.hopper, name: "kq/hopped", at: iso(now - 3 * DAY), source: "repository.renamed" },
 	]);
+	// Before the rename, one session knew the ID and another only the name. Neither belongs to the first holder.
+	await insert(
+		db,
+		"sessions",
+		[ID.hop, ID.hopper, 0].map((id, i) =>
+			session({
+				session: "spend-" + i,
+				repository: "kq/hop",
+				repository_id: id,
+				named_at: iso(now - 4 * DAY),
+				cost: i + 1,
+			}),
+		),
+	);
+	expect(
+		await rows(
+			reader,
+			"SELECT repository, sum(spend) AS total FROM ui_spend WHERE days = 7 AND repository LIKE 'kq/hop%' GROUP BY repository ORDER BY repository",
+		),
+	).toEqual([
+		{ repository: `kq/hop (id ${ID.hop})`, total: 1 },
+		{ repository: "kq/hopped", total: 5 },
+	]);
 	await insert(db, "pulls", [
 		pull({ repository: "kq/hop", repository_id: ID.hop, number: 62 }),
 		pull({ repository: "kq/hopped", repository_id: ID.hopper, number: 62 }),
@@ -1396,7 +1417,12 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		dropped("kq/hopped", 0, now - 4 * DAY, "hop-drop"),
 	]);
 	const drops = async (repo?: string) =>
-		(await rows<{ repository: string; reason: string; drops: number }>(db, panelSql("drops", repo), numbers))
+		(
+			await rows<{ repository: string; reason: string; drops: number }>(db, queries.drops.sql, {
+				...numbers,
+				...parameters(new URLSearchParams({ repo: repo ?? "" })),
+			})
+		)
 			.filter(({ reason }) => reason === "hop-drop")
 			.map(({ repository, drops }) => ({ repository, drops }))
 			.sort((a, b) => a.repository.localeCompare(b.repository) || a.drops - b.drops);
@@ -1433,15 +1459,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 					complete: true,
 				},
 			],
-			raw: JSON.stringify({
-				shell: [
-					{
-						cpu: 1,
-						shared: false,
-						calls: [{ command: "hop-cmd", start: iso(at - 500), end: iso(at - 400) }],
-					},
-				],
-			}),
 		});
 	await insert(db, "sessions", [
 		hopSession("hop-a", "kq/hopped", ID.unnamed, now - 2000),
@@ -1449,32 +1466,23 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		hopSession("hop-c", "kq/hopped", ID.hopper, now - 1000),
 		hopSession("hop-d", "kq/hopped", 0, now - 4 * DAY),
 	]);
-	const panel = async (id: "shellExits" | "promptCache", repo?: string) =>
+	const panel = async (repo = "") =>
 		(
-			await rows<{
-				repository: string;
-				command?: string;
-				model?: string;
-				calls?: number;
-				cache_read_tokens?: number;
-			}>(db, panelSql(id, repo), numbers)
+			await rows<{ repository: string; model: string; cache_read_tokens: number }>(db, queries.promptCache.sql, {
+				...numbers,
+				...parameters(new URLSearchParams({ repo })),
+			})
 		)
-			.filter(({ command, model }) => command === "hop-cmd" || model === "hop-model")
-			.map(({ repository, calls, cache_read_tokens }) => ({ repository, count: calls ?? cache_read_tokens }))
+			.filter(({ model }) => model === "hop-model")
+			.map(({ repository, cache_read_tokens }) => ({ repository, count: cache_read_tokens }))
 			.sort((a, b) => a.repository.localeCompare(b.repository));
-	for (const [id, unit] of [
-		["shellExits", 1],
-		["promptCache", 100],
-	] as const) {
-		const all = [
-			{ repository: "kq/hopped", count: unit },
-			{ repository: "kq/hopped (id 0)", count: unit },
-			{ repository: `kq/nobody (id ${ID.unnamed})`, count: 2 * unit },
-		];
-		expect(await panel(id)).toEqual(all);
-		for (const { repository } of all)
-			expect(await panel(id, repository)).toEqual(all.filter((row) => row.repository === repository));
-	}
+	const expectedCache = [
+		{ repository: "kq/hopped", count: 100 },
+		{ repository: "kq/hopped (id 0)", count: 100 },
+		{ repository: `kq/nobody (id ${ID.unnamed})`, count: 200 },
+	];
+	expect(await panel()).toEqual(expectedCache);
+	for (const row of expectedCache) expect(await panel(row.repository)).toEqual([row]);
 
 	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:
 	// one its post's ID does not cover, and one a post by the name's next holder carried with that holder's ID. Each

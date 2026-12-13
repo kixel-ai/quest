@@ -5,7 +5,6 @@
 	"scripts": {
 		"start": "bun src/main.ts",
 		"backfill": "bun src/backfill.ts",
-		"build:dashboards": "bun dashboards/build.ts",
 		"test": "cd ../.. && bun test --timeout 60000 packages/server"
 	},
 	"dependencies": {

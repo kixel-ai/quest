@@ -1,6 +1,10 @@
 // Drive the ingest and health routes over the same store the dashboard user reads.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ciPost } from "../../cli/src/ci-post";
+import { tempDir } from "../../../test/teardown";
 
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import { type Health } from "../src/health";
@@ -8,7 +12,7 @@ import { routes } from "../src/main";
 import { type Connection, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { DAY, admit, iso, repositoryId, sha } from "./seed";
-import { CANONICAL } from "./wire";
+import { CANONICAL, legacyCi } from "./wire";
 
 const repository = "org/new";
 const id = repositoryId(repository);
@@ -18,11 +22,11 @@ const now = Date.now();
 const ago = (minutes: number) => iso(now - minutes * minute);
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-let grafana: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	await admit(clickhouse.db, repository);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -43,7 +47,7 @@ afterAll(async () => {
 	await server?.stop(true);
 });
 
-const read = (sql: string) => rows(grafana, sql, { use_query_cache: "0" });
+const read = (sql: string) => rows(reader, sql);
 const post = async (kind: "queue" | "ci", body: unknown, token = "one", expected = 200) => {
 	const response = await fetch(new URL("/ingest/" + kind, server.url), {
 		method: "POST",
@@ -75,7 +79,8 @@ test("both land hosts confirm landings, and only they can post or clear a snapsh
 		{ number: 12 },
 	]);
 	expect(await read("SELECT * FROM ui_queue_backlog")).toEqual([]);
-	expect(await health(200)).toEqual({ ok: true, stallMinutes: 60, stale: [], stalled: [] });
+	// No snapshot yet, so nothing shows the land daemon is alive.
+	expect(await health(503)).toEqual({ ok: false, status: "never-seen", stallMinutes: 60 });
 });
 
 test("a refreshed snapshot reports each stall by time in state and clears on empty across renames", async () => {
@@ -94,7 +99,10 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 	).toEqual([{ repository, base, depth: 3, queued: 1, testing: 2, wait: 85, build: 70 }]);
 	expect(await health(503)).toEqual({
 		ok: false,
+		status: "reported",
 		stallMinutes: 60,
+		queues: 1,
+		empty: 0,
 		stale: [],
 		stalled: [
 			{ repository, base, number: 1, state: "queued", ageMinutes: 85 },
@@ -105,7 +113,7 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 	expect(await read("SELECT depth, oldest_wait_ms, longest_build_ms FROM ui_queue_backlog")).toEqual([
 		{ depth: 0, oldest_wait_ms: null, longest_build_ms: null },
 	]);
-	expect(await health(200)).toMatchObject({ ok: true, stalled: [] });
+	expect(await health(200)).toMatchObject({ ok: true, queues: 1, empty: 1, stalled: [] });
 });
 
 test("approval waits omitted from snapshots never page, stale snapshots page even when empty, and expire after a week", async () => {
@@ -189,7 +197,7 @@ const ciRun = (
 	stages?: unknown[],
 ) => ({
 	run: {
-		...CANONICAL.ci[0].run,
+		...legacyCi.run,
 		repository,
 		job,
 		runId: minutes,
@@ -369,5 +377,37 @@ test("baselines and wall times use only successes, yet every attempt is compared
 	await post10("two", 180);
 	expect(await read("SELECT regressions FROM ui_ci_runs WHERE days = 1 AND job = 'two'")).toEqual([
 		{ regressions: 1 },
+	]);
+});
+
+test("the CLI's stage artifact reaches job and stage views through the real ingest route", async () => {
+	const stages = join(tempDir(), "stages.jsonl");
+	writeFileSync(
+		stages,
+		JSON.stringify({ name: "compile", status: "success", wallMs: 123, ioReadBytes: 456, nixBuiltPaths: 2 }) + "\n",
+	);
+	await ciPost(
+		{ stages, report: null, status: "success", startedAt: ago(3), endedAt: ago(2), job: "sent" },
+		{
+			env: {
+				GITHUB_REPOSITORY: repository,
+				GITHUB_RUN_ID: "123456",
+				GITHUB_RUN_ATTEMPT: "1",
+				GITHUB_WORKFLOW: "Queue",
+				GITHUB_EVENT_NAME: "merge_group",
+				GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1-test",
+				GITHUB_SHA: sha(43),
+				QUEST_INGEST_URL: "https://ingest.example",
+				QUEST_INGEST_TOKEN: "one",
+			},
+			now: () => now,
+			fetch: (url, init) => fetch(new URL(new URL(url).pathname, server.url), init),
+		},
+	);
+	expect(await read("SELECT io_read_bytes,nix_built_paths FROM ui_ci_runs WHERE days=1 AND job='sent'")).toEqual([
+		{ io_read_bytes: 456, nix_built_paths: 2 },
+	]);
+	expect(await read("SELECT stage,max_wall_ms FROM ui_ci_stages WHERE days=1 AND job='sent'")).toEqual([
+		{ stage: "compile", max_wall_ms: 123 },
 	]);
 });

@@ -74,8 +74,7 @@ for (const [install, shim] of [
 		stubEnv("FAKE_REPLY", JSON.stringify(clean));
 		const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
 		expect(result.code, result.stderr).toBe(0);
-		const [classifier, review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
-		expect(classifier?.instructions).toContain("You set a pull request's risk tier");
+		const [review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
 		expect(review?.instructions).toContain(instructions.trimEnd());
 		expect(findings?.instructions).toBe(review?.instructions);
 		expect(review?.argv).toContain("--append-system-prompt-file");
@@ -88,7 +87,7 @@ for (const [install, shim] of [
 windows("review rejects arbitrary batch code before running it", async () => {
 	const s = setup();
 	const marker = join(s.bin, "ran-batch");
-	// Both, so neither the classifier nor a seat reaches the host's own CLI.
+	// Both, so no seat reaches the host's own CLI.
 	for (const name of ["claude", "codex"]) write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
 	for (const name of ["claude", "codex"]) {
 		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);

@@ -102,9 +102,16 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 		// while a later page was read never dates this page's sighting after it.
 		for (const page of await listing.repositories(installationId)) {
 			const at = new Date(page.at).toISOString();
-			for (const repository of array(page.rows).map(identity)) {
+			for (const row of array(page.rows)) {
+				const repository = identity(row);
 				names.push(observation(repository, at, "seed"));
-				members.push({ repository_id: repository.id, installation: installationId, admitted: true, at });
+				members.push({
+					repository_id: repository.id,
+					installation: installationId,
+					admitted: true,
+					archived: row.archived === true,
+					at,
+				});
 			}
 		}
 	}

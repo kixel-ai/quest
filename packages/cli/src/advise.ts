@@ -10,7 +10,7 @@ import { type Size, branchQuest, parse, questBranch, size } from "@kixel-ai/ques
 import type { HarnessName } from "./agent";
 import { git } from "./git";
 import { lockFile } from "./lock";
-import { ADVICE, DEFAULT_SIZE, type Model, reviewLevel } from "./models";
+import { ADVICE, DEFAULT_SIZE, type Model } from "./models";
 import { recorded } from "./models-record";
 import { raiseOversized } from "./oversized";
 import {
@@ -594,8 +594,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		const head = git(root, ["rev-parse", "HEAD"]);
 		// An interrupt ends a lookup backing off from a rate limit at once, which releases the branch's lock.
 		const pull = await untilAborted(deps.pull(root, base.ref, branch), deps.signal);
-		// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, the one its size gives at
-		// medium risk, sized as a review sizes it.
+		// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, its size, sized as a
+		// review sizes it.
 		const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 		const saved = await untilAborted(
 			savedReview(root, common, branch, head, base.sha, at, deps.merged),
@@ -604,24 +604,21 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		const mergeBase = git(root, ["merge-base", base.sha, head]);
 		const level =
 			saved.level ??
-			reviewLevel(
-				raiseOversized(
+			raiseOversized(
+				root,
+				floorPlanned(
 					root,
-					floorPlanned(
+					reviewSize(
 						root,
-						reviewSize(
-							root,
-							base.sha,
-							branch,
-							undefined,
-							recordedSize(pull === null ? null : recorded(pull.body), undefined),
-						),
-						{ mergeBase, head, empty: emptyTree(root) },
+						base.sha,
+						branch,
+						undefined,
+						recordedSize(pull === null ? null : recorded(pull.body), undefined),
 					),
-					{ mergeBase, head },
-				).size,
-				"medium",
-			);
+					{ mergeBase, head, empty: emptyTree(root) },
+				),
+				{ mergeBase, head },
+			).size;
 		const candidates = advisors(options, level);
 		const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
 			.split("\0")

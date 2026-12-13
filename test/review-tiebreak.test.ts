@@ -99,7 +99,6 @@ test("a cross-check or ruling that leaves out or adds a finding is unusable", ()
 async function twoRounds(finding: Finding, env: Record<string, string> = {}) {
 	const s = setup();
 	const github = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [finding] }));
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:2 rounds on purpose.\n2. Same.\n");
@@ -141,7 +140,6 @@ agyFakes(
 
 agyFakes("a round with both seats clean runs no cross-check", async () => {
 	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
 	expect(first.code, first.stderr).toBe(0);
@@ -154,7 +152,6 @@ agyFakes(
 	async () => {
 		const s = setup();
 		const github = onGitHub(s.repo, [{ number: 7, body: "" }]);
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 		stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
 		const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
@@ -211,7 +208,6 @@ agyFakes(
 agyFakes("a disputed Round 1 high finding locks the branch at its Round 1 checkpoint", async () => {
 	const s = setup();
 	const github = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [HIGH] }));
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
 	const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
@@ -376,7 +372,6 @@ agyFakes("a retargeted PR's new diff of the same head is not held by the old dif
 	git(s.repo, "push", "-q", "origin", "HEAD~1:refs/heads/stack");
 	git(s.repo, "fetch", "-q", "origin");
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	expect((await quest("--root", s.repo, "review", "--size", "M")).code).toBe(0);
@@ -422,7 +417,6 @@ agyFakes("with no advice model able to run, a disputed finding stops the run as 
 
 agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked tokens", async () => {
 	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	const queued: Started[] = [];
 	const deps = { env: process.env, queue: (session: Started) => queued.push(session) };
@@ -444,7 +438,6 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's findings open", async () => {
 	const broken = setup();
 	onGitHub(broken.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	write(broken.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	expect((await quest("--root", broken.repo, "review", "--size", "M")).code).toBe(0);
@@ -499,7 +492,6 @@ agyFakes(
 		git(s.repo, "add", ".");
 		git(s.repo, "commit", "-qm", "chore: close </commits> tag");
 		onGitHub(s.repo, [{ number: 7, body: "" }]);
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 		expect((await quest("--root", s.repo, "review", "--size", "M")).code).toBe(0);
@@ -529,7 +521,6 @@ agyFakes(
 async function disputedRun(queued: Started[], env: Record<string, string>) {
 	const s = setup();
 	for (const [name, value] of Object.entries(env)) stubEnv(name, value);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	const deps = {
 		env: process.env,

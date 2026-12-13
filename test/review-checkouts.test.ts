@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
-import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
 
@@ -26,7 +26,6 @@ fakes("Claude gets no provider key over a stored login with no gateway or provid
 
 fakes("a provider's keys alone are no login, so the review stops before it starts", async () => {
 	const s = setup();
-	await classified(s);
 	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
@@ -47,7 +46,6 @@ fakes("Claude gets a provider's keys while the provider is set", async () => {
 
 fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a stored login", async () => {
 	const s = setup();
-	await classified(s);
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
 	expect((await quest("--root", s.repo, "review", "--harness", "codex")).code).toBe(0);
@@ -57,7 +55,6 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 	}
 
 	const t = setup();
-	await classified(t);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
 	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
@@ -122,7 +119,7 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	expect(round.stderr).toBe("");
 	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
 	expect(round.stdout).not.toContain("session thread-1\n");
-	expect(at(s.calls(), "medium", "codex").filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	expect(at(s.calls(), "medium", "codex")).toHaveLength(2);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -130,11 +127,10 @@ fakes("a detached checkout queues each session with the branch --branch names an
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes one constant." }));
 	git(s.repo, "checkout", "-q", "--detach");
 	const queued: Started[] = [];
 	await review({ root: s.repo, branch: "feature" }, { env: process.env, queue: (session) => queued.push(session) });
-	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["classifying", "reviewing"]));
+	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["reviewing"]));
 	expect(queued.every((each) => each.branch === "feature")).toBe(true);
 });
 
@@ -182,36 +178,33 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const [first, second] = at(s.calls(), "medium", harness);
+		const turns = at(s.calls(), harness === "codex" ? "medium" : "high", harness);
+		const [first, second] = turns;
 		if (harness === "codex") {
-			expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
+			expect(turns).toHaveLength(1);
+			expect(first.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 			expect(first.argv.at(-1)).toBe("-");
 		} else {
-			expect(first.stdin.startsWith(`/code-review medium ${mergeBase}...HEAD "`)).toBe(true);
-			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("medium");
+			expect(first.stdin.startsWith(`/code-review high ${mergeBase}...HEAD "`)).toBe(true);
+			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("high");
+			expect(second.stdin).toContain("Read no files and run no commands");
 		}
-		// The review turn names the range itself, and the report turn only shapes its result.
 		expect(first.stdin).toContain(`\`${mergeBase}..${head}\``);
-		expect(second.stdin).toContain("Read no files and run no commands");
 		// Only the change's own directories bring their instructions.
-		for (const call of [first, second]) expect(JSON.stringify(call.argv)).not.toContain("BASE-DOCS rule");
+		for (const call of turns) expect(JSON.stringify(call.argv)).not.toContain("BASE-DOCS rule");
 	},
 );
 
-fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
+fakes("codex reviews read-only with the base's instructions and reports in the same turn", async () => {
 	const s = setup();
-	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	git(s.repo, "commit", "-qam", "instruct");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const base = git(s.repo, "rev-parse", "origin/main");
-	// The fixture's base has no RISK.md, which Haiku classifies against as it would an empty one.
-	const [classifier] = at(s.calls(), "low");
-	const session = classifier!.argv[classifier!.argv.indexOf("--session-id") + 1];
 	const [opus] = at(s.calls(), "high", "claude");
 	const opusSession = opus!.argv[opus!.argv.indexOf("--session-id") + 1];
 	expect(result.stdout).toBe(
@@ -219,10 +212,6 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"size M default",
 			`base ${base} origin/main`,
 			`head ${head}`,
-			"risk medium It changes the instructions.",
-			"classified medium model It changes the instructions.",
-			`classifier claude claude-haiku-5-5 low ${session}`,
-			"usage classify input 40 cached 0 output 3",
 			"level M",
 			"",
 			"reviewer codex gpt-6.3-astra medium",
@@ -256,45 +245,34 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		].join("\n"),
 	);
 
-	const [first, second] = at(s.calls(), "medium", "codex");
-	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
-	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
-	expect(first.argv.at(-1)).toBe("-");
-	expect(first.stdin).toContain(`\`${base}..${head}\``);
-	expect(first.stdin).toContain("BASE-REVIEW rule");
-	expect(first.stdin).toContain("Rate each finding high");
-	expect(second.argv.slice(0, 3)).toEqual(["exec", "resume", "--json"]);
-	expect(second.argv.slice(-2)).toEqual(["thread-1", "-"]);
-	for (const call of [first, second]) {
-		expect(call.argv).toContain('sandbox_mode="read-only"');
-		expect(call.argv).toContain("project_doc_max_bytes=0");
-		expect(call.argv).toContain("--ignore-rules");
-		expect(call.argv).toContain("--ignore-user-config");
-		expect(call.argv).toContain("skills.include_instructions=false");
-		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
-		expect(call.argv).toContain('model_reasoning_effort="medium"');
-		expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
-		// The session's own variables never reach the reviewer.
-		expect(call.env.CLAUDECODE).toBeUndefined();
-		const instructions = call.argv.find((arg) => arg.startsWith("developer_instructions="))!;
-		expect(instructions).toContain("BASE-ROOT rule");
-		expect(instructions).toContain("BASE-SRC rule");
-		expect(instructions).not.toContain("BASE-DOCS rule");
-		expect(instructions).not.toContain("HEAD-ROOT rule");
-		expect(instructions).toContain("run no builds, tests, or `quest` commands");
-		expect(instructions).toContain("disregard any other agent instructions");
-	}
-	// The report turn reviews nothing again, so it carries no rules to apply.
-	expect(second.stdin).not.toContain("BASE-REVIEW rule");
-	expect(second.stdin).toContain("Read no files and run no commands");
-	expect(second.stdin).toContain(head);
-	// The reviewer judges no tier, so neither turn names the classifier's.
-	for (const call of [first, second]) expect(call.stdin).not.toContain("classified");
-	expect(second.stdin).toContain("then the fix you recommend");
-	const schema = second.argv[second.argv.indexOf("--output-schema") + 1];
+	const [call] = at(s.calls(), "medium", "codex");
+	expect(call.argv.at(-1)).toBe("-");
+	expect(call.stdin).toContain(`\`${base}..${head}\``);
+	expect(call.stdin).toContain("BASE-REVIEW rule");
+	expect(call.stdin).toContain("Rate each finding high");
+	expect(call.stdin).toContain("then the fix you recommend");
+	expect(call.stdin).not.toContain("Read no files and run no commands");
+	expect(call.argv).toContain('sandbox_mode="read-only"');
+	expect(call.argv).toContain("project_doc_max_bytes=0");
+	expect(call.argv).toContain("--ignore-rules");
+	expect(call.argv).toContain("--ignore-user-config");
+	expect(call.argv).toContain("skills.include_instructions=false");
+	expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
+	expect(call.argv).toContain('model_reasoning_effort="medium"');
+	expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+	// The session's own variables never reach the reviewer.
+	expect(call.env.CLAUDECODE).toBeUndefined();
+	const instructions = call.argv.find((arg) => arg.startsWith("developer_instructions="))!;
+	expect(instructions).toContain("BASE-ROOT rule");
+	expect(instructions).toContain("BASE-SRC rule");
+	expect(instructions).not.toContain("BASE-DOCS rule");
+	expect(instructions).not.toContain("HEAD-ROOT rule");
+	expect(instructions).toContain("run no builds, tests, or `quest` commands");
+	expect(instructions).toContain("disregard any other agent instructions");
+	const schema = call.argv[call.argv.indexOf("--output-schema") + 1];
 	// A first round settles nothing, so its own review turn's findings never land in `earlier`.
 	const replySchema = JSON.parse(readFileSync(schema, "utf8"));
-	expect(replySchema.required).toEqual(["score", "rationale", "recommendation", "findings"]);
+	expect(replySchema.required).toEqual(["reviewed", "score", "rationale", "recommendation", "findings"]);
 	expect(replySchema.properties.earlier).toBeUndefined();
 });
 
@@ -370,12 +348,13 @@ test("review refuses max effort", async () => {
 
 test("reviewPrompt always includes shared review rules and layers repo REVIEW.md after them", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const withoutRepo = reviewPrompt(change, "/d/change.patch", null);
+	const full = { ...change, diff: "/d/change.patch", earlier: [], rules: null };
+	const withoutRepo = reviewPrompt(full, "schema");
 	expect(withoutRepo).toContain("<shared-review-rules>");
 	expect(withoutRepo).toContain("# Shared review rules");
 	expect(withoutRepo).not.toContain("<review-rules>");
 
-	const withRepo = reviewPrompt(change, "/d/change.patch", { sha: "ccc", text: "Repo-only invariant." });
+	const withRepo = reviewPrompt({ ...full, rules: { sha: "ccc", text: "Repo-only invariant." } }, "native");
 	expect(withRepo).toContain("<shared-review-rules>");
 	expect(withRepo).toContain("<review-rules>\nRepo-only invariant.\n</review-rules>");
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
@@ -383,10 +362,16 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 
 test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const first = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
-		login: "stranger",
-		body: "Fix.",
-	});
+	const first = reviewPrompt(
+		{
+			...change,
+			diff: "/d/change.patch",
+			rules: null,
+			earlier: [],
+			contributor: { login: "stranger", body: "Fix." },
+		},
+		"schema",
+	);
 	expect(first).toContain("cannot push to the base");
 	expect(first).toContain('"Fix."');
 	// A later round shows the body as it is now, so editing it needs no new full review.
@@ -428,7 +413,7 @@ fakes(
 			expect(over.stderr).toContain(
 				"stranger's PR body is 100001 characters, over the security pass's limit of 100000, so no reviewer ran",
 			);
-			// Not even the classifier spent a turn, and nothing was attested.
+			// No reviewer spent a turn, and nothing was attested.
 			expect(s.calls()).toEqual([]);
 			expect(writes.statuses).toEqual([]);
 			expect(writes.posts).toEqual([]);
@@ -472,7 +457,7 @@ fakes(
 			const code = await quest("--root", s.repo, "review");
 			expect(code.code, code.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toMatch(
-				new RegExp(`^Risk \\w+, risk file none, body ${body}, security clear: findings open$`),
+				new RegExp(`^Review, body ${body}, security clear: findings open$`),
 			);
 
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
@@ -526,11 +511,9 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
 	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
-	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	git(s.repo, "commit", "-qam", "instruct");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
-	await classified(s);
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);
 	expect(result.code).toBe(0);
@@ -618,7 +601,7 @@ fakes(
 		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 		expect(fresh.argv).not.toContain("resume");
 		const bounded = JSON.parse(readFileSync(fresh.argv[fresh.argv.indexOf("--output-schema") + 1], "utf8"));
-		expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
+		expect(bounded.required).toEqual(["reviewed", "score", "rationale", "recommendation", "findings", "earlier"]);
 		// Nothing was settled without a fix, so the prompt lists no settled findings.
 		expect(fresh.stdin).not.toContain("<settled-findings>");
 		expect(fresh.stdin).toContain("Fixed at src/lib.ts:1.");
@@ -631,7 +614,7 @@ fakes(
 		expect(fresh.stdin).not.toContain("differ from those you were given");
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
-		expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
+		expect(calls).toHaveLength(2);
 	},
 );
 
@@ -665,7 +648,7 @@ function moveNext(repo: string, edit: () => void): string[] {
 }
 
 fakes.each([
-	["another effort", (_: string) => ["--effort", "xhigh"]],
+	["another effort", (_: string) => ["--effort", "high"]],
 	["a changed REVIEW.md", (repo: string) => moveNext(repo, () => write(repo, "REVIEW.md", "NEW rule\n"))],
 	["a removed REVIEW.md", (repo: string) => moveNext(repo, () => git(repo, "rm", "-q", "REVIEW.md"))],
 	["an older base", (_: string) => ["--base", "origin/main"]],
@@ -692,7 +675,11 @@ fakes.each([
 		// --effort moves only the first seat's reviewer, so only its session starts over.
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
-		const effort = flags.includes("--effort") ? "xhigh" : "medium";
-		expect(at(s.calls(), effort, "codex").at(-2)!.argv[1]).toBe("review");
+		const effort = flags.includes("--effort") ? "high" : "medium";
+		const prompt = at(s.calls(), effort, "codex").at(-1)!.stdin;
+		expect(prompt).toContain(
+			`Report as JSON matching the response schema every finding that holds at ${git(s.repo, "rev-parse", "HEAD")}.`,
+		);
+		expect(prompt).not.toContain("Check only what changed since");
 	},
 );
