@@ -106,7 +106,7 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 	const s = setup();
 	for (const [fields, reason] of [
 		[{}, "missing reviewed"],
-		[{ reviewed: "true" }, "invalid reviewed"],
+		[{ reviewed: "false", findings: null }, "invalid reviewed"],
 		[{ reviewed: true, score: 0 }, "score=0 with no findings"],
 	] as const) {
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale: "Private reply.", findings: [], ...fields }));

@@ -2632,21 +2632,21 @@ export class UnreviewedError extends Error {
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
-	// Checked before any other field, so no reply saying it did not review reaches a repair turn.
-	if (fields?.reviewed === false) throw new UnreviewedError("reviewed=false");
-	const list = fields?.findings;
+	// A schema repair must never supply confirmation that the original verdict lacked.
+	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
+	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false");
+	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed");
+	const list = fields.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	if (fields!.reviewed !== true)
-		throw new UnreviewedError(fields!.reviewed === undefined ? "missing reviewed" : "invalid reviewed");
-	if (fields!.score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
-	const score = fields!.score;
+	const score = fields.score;
+	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
 	}
-	if (typeof fields!.rationale !== "string" || fields!.rationale.trim() === "") {
+	if (typeof fields.rationale !== "string" || fields.rationale.trim() === "") {
 		throw new Error("the reviewer's reply has no rationale for its score");
 	}
-	const recommendation = fields!.recommendation;
+	const recommendation = fields.recommendation;
 	if (!(recommendation === null || (typeof recommendation === "string" && recommendation.trim() !== ""))) {
 		throw new Error("the reviewer's reply has no recommendation, null or text");
 	}
@@ -2682,7 +2682,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
 		};
 	});
-	const answers = earlier === 0 && fields!.earlier === undefined ? [] : fields!.earlier;
+	const answers = earlier === 0 && fields.earlier === undefined ? [] : fields.earlier;
 	if (!Array.isArray(answers)) throw new Error("the reviewer's reply has no earlier list");
 	const settled = answers.map((item, index) => {
 		const answer = record(item);
@@ -2722,7 +2722,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	}
 	return {
 		score: score as number,
-		rationale: fields!.rationale,
+		rationale: fields.rationale,
 		recommendation,
 		findings: found,
 		earlier: settled,

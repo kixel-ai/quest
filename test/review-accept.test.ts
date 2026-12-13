@@ -238,7 +238,8 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		const note = { ...FINDING, severity: "low", ...blank };
 		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
 	}
-	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("no findings list");
+	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
+	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
 	}
