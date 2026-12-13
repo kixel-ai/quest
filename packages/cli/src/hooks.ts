@@ -16,7 +16,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type Repository, programName, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
+import {
+	type Repository,
+	programName,
+	questCommand,
+	shellScript,
+	simpleCommands,
+	unwrap,
+} from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand } from "./rules";
@@ -704,13 +711,13 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
 	const call = standaloneCommand(command);
 	const [group, action] = call && basename(call.argv[0]!) === "quest" ? questCommand(call.argv.slice(1)) : [];
-	if (!((group === "records" && action === "route") || group === "implementer" || group === "review")) {
+	if (!call || !((group === "records" && action === "route") || group === "implementer" || group === "review")) {
 		// The call would fail closed on the parent's session anyway, so say why before it runs.
 		const named = unnamedCalls(command);
 		return named.length
 			? {
 					permissionDecision: "deny",
-					permissionDecisionReason: `quest's hook names this session only to a standalone \`quest ${named[0]}\`, so it cannot name it inside a pipeline, list, subshell, command substitution, or \`sh -c\` script. Run \`quest ${named[0]} ...\` as its own Bash command (inline VAR=value assignments, env, and output redirects are fine) and process its output in a separate call.`,
+					permissionDecisionReason: `quest's hook names this session only to a standalone \`quest ${named[0]}\`, so it cannot name it inside a pipeline, list, command substitution, or \`sh -c\` script. Run \`quest ${named[0]} ...\` as its own Bash command (inline VAR=value assignments, env, and output redirects are fine) and process its output in a separate call.`,
 				}
 			: undefined;
 	}

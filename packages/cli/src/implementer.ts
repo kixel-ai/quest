@@ -53,7 +53,7 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
 		throw new Error(
 			[
 				"quest's hook did not name this Claude Code session, which this command cannot tell from a sub-agent's or a Codex thread's. The hook appends --claude-session only when:",
-				"- the call is its own Bash command (inline VAR=value assignments, env, and redirects are fine; a pipeline, &&/; list, subshell, $(...), or sh -c script is not), as in `quest review --base origin/main`;",
+				"- the call is its own Bash command (inline VAR=value assignments, env, and redirects are fine; a pipeline, &&/; list, $(...), or sh -c script is not), as in `quest review --base origin/main`;",
 				"- quest setup installed quest's PreToolUse hook in this Claude Code (run quest setup, then start a new session);",
 				"- the harness passes the hook's updated Bash input through (a harness that drops it needs fixing there).",
 			].join("\n"),

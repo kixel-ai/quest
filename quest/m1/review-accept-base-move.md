@@ -4,7 +4,7 @@
 
 Persist a maintainer's `quest review --accept` ruling against the locked round, head, and finding identity so it survives base-branch movement and carries into the next review on the moved base, without publishing a passing review status for an unreviewed base.
 
-Non-goals: certifying a moved base directly when the head SHA is unchanged, re-introducing `RISK.md` classification checks removed by `/quest/m1/delete-risk-classification.md`, or fixing Claude session-hook attribution (tracked in `/quest/m0/claude-delegated-session-hook.md`).
+Non-goals: certifying a moved base directly when the head SHA is unchanged, re-introducing `RISK.md` classification checks removed by `/quest/m1/delete-risk-classification.md`.
 
 ## Plan
 
@@ -26,7 +26,6 @@ Implementation (`packages/cli/src/review.ts`, `test/review-accept.test.ts`):
 ## Required
 
 - [Delete RISK.md and low/medium/high risk classification from quest](/quest/m1/delete-risk-classification.md) - removes `RISK.md` and `classify()` so `--accept` no longer depends on risk-classification state
-- [Fix intermittent Claude session-hook attribution failures in delegated T3 sessions](/quest/m0/claude-delegated-session-hook.md) - other half of `#1872`
 
 ## Closes
 

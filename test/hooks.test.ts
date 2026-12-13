@@ -519,8 +519,8 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
 		for (const wrapped of [`cd repo && ${command}`, `bash -c "${command}"`])
 			expect(
-				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps)).hookSpecificOutput
-					.permissionDecision,
+				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps))
+					.hookSpecificOutput.permissionDecision,
 			).toBe("deny");
 		for (const agent of [undefined, "child"]) {
 			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
@@ -567,14 +567,12 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = { ...sampled(), entry: ENTRY };
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
-	const output = (command: string, at = cwd) =>
-		hook({ ...call, cwd: at, tool_input: { command } }, deps);
+	const output = (command: string, at = cwd) => hook({ ...call, cwd: at, tool_input: { command } }, deps);
 	for (const [command, name] of [
 		["quest implementer | head -5", "implementer"],
 		["quest implementer 2>&1 | tail -1", "implementer"],
 		["cd repo && quest review --base origin/main", "review"],
 		[`${USER_ASKED} quest review; echo done`, "review"],
-		["(quest review)", "review"],
 		["echo $(quest implementer)", "implementer"],
 		["sh -c 'quest records route --size S'", "records route"],
 		["bun run --silent quest records route --size S | cat", "records route"],
@@ -602,6 +600,7 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		`env ${USER_ASKED} quest implementer`,
 		"quest implementer 2>&1",
 		"quest review > review.txt",
+		"(quest review)",
 	]) {
 		const result = JSON.parse(output(command)).hookSpecificOutput;
 		expect(result.updatedInput.command).toContain("--claude-session 'child'");
