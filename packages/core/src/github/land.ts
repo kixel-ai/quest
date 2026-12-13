@@ -31,6 +31,8 @@ export type Reason =
 	| "merge_refused"
 	| "fork_head"
 	| "unanswered_signal"
+	// An unsettled `AFK (unsure)` decision in its `## Decisions`, which /quest-back settles.
+	| "afk_unsure"
 	| "unreviewed"
 	| "security_pass"
 	| "caused_by";
