@@ -88,8 +88,14 @@ describe("move", () => {
 	test("rewrites a batch in one pass, across moved documents that link each other", () => {
 		const moved = move(
 			[
-				{ path: "quest/m0/a.md", text: "# [S] A\n\n## Related\n\n- [B](/quest/m0/b.md#goal)\n- [E](/quest/m0/e/x.md)\n" },
-				{ path: "quest/m0/b.md", text: "# [S] B\n\n## Related\n\n- [A](/quest/m0/a.md)\n\n[x](/quest/m0/a&#46;md)\n" },
+				{
+					path: "quest/m0/a.md",
+					text: "# [S] A\n\n## Related\n\n- [B](/quest/m0/b.md#goal)\n- [E](/quest/m0/e/x.md)\n",
+				},
+				{
+					path: "quest/m0/b.md",
+					text: "# [S] B\n\n## Related\n\n- [A](/quest/m0/a.md)\n\n[x](/quest/m0/a&#46;md)\n",
+				},
 				{ path: "quest/m0/e/x.md", text: "# [S] X\n\n## Related\n\n- [B](/quest/m0/b.md)\n" },
 				{ path: "quest/m0/stay.md", text: "# [S] S\n\n## Related\n\n- [A](/quest/m0/a.md)\n" },
 			],
@@ -99,7 +105,12 @@ describe("move", () => {
 				{ from: "quest/m0/e", to: "quest/m1/e" },
 			],
 		);
-		expect([...moved.texts.keys()]).toEqual(["quest/m1/a.md", "quest/m1/b.md", "quest/m1/e/x.md", "quest/m0/stay.md"]);
+		expect([...moved.texts.keys()]).toEqual([
+			"quest/m1/a.md",
+			"quest/m1/b.md",
+			"quest/m1/e/x.md",
+			"quest/m0/stay.md",
+		]);
 		expect(moved.texts.get("quest/m1/a.md")).toContain("- [B](/quest/m1/b.md#goal)\n- [E](/quest/m1/e/x.md)\n");
 		expect(moved.texts.get("quest/m1/b.md")).toContain("- [A](/quest/m1/a.md)\n");
 		expect(moved.texts.get("quest/m1/e/x.md")).toContain("- [B](/quest/m1/b.md)\n");
@@ -410,7 +421,10 @@ describe("quest mv", () => {
 			[["quest/m0/a.md", "quest/m2/a.md", "quest/m1"], "would both move to quest/m1/a.md"],
 			[["quest/m0/a.md", "quest/m0/taken.md", "quest/m0/b.md"], "quest/m0/b.md must be an existing directory"],
 			[["quest/m0/a.md", "quest/m0/epic", "quest/m0/epic"], "cannot move quest/m0/epic inside itself"],
-			[["quest/m0/a.md", "quest/m0/taken.md/x.md"], "quest/m0/taken.md/x.md cannot be created: quest/m0/taken.md is a file"],
+			[
+				["quest/m0/a.md", "quest/m0/taken.md/x.md"],
+				"quest/m0/taken.md/x.md cannot be created: quest/m0/taken.md is a file",
+			],
 		];
 		for (const [args, message] of cases) {
 			const tree = committed(
@@ -420,7 +434,10 @@ describe("quest mv", () => {
 					.write("quest/m0/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
 					.write("quest/m2/README.md", "# M2\n\n## Goal\n\nNext.\n")
 					.write("quest/m2/a.md", "# [S] A2\n\n## Goal\n\nG.\n")
-					.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n"),
+					.write(
+						"quest/m0/a.md",
+						"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n",
+					),
 			);
 			const before = tree.read("quest/m0/a.md");
 			const out = await quest(tree, "mv", ...args);
