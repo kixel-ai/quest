@@ -6,6 +6,8 @@ import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
 import { seedIssues } from "../src/shared/issues";
+import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
+import { pins } from "../src/shared/releases";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
@@ -15,6 +17,7 @@ import { admit, repositoryId, session, sha } from "./seed";
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
+let tagReads = 0;
 let seeds = 0;
 let seedFailure: Error | undefined;
 /** The culprit PRs the server read from "GitHub", as `repositoryId#number`. */
@@ -52,6 +55,11 @@ beforeAll(async () => {
 				},
 				resolve: async () => null,
 				culprits: () => void culprits.schedule(),
+				tagCommit: async (id, tag, installation) => {
+					expect([id, tag, installation]).toEqual([repositoryId("other/lib"), "v2", 3]);
+					tagReads++;
+					return sha(2);
+				},
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -692,7 +700,8 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	await refs("push", { ...main, commits: [{ modified: ["README.md"] }] }, "other");
 	await refs("push", { ...main, commits: [{ removed: ["quest/m0/a.md"] }] }, "touch");
 	await refs("push", { ...main, commits: Array(20).fill({ modified: [] }) }, "truncated");
-	expect(snapshots).toBe(2);
+	await refs("push", { ...main, commits: [{ removed: ["flake.lock"] }] }, "lock");
+	expect(snapshots).toBe(3);
 });
 
 test("merged and queue-landed PRs stay terminal against same-second open snapshots in either order, after compaction", async () => {
@@ -834,4 +843,108 @@ test("signed issue deliveries update seeded repositories through label changes a
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
 	await sendIssue("transferred", 5, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
 	expect(await open()).toEqual([{ number: 7, labels: ["bug"] }]);
+});
+
+test("signed releases and complete pin snapshots track the latest stable tag", async () => {
+	const repository = { id: repositoryId("other/lib"), full_name: "Other/Lib" };
+	const publish = async (action: string, version: number, prerelease = false, invalid = false) => {
+		const release = {
+			tag_name: "v" + version,
+			target_commitish: version === 2 ? "main" : sha(version),
+			prerelease,
+			published_at: `2025-01-0${version}T00:00:00Z`,
+		};
+		const bytes = Buffer.from(JSON.stringify({ repository, installation: { id: 3 }, action, release }));
+		expect((await deliver("release", bytes, action + version, invalid ? { signature: null } : {})).status).toBe(
+			invalid ? 401 : 204,
+		);
+	};
+	await publish("edited", 2); // A release predating the seed has no stored commit to reuse.
+	await publish("published", 2, false, true);
+	await publish("published", 2);
+	await publish("published", 1);
+	await publish("published", 3, true);
+	const snapshot = async (n: number, inputs?: Record<string, string>, name = "org/base") => {
+		const files = new Map<string, string>();
+		if (inputs)
+			files.set(
+				"flake.lock",
+				JSON.stringify({
+					root: "top",
+					nodes: {
+						top: { inputs: { ...inputs, follow: ["lib"], local: "path" } },
+						path: { locked: { type: "path" } },
+						lib: {
+							locked: { type: "github", owner: "Other", repo: "LIB", rev: sha(n) },
+							original: { ref: "stable" },
+						},
+					},
+				}),
+			);
+		await syncSnapshot(
+			db,
+			{ name, id: repositoryId(name), created: null },
+			sha(n),
+			`2025-02-0${n}T00:00:00Z`,
+			"test",
+			async () => files,
+		);
+	};
+	const read = () =>
+		rows(
+			db,
+			"SELECT input_name,locked_ref,tag,current,lag_seconds>0 AS behind FROM ui_release_propagation WHERE upstream_repository='other/lib'",
+		);
+	// Bootstrap must also fill pins for an already seeded quest tree.
+	await insert(db, "quest_trees", [
+		{
+			repository: "org/base",
+			repository_id: repositoryId("org/base"),
+			commit: sha(1),
+			pushed_at: "2025-02-01T00:00:00Z",
+			quests: 1,
+		},
+	]);
+	await snapshot(1, { old: "lib" });
+	expect(
+		await rows(db, "SELECT quests FROM quest_trees FINAL WHERE repository='org/base' AND commit={sha:String}", {
+			param_sha: sha(1),
+		}),
+	).toEqual([{ quests: 1 }]);
+	await snapshot(1, { hidden: "lib" }, "outside/consumer");
+	expect(await read()).toEqual([{ input_name: "old", locked_ref: "stable", tag: "v2", current: false, behind: 1 }]);
+	await snapshot(2, { renamed: "lib" });
+	expect(await read()).toEqual([
+		{ input_name: "renamed", locked_ref: "stable", tag: "v2", current: true, behind: 0 },
+	]);
+	await publish("edited", 2, true);
+	expect((await read())[0]?.tag).toBe("v1");
+	await publish("edited", 2);
+	expect((await read())[0]?.current).toBe(true);
+	expect(tagReads).toBe(1);
+	await publish("deleted", 2);
+	expect((await read())[0]?.tag).toBe("v1");
+	await snapshot(3, {});
+	expect(await read()).toEqual([]);
+	await snapshot(4, { restored: "lib" });
+	expect(await read()).toHaveLength(1);
+	await snapshot(6);
+	await snapshot(5, { late: "lib" });
+	expect(await read()).toEqual([]);
+});
+
+test("lockfile edges select root inputs and reject missing nodes", () => {
+	const lock = (input: string) =>
+		JSON.stringify({
+			root: "root",
+			nodes: {
+				root: { inputs: { alias: input } },
+				lib: { locked: { type: "github", owner: "Org", repo: "LIB", rev: sha(1) } },
+				unused: { locked: { type: "github" } },
+			},
+		});
+	expect(pins(lock("lib"))).toEqual([
+		{ input_name: "alias", upstream_repository: "org/lib", locked_rev: sha(1), locked_ref: "" },
+	]);
+	expect(() => pins(lock("missing"))).toThrow();
 });
