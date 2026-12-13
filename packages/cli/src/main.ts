@@ -87,6 +87,7 @@ import { fmt } from "./fmt";
 import { BACKLOG, gate } from "./gate";
 import { tmpfsSize } from "./gate-tmpfs";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
+import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
@@ -244,7 +245,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		fetch: globalThis.fetch,
 		now: Date.now,
 		sleep,
-		github: () => gitHubDependencies(warn, quota),
+		github: () => ({
+			...gitHubDependencies(warn, quota),
+			localHistory: localHistory(root()),
+		}),
 		warn: (line) => {
 			if (forgeWarned.has(line)) return;
 			forgeWarned.add(line);
@@ -275,7 +279,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
+		writes: new GitHubWrites(
+			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
+			landingCheck(root()),
+		),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
@@ -2366,6 +2373,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("host-metrics <config>")
+		.description("Publish live host snapshots over MoQ until interrupted, using a host JSON config")
+		.action((config: string) => {
+			settle(
+				import("./host/publish").then(({ publish }) => publish(config)),
+				() => {},
+			);
+		});
+
+	program
 		.command("sync-tree <repository>")
 		.description(
 			"Seed ClickHouse with the latest release, flake pins, open issues, the quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its ClickHouse environment and GitHub App with Issues read access.",
@@ -2596,8 +2613,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
-				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
-				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
+				"Run quest host-metrics separately for live snapshots.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.action(() => {
 			background();
@@ -3869,7 +3886,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
+		if (
+			action.parent !== program ||
+			!["init", "uninstall", "setup", "hook", "host-metrics", "upgrade"].includes(action.name())
+		)
 			heal(root());
 	});
 

@@ -388,7 +388,7 @@ export function darwinMemory(vmStat: string, total: number): number {
 }
 
 /** macOS available memory now (see `darwinMemory`). */
-function readDarwinMemory(): number {
+export function readDarwinMemory(): number {
 	const vmStat = spawnSync("/usr/bin/vm_stat", { encoding: "utf8", env: { LC_ALL: "C" } });
 	if (vmStat.error || vmStat.status !== 0)
 		throw new Error(`gate cannot run vm_stat: ${vmStat.error?.message ?? vmStat.stderr.trim()}`);
