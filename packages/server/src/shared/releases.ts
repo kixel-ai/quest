@@ -70,7 +70,8 @@ export async function releaseEvent(
 				`SELECT commit_sha FROM releases FINAL WHERE ${key}`,
 				params,
 			);
-			if (!prior) throw new Error("missing release publication for " + tag);
+			// Bootstrap only seeds the latest stable tag. Retrying an older edit cannot recover its publication.
+			if (!prior) return;
 			commit_sha = prior.commit_sha;
 		}
 	}

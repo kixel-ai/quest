@@ -859,6 +859,7 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 			invalid ? 401 : 204,
 		);
 	};
+	await publish("edited", 2); // A release predating the seed has no stored commit to reuse.
 	await publish("published", 2, false, true);
 	await publish("published", 2);
 	await publish("published", 1);
