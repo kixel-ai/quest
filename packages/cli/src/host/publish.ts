@@ -56,8 +56,12 @@ async function relay(config: Config, publish: Origin.Consumer, signal: AbortSign
 				});
 				if (stop.aborted || Date.now() >= expires) session.abort();
 				else {
-					backoff = 250;
+					// Lite 07 finishes SETUP before the peer answers the credential.
+					const unwatch = session.auth.grant.watch((grant) => {
+						if (grant?.publish.matches(config.scope)) backoff = 250;
+					});
 					await session.closed;
+					unwatch();
 				}
 			} catch {
 				/* Never log the connection URL or a peer's rejection text. */

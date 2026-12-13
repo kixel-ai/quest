@@ -10,11 +10,8 @@ type Read = () => HostReading | null | Promise<HostReading | null>;
 /** One bounded set of sources and reset histories per publisher, independent of relay sessions. */
 export function sampler(config: Config, signal: AbortSignal) {
 	// Frame timestamps must strictly increase even if the host corrects its wall clock.
-	// Use monotonic elapsed time for observations only. Grant expiry still follows UTC.
 	const startedAt = Date.now();
-	const start = performance.now();
 	let capturedAt = startedAt - 1;
-	const now = () => Math.max(capturedAt + 1, startedAt + Math.floor(performance.now() - start));
 	const incarnation = randomUUID();
 	const boot =
 		process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : incarnation;
@@ -23,6 +20,12 @@ export function sampler(config: Config, signal: AbortSignal) {
 	const deviceEpoch = (device: string) => boot + ":" + createHash("sha256").update(device).digest("hex");
 	const previous = new Map<string, HostSource>();
 	return async (): Promise<HostSnapshot> => {
+		// A correction can also happen between two reads of the same frame.
+		capturedAt++;
+		const now = () => {
+			capturedAt = Math.max(capturedAt, Date.now());
+			return capturedAt;
+		};
 		const node = config.node && scrape(config.node, signal);
 		const cache = config.cache && scrape(config.cache, signal);
 		const tasks: Promise<HostSource>[] = [];
@@ -131,14 +134,13 @@ export function sampler(config: Config, signal: AbortSignal) {
 			);
 		const sources = await Promise.all(tasks);
 		for (const source of sources) previous.set(source.kind + ":" + source.id, source);
-		capturedAt = now();
 		return parseHostSnapshot({
 			version: 1,
 			scope: config.scope,
 			startedAt,
 			incarnation,
 			sample: ++sample,
-			capturedAt,
+			capturedAt: now(),
 			sources,
 		});
 	};

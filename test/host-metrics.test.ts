@@ -20,7 +20,7 @@ function grant(path: string, exp: number, publication = scope) {
 	writeFileSync(path, `e30.${payload}.test\n`, { mode: 0o600 });
 }
 
-test("a backward clock step preserves the publisher and strictly increasing frame times", async () => {
+test("clock corrections preserve the publisher and strictly increasing frame times", async () => {
 	const config = hostConfig({ host: "build", relay: "https://example.org/project", grant: join(tempDir(), "grant") });
 	const next = sampler(config, new AbortController().signal);
 	const initial = await next();
@@ -32,6 +32,11 @@ test("a backward clock step preserves the publisher and strictly increasing fram
 		expect(source(later, "cpu").observation!.observedAt).toBeGreaterThan(
 			source(initial, "cpu").observation!.observedAt,
 		);
+		const forward = initial.startedAt + 60000;
+		setSystemTime(new Date(forward));
+		const resumed = await next();
+		expect(source(resumed, "cpu").observation!.observedAt).toBeGreaterThanOrEqual(forward);
+		expect(resumed.capturedAt).toBeGreaterThanOrEqual(forward);
 	} finally {
 		setSystemTime();
 	}
