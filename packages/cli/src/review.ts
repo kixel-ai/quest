@@ -2356,7 +2356,7 @@ async function run(
 		]);
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
-		// A CLI ended by a signal has no exit code, and fails.
+		// The code is null when a signal ended the CLI.
 		return { code: child.exitCode, signal: child.signalCode, stderr };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
