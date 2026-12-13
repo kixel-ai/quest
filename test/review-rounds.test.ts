@@ -322,13 +322,17 @@ fakes(
 				round: 1,
 				score: 8,
 				rationale: "Lands once the off-by-one is fixed.",
-				findings: [{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one" }],
+				findings: [
+					{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one", body: FINDING.body },
+				],
+				notes: [],
 			};
 			expect(writes.posts).toEqual([
 				{
 					runs: [
 						{
 							...run(),
+							disputes: [],
 							head,
 							outcome: "findings open",
 							// Both GitHub IDs refer to the interim status the run set before posting.
@@ -347,7 +351,7 @@ fakes(
 			// The next round settles that finding from the responses, naming it by the round that raised it.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+			write(s.repo, ".tmp/responses.md", "1. See the guard.\n2. See the test.\n");
 			stubEnv("FAKE_DISPOSITION", "refuted");
 			stubEnv(
 				"FAKE_REPLY",
@@ -377,7 +381,17 @@ fakes(
 				round: 2,
 				score: 9,
 				rationale: "Fixes #3.",
-				findings: [{ path: "src/lib.ts", start: null, end: null, severity: "high", title: "Still off" }],
+				findings: [
+					{
+						path: "src/lib.ts",
+						start: null,
+						end: null,
+						severity: "high",
+						title: "Still off",
+						body: FINDING.body,
+					},
+				],
+				notes: [],
 			};
 			// Each seat starts a fresh session on the next head.
 			const secondClaude: string = secondOut.rounds[1].session;
@@ -395,9 +409,32 @@ fakes(
 				outcome: "refuted",
 				reason: "Checked against the head.",
 			});
+			const disputes = [seat, opus].map(({ harness, session }, i) => ({
+				roundId: `${harness}:${session}:1`,
+				finding: 1,
+				path: FINDING.file,
+				start: FINDING.line,
+				end: FINDING.line,
+				title: FINDING.title,
+				body: FINDING.body,
+				writer: {
+					refutation: i === 0 ? "See the guard." : "See the test.",
+					reviewerReply: "Checked against the head.",
+				},
+				peer: null,
+				ruling: null,
+			}));
 			expect(writes.posts[1]).toEqual({
 				runs: [
-					{ ...run(), head: kept, outcome: "findings open", order: 2, status: "SC_2", rounds: secondRounds },
+					{
+						...run(),
+						head: kept,
+						outcome: "findings open",
+						order: 2,
+						status: "SC_2",
+						rounds: secondRounds,
+						disputes,
+					},
 				],
 				outcomes: [refuted("codex", "thread-1"), refuted("claude", claudeSession)],
 			});
@@ -448,7 +485,16 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", status: "SC_3", rounds: secondRounds }],
+				runs: [
+					{
+						...run(),
+						head: kept,
+						outcome: "findings accepted",
+						status: "SC_3",
+						rounds: secondRounds,
+						disputes,
+					},
+				],
 				outcomes: [
 					["codex", secondSession],
 					["claude", secondClaude],
