@@ -4,6 +4,8 @@
 // check can load a merge base's copy beside this one. Beside them, one variant per value of each enum field varies that
 // field alone, so a value one tree emits and the other's parser refuses fails the check too.
 
+import type { SubscriptionSeat } from "@kixel-ai/quest-core/core";
+
 import type { Body, Endpoint } from "../src/wire";
 
 /**
@@ -12,28 +14,16 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+// Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
+// `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+// quest classifies no risk tier, so no run carries one.
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
-	// The CI and land senders switch to these fields after the visibility server deploys.
-	ci:
-		| "stages"
-		| "cpuMs"
-		| "peakMemoryBytes"
-		| "ioReadBytes"
-		| "ioWriteBytes"
-		| "psiCpuMs"
-		| "psiMemoryMs"
-		| "psiIoMs"
-		| "nixBuiltPaths"
-		| "nixSubstitutedPaths"
-		| "nixDownloadedBytes";
-	queue: "snapshot";
 	records: "breakerVerdict";
-	reviews: "closed";
-	decisions: "outcome" | "disputes";
+	reviews: "risk" | "closed";
+	decisions: "outcome" | "disputes" | "dialogId";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
@@ -45,12 +35,15 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	ci: `stages.status=${string}`;
-	queue: `snapshot.entries.state=${string}`;
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
-	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
-	// The parser refuses a note above low severity.
-	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
+	// quest reads no culprit's tier.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
+	// The parser refuses a note above low severity. quest classifies no risk tier.
+	reviews:
+		| "runs.rounds.notes.severity=medium"
+		| "runs.rounds.notes.severity=high"
+		| `runs.risk.tier=${string}`
+		| `runs.risk.classified=${string}`;
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
 	decisions:
 		| `decisions.outcome=${string}`
@@ -121,6 +114,21 @@ const HOUR_START = Math.floor(NOW / HOUR) * HOUR - HOUR;
 const SESSION = "0d8f2c1e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 
+type QuotaSample = Body<"subscription-quota">["samples"][number];
+/** A seven-day sample; the quota variants start from it with one seat field replaced. */
+const quotaSample = {
+	at: iso(NOW - MINUTE),
+	provider: "claude",
+	pool: "claude",
+	account: "personal",
+	window: "seven_day",
+	used_percent: 10,
+	resets_at: iso(NOW + HOUR),
+	monthly_usd: 100,
+	share_of_weekly: null,
+	grant_claim: null,
+} satisfies QuotaSample;
+
 const usage = {
 	cpuMs: 1,
 	memMeanBytes: 2,
@@ -152,6 +160,26 @@ const command = {
 	psiMemMs: 12,
 	psiIoMs: 13,
 };
+
+/** A job posting reports alone, also used for missing-data coverage. */
+export const legacyCi = {
+	run: {
+		repository: REPOSITORY,
+		runId: 1,
+		attempt: 1,
+		workflow: "ci",
+		job: "test",
+		event: "push",
+		branch: "main",
+		commit: sha(1),
+		number: 7,
+		status: "success",
+		startedAt: iso(NOW - 10 * MINUTE),
+		endedAt: iso(NOW - MINUTE),
+	},
+	tests: [{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" }],
+	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
+} satisfies Body<"ci">;
 
 /** Each endpoint's canonical bodies: one with every optional field, then any without them. */
 export const CANONICAL = {
@@ -297,13 +325,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: "touches the wire",
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [
 						{
@@ -354,6 +375,7 @@ export const CANONICAL = {
 				},
 			],
 		},
+		// An older quest's low run: only a run its tier marks low passes with no local reviewer.
 		{
 			repositoryId: REPOSITORY_ID,
 			runs: [
@@ -388,13 +410,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(4),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: `carried from ${sha(1)}`,
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [],
 					carried: { from: sha(1), reason: "a typo" },
@@ -465,29 +480,34 @@ export const CANONICAL = {
 	heartbeats: [{ ended: [{ repository: REPOSITORY, harness: "claude", session: "s1" }] }],
 	ci: [
 		{
+			...legacyCi,
 			run: {
-				repository: REPOSITORY,
-				runId: 1,
-				attempt: 1,
-				workflow: "ci",
-				job: "test",
-				event: "push",
-				branch: "main",
-				commit: sha(1),
-				number: 7,
-				status: "success",
-				startedAt: iso(NOW - 10 * MINUTE),
-				endedAt: iso(NOW - MINUTE),
+				...legacyCi.run,
+				cpuMs: 1.5,
+				peakMemoryBytes: 100,
+				ioReadBytes: 3,
+				ioWriteBytes: 4,
+				psiCpuMs: 5,
+				psiMemoryMs: 6,
+				psiIoMs: 7,
+				nixBuiltPaths: 0,
+				nixSubstitutedPaths: 1,
+				nixDownloadedBytes: 50,
 			},
-			tests: [
-				{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" },
+			stages: [
+				{ name: "build", status: "success", wallMs: 10, cpuMs: 1.5, peakMemoryBytes: 100, nixBuiltPaths: 0 },
 			],
-			benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 		},
 	],
 	queue: [
 		{
 			repositoryId: REPOSITORY_ID,
+			snapshot: {
+				repository: REPOSITORY,
+				base: "main",
+				at: iso(NOW),
+				entries: [{ number: 8, state: "queued", enqueuedAt: iso(NOW - MINUTE) }],
+			},
 			events: [
 				{
 					repository: REPOSITORY,
@@ -706,6 +726,32 @@ export const CANONICAL = {
 		},
 	],
 	transcripts: [],
+	"subscription-quota": [
+		{
+			samples: [
+				{
+					at: iso(NOW - MINUTE),
+					provider: "claude",
+					pool: "claude",
+					account: "personal",
+					window: "fable",
+					used_percent: 42.5,
+					resets_at: iso(NOW + 2 * HOUR),
+					monthly_usd: 200,
+					share_of_weekly: 0.25,
+					grant_claim: { grant: "weekly-reset", result: "claimed", at: iso(NOW - 2 * MINUTE) },
+				},
+			],
+		},
+		// A sample leaving `grant_claim` out, as senders do and the parser reads as null, which its output type always
+		// names (so the cast); one with no reset or price. skew.test.ts's round trip expects that null.
+		{
+			samples: [
+				{ ...quotaSample, window: "five_hour", grant_claim: undefined } as unknown as QuotaSample,
+				{ ...quotaSample, resets_at: null, monthly_usd: null },
+			],
+		},
+	],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -731,6 +777,14 @@ const ROLES = {
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { claude: null, codex: null } as const;
 
+const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
+	samples: [{ ...quotaSample, ...seat }],
+});
+const claude = quota({ provider: "claude", pool: "claude" });
+const codex = quota({ provider: "codex", pool: "codex" });
+// Antigravity's pools both come from one seat, so a pool variant keeps its provider.
+const gemini = quota({ provider: "antigravity", pool: "gemini" });
+
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
 	records: {
@@ -746,7 +800,6 @@ const ENUMS = {
 			pull: null,
 		},
 		"breakages.culprit.size": SIZES,
-		"breakages.culprit.tier": TIERS,
 		// Only a reviewer finder names its reviewer, as the first does.
 		"breakages.found": {
 			canary: unfound,
@@ -760,15 +813,13 @@ const ENUMS = {
 	},
 	reviews: {
 		"runs.level": SIZES,
-		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at low risk.
+		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
 			"findings open": null,
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
-		"runs.risk.classified": TIERS,
-		"runs.risk.tier": TIERS,
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
@@ -792,10 +843,26 @@ const ENUMS = {
 	quota: { "samples.resource": { core: null, graphql: null } },
 	heartbeats: {},
 	ci: {
+		"stages.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"run.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"tests.status": { failed: null, flaky: null, passed: null, skipped: null },
 	},
-	queue: { "events.state": { dropped: null, landed: null, queued: null, testing: null } },
+	queue: {
+		"snapshot.entries.state": {
+			queued: null,
+			testing: {
+				repositoryId: REPOSITORY_ID,
+				events: [],
+				snapshot: {
+					repository: REPOSITORY,
+					base: "main",
+					at: iso(NOW),
+					entries: [{ number: 8, state: "testing", enqueuedAt: iso(NOW - MINUTE), testingSince: iso(NOW) }],
+				},
+			},
+		},
+		"events.state": { dropped: null, landed: null, queued: null, testing: null },
+	},
 	"host-metrics": {
 		"gateRuns.kind": { gate: null },
 		"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
@@ -813,6 +880,18 @@ const ENUMS = {
 	},
 	"task-cache": {},
 	transcripts: {},
+	// A pool belongs to one provider, so each value starts from a body of its own provider.
+	"subscription-quota": {
+		"samples.provider": { claude, codex, antigravity: gemini },
+		"samples.pool": {
+			claude,
+			codex,
+			gemini,
+			antigravity_claude_gpt: gemini,
+		},
+		// Only a fable sample may carry a share, so the window variants start from a body that has none.
+		"samples.window": { five_hour: claude, seven_day: claude, fable: claude },
+	},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

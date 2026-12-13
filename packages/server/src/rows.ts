@@ -14,6 +14,7 @@ import type {
 	TranscriptUpload,
 	WorkerReviewUpload,
 	SessionRecord,
+	SubscriptionQuotaUpload,
 } from "@kixel-ai/quest-core/core";
 import { sessionTiming } from "@kixel-ai/quest-core/core";
 
@@ -342,6 +343,7 @@ export function decisions(upload: DecisionUpload): Rows {
 				prompts: u32(d.load.prompts, "the load's prompts"),
 				waiting: u32(d.load.waiting, "the load's waiting items"),
 				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+				dialog_id: d.dialogId ?? null,
 				rules_version: d.rulesVersion,
 			};
 		}),
@@ -349,6 +351,28 @@ export function decisions(upload: DecisionUpload): Rows {
 }
 
 const HOUR = 60 * 60;
+
+/** A subscription quota post's samples, each under the sampling host, which never names the seat. */
+export function subscriptionQuota({ samples }: SubscriptionQuotaUpload, { person, host }: Sender): Rows {
+	return {
+		subscription_quota_samples: samples.map((s) => ({
+			person,
+			host,
+			provider: s.provider,
+			pool: s.pool,
+			account: s.account,
+			window: s.window,
+			at: s.at,
+			used_percent: s.used_percent,
+			resets_at: s.resets_at === null ? null : instant(s.resets_at, "a sample's resets_at"),
+			monthly_usd: s.monthly_usd,
+			share_of_weekly: s.share_of_weekly,
+			grant: s.grant_claim?.grant ?? null,
+			grant_result: s.grant_claim?.result ?? null,
+			grant_at: s.grant_claim === null ? null : instant(s.grant_claim.at, "a grant claim's at"),
+		})),
+	};
+}
 
 /** A quota post's samples, and its request count for the clock hour before its `at`. */
 export function quota(upload: QuotaUpload, sender: Sender): Rows {

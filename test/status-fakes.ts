@@ -6,9 +6,8 @@ import { reviewTarget } from "../packages/core/src/github/review-trust";
 
 export const A = "a".repeat(40);
 export const B = "b".repeat(40);
-/** The blob of `RISK.md` at the tip of `main`, and how a record names it. */
-export const RISK_BLOB = "d".repeat(40);
-export const RISK_ID = RISK_BLOB.slice(0, 12);
+/** The risk file an older quest's review status names. */
+export const RISK_ID = "d".repeat(12);
 /** Where every head branched from `main`. */
 export const MERGE_BASE = "e".repeat(40);
 export const pr = { owner: "example", repo: "project", number: 1 };
@@ -18,15 +17,6 @@ export type Node = Record<string, unknown>;
 export const page = (nodes: Node[], next?: string) => ({
 	pageInfo: { hasNextPage: next !== undefined, endCursor: next ?? null },
 	nodes,
-});
-
-/** The tip of `main` as the status query reads it: its root tree, holding `RISK.md` as `risk` or not at all. */
-export const baseTree = (risk: { oid: string } | null) => ({
-	target: {
-		tree: {
-			entries: [{ name: "README.md", oid: "c".repeat(40) }, ...(risk ? [{ name: "RISK.md", ...risk }] : [])],
-		},
-	},
 });
 
 /** A recorded GraphQL response; omitted connections stand for ones the query skipped. */
@@ -54,7 +44,6 @@ export function pull(
 					updatedAt: "2026-10-07T12:00:00Z",
 					baseRefName: "main",
 					baseRefOid: "b".repeat(40),
-					baseRef: baseTree({ oid: RISK_BLOB }),
 					baseRepository: { id: "R_base" },
 					headRepository: { id: "R_base", nameWithOwner: "example/project" },
 					headRefName: "quest/m0/example",
@@ -137,6 +126,8 @@ export function setup(
 		warnings?: string[];
 		/** The base-to-head diff per compared head, or the status GitHub refuses it with. */
 		diffs?: Record<string, string | number>;
+		/** The paths every base-to-head comparison lists as changed; none by default. */
+		files?: string[];
 		/** The PR's reviews, threads, and comments as the signal reader reads them; none by default. */
 		signals?: Node;
 		/** The accounts that post a commit status the base requires on the head; none by default. */
@@ -216,7 +207,10 @@ export function setup(
 			const compare = /^\/repos\/example\/project\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(path.pathname);
 			if (compare && new Headers(init?.headers).get("Accept") !== "application/vnd.github.diff")
 				return options.mergeBase === undefined
-					? Response.json({ merge_base_commit: { sha: MERGE_BASE } })
+					? Response.json({
+							merge_base_commit: { sha: MERGE_BASE },
+							files: (options.files ?? []).map((filename) => ({ filename })),
+						})
 					: Response.json({ message: "refused" }, { status: options.mergeBase });
 			if (compare) {
 				const diff = options.diffs?.[compare[1]!];
@@ -242,7 +236,7 @@ export function setup(
 				last = body;
 				return Response.json({ data: { repository: { p1: body.data.repository.pullRequest } } });
 			}
-			const batch = /query (HoldOwnerships|ReviewTierPages)\(/.test(request.query);
+			const batch = /query (HoldOwnerships|ReviewStatusPages)\(/.test(request.query);
 			if (!batch && request.query.includes("p1: pullRequest(number: 1)")) {
 				if (!last) throw new Error("signals read before PR state");
 				const head = last.data.repository.pullRequest.headRefOid;
@@ -273,8 +267,8 @@ export function setup(
 				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
 				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
 			}
-			const tiers = request.query.includes("query ReviewTierPages(");
-			if (tiers || request.query.includes("query ReviewTiers(")) {
+			const tiers = request.query.includes("query ReviewStatusPages(");
+			if (tiers || request.query.includes("query ReviewStatuses(")) {
 				// A later entry was set later, unless the status names its own time.
 				const nodes = Object.entries(options.statuses ?? {})
 					.filter(([, status]) => status !== null)

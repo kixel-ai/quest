@@ -146,12 +146,8 @@ export interface Plan {
 
 /** A queued PR waiting on required checks that have not reported, or on an approving review. */
 export interface Waiting {
-	number: number;
-	url: string;
-	/** Its pick, from which the wait is measured. */
-	enabledAt: string;
-	/** The pinned head it waits on. */
-	head: string;
+	/** The pick as resolved, so the queue can still check it against the base and drop it. */
+	entry: Entry;
 	/** The required checks, and required workflows as `owner/name:path`, still pending on its head. */
 	pending: string[];
 	/** It still needs an approving review its base requires, which an automated reviewer may give. */
@@ -431,14 +427,7 @@ export async function resolveQueue(
 				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
 			} else if (unmet.pending.length > 0 || approval) {
 				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
-				plan.waiting!.push({
-					number: entry.number,
-					url: entry.url,
-					enabledAt: entry.enabledAt,
-					head: entry.head,
-					pending: unmet.pending,
-					approval,
-				});
+				plan.waiting!.push({ entry, pending: unmet.pending, approval });
 			} else {
 				plan.queue.push(entry);
 			}
@@ -656,6 +645,9 @@ export class MergeWorktree {
 			head,
 		]);
 		this.dirty = result.status !== 0;
+		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
+		if (result.status !== 0 && result.status !== 1)
+			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
 		if (result.status !== 0 && !settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(this.dir, head);
