@@ -648,20 +648,18 @@ test("parsePlanAdvice validates every required field and enum", () => {
 	);
 });
 
-test("preStartAdvice draws 75% on L/XL, 25% on M, and 0% on XS/S and advice quests", () => {
+test("preStartAdvice draws 75% on M/L/XL and 0% on XS/S and advice quests", () => {
 	const paths = Array.from({ length: 400 }, (_, i) => `quest/m1/item-${i}.md`);
 	expect(paths.some((p) => preStartAdvice(p, "XS", "code"))).toBe(false);
 	expect(paths.some((p) => preStartAdvice(p, "S", "code"))).toBe(false);
+	expect(paths.some((p) => preStartAdvice(p, "M", "advice"))).toBe(false);
 	expect(paths.some((p) => preStartAdvice(p, "L", "advice"))).toBe(false);
 	expect(paths.some((p) => preStartAdvice(p, "XL", "advice"))).toBe(false);
-	const mRate = paths.filter((p) => preStartAdvice(p, "M", "code")).length / paths.length;
-	const lRate = paths.filter((p) => preStartAdvice(p, "L", "code")).length / paths.length;
-	const xlRate = paths.filter((p) => preStartAdvice(p, "XL", "code")).length / paths.length;
-	expect(mRate).toBeGreaterThan(0.15);
-	expect(mRate).toBeLessThan(0.35);
-	expect(lRate).toBeGreaterThan(0.65);
-	expect(lRate).toBeLessThan(0.85);
-	expect(xlRate).toBe(lRate);
+	for (const size of ["M", "L", "XL"] as const) {
+		const rate = paths.filter((p) => preStartAdvice(p, size, "code")).length / paths.length;
+		expect(rate).toBeGreaterThan(0.65);
+		expect(rate).toBeLessThan(0.85);
+	}
 });
 
 agyFakes("quest advise --quest critiques a base quest plan against the base tree and prints text or JSON", async () => {
