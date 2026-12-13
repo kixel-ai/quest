@@ -18,8 +18,6 @@ import {
 	parsePlanAdvice,
 	planAdviceLines,
 	priced,
-	keptSessions,
-	savedAdvice,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
@@ -35,7 +33,7 @@ import {
 	review,
 } from "../packages/cli/src/review";
 import { agyToken } from "../packages/cli/src/seatbelt";
-import { type Pull, sessionRecords } from "../packages/cli/src/usage";
+import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -85,19 +83,19 @@ async function asked(
 	return { advised, queued };
 }
 
-test("the advice ladder asks Neon, then Astra, then Fable, at medium and high below and from level M", () => {
+test("the advice ladder asks Neon then Astra, raising effort at M", () => {
 	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XS", "S"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon medium", "gpt-6.3-astra high", "claude-fable-5-2 medium"]);
+		expect(ask(level)).toEqual(["gemini-4-neon medium", "gpt-6.3-astra high"]);
 	for (const level of ["M", "L", "XL"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon high", "gpt-6.3-astra xhigh", "claude-fable-5-2 high"]);
+		expect(ask(level)).toEqual(["gemini-4-neon high", "gpt-6.3-astra xhigh"]);
 	// No advisor ever runs at low.
 	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
-	expect(advisors({ harness: "claude", effort: "xhigh" }, "S")).toEqual([
-		{ harness: "claude", model: "claude-fable-5-2", effort: "xhigh" },
+	expect(advisors({ harness: "codex", effort: "xhigh" }, "S")).toEqual([
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
 	]);
 	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
 	expect(() => advisors({ model: "gpt-6.3-astra" }, "M")).toThrow(ReviewInputError);
@@ -183,11 +181,9 @@ test("an advising session is attributed to its pinned PR with the advising role"
 	const pull: Pull = {
 		number: 7,
 		url: "https://github.com/acme/proj/pull/7",
-		title: "t",
 		branch: "quest/m0/a",
 		repository: "acme/proj",
 		state: "open",
-		draft: false,
 		created: Date.parse("2026-11-06T09:00:00Z"),
 		closed: null,
 		body: "",
@@ -257,11 +253,6 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 			role: "advising",
 			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
 		}),
-	]);
-	const saved = keptSessions(s.repo, "acme/proj", 0, savedAdvice(join(s.repo, ".git")));
-	expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
-	expect(saved.sessions.map((each) => [each.harness, each.id, each.models[0]!.cacheRead])).toEqual([
-		["agy", "conversation-ask", 400],
 	]);
 });
 
@@ -480,7 +471,7 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });
 
-fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
+fakes("when Neon is missing, Astra advises read-only or reports an outage", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
@@ -496,15 +487,10 @@ fakes("a missing or logged-out advisor passes the question on, each read-only", 
 		"advising",
 		undefined,
 	]);
-	// Logged out of Codex too, Fable answers.
+	// No advisor remains when Codex is also logged out.
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("FAKE_FAILS", "codex");
-	const { advised } = await asked(s);
-	expect(advised.entry).toEqual(LADDER.M.models[2]);
-	expect(advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy", "codex"]);
-	const claude = s.calls().find((call) => call.argv.includes("-p"))!;
-	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
-	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
+	await expect(asked(s)).rejects.toBeInstanceOf(UnrunError);
 });
 
 /** Hang Codex's status check, resolving `started` once its descendant holds the FIFO and `gone` once every holder exits. */
@@ -520,33 +506,26 @@ function hangStatus(s: Setup) {
 	return { started, gone };
 }
 
-fakes("a status check that never answers passes the question on, stopping what it started", async () => {
+fakes("a status check that never answers counts its model unavailable, stopping what it started", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
 	const { started, gone } = hangStatus(s);
 	// The probe's deadline runs on a mocked clock, set before the check starts it.
 	vi.useFakeTimers();
-	let asking: ReturnType<typeof asked>;
+	let asking: Promise<unknown>;
 	try {
-		asking = asked(s);
+		asking = asked(s).catch((caught: unknown) => caught);
 		await started;
 		vi.advanceTimersByTime(STATUS_TIMEOUT_MS);
 	} finally {
 		vi.useRealTimers();
 	}
-	const { advised } = await asking;
-	expect(advised.entry).toEqual(LADDER.M.models[2]);
-	expect(advised.call.skipped).toEqual([
-		expect.objectContaining({ harness: "agy", reason: "not installed" }),
-		expect.objectContaining({
-			harness: "codex",
-			reason: "unavailable",
-			detail: `\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
-		}),
-	]);
-	expect(adviceLines(advised)).toContain(
-		`skipped codex ${LADDER.M.models[1]!.model} ${LADDER.M.models[1]!.effort} unavailable (\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s)`,
+	// Codex is the last advisor, so with agy missing too, no advisor remains.
+	const error = await asking;
+	expect(error).toBeInstanceOf(UnrunError);
+	expect((error as Error).message).toContain(
+		`\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
 	);
 	// The descendant holding the check's pipes went with it.
 	await gone;
@@ -616,7 +595,6 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	expect(state.calls.map((call: { advice: unknown }) => call.advice)).toEqual([null]);
 	// Each model that replied unusably is recorded as passed over, though none answered.
 	expect(state.calls[0].skipped.map((skip: { reason: string }) => skip.reason)).toEqual([
-		"unusable reply",
 		"unusable reply",
 		"unusable reply",
 	]);

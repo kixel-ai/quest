@@ -1,12 +1,12 @@
-// `quest messages`: the messages a person typed to their agents on this host, and their answers to agents' blocking
+// The messages a person typed to their agents on this host, and their answers to agents' blocking
 // questions, and nothing an agent or harness wrote. Each source marks its sender: T3 Code's state for the sessions it
 // drives, Claude Code's `origin` for the rest of its sessions, and Codex's content provenance for its interactive ones.
-// Answers come from each harness's own log, which keeps the question's options. Output goes to stdout only.
+// Answers come from each harness's own log, which keeps the question's options.
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Repository } from "@kixel-ai/quest-core/core";
-import { type Remote, githubRepository, originRepository, readRemote, remoteRepository } from "./github";
+import { type Remote, githubRepository, readRemote, remoteRepository } from "./github";
 import { RECOMMENDED, checkoutRoot } from "./rules";
 
 /**
@@ -110,7 +110,7 @@ export interface Answer {
 	picked: string[];
 }
 
-/** What `quest messages` prints. */
+/** A typed message or an answer to a blocking question. */
 export type Entry = Message | Answer;
 
 /** Which messages `messages` returns: those since a local `YYYY-MM-DD`, from one repository or, when null, every one. */
@@ -240,14 +240,6 @@ function physical(dir: string): string | null {
 /** A GitHub repository as the output names it, or null for none. */
 function forgeName(repository: Repository | null): string | null {
 	return repository === null ? null : `${repository.owner}/${repository.repo}`;
-}
-
-/**
- * The repository the checkout holding the existing directory `dir` names, as the output names it, or null when its
- * origin names no GitHub repository. Unlike `Repositories.name`, it never names a missing directory by its history.
- */
-export function checkoutRepository(dir: string): string | null {
-	return forgeName(originRepository(checkoutRoot(realpathSync(dir))));
 }
 
 /** Files under `dir` with `.jsonl` names written since `since`, recursively; a log untouched since holds nothing newer. */
@@ -619,7 +611,7 @@ const CODEX_INJECTED = new Set([
 	"shell.user_command",
 ]);
 
-/** T3 Code's agent names, as the harness names `quest usage` reports. */
+/** T3 Code's agent names, as Quest harness names. */
 const T3_DRIVERS: Record<string, string> = { claudeAgent: "claude", codex: "codex" };
 
 /**
@@ -770,19 +762,4 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 		);
 	}
 	return found.filter(keep).sort((a, b) => a.time.localeCompare(b.time));
-}
-
-/** The entries as plain lines: a header per entry, then its text, or an answer's question and picks, indented. */
-export function messageLines(found: Entry[]): string[] {
-	return found.flatMap((m) => {
-		const head = `${m.time} ${m.harness ?? "-"} ${m.repository} ${m.session ?? "-"}`;
-		const indent = (text: string) => text.split("\n").map((line) => `  ${line}`.trimEnd());
-		if (m.kind === "message") return [head, ...indent(m.text)];
-		return [
-			`${head} answer ${m.skill ?? "-"}`,
-			...indent(m.header === null ? m.question : `[${m.header}] ${m.question}`),
-			`  recommended: ${m.recommended.join(" | ") || "-"}`,
-			`  picked: ${m.picked.join(" | ")}`,
-		];
-	});
 }

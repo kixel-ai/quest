@@ -1,4 +1,4 @@
-// The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which `quest usage`
+// The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which the sender
 // still reads from merged PRs' bodies; tests build those bodies with it.
 import { REVIEW_MARK } from "../packages/core/src/core";
 import { type Reviewed, SEVERITIES, type Tally, located, sameSeat } from "../packages/cli/src/review";
@@ -97,7 +97,7 @@ export function reviewRecord({
 		lines.push(
 			"",
 			reviewerLine(tally),
-			// Its session, still named so `quest usage` counts it as reviewing.
+			// Its session, still named so the sender counts it as reviewing.
 			...(tally.session === undefined ? [] : [`- Session: ${code(tally.session)}`]),
 			`- Rounds: ${tally.rounds}; ${findingsText(counted(tally))}`,
 		);

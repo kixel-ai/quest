@@ -453,15 +453,12 @@ fakes(
 			expect(refused.code).toBe(2);
 			const calls = s.calls().length;
 			// A token that cannot push records no acceptance, so nothing is posted and the run fails.
+			writes.pushAccess["acme/widget"] = false;
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const path = new URL(input).pathname;
 				if (path.includes("/statuses/")) return new Response('{"message":"Not Found"}', { status: 404 });
-				const response = await github(input, init);
-				if (path !== "/repos/acme/widget") return response;
-				return new Response(
-					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
-				);
+				return github(input, init);
 			});
 			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
@@ -469,6 +466,7 @@ fakes(
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
+			writes.pushAccess["acme/widget"] = true;
 			stubGlobal("fetch", github);
 			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);

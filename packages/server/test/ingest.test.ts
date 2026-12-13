@@ -1,4 +1,3 @@
-import { readPostedReviews } from "../../cli/src/posted-reviews";
 import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { heartbeat } from "../../cli/src/send";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -253,6 +252,27 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	});
 	expect(refused.status).toBe(400);
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
+});
+
+test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
+	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		breakages: [],
+	});
+	expect(
+		await select(
+			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+		),
+	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa2", routing: routing("yes") })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("plan advice");
 });
 
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
@@ -558,15 +578,6 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
 	};
-	const posted = await readPostedReviews({ owner: "kixel-ai", repo: "quest", id: QUEST_ID }, [9], {
-		env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
-		fetch,
-	});
-	expect(posted.get(9)?.review.find((seat) => seat.seat === "pick")?.tally).toMatchObject({
-		findings: { medium: 1, low: 0 },
-		refuted: 1,
-		open: 0,
-	});
 	expect(
 		await query("SELECT round_id, raising_model, tiebreaker_model FROM ui_tiebreaker_escapes WHERE number = 9"),
 	).toEqual([{ round_id: dispute.roundId, raising_model: "gpt-5", tiebreaker_model: dispute.ruling.model }]);

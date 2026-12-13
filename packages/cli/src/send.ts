@@ -40,7 +40,7 @@ import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { eachLine } from "./messages";
+import { eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
@@ -64,7 +64,7 @@ import {
 	sessionRecords,
 	unheaded,
 	updatedPulls,
-} from "./usage";
+} from "./sessions";
 import { decisionsEnabled } from "./telemetry-config";
 import {
 	ingestTarget,
@@ -696,13 +696,20 @@ async function prepare(
 				if (gone !== null) notes.push(gone);
 				continue;
 			}
+			const previous = fork ? null : readServed(deps.env, id);
+			const served = previous && ownerRepo(previous);
 			const {
 				repository,
 				id: repositoryId,
 				fixed,
 			} = fork && current
 				? { repository: ownerRepo(current), id: fork.id, fixed: true }
-				: await destination(client, { owner, repo }, prefix);
+				: await destination(
+						client,
+						{ owner, repo },
+						prefix,
+						served && (await kixel.serves(served)) ? served : undefined,
+					);
 			if (await kixel.serves(repository)) {
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
@@ -748,7 +755,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
-	const current = currentNamer(client);
+	const current = currentNamer(client, groups.values());
 	const waits = deps.waits(since);
 	for (const [id, { repository, id: repositoryId, group }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;

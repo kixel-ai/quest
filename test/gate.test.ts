@@ -814,11 +814,16 @@ test("cancelling a waiting caller rejects admission and leaves the queue", async
 		...file,
 		memory: () => Infinity,
 		pressure: () => 0,
-		sleep: async () => controller.abort(new Error("cancelled")),
+		sleep: async () => {
+			busy.now = () => 41;
+			controller.abort(new Error("cancelled"));
+		},
 	};
-	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit })).rejects.toThrow(
+	const waited = { queue: 0, memory: 0 };
+	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit, waited })).rejects.toThrow(
 		"cancelled",
 	);
+	expect(waited).toEqual({ queue: 41, memory: 0 });
 	expect(file.ledger().admissions.map(({ id }) => id)).toEqual(["build"]);
 });
 
@@ -1334,6 +1339,10 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	const beside = owner({}, worktree);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
+	expect(beside.group).toBe(beside.unit);
+	// Beside a CI stage, the scope runs in the stage's slice, where others read its tmpfs.
+	const stage = owner({}, cgroup("quest-ci-0f18849e-1c60.scope"));
+	expect(stage.group).toBe(`background-questci0f18849e1c60.slice/${stage.unit}`);
 });
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */
@@ -2426,6 +2435,53 @@ function hostMetricsConfig(enabled: boolean) {
 	return { home, logs: join(home, "quest", "host-runs") };
 }
 
+test.each([true, false])(
+	"gate logs continuous admission intervals in both logs, interrupted=%s",
+	async (interrupted) => {
+		const { logs } = hostMetricsConfig(true);
+		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+		const state = { now: 0, memory: 0 };
+		const host = testHost(tempDir(), state);
+		host.publish(host.ledger(), [{ id: "build", at: 0, ...me, ...unit, cpu: hostLimits().cpu }]);
+		host.sleep = async (ms, signal) => {
+			// On Windows hold() also sleeps here, until the command exits.
+			if (ms !== POLL_MS)
+				return new Promise<void>((_, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+			if (state.now === 0) {
+				state.now = 10;
+				release(host, "build");
+				return;
+			}
+			state.now = 30;
+			if (interrupted) throw new Error("interrupted");
+			state.memory = Infinity;
+		};
+		// The first attempt to publish the admission loses a race after the last poll.
+		const publish = host.publish;
+		host.publish = (base, entries) => {
+			if (state.now === 30) {
+				state.now += 7;
+				return false;
+			}
+			return publish(base, entries);
+		};
+		const result = gate([process.execPath, "-e", "process.exit(0)"], {
+			host,
+			runs: fileRuns(tempDir()),
+		});
+		if (interrupted) await expect(result).rejects.toThrow("interrupted");
+		else expect(await result).toBe(0);
+		const waited = { load: 0, queue: 10, memory: interrupted ? 20 : 27 };
+		expect(readWaits(0)).toMatchObject([{ kind: "gate", waited }]);
+		expect(JSON.parse(readFileSync(join(logs, readdirSync(logs)[0]!), "utf8"))).toMatchObject({
+			waitReason: "queue",
+			waited,
+		});
+	},
+);
+
 test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
 	const { home, logs } = hostMetricsConfig(enabled);
 	const output = join(home, "unit.json");
@@ -2448,6 +2504,7 @@ test.each([true, false])("outer gates record manual command resources only with 
 			exit: 7,
 			cancelled: false,
 			waitReason: null,
+			waited: { load: 0, queue: 0, memory: 0 },
 			recipe: null,
 			task: null,
 			crate: null,
