@@ -1,6 +1,7 @@
-// Agent admission: a coordinator starts or resumes an agent only while the host's memory has room for it, whatever
-// the gate's queue holds: an agent mostly waits on its model, and its builds wait in the gate. It only delays the next
-// start: agents already running are never paused or stopped.
+// Agent admission: a coordinator starts or resumes an agent only while the host's memory has room for it and the
+// gate's queue holds no CPU backlog: an agent mostly waits on its model, and its builds wait in the gate, but agents
+// started faster than the gate drains only lengthen every build's queue wait. It only delays the next start: agents
+// already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hostCaller, isoTime, logHostRun } from "./host-runs";
@@ -10,10 +11,14 @@ import {
 	type Entry,
 	type Host,
 	LEDGER_VERSION,
+	type Limits,
+	type Waited,
+	backlogged,
 	claimDirectory,
 	commandMemory,
 	entryHost,
 	fileHost,
+	hostLimits,
 	processStart,
 	owner,
 	sliceUser,
@@ -27,28 +32,36 @@ import {
  */
 export const PENDING_MS = 5 * 60_000;
 
-/** How often a waiting coordinator checks the host's memory again. */
+/** How often a waiting coordinator checks the host's memory and the gate's queue again. */
 export const AGENT_POLL_MS = 5000;
+
+/** What a waiting coordinator tells the user, by what holds it. */
+const NOTICES: Record<keyof Waited, string> = {
+	memory: "waiting for free memory before starting an agent",
+	queue: "waiting for gate queue backlog to drain before starting an agent",
+};
 
 /** What `admit` reads and writes, replaceable in tests. */
 export interface AdmissionDependencies {
 	/** The memory one more agent's work needs (see `commandMemory`). */
 	need: number;
-	/** The host's available memory, as the gate reads it, and whether the first agent waits for it. */
-	gate: Pick<Host, "memory" | "idleFloor">;
+	/** The gate's host: its available memory, whether the first agent waits for it, and its ledger (see `backlogged`). */
+	gate: Host;
+	/** The gate's limits, whose CPU budget bounds its queue's backlog. */
+	limits: Limits;
 	/** The agents' ledger; only its clock, ledger, liveness, and sleep are used. */
 	agents: Host<Entry>;
 	/** A line for the user. */
 	notice(text: string): void;
-	/** Record a wait when this caller opted in to host metrics. */
-	waited?(start: number, end: number): Promise<void>;
+	/** Record a wait, with what held it longest, when this caller opted in to host metrics. */
+	waited?(start: number, end: number, reason: keyof Waited): Promise<void>;
 }
 
 /**
  * Wait until the host can carry one more agent, then record it. The host has room while its available memory leaves
  * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
- * one, still runs. With none pending, the agent starts at once where `gate.idleFloor` is false, as on macOS. The
- * gate's queue does not count, so agents keep thinking and editing while builds wait their turn.
+ * one, still runs. With none pending, the memory check passes where `gate.idleFloor` is false, as on macOS. With
+ * memory to spare, the agent also waits while the gate's queue is `backlogged`, so builds already queued drain first.
  *
  * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
@@ -56,7 +69,9 @@ export interface AdmissionDependencies {
 export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
 	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
 	const started = deps.agents.now();
-	let shown = false;
+	const waited: Waited = { memory: 0, queue: 0 };
+	const shown = new Set<keyof Waited>();
+	let last: keyof Waited = "memory";
 	try {
 		for (;;) {
 			signal.throwIfAborted();
@@ -71,22 +86,32 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 				continue;
 			}
 			const pending = pendingAgents(deps.agents, ledger, now);
-			if (
+			const memory =
 				(pending.length === 0 && !deps.gate.idleFloor) ||
-				deps.gate.memory() - pending.length * deps.need >= deps.need
-			) {
+				deps.gate.memory() - pending.length * deps.need >= deps.need;
+			const reason = !memory ? "memory" : backlogged(deps.limits, deps.gate) ? "queue" : null;
+			if (reason === null) {
 				const entry: Entry = { id: randomUUID(), at: now, ...holder };
 				if (deps.agents.publish(ledger, [...pending, entry])) return;
 				continue;
 			}
-			if (!shown) {
-				shown = true;
-				deps.notice("waiting for free memory before starting an agent");
+			// Each waiting call names what holds it once per reason, however long it waits.
+			if (!shown.has(reason)) {
+				shown.add(reason);
+				deps.notice(NOTICES[reason]);
 			}
-			await deps.agents.sleep(AGENT_POLL_MS, signal);
+			last = reason;
+			try {
+				await deps.agents.sleep(AGENT_POLL_MS, signal);
+			} finally {
+				// Counted even when cancelled mid-sleep. A clock stepped backward measures no wait.
+				waited[reason] += Math.max(0, deps.agents.now() - now);
+			}
 		}
 	} finally {
-		if (shown) await deps.waited?.(started, deps.agents.now());
+		// What held the wait longest, or on a tie, as a wait cancelled before any time passed, what held it last.
+		const reason = waited.queue === waited.memory ? last : waited.queue > waited.memory ? "queue" : "memory";
+		if (shown.size > 0) await deps.waited?.(started, deps.agents.now(), reason);
 	}
 }
 
@@ -109,20 +134,22 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 	const gate = claimDirectory();
 	const uid = process.platform === "linux" ? sliceUser(owner(env).unit) : undefined;
 	const consent = hostMetricsConsent(env);
+	const limits = hostLimits(undefined, usableMemory(uid));
 	return {
-		need: commandMemory(usableMemory(uid)),
+		need: commandMemory(limits.memory),
 		gate: fileHost(gate, Date.now, uid),
+		limits,
 		agents: entryHost(agentsDirectory(gate)),
 		notice,
 		waited: consent
-			? (start, end) =>
+			? (start, end, reason) =>
 					consent(() =>
 						logHostRun(
 							{
 								kind: "agent-admit",
 								start: isoTime(start),
 								end: isoTime(end),
-								waitReason: "memory",
+								waitReason: reason,
 								...hostCaller(env),
 							},
 							end,

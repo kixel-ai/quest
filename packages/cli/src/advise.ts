@@ -582,7 +582,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 	// An interrupt stops a stalled fetch too, before the lock or any lookup.
 	const base = await fetchBase(root, options.base, deps.signal);
 	deps.signal?.throwIfAborted();
-	const branch = sessionBranch(root, options.branch, parseBase(root, base.ref).branch);
+	const { branch: baseBranch } = parseBase(root, base.ref);
+	const branch = sessionBranch(root, options.branch, baseBranch);
 	const path = adviseFile(common, branch);
 	// One call at a time per branch, so two sessions cannot pay for the same turn. An OS lock, which the kernel drops
 	// when this process dies, however it dies.
@@ -599,7 +600,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		// review sizes it.
 		const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 		const saved = await untilAborted(
-			savedReview(root, common, branch, head, base.sha, at, deps.merged),
+			savedReview(root, common, branch, head, base.sha, at, deps.merged, baseBranch),
 			deps.signal,
 		);
 		const mergeBase = git(root, ["merge-base", base.sha, head]);
@@ -850,6 +851,7 @@ export function untrackedSession(input: {
 		cost: spent.cost,
 		complete: spent.complete,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files: [],
 	};
 }

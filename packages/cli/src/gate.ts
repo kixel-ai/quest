@@ -44,7 +44,7 @@ import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
 /** Which callers go first among those waiting in the queue: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
@@ -873,6 +873,28 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 	);
 }
 
+/** How many CPU budgets of queued charges the gate may hold before agent admission pauses (see `backlogged`). */
+export const BACKLOG = 2;
+
+/**
+ * Whether the gate's queue holds more CPU than the host drains soon: its head has no room in the CPU budget beside
+ * the admitted commands, and the live queued charges exceed BACKLOG CPU budgets. A head that fits the CPU budget, as
+ * one waiting only for memory while CPUs sit idle, never counts as backlog.
+ */
+export function backlogged(limits: Limits, host: Host): boolean {
+	const present = live(host, host.ledger(), host.now());
+	const queued = queue(present);
+	const head = queued[0];
+	if (head === undefined || sum(queued, "cpu") <= BACKLOG * limits.cpu) return false;
+	return !room(
+		limits,
+		"queue",
+		head,
+		present.filter((entry) => entry.queued === undefined),
+		[],
+	);
+}
+
 /**
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
  * until `release` or until its gate ends; a release frees it for the next caller at once, a gate's end within POLL_MS.
@@ -1559,6 +1581,7 @@ async function gated(
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
 	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
+	let learned: number | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
@@ -1585,6 +1608,7 @@ async function gated(
 				tier,
 				charge: charge(recent, coldCharge(limits)),
 			});
+			learned = deadline(recent);
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();
 			observed.waited = waited;
@@ -1593,7 +1617,11 @@ async function gated(
 			throw error;
 		}
 	}
-	startDeadline(options.timeout ?? (outermost ? DEFAULT_TIMEOUT : undefined));
+	if (options.timeout === undefined && learned !== undefined && learned > DEFAULT_TIMEOUT)
+		process.stderr.write(
+			`quest gate: deadline ${Math.ceil(learned / 60_000)} minutes, learned from this command's recent successes\n`,
+		);
+	startDeadline(options.timeout ?? (outermost ? (learned ?? DEFAULT_TIMEOUT) : undefined));
 	if (cancel.signal.aborted) {
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		return cancelled(cancel.signal);
@@ -1642,7 +1670,14 @@ async function gated(
 		const memory = ("peak" in run ? run.peak() : null) ?? observed.resources?.peakMemBytes ?? null;
 		// A run whose use could not be read teaches nothing, so the command keeps the charge it had.
 		if (cpuMs !== null && memory !== null)
-			advisory(() => history.record(work, { ms: ran!, cpu: ran! > 0 ? cpuMs / ran! : 0, memory }));
+			advisory(() =>
+				history.record(work, {
+					ms: ran!,
+					cpu: ran! > 0 ? cpuMs / ran! : 0,
+					memory,
+					ok: result === 0 && !cancel.signal.aborted,
+				}),
+			);
 	}
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;

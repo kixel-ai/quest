@@ -3,19 +3,7 @@
 // keeping what failed for the next flush, and queues a sent session again once a PR opens on a branch its record could
 // not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -493,7 +481,8 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 const groupId = (p: Pending) =>
 	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
-type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
+/** `queuedFor` is where the hook queued the stop, which a retry keeps so a moved stop still waits on a refused ingest token. */
+type QueuedStop = { path: string; pending: Pending; retriedRead: boolean; queuedFor: string };
 
 // Group by the destination recorded by the hook, before applying cutover routing.
 function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
@@ -503,7 +492,7 @@ function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
 		if (!name.endsWith(".json")) continue;
 		const file = join(path, name);
 		const { retriedRead = false, ...pending } = JSON.parse(readFileSync(file, "utf8")) as PendingFile;
-		const stop = { path: file, pending, retriedRead };
+		const stop = { path: file, pending, retriedRead, queuedFor: pending.url };
 		const stops = byUrl.get(pending.url);
 		if (stops) stops.push(stop);
 		else byUrl.set(pending.url, [stop]);
@@ -526,30 +515,54 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
 	const queued = queuedByUrl(dir);
-	// Each upload group's stops from every queue posting there, since a session's copies queued before and after
-	// cutover upload in separate passes, and each must name the PR either recorded.
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
 	// pair one version's destination with another's token; the next pass follows the edit.
 	const target = ingestTarget(deps.env);
 	const current = telemetryUrl(deps.env, target);
-	const copies = new Map<string, QueuedStop[]>();
-	for (const [queuedFor, stops] of queued) {
-		const url = routeFor(queuedFor, current);
-		for (const q of stops) {
-			const id = groupId({ ...q.pending, url });
-			copies.set(id, [...(copies.get(id) ?? []), q]);
-		}
-	}
+	const prepared: Prepared[] = [];
 	for (const [url, records] of queued) {
 		try {
 			const ready = await prepare(deps, { target, current }, url, records, out);
-			if (ready) {
-				due = true;
-				await sendTo(deps, dir, ready, out, copies);
-			}
+			if (ready) prepared.push(ready);
 		} catch (error) {
 			// One Kixel Quest's failure never holds back another's records.
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	// Queues routed to one destination and token, as a cutover's backlog and the new queue are, post as one: each
+	// session uploads once, naming the PR either copy recorded, from the earliest cutoff. A distinct destination keeps
+	// its own cutoff, since token-max prices a session from it, and only an identical one shares an export.
+	const uploads = new Map<string, Prepared>();
+	for (const ready of prepared) {
+		const id = JSON.stringify([ready.url, ready.token]);
+		const kept = uploads.get(id);
+		if (!kept) {
+			uploads.set(id, ready);
+			continue;
+		}
+		const groups = new Map(kept.groups);
+		for (const [group, found] of ready.groups) {
+			const own = groups.get(group);
+			groups.set(group, own ? { ...own, group: [...own.group, ...found.group] } : found);
+		}
+		uploads.set(id, {
+			...kept,
+			groups,
+			since: Math.min(kept.since, ready.since),
+			refuseAll: (...refused) => (kept.refuseAll(...refused), ready.refuseAll(...refused)),
+		});
+	}
+	const exports = new Map<number, Session[] | null>();
+	const sessions = (since: Date) => {
+		if (!exports.has(since.getTime())) exports.set(since.getTime(), deps.sessions(since));
+		return exports.get(since.getTime())!;
+	};
+	for (const ready of uploads.values()) {
+		due = true;
+		try {
+			await sendTo({ ...deps, sessions }, dir, ready, out);
+		} catch (error) {
+			out.failures.push(`${ready.url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
@@ -564,8 +577,6 @@ function ownerRepo(name: string): Repository {
 
 interface Prepared {
 	url: string;
-	/** Where the hook queued these stops, which a retry keeps so a moved stop still waits on a refused ingest token. */
-	queuedFor: string;
 	token: string;
 	client: GitHub;
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
@@ -649,6 +660,8 @@ async function prepare(
 			at === url ? [token, telemetryToken(url, deps.env)] : [workerToken, tokenFor(worker, deps.env)];
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 		if (current !== held) return;
+		// Queues posting to one destination share this refusal, and the pass says it once.
+		const said = existsSync(refusal(deps.env, at, held));
 		refuse(deps.env, at, held);
 		if (!retargeted || at !== url) {
 			for (const q of queued) {
@@ -656,6 +669,7 @@ async function prepare(
 				clearBackoff(deps.env, groupId(q.pending));
 			}
 		}
+		if (said) return;
 		notes.push(
 			`${at} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(at)}`,
 		);
@@ -717,17 +731,11 @@ async function prepare(
 	}
 	if (resolved.size === 0) return null;
 	const since = Math.min(...[...resolved.values()].flatMap(({ group }) => group.map(({ pending }) => pending.start)));
-	return { url, queuedFor, token, client, groups: resolved, since, failed, refuseAll };
+	return { url, token, client, groups: resolved, since, failed, refuseAll };
 }
 
-async function sendTo(
-	deps: SendDependencies,
-	dir: string,
-	ready: Prepared,
-	out: Pass,
-	copies: Map<string, QueuedStop[]>,
-): Promise<void> {
-	const { url, queuedFor, token, client, groups, since, failed, refuseAll } = ready;
+async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
+	const { url, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
 	let sessions: Session[] | null;
 	try {
@@ -803,13 +811,10 @@ async function sendTo(
 						: reviewed.pull;
 				return { ...reviewed, pull, origin: here };
 			};
-			const queuedCopies = bySession(copies.get(id) ?? []);
 			const pins: Pins = new Map(
-				[...bySession(group)].flatMap(([name, own]) => {
-					const copy = queuedCopies.get(name);
-					const pending = recorded(copy) && !recorded(own) ? copy! : own;
-					return pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [];
-				}),
+				[...bySession(group)].flatMap(([name, pending]) =>
+					pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [],
+				),
 			);
 			const repositories = new Set([here, key(repository)]);
 			const started = await currentStarts(current, exported, (harness, session) =>
@@ -969,7 +974,7 @@ async function sendTo(
 					if (!q.retriedRead) {
 						writeObject(q.path, {
 							...q.pending,
-							url: queuedFor,
+							url: q.queuedFor,
 							read: from,
 							retriedRead: true,
 						} satisfies PendingFile);
@@ -1011,7 +1016,7 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 	const incomplete = new Map<Session, Session>();
 	for (const session of emit) {
 		if (incomplete.has(session)) continue;
-		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
+		if (session.skippedLines === 0 && session.deferredBytes === 0) continue;
 		for (
 			let s: Session | undefined = session;
 			s && emit.has(s) && !incomplete.has(s);
@@ -1020,24 +1025,6 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 			incomplete.set(s, session);
 	}
 	return incomplete;
-}
-
-/** token-max omits an unterminated last line from skippedLines. */
-function unfinished(path: string): boolean {
-	try {
-		const fd = openSync(path, "r");
-		try {
-			const { size } = fstatSync(fd);
-			if (size === 0) return false;
-			const last = Buffer.alloc(1);
-			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-		} finally {
-			closeSync(fd);
-		}
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
 }
 
 function failureText(failures: Pass["failures"], now: number): string {

@@ -463,7 +463,8 @@ describe("the watcher's own queue", () => {
 
 	test("ejects an unnamed reviewer before building and allows a new pick after a body-only edit", async () => {
 		const { forge, pass } = setup();
-		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const body =
+			"Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer; severity low)";
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
 		const head = pull.head!;
 		expect(await pass()).toEqual(["ejected 1"]);
@@ -480,9 +481,26 @@ describe("the watcher's own queue", () => {
 		expect(pull.head).toBe(head);
 	});
 
+	test("ejects a culprit line without severity before building and allows a new pick after a body-only edit", async () => {
+		const { forge, pass } = setup();
+		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by check)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
+		const head = pull.head!;
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(queued(forge)).toBeNull();
+		expect(pull.landing).toBe(false);
+		const comment = forge.comment(1);
+		expect(comment).toContain("`## Caused by` line 5");
+		expect(comment).toContain('Add "severity <high|medium|low>"');
+
+		pull.body = body.replace("found by check", "found by check; severity medium");
+		await enqueue(new GitHub(await forge.deps()), `PR_${databaseId(forge.repo, pull.number)}`, head, "squash");
+		expect(await pass()).toEqual(["building 1"]);
+	});
+
 	test("a held pick keeps its place while its reviewer attribution is fixed", async () => {
 		const { forge, pass } = setup();
-		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer; severity low)";
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
 		const pick = pull.autoMerge;
 		expect(await pass()).toEqual([]);

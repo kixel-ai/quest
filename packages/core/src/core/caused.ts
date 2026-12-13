@@ -86,15 +86,18 @@ export function causedBy(body: string): Caused[] {
 }
 
 /**
- * Why the queue refuses a culprit line without a valid finder or reviewer name, or null when all lines pass.
+ * Why the queue refuses a culprit line without a valid finder, reviewer name, or severity, or null when all lines pass.
  * Locate each line by number so the comment needn't repeat the PR body.
  */
 export function refused(body: string): string | null {
 	const missing: number[] = [];
 	const unnamed: number[] = [];
+	const unrated: number[] = [];
 	for (const line of causedBy(body)) {
+		// A line with no finder is fixed by its hint, which already shows the severity.
 		if (line.found === null) missing.push(line.at);
 		else if (line.found === "reviewer" && line.reviewer === null) unnamed.push(line.at);
+		else if (line.severity === null) unrated.push(line.at);
 	}
 	const subject = (lines: number[]) =>
 		`its \`## Caused by\` ${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")} of its description ${lines.length === 1 ? "names" : "name"}`;
@@ -106,6 +109,10 @@ export function refused(body: string): string | null {
 	if (unnamed.length > 0)
 		problems.push(
 			`${subject(unnamed)} a reviewer without giving a name. Add the name of the reviewer who found the bug after "found by reviewer"`,
+		);
+	if (unrated.length > 0)
+		problems.push(
+			`${subject(unrated)} a culprit with no severity. Add "severity <${SEVERITIES.join("|")}>" to its parenthesized fields, such as "(found by check; severity medium)"`,
 		);
 	return problems.length === 0
 		? null
