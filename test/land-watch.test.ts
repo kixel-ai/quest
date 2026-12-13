@@ -4441,6 +4441,18 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		expect(updated).toContain("- `render`\n- `resize`\n- `unit:packages/core`");
 		expect(updated).toStartWith("# [L] ");
 		expect(updated).toContain("## Plan\n\nBisected to the queue rewrite.\n");
+		// While it is open, a coordinator edits the landed quest again, and a newer failure rebuilds the filing on
+		// that text with both runs' failures.
+		land(repo.pull(16, { "quest/m0/red/unit.md": `${resized.replace("# [L]", "# [XL]")}\n` }));
+		second.queued = undefined;
+		github.runs.push(scheduled(13, repo.main(), { test: red("scroll") }));
+		const rebuilt = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const third = git(repo.origin, "rev-parse", `refs/heads/${second.branch}`);
+		expect(rebuilt).toEqual([`red update unit ${third}: scroll`, "red filed unit 3"]);
+		const merged = git(repo.origin, "show", `${third}:quest/m0/red/unit.md`);
+		expect(merged).toStartWith("# [XL] ");
+		expect(merged).toContain("- `render`\n- `resize`\n- `scroll`\n- `unit:packages/core`");
+		expect(merged).toContain("runs/12)");
 		// A maintainer closes it and deletes the quest; a rescan of the handled attempt files nothing.
 		second.state = "CLOSED";
 		second.queued = undefined;
@@ -4448,7 +4460,7 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(readRed(state).filings).toEqual([]);
 		// A rerun's failed attempt files it anew.
-		github.runs[github.runs.length - 1] = scheduled(12, edited, { test: red("resize") }, 2);
+		github.runs[github.runs.length - 1] = scheduled(13, repo.main(), { test: red("resize") }, 2);
 		const refiled = await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(refiled).toEqual([
 			expect.stringMatching(/^red file unit [0-9a-f]{40}: resize, unit:packages\/core$/),

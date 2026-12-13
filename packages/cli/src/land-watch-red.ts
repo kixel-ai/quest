@@ -385,15 +385,25 @@ async function fileSuite(
 		filing = undefined;
 	}
 	const quest = filing?.quest ?? `${milestone}/red/${name}.md`;
-	const shown = tryGit(root, ["show", `${filing?.head ?? base.sha}:${quest}`]);
-	const text = shown.status === 0 ? shown.stdout : null;
-	const listed = text === null ? { failures: [], seen: [] } : parseRedQuest(text);
-	if (listed === null)
-		throw new Unfiled(`${quest} no longer lists its failures and runs as quest land watch writes them`);
-	const added = failures.filter((failure) => !listed.failures.includes(failure));
+	// The base's quest, as a coordinator may have edited it since, holds the text; a pending filing adds its lists.
+	const read = (commit: string) => {
+		const shown = tryGit(root, ["show", `${commit}:${quest}`]);
+		if (shown.status !== 0) return null;
+		const lists = parseRedQuest(shown.stdout);
+		if (lists === null)
+			throw new Unfiled(`${quest} no longer lists its failures and runs as quest land watch writes them`);
+		return { text: shown.stdout, ...lists };
+	};
+	const landed = read(base.sha);
+	const pending = filing === undefined ? null : read(filing.head);
+	const text = landed?.text ?? pending?.text ?? null;
+	const listed = [landed, pending].flatMap((each) => (each === null ? [] : [each]));
+	const known = new Set(listed.flatMap((each) => each.failures));
+	const added = failures.filter((failure) => !known.has(failure));
 	if (added.length === 0) return undefined;
-	const merged = [...new Set([...listed.failures, ...failures])].sort();
-	const lines = [...listed.seen.filter((line) => line !== seen), seen].slice(-SEEN);
+	const merged = [...new Set([...known, ...failures])].sort();
+	const earlier = [...new Set(listed.flatMap((each) => each.seen))].filter((line) => line !== seen);
+	const lines = [...earlier, seen].slice(-SEEN);
 	const updated = text === null ? redQuest(suite, base.ref, merged, lines) : updateRedQuest(text, merged, lines);
 	const head = redCommit(root, base.sha, quest, updated);
 	if (filing === undefined) {
