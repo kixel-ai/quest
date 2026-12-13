@@ -167,6 +167,9 @@ export interface RequestOptions {
  */
 export const METADATA_TTL = 15 * 60_000;
 
+/** Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. */
+export const RENAME_TTL = 24 * 60 * 60_000;
+
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
 	return (
@@ -212,7 +215,7 @@ export class GitHubReader {
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
 	 */
 	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: METADATA_TTL });
+		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: RENAME_TTL });
 		if (!response.ok) return null;
 		const body = object(await response.json());
 		return `${string(object(body.owner).login)}/${string(body.name)}`.toLowerCase();
