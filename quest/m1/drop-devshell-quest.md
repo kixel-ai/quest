@@ -4,7 +4,7 @@
 
 Stop putting the `quest` CLI binary into downstream repositories' Nix `devShells` (via `quest.lib.mkFlake` in `nix/mk-flake.nix`) so repo dev shells stop shadowing a host-installed `quest` with stale `flake.lock` pins, while keeping the `quest` flake input in downstream repos for `lib.mkFlake`, pure `checks.quest`, and shared `nixpkgs.follows` (bumped lazily/weekly by Renovate rather than on every `quest` release). Update `SETUP.md`, `docs/getting-started.md`, `docs/windows.md`, and `README.md` to recommend global/host installation (`nix profile`, `mise use -g github:kixel-ai/quest@latest`, or the standalone installer / Windows ZIP) instead of per-repo `devShell` / `mise.toml` pinning.
 
-Non-goals: removing `quest.lib.mkFlake` or `nixpkgs.follows = "quest/nixpkgs"` from downstream `flake.nix` files; removing `questPackage` from pure sandboxed `checks.quest` (which has no host `PATH`); implementing `quest upgrade` (tracked in [quest-upgrade.md](/quest/m1/quest-upgrade.md)); or modifying host timers and downstream repositories directly (tracked in [kixel-ai/dotfiles#1101](https://github.com/kixel-ai/dotfiles/issues/1101)).
+Non-goals: removing `quest.lib.mkFlake` or `nixpkgs.follows = "quest/nixpkgs"` from downstream `flake.nix` files; removing `questPackage` from pure sandboxed `checks.quest` (which has no host `PATH`); implementing `quest upgrade`; or modifying host timers and downstream repositories directly (tracked in [kixel-ai/dotfiles#1101](https://github.com/kixel-ai/dotfiles/issues/1101)).
 
 ## Plan
 
@@ -27,6 +27,5 @@ Implementation guidance:
 
 ## Related
 
-- [Add quest upgrade for standalone and archive installs](/quest/m1/quest-upgrade.md) - sibling third-party upgrade command
 - [Split quest land into an internal package and delete land-fix and land-bump](/quest/m1/slim-quest/split-and-trim-land.md) - deletes `land-bump` and `quest-pins`
 - [kixel-ai/dotfiles#1101](https://github.com/kixel-ai/dotfiles/issues/1101) - host `main`-tracking timer, `quest-pin-bump` retirement, and downstream `flake.nix` cleanup

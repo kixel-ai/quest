@@ -181,6 +181,7 @@ import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
 import { type Fork, runTokenMax } from "./sessions";
 import { waitForActivity, WaitTimeout } from "./wait";
+import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
 import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
@@ -851,6 +852,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 	};
+
+	// Let upgrade own --version <tag> without changing global option parsing for other commands.
+	if (argv[skipRoot(argv, 0)] === "upgrade") program.enablePositionalOptions();
+	program
+		.command("upgrade")
+		.description("Update a standalone Quest installation from verified GitHub Releases")
+		.option("--version <tag>", "Select a release tag (default: latest)")
+		.option("--check", "Report the available version without installing it")
+		.action((options: { version?: string; check?: boolean }) => {
+			settle(upgrade(options, installation(out.entry ?? [process.argv[1], process.execPath])), print);
+		});
 
 	program
 		.command("unblocked")
@@ -3750,7 +3762,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
 		if (
 			action.parent !== program ||
-			!["init", "uninstall", "setup", "hook", "host-metrics"].includes(action.name())
+			!["init", "uninstall", "setup", "hook", "host-metrics", "upgrade"].includes(action.name())
 		)
 			heal(root());
 	});
@@ -3810,19 +3822,20 @@ function positiveSeconds(value: string): number {
 	return seconds;
 }
 
+function skipRoot(argv: string[], index: number) {
+	for (;;) {
+		if (argv[index] === "--root") index += 2;
+		else if (argv[index]?.startsWith("--root=")) index += 1;
+		else return index;
+	}
+}
+
 /**
  * Stop option parsing before a gated executable, or the formatter's arguments after `fmt`, keeping their own flags
  * intact. Quest's global options still apply on either side of `gate`, and before `fmt`.
  */
 export function argumentBoundary(argv: string[]): string[] {
-	const skip = (index: number) => {
-		for (;;) {
-			if (argv[index] === "--root") index += 2;
-			else if (argv[index]?.startsWith("--root=")) index += 1;
-			else return index;
-		}
-	};
-	const index = skip(0);
+	const index = skipRoot(argv, 0);
 	// Every argument after fmt is the formatter's, a --root included; Quest's own goes before fmt.
 	if (argv[index] === "fmt")
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
