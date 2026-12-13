@@ -219,6 +219,9 @@ export function setup(
 				return side.graphql?.shift() ?? reactions();
 			}
 			if (parsed.pathname === "/repositories/1") return Response.json({ full_name: "example/project" });
+			// A public repository, as a reader classifies it before keeping any answer under it.
+			const metadata = /^\/repos\/([^/]+\/[^/]+)$/.exec(parsed.pathname);
+			if (metadata) return response({ full_name: metadata[1], private: false });
 			if (parsed.pathname === `${base}/branches/main`) {
 				ruleCalls.push(call);
 				const contexts = side.protected ?? [];
