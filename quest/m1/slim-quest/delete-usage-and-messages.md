@@ -23,13 +23,9 @@ Amended 2026-12-12 (maintainer): ✅ preserve the tested Claude/Codex/T3 human-t
 - **Retarget open quests and weekly audit:**
   - Update [mistake-audit.md](/quest/m1/mistake-audit.md) to drop its `quest usage` and `quest messages` invocations: use `quest query` against ClickHouse (`sessions`, `review_runs`, `v_escaped_bugs`, `decisions`, and the non-T3 human-turn `transcripts` view for opted-in hosts), run `readT3Messages` from `packages/cli/src/transcript-parse.ts` via `bun -e` locally on **every** T3 typing host regardless of transcript opt-in (since uploaded harness transcripts cannot recover T3 SQLite provenance), and invoke `readClaudeMessages` / `readCodexMessages` from `packages/cli/src/transcript-parse.ts` via `bun -e` on any non-opted-in host rather than an ad-hoc `jq` one-liner.
   - Retarget surviving open quests that still reference `quest usage` ([dispute-rulings.md](/quest/m0/telemetry/dispute-rulings.md), [token-max-targeted-sessions.md](/quest/m0/telemetry/token-max-targeted-sessions.md), [review-cross-host-stalls.md](/quest/m1/review-cross-host-stalls.md), [token-max-agy-pin.md](/quest/m1/token-max-agy-pin.md), [m-backup-writer-readout.md](/quest/m1/m-backup-writer-readout.md), [tiebreaker-v3-audit.md](/quest/m1/tiebreaker-v3-audit.md)) to ClickHouse `quest query` views and drop local-only `quest usage` deliverables/checks.
-- Remove CLI output tests for `quest usage` and `quest messages` (`test/messages.test.ts` CLI dump cases, `test/routing-remote.test.ts`, and local/SSH report tests in `test/usage.test.ts` including the flaky SSH deleted-checkout test at `test/usage.test.ts:1475`), keeping in-process unit tests for the extracted session collector, deleted-checkout attribution logic if still used by surviving callers, transcript parsers, and decision sender. Note that [Fix the remote routing test on Windows](/quest/m0/windows-routing-remote-test.md) touches the same `readRemoteState` SSH stub; if it is still open when `test/routing-remote.test.ts` is deleted, retire it and close [#1700](https://github.com/kixel-ai/quest/issues/1700) in the deletion PR.
+- Remove CLI output tests for `quest usage` and `quest messages` (`test/messages.test.ts` CLI dump cases, `test/routing-remote.test.ts`, and local/SSH report tests in `test/usage.test.ts` including the flaky SSH deleted-checkout test at `test/usage.test.ts:1475`), keeping in-process unit tests for the extracted session collector, deleted-checkout attribution logic if still used by surviving callers, transcript parsers, and decision sender.
 - Verification: `just check` and `just test` pass.
 
 ## Closes
 
 - [#1813](https://github.com/kixel-ai/quest/issues/1813)
-
-## Related
-
-- [Fix the remote routing test on Windows](/quest/m0/windows-routing-remote-test.md) - touches the same `readRemoteState` SSH stub in `test/routing-remote.test.ts`
