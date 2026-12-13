@@ -44,6 +44,10 @@ test("every tab reads a populated store as the restricted reader", async () => {
 			expect(coverage!.unknown).toBe(coverage!.total);
 		}
 		if (name === "overview") {
+			expect(data.releases).toMatchObject([
+				{ upstream_repository: repository, tag: "v1", repository: "moq-dev/moq", current: false },
+				{ upstream_repository: repository, tag: "v1", repository: "kixel-ai/site", current: true },
+			]);
 			expect(data.expected).toEqual(["absent"]);
 			expect(data.repositories).toHaveLength(4);
 			expect(data.quests.length).toBeGreaterThan(0);

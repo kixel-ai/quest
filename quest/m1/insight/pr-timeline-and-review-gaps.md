@@ -33,5 +33,4 @@ Tests: seeded ClickHouse view and dashboard tests in `packages/server/test/` ver
 
 - [Clean up packages/server post-cutover and move sync-tree out of public CLI](/quest/m1/slim-quest/server-post-cutover-cleanup.md) - drops unused `otel_spans` table
 - [Fix asked-decision PR attribution for coordinators](/quest/m0/telemetry/decision-pr-attribution.md) - ensures coordinator decisions appear on the right PR timeline
-- [Expand server schema for decision dialogId and deduplicated dialog wait](/quest/m0/telemetry/decision-dialog-id-server.md) - deduplicates batched dialog waits in `ui_pr_lifecycle`
 - [Routing view: writer frontier, unified Reviewer ROI, active A/B cohorts, and coverage](/quest/m1/insight/routing-view.md) - companion Models/Cost tables linking to PR drill-downs

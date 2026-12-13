@@ -2099,8 +2099,11 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 shell before reusing its derivation in every worktree of the same clone;
 other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-Without a tracked lockfile, or with local path inputs or custom existence
-probes, Quest can keep evaluation live.
+For relative path inputs rooted in the checkout, Quest includes the tracked
+working files, including edits inside a submodule. If the filtered copy can't
+reproduce a shell with a path input, Quest keeps evaluating it live. External
+paths, inputs Git cannot identify, missing lockfiles and custom existence
+probes also keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
@@ -2944,7 +2947,8 @@ repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
-a listed model by any spelling too. A `--harness` run keeps the other
+a listed model by any spelling too. A `--harness` run cannot certify a multi-seat level or clear its security pass. A clean lone run stays local and leaves any existing status intact.
+Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
 findings are open. Every level seats one model of each family, so excluding either family's model is an error unless `--harness` names the other. The reviewer reaches its model as the user's own CLI does:
@@ -3257,9 +3261,7 @@ reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
-hand-back of the head awaits the maintainer. If every round
-being accepted ran alone under `--harness`, acceptance skips the seat
-requirement.
+hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
@@ -3954,8 +3956,8 @@ table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree, open issues, open PRs, and upstream claim refs that did not land. Enable Issues read permission
-and issue events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
+tree and root `flake.lock` pins, latest stable release, open issues, open PRs, and upstream claim refs that did
+not land. Enable Issues read permission and issue and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
 import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
 
 ### Engineering dashboard
@@ -4609,7 +4611,10 @@ config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
-and the `quest` hook in `~/.gemini/config/hooks.json` when that directory exists.
+and the `quest` hook in `~/.gemini/config/hooks.json` and in each T3 Code
+Antigravity profile's `config/hooks.json` (under
+`$T3CODE_HOME/userdata/providers/antigravity/`, or `~/.t3/userdata/...`) when
+that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It

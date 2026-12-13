@@ -62,7 +62,10 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 		const touched = commits.some((c) =>
 			[c.added, c.modified, c.removed].some(
 				(paths) =>
-					Array.isArray(paths) && paths.some((path) => typeof path === "string" && path.startsWith("quest/")),
+					Array.isArray(paths) &&
+					paths.some(
+						(path) => typeof path === "string" && (path === "flake.lock" || path.startsWith("quest/")),
+					),
 			),
 		);
 		if (!touched && commits.length < 20 && !(Number(payload.size) > commits.length) && !payload.forced) {
