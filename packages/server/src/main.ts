@@ -20,6 +20,10 @@
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
+// - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
+//   host_gate_runs, cache_savings) this deployment never receives; `/api/health` and the dashboard report them disabled,
+//   and a disabled queue_snapshots never degrades it. queue_snapshots is disabled without a QUEST_QUEUE_SENDER, since
+//   only a queue sender may post one
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
@@ -33,7 +37,15 @@ import { snapshot } from "./shared/sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
 import { ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { type Connection } from "./shared/clickhouse";
-import { type HealthConfig, STALE_MINUTES, expectedHosts, handleHealth, handleHealthz, staleMinutes } from "./health";
+import {
+	type HealthConfig,
+	STALE_MINUTES,
+	disabledStreams,
+	expectedHosts,
+	handleHealth,
+	handleHealthz,
+	staleMinutes,
+} from "./health";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
 import { DATABASE, READONLY_USER, migrate } from "./migrate";
 import { verifier } from "./oidc";
@@ -118,6 +130,8 @@ if (import.meta.main) {
 		? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES)
 		: undefined;
 	if (stall === null) throw new Error("QUEST_QUEUE_STALL_MINUTES is not whole minutes from 1 to 10080");
+	const disabled = disabledStreams(process.env.QUEST_DISABLED_STREAMS ?? "");
+	if (senders.size === 0 && !disabled.includes("queue_snapshots")) disabled.push("queue_snapshots");
 	const verifyAccess =
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
@@ -166,6 +180,7 @@ if (import.meta.main) {
 				expectedHosts: expected,
 				staleMinutes: stale,
 				queueStallMinutes: stall,
+				disabledStreams: disabled,
 				redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
 			},
 			query: {

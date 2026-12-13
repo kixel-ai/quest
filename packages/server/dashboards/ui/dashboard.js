@@ -335,6 +335,26 @@ function overview() {
  ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
 	);
 }
+/** The panel a stream's gap affects, so Overview links each gap where its missing data would show. */
+const STREAM_PANELS = {
+	queue_snapshots: "page:queue",
+	queue_events: "page:queue",
+	ci_runs: "perf:CI",
+	ci_stages: "perf:CI",
+	host_gate_runs: "perf:CPU & waits",
+	cache_savings: "perf:Caches",
+};
+const STREAM_TONES = {
+	stale: "red",
+	"never-seen": "gold",
+	partial: "gold",
+	quiet: "muted",
+	"fresh (empty)": "blue",
+	disabled: "muted",
+};
+function streamStatus(x) {
+	return pill(e(x.st === "fresh" ? "Fresh" : x.st[0].toUpperCase() + x.st.slice(1)), STREAM_TONES[x.st] || "green");
+}
 function quietHosts() {
 	return D.expected.filter((name) => !fresh(hosts.find((h) => h.h === name)?.x, D.stale)).length;
 }
@@ -343,6 +363,9 @@ function attention() {
 		dropped = droppedPRs().length;
 	const silent = quietHosts();
 	const missing = allOpen.filter((v) => !v.seeded).length;
+	// Null when stream health could not be read; the rest of Overview still loads.
+	const gaps = D.gaps || [],
+		unseen = gaps.filter((x) => x.st === "never-seen");
 	const items = [
 		waits && action("answer", "gold", waits + " PRs with open waits", "Review blockers and handoffs", "inbox"),
 		dropped && action("warning", "red", dropped + " open PRs last dropped", "Check queue exit reasons", "dropped"),
@@ -362,6 +385,27 @@ function attention() {
 				silent + (silent === 1 ? " expected host quiet" : " expected hosts quiet"),
 				"Missing or stale heartbeat",
 				"perf:Fleet",
+			),
+		...gaps
+			.filter((x) => x.st !== "never-seen")
+			.map((x) =>
+				action(
+					"warning",
+					x.st === "stale" ? "red" : "gold",
+					e(x.s) + " " + e(x.st),
+					e(x.why),
+					STREAM_PANELS[x.s] || "page:data",
+				),
+			),
+		D.gaps === null &&
+			action("data", "gold", "Stream health unavailable", "Check Sources and the server log", "page:data"),
+		unseen.length &&
+			action(
+				"data",
+				"gold",
+				unseen.length + (unseen.length === 1 ? " stream never seen" : " streams never seen"),
+				e(unseen.map((x) => x.s).join(", ")),
+				"page:data",
 			),
 	].filter(Boolean);
 	return panel(icon("bell", 18) + " Needs attention", list(items.join("")));
@@ -1320,16 +1364,31 @@ function catalog(query = "") {
 	});
 }
 function sources() {
-	const observed = D.events.concat(D.counts.map((x) => ({ s: x.k, t: x.x, n: x.n, all: true })));
 	return stack(
 		`<div class="pair">${panel(
 			"Ingestion",
 			table(
-				["Stream", "Records", "Last seen"],
-				observed.map((x) => [e(x.s), num(x.n) + (x.all ? " *" : ""), x.t ? age(x.t) : pill("No rows", "gold")]),
+				["Stream", "Status", "Records", "Observed", "Arrived"],
+				D.events
+					.map((x) => [
+						e(x.s),
+						streamStatus(x) + (x.why ? "<small>" + e(x.why) + "</small>" : ""),
+						num(x.n) + (x.z == null ? "" : " · " + num(x.c) + "/" + num(x.z) + " staged"),
+						x.o ? age(x.o) : "—",
+						x.t ? age(x.t) : pill("No rows", "gold"),
+					])
+					.concat(
+						D.counts.map((x) => [
+							e(x.k),
+							"",
+							num(x.n) + " *",
+							"—",
+							x.x ? age(x.x) : pill("No rows", "gold"),
+						]),
+					),
 			) +
 				note(
-					"7 days · * all records · repository count is current. Task cache uses the hour of the latest requests. Queue polls use observation time.",
+					"7 days · * all records · repository count is current. Observed is when the source took the data; a late upload of old data arrives without freshening it. Quiet streams saw no work; empty polls found nothing queued. Staged counts CI jobs that sent stage resources. Task cache uses the hour of the latest requests.",
 				),
 		)}
  ${stack(
