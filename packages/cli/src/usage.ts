@@ -418,27 +418,30 @@ export function daysBefore(now: Date, days: number): string {
 	return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
 }
 
+/** How to install a token-max with `sessions --session`, which no release (v0.1.2 and older) has yet. */
+export const TOKEN_MAX_SESSION_INSTALL = "`cargo install --locked --git https://github.com/kixel-ai/token-max`";
+
 /**
- * Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host, and only the
- * harnesses quest reads; given `ids`, only the sessions with those native IDs, reading just their transcripts.
+ * Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. Given
+ * `only`, it reads just that session's transcripts, which needs a token-max newer than v0.1.2. Windowed exports pass
+ * no `--harness`: v0.1.2 keeps only the last of repeated ones, and reports the same version as builds that repeat it.
  */
-export function runTokenMax(since: Date, ssh: string[], ids: readonly string[] = []): Session[] | null {
-	const args = [
-		"sessions",
-		"--since",
-		since.toISOString(),
-		...[...TOKEN_MAX_HARNESSES.keys()].flatMap((harness) => ["--harness", harness]),
-		...ids.flatMap((id) => ["--session", id]),
-		...ssh.flatMap((host) => ["--ssh", host]),
-	];
+export function runTokenMax(since: Date, ssh: string[], only?: { harness: string; session: string }): Session[] | null {
+	const target = only ? ["--harness", only.harness, "--session", only.session] : [];
+	const args = ["sessions", "--since", since.toISOString(), ...target, ...ssh.flatMap((host) => ["--ssh", host])];
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
 		if (ssh.length) throw new Error("token-max is not installed, so --ssh cannot read other hosts' sessions");
 		return null;
 	}
 	if (result.error) throw result.error;
-	// token-max prints its error as one JSON object, naming the host that failed.
-	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
+	// token-max prints its error as one JSON object, naming the host that failed; v0.1.2 fails on --session.
+	if (result.status !== 0) {
+		const upgrade = only
+			? `; if it rejects --session, install a newer token-max with ${TOKEN_MAX_SESSION_INSTALL}`
+			: "";
+		throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}${upgrade}`);
+	}
 	return parseSessions(result.stdout);
 }
 

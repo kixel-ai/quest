@@ -9,7 +9,7 @@ import type { HarnessName } from "./agent";
 import { claudeLogs, eachLine, parseLine } from "./messages";
 import { HARNESSES } from "./review-record";
 import { readRouting } from "./routing";
-import type { Session } from "./usage";
+import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./usage";
 import type { EnvSession } from "./waits";
 
 /** One model at one effort. */
@@ -32,8 +32,8 @@ export type TranscriptSession = EnvSession & { harness: "claude" | "codex" };
 export interface WriterDependencies {
 	env: NodeJS.ProcessEnv;
 	home: string;
-	/** token-max's sessions on this host with a request since an instant and a native ID among `ids`, or null when it is not installed. */
-	sessions: (since: Date, ids: readonly string[]) => Session[] | null;
+	/** token-max's export of one session on this host with a request since an instant, or null when it is not installed. */
+	sessions: (since: Date, only: TranscriptSession) => Session[] | null;
 }
 
 /** What a transcript records of its turns: each turn's pair in order, null where the transcript names none. */
@@ -86,10 +86,10 @@ export function sessionWriter(named: TranscriptSession | null, deps: WriterDepen
 	const path = transcriptPath(deps, named);
 	if (!path) throw new Error(`no transcript on this host of ${name}`);
 	const since = new Date(firstTime(path));
-	const sessions = deps.sessions(since, [named.session]);
+	const sessions = deps.sessions(since, named);
 	if (sessions === null)
 		throw new Error(
-			"token-max is not installed, so quest cannot price the session; install it with `cargo install --locked token-max`",
+			`token-max is not installed, so quest cannot price the session; install it with ${TOKEN_MAX_SESSION_INSTALL}`,
 		);
 	const session = sessions.find((s) => s.host === null && s.harness === named.harness && s.id === named.session);
 	if (!session) throw new Error(`token-max lists no ${name} since ${since.toISOString()}`);

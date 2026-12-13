@@ -107,7 +107,9 @@ recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
 `quest usage`, `quest implementer`, and `quest records flush` also need `token-max` on the `PATH`;
-`cargo install --locked token-max` installs it, globally, so ask first.
+`cargo install --locked token-max` installs it, globally, so ask first. `quest implementer` reads one
+session with `token-max sessions --session`, which no release (v0.1.2 and older) has yet; it needs
+`cargo install --locked --git https://github.com/kixel-ai/token-max` until one does.
 
 ## Opt into worktree hooks
 

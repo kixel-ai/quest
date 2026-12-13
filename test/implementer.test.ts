@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { implementerLine, invokingSession, latestModel, sessionWriter } from "../packages/cli/src/implementer";
+import {
+	type TranscriptSession,
+	implementerLine,
+	invokingSession,
+	latestModel,
+	sessionWriter,
+} from "../packages/cli/src/implementer";
 import { saveRouting } from "../packages/cli/src/routing";
 import type { Session, Spent } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
@@ -79,13 +85,13 @@ describe("sessionWriter", () => {
 				claudeReply(4, "claude-opus-5-5", "medium") +
 				'{"type":"assistant", not json\n',
 		);
-		let asked: [Date, readonly string[]] | undefined;
+		let asked: [Date, TranscriptSession] | undefined;
 		const env = { CLAUDE_CODE_SESSION_ID: "c1", CLAUDE_EFFORT: "xhigh" };
 		const writer = sessionWriter(invokingSession(env, "c1"), {
 			env,
 			home,
-			sessions: (since, ids) => {
-				asked = [since, ids];
+			sessions: (since, only) => {
+				asked = [since, only];
 				return [
 					session("claude", "c1", [path], {
 						models: [spent("claude-opus-5-5", "high", 3), spent("claude-opus-5-5", "medium", 1)],
@@ -94,7 +100,7 @@ describe("sessionWriter", () => {
 			},
 		});
 		// The whole session is priced, from its first record, reading only its own transcripts.
-		expect(asked).toEqual([new Date(at(0)), ["c1"]]);
+		expect(asked).toEqual([new Date(at(0)), { harness: "claude", session: "c1" }]);
 		expect(writer).toEqual({
 			harness: "claude",
 			session: "c1",

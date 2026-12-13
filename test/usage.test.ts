@@ -22,7 +22,7 @@ import {
 	fold,
 	parseSessions,
 	runTokenMax,
-	TOKEN_MAX_HARNESSES,
+	TOKEN_MAX_SESSION_INSTALL,
 	share,
 	unheaded,
 	usage,
@@ -88,47 +88,43 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 
 const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
 
-describe("runTokenMax", () => {
-	// A fake token-max that records its arguments, or fails as one too old for a flag fails.
+// The fake token-max is a shell script.
+describe.skipIf(process.platform === "win32")("runTokenMax", () => {
+	// A fake token-max that records its arguments, or fails as v0.1.2 does on --session.
 	const fake = (script: string) => {
 		const bin = tempDir();
 		writeFileSync(join(bin, "token-max"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		return bin;
+		return () => readFileSync(join(bin, "args"), "utf8").trim().split("\n");
 	};
+	const since = new Date("2026-12-01T00:00:00.000Z");
 
-	test("reads only the harnesses quest counts, and only the named sessions", () => {
-		const bin = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
+	test("reads one session under its harness, and a window with no harness filter", () => {
+		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
 		try {
-			const since = new Date("2026-12-01T00:00:00.000Z");
-			expect(runTokenMax(since, ["box"], ["s1", "s2"])).toEqual([]);
-			const args = readFileSync(join(bin, "args"), "utf8").trim().split("\n");
-			expect(args).toEqual([
+			expect(runTokenMax(since, [], { harness: "codex", session: "s1" })).toEqual([]);
+			expect(args()).toEqual([
 				"sessions",
 				"--since",
 				since.toISOString(),
-				...[...TOKEN_MAX_HARNESSES.keys()].flatMap((h) => ["--harness", h]),
+				"--harness",
+				"codex",
 				"--session",
 				"s1",
-				"--session",
-				"s2",
-				"--ssh",
-				"box",
 			]);
-			// Every harness quest parses is asked for, under token-max's name, so none is dropped.
-			expect([...TOKEN_MAX_HARNESSES.keys()]).toContain("antigravity");
-			expect(runTokenMax(since, [])).toEqual([]);
-			expect(readFileSync(join(bin, "args"), "utf8")).not.toContain("--session");
+			// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
+			expect(runTokenMax(since, ["box"])).toEqual([]);
+			expect(args()).toEqual(["sessions", "--since", since.toISOString(), "--ssh", "box"]);
 		} finally {
 			unstubAllEnvs();
 		}
 	});
 
-	test("fails loudly when token-max rejects a flag, rather than listing no sessions", () => {
-		fake(`echo '{"error":"unknown flag --session"}' >&2; exit 2`);
+	test("fails loudly with an upgrade hint when token-max rejects --session", () => {
+		fake(`echo '{"error":"unknown option --session"}' >&2; exit 2`);
 		try {
-			expect(() => runTokenMax(new Date(0), [], ["s1"])).toThrow(
-				'token-max sessions exited 2: {"error":"unknown flag --session"}',
+			expect(() => runTokenMax(since, [], { harness: "claude", session: "s1" })).toThrow(
+				`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install a newer token-max with ${TOKEN_MAX_SESSION_INSTALL}`,
 			);
 		} finally {
 			unstubAllEnvs();
