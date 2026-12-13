@@ -417,6 +417,9 @@ const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARG
  */
 const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
+/** Whether `name` is `CI`, which a task with `ci = false` never gets; Windows ignores case. */
+const isCi = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name) === "CI";
+
 /**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
  * name; Windows ignores case.
@@ -897,7 +900,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				shell: shell.drv,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
-				variables: shell.variables,
+				variables: task.ci ? shell.variables : shell.variables.filter(([name]) => !isCi(name)),
 				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
 				cargoConfig,
 				junit: task.junit,
@@ -1053,7 +1056,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...runtime.env,
+			...(task.ci
+				? runtime.env
+				: Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !isCi(name)))),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
