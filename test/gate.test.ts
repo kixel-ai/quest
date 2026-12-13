@@ -265,7 +265,9 @@ test.skipIf(process.platform === "win32")(
 				if (stderr.includes("running)\n")) resolve();
 			}),
 		);
-		expect(stderr).toBe("quest gate: waiting for room in the host's CPU budget (0 ahead of 1 queued, 1 running)\n");
+		expect(stderr.split("\n").filter((line) => line.startsWith("quest gate: waiting"))).toEqual([
+			"quest gate: waiting for room in the host's CPU budget (0 ahead of 1 queued, 1 running)",
+		]);
 		const queued = fileHost(ledger).ledger().admissions;
 		expect(queued.map(({ queued }) => queued)).toEqual([undefined, "start"]);
 		caller.kill("SIGKILL");

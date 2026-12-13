@@ -1565,13 +1565,13 @@ async function gated(
 	// A nested invocation executes inside the already admitted command.
 	if (history !== undefined) {
 		const tier = stageTier();
-		let shown: Wait | undefined;
+		// The place last printed for each reason, so a caller flipping between them is not reprinted every poll.
+		const shown = new Map<Waiting, number>();
 		try {
-			// Printed again only when the reason or its place changes, as the queue drains, not on every poll.
 			const notice = (wait: Wait) => {
 				if (collect) observed.waitReason ??= wait.reason;
-				if (shown?.reason === wait.reason && shown.ahead === wait.ahead) return;
-				shown = wait;
+				if (shown.get(wait.reason) === wait.ahead) return;
+				shown.set(wait.reason, wait.ahead);
 				process.stderr.write(`${waitNotice(wait)}\n`);
 			};
 			const user = sliceUser(unit);
