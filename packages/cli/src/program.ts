@@ -12,6 +12,7 @@ declare const Bun: {
 	spawn<In extends "pipe" | "ignore" | Blob>(
 		command: string[],
 		options: {
+			argv0?: string;
 			cwd?: string;
 			env: NodeJS.ProcessEnv;
 			stdin: In;
@@ -27,6 +28,7 @@ declare const Bun: {
 		stderr: ReadableStream<Uint8Array> & { text(): Promise<string> };
 		exited: Promise<number>;
 		exitCode: number | null;
+		signalCode: NodeJS.Signals | null;
 		kill(signal?: NodeJS.Signals): void;
 	};
 };
@@ -34,7 +36,7 @@ declare const Bun: {
 /** Spawn with piped output and an exit promise that also settles for children that exit during spawn. */
 export function spawnPiped<In extends "pipe" | "ignore" | Blob>(
 	command: string[],
-	options: { cwd?: string; env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
+	options: { argv0?: string; cwd?: string; env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
 ) {
 	return Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe", windowsHide: true });
 }

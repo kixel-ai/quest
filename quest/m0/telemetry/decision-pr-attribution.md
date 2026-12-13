@@ -4,7 +4,7 @@
 
 Attribute each asked `DecisionRecord` in `packages/cli/src/decisions.ts` to the PR explicitly named in its local question text or header (keeping all question wording strictly host-local), dropping the checkout-branch fallback for non-branch-bound coordinator roles (`coordinating`, `merging`, `advising`, `auditing`) while preserving it for branch-bound roles (`planning`, `implementing`, `iterating`, `reviewing`, `breaking`, `classifying`), and recording `number: null` when a coordinator question names zero or multiple PRs.
 
-Non-goals: changing question prompt wording or UX, sending question text or option labels off-host, deduplicating batched-dialog `answerMs` (split into [decision-dialog-id-server.md](/quest/m0/telemetry/decision-dialog-id-server.md) and [decision-dialog-id-cli.md](/quest/m0/telemetry/decision-dialog-id-cli.md)), or backfilling historical decision rows whose transcripts lacked PR context.
+Non-goals: changing question prompt wording or UX, sending question text or option labels off-host, deduplicating batched-dialog `answerMs` (split into [kixel-ai/quest#1956](https://github.com/kixel-ai/quest/pull/1956) and [decision-dialog-id-cli.md](/quest/m0/telemetry/decision-dialog-id-cli.md)), or backfilling historical decision rows whose transcripts lacked PR context.
 
 ## Plan
 
@@ -23,5 +23,4 @@ Tests: unit tests in `test/decisions.test.ts` covering a coordinator session on 
 
 ## Related
 
-- [Expand server schema for decision dialogId and deduplicated dialog wait](/quest/m0/telemetry/decision-dialog-id-server.md) - companion batched-dialog `answerMs` deduplication
 - [Surface decision convergence, auto-merge outcomes, and closed-unmerged spend in ClickHouse](/quest/m1/insight/operator-decisions-and-convergence.md) - downstream ClickHouse views reading `decisions`

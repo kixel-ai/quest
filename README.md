@@ -2098,8 +2098,11 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
 shell before reusing its derivation in this checkout. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-Without a tracked lockfile, or with local path inputs or custom existence
-probes, Quest can keep evaluation live.
+For relative path inputs rooted in the checkout, Quest includes the tracked
+working files, including edits inside a submodule. If the filtered copy can't
+reproduce a shell with a path input, Quest keeps evaluating it live. External
+paths, inputs Git cannot identify, missing lockfiles and custom existence
+probes also keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
@@ -4608,7 +4611,10 @@ config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
-and the `quest` hook in `~/.gemini/config/hooks.json` when that directory exists.
+and the `quest` hook in `~/.gemini/config/hooks.json` and in each T3 Code
+Antigravity profile's `config/hooks.json` (under
+`$T3CODE_HOME/userdata/providers/antigravity/`, or `~/.t3/userdata/...`) when
+that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It
