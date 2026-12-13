@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -12,6 +12,63 @@ import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./revie
 
 afterEach(() => {
 	unstubAllEnvs();
+});
+
+fakes("an unread seat cannot complete a review or save a round", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const run = () => quest("--root", s.repo, "review", "--harness", "claude");
+	try {
+		for (const [result, diagnostic] of [
+			[{ api_error_status: 403, result: "Permission denied" }, "403"],
+			[{ result: "API Error: 403 permission_denied" }, "403"],
+			[{ result: "Content policy violation" }, "provider refused"],
+			[{ result: "Unknown slash command: /code-review" }, "slash command"],
+			[{ result: "  " }, "no review output"],
+		] as const) {
+			stubEnv("FAKE_REVIEW_RESULT", JSON.stringify(result));
+			const failed = await run();
+			expect(failed.code, failed.stderr).toBe(1);
+			expect(failed.stderr).toContain(diagnostic);
+		}
+		expect(s.calls().some(({ argv }) => argv.includes("--resume"))).toBe(false);
+		stubEnv("FAKE_REVIEW_RESULT", undefined);
+		for (const verdict of [
+			{ reviewed: false, score: 9 },
+			{ reviewed: true, score: 0 },
+		]) {
+			stubEnv("FAKE_REPLY", JSON.stringify({ ...verdict, rationale: "Unread.", findings: [] }));
+			const failed = await run();
+			expect(failed.code, failed.stderr).toBe(1);
+			expect(failed.stderr).toContain("did not review");
+			expect(failed.stdout).not.toContain("next done");
+		}
+		expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+		expect(writes.statuses).toEqual([]);
+		expect(writes.posts).toEqual([]);
+		stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 0, rationale: "Broken.", findings: [FINDING] }));
+		const broken = await run();
+		expect(broken.code, broken.stderr).toBe(0);
+		expect(broken.stdout).toContain("next respond");
+		expect(writes.posts[0]?.runs[0]?.rounds[0]).toMatchObject({ score: 0, findings: [{ title: FINDING.title }] });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a clean lone seat cannot certify a contributor's head", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "Fix.", author: { login: "stranger", association: "NONE" } }]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Looks good.", findings: [] }));
+		const lone = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
+		expect(lone.code, lone.stderr).toBe(0);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
+		expect(writes.statuses[0]?.description).not.toContain("security clear");
+		expect(lone.stdout).toContain("without --harness");
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {

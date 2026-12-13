@@ -2943,7 +2943,7 @@ repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
 `--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
-a listed model by any spelling too. A `--harness` run keeps the other
+a listed model by any spelling too. A `--harness` run cannot certify a multi-seat level or clear its security pass. Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
 findings are open. Every level seats one model of each family, so excluding either family's model is an error unless `--harness` names the other. The reviewer reaches its model as the user's own CLI does:

@@ -226,9 +226,12 @@ export const passed = ({
 	tallies,
 	accepted,
 	tiebreak,
-}: Pick<Reviewed, "rounds" | "tallies" | "accepted" | "tiebreak">) =>
+	partial,
+}: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
 	accepted !== undefined ||
-	(tiebreak?.decide !== true &&
+	(!partial &&
+		rounds.length > 0 &&
+		tiebreak?.decide !== true &&
 		rounds.every((round) => openFindings(round).length === 0) &&
 		tallies.every((tally) => counted(tally).open === 0));
 
@@ -868,12 +871,17 @@ export async function recordCarry(
  * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
  * acceptance never clears one: it must be fixed and reviewed again.
  */
-export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
+export async function securityOf(
+	reviewed: Pick<Reviewed, "partial" | "body" | "rounds">,
+): Promise<Security | undefined> {
 	if (reviewed.body === undefined) return undefined;
 	const failed = reviewed.rounds.some((round) =>
 		openFindings(round).some((finding) => securityFinding(finding.title)),
 	);
-	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
+	return {
+		body: await bodyDigest(reviewed.body),
+		pass: !reviewed.partial && reviewed.rounds.length > 0 && !failed ? "clear" : "failed",
+	};
 }
 
 /** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */
