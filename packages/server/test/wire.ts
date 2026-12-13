@@ -4,6 +4,8 @@
 // check can load a merge base's copy beside this one. Beside them, one variant per value of each enum field varies that
 // field alone, so a value one tree emits and the other's parser refuses fails the check too.
 
+import type { SubscriptionSeat } from "@kixel-ai/quest-core/core";
+
 import type { Body, Endpoint } from "../src/wire";
 
 /**
@@ -56,8 +58,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-// The dotfiles sender posts subscription quota samples once this server has deployed.
-type Unposted = "transcripts" | "subscription-quota";
+type Unposted = "transcripts";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -112,6 +113,21 @@ const HOUR = 60 * MINUTE;
 const HOUR_START = Math.floor(NOW / HOUR) * HOUR - HOUR;
 const SESSION = "0d8f2c1e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+
+type QuotaSample = Body<"subscription-quota">["samples"][number];
+/** A seven-day sample; the quota variants start from it with one seat field replaced. */
+const quotaSample = {
+	at: iso(NOW - MINUTE),
+	provider: "claude",
+	pool: "claude",
+	account: "personal",
+	window: "seven_day",
+	used_percent: 10,
+	resets_at: iso(NOW + HOUR),
+	monthly_usd: 100,
+	share_of_weekly: null,
+	grant_claim: null,
+} satisfies QuotaSample;
 
 const usage = {
 	cpuMs: 1,
@@ -710,7 +726,32 @@ export const CANONICAL = {
 		},
 	],
 	transcripts: [],
-	"subscription-quota": [],
+	"subscription-quota": [
+		{
+			samples: [
+				{
+					at: iso(NOW - MINUTE),
+					provider: "claude",
+					pool: "claude",
+					account: "personal",
+					window: "fable",
+					used_percent: 42.5,
+					resets_at: iso(NOW + 2 * HOUR),
+					monthly_usd: 200,
+					share_of_weekly: 0.25,
+					grant_claim: { grant: "weekly-reset", result: "claimed", at: iso(NOW - 2 * MINUTE) },
+				},
+			],
+		},
+		// A sample leaving `grant_claim` out, as senders do and the parser reads as null, which its output type always
+		// names (so the cast); one with no reset or price. skew.test.ts's round trip expects that null.
+		{
+			samples: [
+				{ ...quotaSample, window: "five_hour", grant_claim: undefined } as unknown as QuotaSample,
+				{ ...quotaSample, resets_at: null, monthly_usd: null },
+			],
+		},
+	],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -735,6 +776,14 @@ const ROLES = {
 } as const;
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { claude: null, codex: null } as const;
+
+const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
+	samples: [{ ...quotaSample, ...seat }],
+});
+const claude = quota({ provider: "claude", pool: "claude" });
+const codex = quota({ provider: "codex", pool: "codex" });
+// Antigravity's pools both come from one seat, so a pool variant keeps its provider.
+const gemini = quota({ provider: "antigravity", pool: "gemini" });
 
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
@@ -831,7 +880,18 @@ const ENUMS = {
 	},
 	"task-cache": {},
 	transcripts: {},
-	"subscription-quota": {},
+	// A pool belongs to one provider, so each value starts from a body of its own provider.
+	"subscription-quota": {
+		"samples.provider": { claude, codex, antigravity: gemini },
+		"samples.pool": {
+			claude,
+			codex,
+			gemini,
+			antigravity_claude_gpt: gemini,
+		},
+		// Only a fable sample may carry a share, so the window variants start from a body that has none.
+		"samples.window": { five_hour: claude, seven_day: claude, fable: claude },
+	},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */
