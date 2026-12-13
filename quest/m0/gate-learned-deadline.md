@@ -4,7 +4,7 @@
 
 When `quest gate` runs an outermost command without `--timeout`, size its execution deadline from the command's recent successful runs in `$XDG_CACHE_HOME/quest/gate/runs/<host>/` (learning 2× drift headroom from runs under 55 minutes and longer deadlines from runs that succeeded with an explicit `--timeout`, while keeping the 55-minute cold default, a bounded ceiling, and explicit `--timeout` overrides) so commands known to succeed longer than 55 minutes on a host are not cancelled mid-run while failures and timeouts never inflate future deadlines.
 
-Non-goals: changing how the admission ledger charges CPU or memory (which keeps recording long failures and cancellations), changing `--timeout` parsing, or raising harness foreground command caps (tracked in [gate backlog](/quest/m0/gate-backlog/README.md)).
+Non-goals: changing how the admission ledger charges CPU or memory (which keeps recording long failures and cancellations), changing `--timeout` parsing, or raising harness foreground command caps (handled by async gate waits in [#1990](https://github.com/kixel-ai/quest/pull/1990)).
 
 ## Plan
 
@@ -25,7 +25,3 @@ Non-goals: changing how the admission ledger charges CPU or memory (which keeps 
 ## Closes
 
 - [#1985](https://github.com/kixel-ai/quest/issues/1985)
-
-## Related
-
-- [Gate backlog backpressure and async wait](/quest/m0/gate-backlog/README.md) - addresses harness foreground caps for commands whose queue wait plus execution time exceeds 55 minutes
