@@ -1374,7 +1374,8 @@ armed, until its hold clears.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
 A line that names a culprit needs a recognized finder. After `found by reviewer`,
-give the name of the reviewer who found the bug. The ejection comment
+give the name of the reviewer who found the bug. It also needs a `severity`
+(`low`, `medium`, or `high`). The ejection comment
 identifies the lines to fix. Edit the description and pick the same head again.
 
 In the daemon's private repository it merges each pick's head onto the one
