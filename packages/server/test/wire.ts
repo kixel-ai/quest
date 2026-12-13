@@ -114,7 +114,6 @@ const HOUR_START = Math.floor(NOW / HOUR) * HOUR - HOUR;
 const SESSION = "0d8f2c1e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 
-type QuotaSample = Body<"subscription-quota">["samples"][number];
 /** A seven-day sample; the quota variants start from it with one seat field replaced. */
 const quotaSample = {
 	at: iso(NOW - MINUTE),
@@ -127,7 +126,7 @@ const quotaSample = {
 	monthly_usd: 100,
 	share_of_weekly: null,
 	grant_claim: null,
-} satisfies QuotaSample;
+} satisfies Body<"subscription-quota">["samples"][number];
 const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
 	samples: [{ ...quotaSample, ...seat }],
 });
@@ -750,16 +749,12 @@ export const CANONICAL = {
 				},
 			],
 		},
-		// The sender may omit `grant_claim`, which the parser's output type always carries, so these samples drop it.
+		// A sample claiming no grant, and one with no reset or price; the parser reads an omitted `grant_claim` as null,
+		// which skew.test.ts's round trip would not match, so the payload names it.
 		{
 			samples: [
-				{
-					...quotaSample,
-					grant_claim: undefined,
-					resets_at: null,
-					monthly_usd: null,
-				} as unknown as QuotaSample,
-				{ ...quotaSample, window: "five_hour", grant_claim: null },
+				{ ...quotaSample, window: "five_hour" },
+				{ ...quotaSample, resets_at: null, monthly_usd: null },
 			],
 		},
 	],
