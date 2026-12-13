@@ -4269,9 +4269,11 @@ starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent
 counting when its turn ends. On Linux, where the gate runs commands in the
 user's `background.slice`, admission uses that slice's budget for the agent's
 builds. A full slice holds agents back even when the host has memory free.
-The coordinator's private scope cap does not constrain those builds. The gate's
-admissions and queue do not hold agents back. An agent mostly waits on its
-model, and its builds wait their turn in the gate.
+The coordinator's private scope cap does not constrain those builds. With memory to
+spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
+budgets and the head of its queue has no room beside the commands running, so
+builds already queued drain first; a queue waiting only for memory, with CPUs
+idle, does not hold agents back.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.
