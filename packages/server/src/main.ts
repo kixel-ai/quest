@@ -143,6 +143,7 @@ if (import.meta.main) {
 					db,
 					seed: repositories.seed,
 					resolve: gh.resolve,
+					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
