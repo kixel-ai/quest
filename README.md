@@ -2767,16 +2767,15 @@ nix = false
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first on `XS`–`M` with Codex Astra behind it, Codex Astra writes first on
-`L` and `XL` with Claude Opus behind it, and Antigravity's Neon sits last on
-every size; no size writes with Fable:
+the same for every repository unless its `AGENTS.md` names others. Codex Astra
+leads every code size, followed by Claude Code and then Antigravity's Neon.
+No size writes with Fable.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-sonnet-5-5` high, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
@@ -2789,13 +2788,11 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-While writer A/B cohorts run, each enrolled size's `code` quests split by path
-hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. One
-single-size cohort runs: `m-backup-writer` splits `M` 25/75 between the table's
-first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
-`gpt-6.3-astra` `medium`), so most `M` quests start on Astra. Outside a cohort (and for `advice` quests), `arm` and `cohort` are
-`null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+No writer A/B is running. New quests have `null` for `arm` and `cohort`.
+PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
+Iterates on either arm now use the current size's ladder.
+
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2806,8 +2803,8 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
-claude	claude-sonnet-5-5	high
 codex	gpt-6.3-astra	medium
+claude	claude-sonnet-5-5	high
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
@@ -2823,12 +2820,7 @@ coordinator passes to the iterate's `quest records route`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
 `/api/query` (see `quest query`), by the repository's GitHub ID, which it looks
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
-sessions recorded under a former name count:
-
-```console
-$ quest writer 1234 XS
-codex	gpt-6.3-astra	medium	B	m-backup-writer
-```
+sessions recorded under a former name count.
 
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
 as after a resize. A PR Kixel Quest records no writer for, or whose
