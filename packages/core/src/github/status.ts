@@ -15,6 +15,7 @@ import { appOf, checksState, contextOutcome } from "./checks";
 import { enabledHead } from "./activity";
 import { EJECTED, LAND_CHECK } from "./land";
 import {
+	afkUnsure,
 	type Check,
 	type PullRequest,
 	type Reaction,
@@ -499,6 +500,7 @@ function summarize(
 		reactions,
 		threads,
 		signals: [],
+		afkUnsure: afkUnsure(typeof pull.body === "string" ? pull.body : ""),
 		holds: [],
 		starterHold: null,
 		duplicates: [],
