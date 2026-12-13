@@ -9,7 +9,7 @@
 // a broken control instead of passing as a clean review.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	chmodSync,
@@ -25,7 +25,6 @@ import {
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 
 // A bare `bun test` discovers this file; refuse it, since it would spend real CLI usage.
 if (process.env.QUEST_LIVE !== "1")
@@ -34,6 +33,7 @@ if (process.env.QUEST_LIVE !== "1")
 	);
 
 import { advise } from "../../packages/cli/src/advise";
+import { listHooks } from "../../packages/cli/src/codex-hooks";
 import { type ReviewHarness, strippedEnvironment } from "../../packages/cli/src/agent";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
@@ -204,9 +204,9 @@ async function home(harness: ReviewHarness, trust = true): Promise<Home> {
 		const config = join(path, "config.toml");
 		writeFileSync(config, trust ? `[projects.${JSON.stringify(clone)}]\ntrust_level = "trusted"\n` : "");
 		if (trust) {
-			const listed = await codexHooks(path, clone);
-			const hooks = listed.hooks.filter((hook) => hook.source === "project");
-			if (hooks.length === 0) throw new Error(`codex lists none of the planted hooks: ${listed.response}`);
+			const listed = await listHooks({ ...strippedEnvironment(process.env), CODEX_HOME: path }, clone);
+			const hooks = listed.filter((hook) => hook.source === "project");
+			if (hooks.length === 0) throw new Error(`codex lists none of the planted hooks: ${JSON.stringify(listed)}`);
 			const state = hooks.map(
 				(hook) =>
 					`\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`,
@@ -246,51 +246,6 @@ async function home(harness: ReviewHarness, trust = true): Promise<Home> {
 		},
 		release: borrow(join(source, ".credentials.json"), join(path, ".credentials.json")),
 	};
-}
-
-interface CodexHook {
-	key: string;
-	source: string;
-	currentHash: string;
-}
-
-/** The hooks Codex finds for `cwd`, from its app server, which needs no login for this. */
-function codexHooks(codexHome: string, cwd: string): Promise<{ hooks: CodexHook[]; response: string }> {
-	return new Promise((resolve, reject) => {
-		const child = spawn("codex", ["app-server"], {
-			env: { ...strippedEnvironment(process.env), CODEX_HOME: codexHome },
-			stdio: ["pipe", "pipe", "inherit"],
-		});
-		const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-		const lines = createInterface({ input: child.stdout });
-		lines.on("line", (line) => {
-			const message = JSON.parse(line) as {
-				id?: number;
-				result?: unknown;
-				error?: unknown;
-			};
-			if (message.id === 1) {
-				send({ method: "initialized" });
-				send({ id: 2, method: "hooks/list", params: { cwds: [cwd] } });
-			} else if (message.id === 2) {
-				child.kill();
-				const result = message.result as { data?: { hooks?: CodexHook[] }[] } | undefined;
-				if (result?.data === undefined) reject(new Error(`codex hooks/list failed: ${line}`));
-				else
-					resolve({
-						hooks: result.data.flatMap((entry) => entry.hooks ?? []),
-						response: line,
-					});
-			}
-		});
-		child.once("error", reject);
-		child.once("exit", (code) => reject(new Error(`codex app-server exited with ${code} before listing hooks`)));
-		send({
-			id: 1,
-			method: "initialize",
-			params: { clientInfo: { name: "quest-live-test", version: "0" } },
-		});
-	});
 }
 
 /**

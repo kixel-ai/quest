@@ -13,6 +13,7 @@ import {
 	parseQueue,
 	parseQuota,
 	parseReviews,
+	parseSubscriptionQuota,
 	parseTaskCacheEvent,
 	parseTranscript,
 	parseUpload,
@@ -28,6 +29,7 @@ export const PARSERS = {
 	ci: (body: unknown) => parseCi(body),
 	queue: (body: unknown) => parseQueue(body),
 	"host-metrics": (body: unknown, now: number) => parseHostMetrics(body, now),
+	"subscription-quota": (body: unknown, now: number) => parseSubscriptionQuota(body, now),
 	transcripts: (body: unknown) => parseTranscript(body),
 	/** The cache Worker's lookup events, at `TASK_CACHE_EVENTS_PATH`. */
 	"task-cache": (body: unknown) => parseTaskCacheEvent(body),

@@ -73,7 +73,7 @@ export {
 	shellPatterns,
 	unitMatches,
 } from "./manifest";
-export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
+export { type Move, type Moved, type Source, move, promote, relocate, relocateAll, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
@@ -268,6 +268,21 @@ export {
 	type QuotaUpload,
 	parseQuota,
 } from "./quota";
+export {
+	type GrantClaim,
+	QUOTA_WINDOWS,
+	SUBSCRIPTION_POOLS,
+	SUBSCRIPTION_PROVIDERS,
+	SUBSCRIPTION_QUOTA_AGE,
+	SUBSCRIPTION_QUOTA_SAMPLES,
+	type QuotaWindow,
+	type SubscriptionPool,
+	type SubscriptionProvider,
+	type SubscriptionQuotaSample,
+	type SubscriptionQuotaUpload,
+	type SubscriptionSeat,
+	parseSubscriptionQuota,
+} from "./subscription-quota";
 export {
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,

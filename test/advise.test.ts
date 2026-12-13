@@ -444,6 +444,17 @@ agyFakes("an agy turn cut off mid-stream passes the question on and keeps what i
 	});
 });
 
+agyFakes.each([
+	["0", "exit status 0"],
+	["3", "exit status 3"],
+	["SIGKILL", "terminated by signal SIGKILL"],
+])("an agy turn that exits %s without a result reports its advisor phase and how it ended", async (how, ended) => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_NO_RESULT", how);
+	await expect(asked(s, { harness: "agy" })).rejects.toThrow(`agy printed no result in the advisor phase (${ended})`);
+});
+
 fakes("a call on a fork's own PR queues its sessions for that fork", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));

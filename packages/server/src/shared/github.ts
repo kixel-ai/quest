@@ -106,10 +106,26 @@ export async function github(id: number, pem: string) {
 			`/repositories/${repository}/issues?state=open&per_page=100`,
 			await client.token(installation, { permissions: { issues: "read" } }),
 		);
-	return { app, token, get, list, tip, pull, resolve, listing, openIssues };
+	async function tagCommit(repository: number, tag: string, installation: number) {
+		const commit = await get(
+			`/repositories/${repository}/commits/${encodeURIComponent("refs/tags/" + tag)}`,
+			await token(installation),
+		);
+		return string(commit.sha);
+	}
+	async function latestRelease(repository: number, credential: string) {
+		const response = await request(`/repositories/${repository}/releases/latest`, "GET", credential);
+		if (response.status === 404) {
+			await response.body?.cancel();
+			return null;
+		}
+		if (!response.ok) throw new Error(`latest release: HTTP ${response.status}`);
+		return object(await response.json());
+	}
+	return { tagCommit, latestRelease, app, token, get, list, tip, pull, resolve, listing, openIssues };
 }
 
-/** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */
+/** Read the root lockfile and regular quest documents in a shallow sparse checkout of the pushed SHA. */
 export async function fetchTree(repository: string, sha: string, token: string) {
 	if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha))
 		throw new Error("invalid repository or SHA");
@@ -129,16 +145,17 @@ export async function fetchTree(repository: string, sha: string, token: string) 
 		await git("remote", "add", "origin", remote);
 		await git("config", "remote.origin.promisor", "true");
 		await git("config", "remote.origin.partialclonefilter", "blob:none");
-		await git("sparse-checkout", "set", "--no-cone", "/quest/");
+		await git("sparse-checkout", "set", "--no-cone", "/quest/", "/flake.lock");
 		await git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "--no-tags", "origin", sha);
 		await git("checkout", "--detach", "-q", sha);
 		const files = new Map<string, string>();
 		async function walk(dir: string) {
 			for (const entry of await readdir(join(cwd, dir), { withFileTypes: true })) {
 				const path = dir ? dir + "/" + entry.name : entry.name;
-				if (!dir && path !== "quest") continue;
-				if (entry.isDirectory()) await walk(path);
-				else if (entry.isFile() && isQuest(path)) files.set(path, await readFile(join(cwd, path), "utf8"));
+				if (!dir && path !== "quest" && path !== "flake.lock") continue;
+				if (entry.isDirectory() && path !== "flake.lock") await walk(path);
+				else if (entry.isFile() && (path === "flake.lock" || isQuest(path)))
+					files.set(path, await readFile(join(cwd, path), "utf8"));
 			}
 		}
 		await walk("");
