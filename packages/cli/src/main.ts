@@ -87,6 +87,7 @@ import { fmt } from "./fmt";
 import { BACKLOG, gate } from "./gate";
 import { tmpfsSize } from "./gate-tmpfs";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
+import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
@@ -243,7 +244,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		fetch: globalThis.fetch,
 		now: Date.now,
 		sleep,
-		github: () => gitHubDependencies(warn, quota),
+		github: () => ({
+			...gitHubDependencies(warn, quota),
+			localHistory: localHistory(root()),
+		}),
 		warn: (line) => {
 			if (forgeWarned.has(line)) return;
 			forgeWarned.add(line);
@@ -274,7 +278,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
+		writes: new GitHubWrites(
+			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
+			landingCheck(root()),
+		),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";

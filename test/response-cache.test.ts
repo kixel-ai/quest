@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/core/src/github/client";
+import { history } from "../packages/core/src/github/history";
 import { canPush } from "../packages/core/src/github/signals";
 
 const repo = "/repos/example/project";
@@ -47,6 +48,32 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 	});
 	return { github, sent };
 }
+
+test("immutable history skips revalidation across readers while branch comparisons revalidate", async () => {
+	const cache = diskResponseCache(directory());
+	const a = "a".repeat(40),
+		b = "b".repeat(40);
+	const pr = { owner: "example", repo: "project", base: "main" };
+	const replies = [
+		{ tree: { sha: b }, parents: [] },
+		{ truncated: false, tree: [] },
+		{ encoding: "base64", content: "YQ==" },
+		{ merge_base_commit: { sha: a } },
+		{ status: "behind" },
+	].map((body) => json(body, { etag: '"v"' }));
+	const first = client(cache, replies);
+	const second = client(cache, [notModified()], "token", () => 1e12);
+	for (const { github } of [first, second]) {
+		const read = history(github, pr);
+		await read.commit(a);
+		await read.tree(b);
+		await read.blob(a);
+		expect(await read.mergeBase(a, b)).toBe(a);
+		expect(await read.onBase(a)).toBe(true);
+	}
+	expect(first.sent).toHaveLength(5);
+	expect(second.sent).toEqual(['"v"']);
+});
 
 describe("ETag revalidation", () => {
 	test("a second identical GET sends If-None-Match and serves the cached body on 304", async () => {
