@@ -1827,6 +1827,7 @@ task_cache = "public"             # optional: "public" or "private" to opt into 
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
+ci = true                         # set false to strip CI from every task that sets no ci of its own
 
 [tests.lint]
 dev_shell = "rust"
@@ -1848,6 +1849,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+ci = false                        # never gets CI, so hosts and CI runners share its passes
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
@@ -2139,7 +2141,7 @@ a stale entered shell. A keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
-- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
   `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_RESOLVER_*`, and `NEXTEST_*` variables, over the
@@ -2160,6 +2162,15 @@ a stale entered shell. A keyed task gets:
 - unrecorded, each variable its `pass` list names, such as
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
+
+A task with `ci = false`, its own or `[repo] ci`'s, never gets the caller's
+`CI`, cached or not, and its digest records none, so a pass on a CI runner
+(`CI=true`) serves a host without `CI` on the same commit; set it only on a task
+whose result `CI` cannot change, such as one without snapshot tests that `CI`
+makes strict. Such a task cannot name `CI` in `pass` or `environment`; one that
+sets `ci = true` keeps it over `[repo] ci = false`. Its digest covers those of
+the tasks it runs after, so they need `ci = false` too for its pass to be
+shared.
 
 Every `QUEST_TASK_CACHE_*` variable and the Actions OIDC request variables
 (`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in

@@ -1996,6 +1996,33 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("a task with ci = false never sees CI and shares its pass across CI and other hosts", async () => {
+	// Each script names its task, so no two tasks share a digest.
+	const task = (name: string, rest: string) =>
+		`[tests.${name}]\ntier = "pr"\nrun = 'echo "${name} ci=\${CI-unset}"'\n${rest}`;
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			task("portable", "ci = false\n"),
+			task("sensitive", ""),
+			task("lint", "cache = false\nci = false\n"),
+		].join(""),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
+	// On a runner, neither the cached nor the uncached opted-out task sees CI, while the default task does.
+	expect(ran(await go({ CI: "true" }))).toEqual([
+		"lint      | lint ci=unset",
+		"portable  | portable ci=unset",
+		"sensitive | sensitive ci=true",
+	]);
+	// On a host, the opted-out task reuses the runner's pass, and the default task misses it.
+	const host = await go();
+	expect(ran(host)).toEqual(["lint      | lint ci=unset", "sensitive | sensitive ci=unset"]);
+	expect(host.stderr).toContain("quest: cached (hit) portable\n");
+	expect((await go({ CI: "true" })).stderr).toContain("quest: cached (hit) portable\n");
+});
+
 test.if(posix)("a cached task sees the caller's user-bus address, which its digest leaves out", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

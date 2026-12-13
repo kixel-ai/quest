@@ -392,7 +392,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"task it runs after, runs directly in the dev shell's environment, captured with nix develop " +
 				"--command env -0 and kept for every checkout of the shell that it names nowhere, from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
-				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI unless the task sets ci = false, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
