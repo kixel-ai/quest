@@ -5,8 +5,8 @@ import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate } from "./fixture";
 import { seedIssues, issueEvent } from "../src/shared/issues";
-import { repositoryId } from "./seed";
-import { rows, type Connection } from "../src/shared/clickhouse";
+import { admit, iso, pull, repositoryId, reviewRun, round, session } from "./seed";
+import { insert, rows, type Connection } from "../src/shared/clickhouse";
 
 let db: Connection;
 let at = Date.now();
@@ -24,12 +24,13 @@ beforeAll(async () => {
 		() => at,
 	);
 });
-async function get(path: string) {
+async function get<Row = { cpu_hours: number }>(path: string) {
 	const res = await site(new Request("http://dashboard" + path));
 	expect(res.status, path).toBe(200);
 	return (await res.json()) as {
 		data: Record<string, unknown[]> & { repositories: { seeded: unknown }[] };
-		rows: { cpu_hours: number }[];
+		more: boolean;
+		rows: Row[];
 	};
 }
 test("every tab reads a populated store as the restricted reader", async () => {
@@ -93,4 +94,111 @@ test("an empty listing, issue edits, late webhooks and PRs remain distinct acros
 	const refreshed = await current();
 	expect(refreshed.issues).toEqual([]);
 	expect(refreshed.repositories.filter((r: { seeded: unknown }) => r.seeded)).toHaveLength(1);
+});
+
+test("PR detail merges overlapping seats and pages only this PR's events across a rename", async () => {
+	const repository = "timeline/old";
+	const repo = "timeline/current";
+	const key = { repository, number: 42 };
+	await admit(db, repository);
+	const time = (ms: number) => iso(Date.UTC(2026, 0, 1) + ms);
+	await insert(db, "repository_names", [
+		{ repository_id: repositoryId(repository), name: repo, at: time(1000), source: "seed" },
+	]);
+	await insert(db, "pulls", [pull(key)]);
+	const seats = [
+		[10, 40],
+		[20, 50],
+		[22, 25],
+		[80, 90],
+		[95, 92],
+	] as const;
+	await insert(
+		db,
+		"sessions",
+		seats.map(([start, end], i) =>
+			session({
+				repository,
+				session: "timeline-" + i,
+				harness: "codex",
+				role: "reviewing",
+				pulls: i ? [] : [42],
+				start: time(start),
+				end: time(end),
+			}),
+		),
+	);
+	await insert(
+		db,
+		"review_rounds",
+		seats.map((_, i) => round({ ...key, session: "timeline-" + i, seat: i ? "second" : "pick", findings: 2 })),
+	);
+	await insert(db, "review_runs", [reviewRun(key)]);
+	await insert(db, "host_gate_runs", [
+		{
+			session: "timeline-0",
+			harness: "codex",
+			start: time(11),
+			admitted: time(12),
+			end: time(15),
+			command: "just test",
+		},
+		{ session: "timeline-0", harness: "codex", repository: "another/repo", start: time(13), end: time(16) },
+	]);
+	await insert(db, "decisions", [
+		{ ...key, at: time(55), surfaced: true, answer_ms: 5, title: "Pick" },
+		{ ...key, at: time(56), surfaced: false, title: "Local" },
+	]);
+	await insert(
+		db,
+		"ci_runs",
+		[42, 43, null].map((number, i) => ({
+			repository,
+			number,
+			branch: "shared",
+			run_id: i,
+			started_at: time(60),
+			ended_at: time(65),
+			status: "success",
+		})),
+	);
+	await insert(db, "queue_events", [{ ...key, state: "dropped", reason: "conflict", at: time(100) }]);
+	await insert(db, "pull_events", [
+		...Array.from({ length: 101 }, (_, i) => ({ ...key, action: "opened", at: time(110 + i) })),
+		{ ...key, repository: "other/repo", at: time(1) },
+		{ ...key, number: 43, at: time(2) },
+	]);
+	const report = (name: string) => "/reports/" + name + "?repo=" + repo + "&pr=42";
+	for (const name of ["prLifecycle", "prWaits"])
+		expect((await get(report(name))).rows[0]).toMatchObject({
+			review_ms: 85,
+			review_active_ms: 50,
+			review_session_ms: 73,
+			review_gap_ms: 35,
+		});
+	type Event = { kind: string; detail: string; at: string };
+	const first = await get<Event>(report("prTimeline"));
+	expect(first.rows).toHaveLength(100);
+	expect(first.more).toBe(true);
+	const last = await get<Event>(report("prTimeline") + "&offset=100");
+	expect(last.more).toBe(false);
+	const events = [...first.rows, ...last.rows];
+	expect(events.map((x) => x.kind)).toEqual([
+		"session",
+		"gate",
+		"session",
+		"session",
+		"decision",
+		"decision",
+		"ci",
+		"session",
+		"session",
+		"queue",
+		...Array(101).fill("pull"),
+	]);
+	expect(events[0]!.detail).toContain("passed");
+	expect(events[0]!.detail).toContain("2 findings");
+	expect(events[1]!.detail).toContain("1 ms");
+	expect(events[9]!.detail).toContain("conflict");
+	expect(new Set(events.map((x) => x.at)).size).toBe(events.length);
 });
