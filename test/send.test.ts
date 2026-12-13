@@ -2853,7 +2853,7 @@ test.each([
 		env.QUEST_INGEST_TOKEN = "static";
 		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
 		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
-		// Both queues post to the one ingest, so they share its earliest cutoff and one token-max export.
+		// Both queues post to the one ingest, so they upload once from its earliest cutoff after one token-max export.
 		const exported: string[] = [];
 		const sessions = deps.sessions;
 		deps.sessions = (since) => (exported.push(since.toISOString()), sessions(since));
@@ -2868,10 +2868,7 @@ test.each([
 		}) as typeof fetch;
 		await sendPass(deps);
 		expect(exported).toEqual(["2026-11-06T10:00:00.000Z"]);
-		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([
-			[["rev", [8]]],
-			[["rev", [8]]],
-		]);
+		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([[["rev", [8]]]]);
 		expect(pending(env)).toEqual([]);
 	},
 );
