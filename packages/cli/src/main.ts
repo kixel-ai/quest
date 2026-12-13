@@ -2096,9 +2096,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.join("; ");
 	};
 	const advisorLevels = groupLevels((level) => ADVICE[level].models);
-	const reviewLevels = SIZES.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
-		"; ",
-	);
+	const seatSummary = (level: Size) => {
+		const { seats, models } = REVIEWS[level];
+		const primary = models.slice(0, seats).map(entryText).join(" + ");
+		const backup = models.slice(seats).map(entryText).join(", ");
+		return backup ? `${primary}, fallback ${backup}` : primary;
+	};
+	const reviewLevels = SIZES.map((level) => `${level} ${seatSummary(level)}`).join("; ");
 	program
 		.command("models")
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
@@ -2106,7 +2110,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others. Roles: code (default, sizes XS-XL: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				"); review (all listed seats run together: " +
+				"); review (first two runnable seats run together: " +
 				reviewLevels +
 				"); advice (used by quest advise, thinking/planning quests, and the review tiebreaker: " +
 				advisorLevels +
@@ -2663,10 +2667,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			else for (const line of messageLines(found)) print(line);
 		});
 
-	const reviewers = SIZES.map((level) => {
-		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		return `${level}: ${named.join(" + ")}`;
-	}).join("; ");
+	const reviewers = SIZES.map((level) => `${level}: ${seatSummary(level)}`).join("; ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
 		const outage =
@@ -2685,8 +2686,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
-				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except under --accept. When fewer than two reviewers can run, as a CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
 				"The run's report names each that could not run and why. " +

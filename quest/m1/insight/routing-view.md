@@ -21,7 +21,7 @@ Amended 2026-12-12 (maintainer): ✅ use the existing assignment data and the or
 
 Settled measurement rules:
 
-- Attribute every writer and reviewer result under the model and effort that actually ran ([kixel-ai/quest#1014](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)). Ladder exploration (`reviewShift`) adds samples for adjacent rungs rather than forming an A/B arm; only behavioral experiments (`m-backup-writer`, `plan-advice`) appear in the Experiments table.
+- Attribute every writer and reviewer result under the model and effort that actually ran ([kixel-ai/quest#1014](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)). Ladder exploration (`reviewShift`) adds samples for adjacent rungs rather than forming an A/B arm; only behavioral experiments (such as `plan-advice` and any active writer cohorts) appear in the Experiments table.
 - Keep axes separate (no blended score, no review-score quality axis) and match `quest usage`'s 7- and 28-day mature escape windows (requiring PRs to be at least 7 or 28 days past merge before entering each window's denominator; compute mature rates over lifetime or an explicit maturity window so 1d/7d filters never divide by zero).
 - Read finding outcomes from `v_finding_outcomes` (explicit verdict outranks supersession; exclude `superseded` from precision/ROI numerators and denominators; report unobserved open findings separately; require explicit `fixed` to count a fix).
 - Keep all ClickHouse views flat and readable as `quest_ro` (`packages/server/migrations/`), with scatter plots and companion tables in `packages/server/dashboards/`.

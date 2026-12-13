@@ -220,14 +220,8 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 	);
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
-	// An iterate after a resize keeps the arm's entry while its cohort runs.
-	expect(iterateEntry(writers!)).toEqual({
-		harness: "codex",
-		model: "gpt-6.3-astra",
-		effort: "medium",
-		arm: "B",
-		cohort: "m-backup-writer",
-	});
+	// An iterate refuses an ended cohort so the coordinator runs the size's first entry that can run.
+	expect(() => iterateEntry(writers!)).toThrow("cohort m-backup-writer has ended, no writer A/B is running");
 	expect(
 		await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch }),
 	).toEqual({

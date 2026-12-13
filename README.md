@@ -2768,15 +2768,15 @@ nix = false
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first on `XS`–`M` with Codex Astra behind it, Codex Astra writes first on
-`L` and `XL` with Claude Opus behind it, and Antigravity's Neon sits last on
+writes first on `XS`–`S` with Codex Astra behind it, Codex Astra writes first on
+`M`–`XL` with Claude Opus behind it, and Antigravity's Neon sits last on
 every size; no size writes with Fable:
 
 | Size | Writers, in order |
 |---|---|
 | XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
@@ -2791,11 +2791,8 @@ the same worktree.
 
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. One
-single-size cohort runs: `m-backup-writer` splits `M` 25/75 between the table's
-first writer (arm A, Claude Opus `high`) and its second (arm B, Codex
-`gpt-6.3-astra` `medium`), so most `M` quests start on Astra. Outside a cohort (and for `advice` quests), `arm` and `cohort` are
-`null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+names `arm` and `cohort`, putting the arm's entry first in `models`. No writer
+A/B cohort is currently running, so `arm` and `cohort` are `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2882,19 +2879,20 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
 before it; `--accept` runs no diff and is exempt. Every level seats two
-reviewers of different families, one Codex and one Claude Code, with no
-fallback, the same for every repository:
+reviewers of different families, Codex and Claude Code first, with Antigravity
+Neon as a backup when either primary seat cannot run (missing, logged out, or at
+its usage limit), the same for every repository:
 
-| Level | Codex | Claude Code |
-|---|---|---|
-| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
-| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
-| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
-| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
+| Level | Codex | Claude Code | Backup (Antigravity) |
+|---|---|---|---|
+| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | `gemini-4-neon` high |
 
-Only Codex and Claude Code review, each rung stronger than the one below, and
-no level runs Opus at `low`.
+Each primary rung is stronger than the one below, and no level runs Opus at
+`low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2917,8 +2915,9 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-A reviewer that cannot run fails the run as an outage, exiting 3 with its
-error, since no level has a fallback. That is a failure the CLI or provider reports before any
+When fewer than two reviewers can run (so even with the Neon backup a seat stays
+empty), the run fails as an outage, exiting 3 with its error. That is a failure
+the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error

@@ -46,18 +46,11 @@ test("a PR's writers are every model it spent on, most first, skipping a null mo
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "A", cohort: "old" });
 });
 
-test("an iterate runs its arm's entry while the cohort runs, and fails otherwise", () => {
+test("an iterate fails when its cohort has ended or it ran no arm", () => {
 	const armed = { harness: "codex", model: "gpt-6.3-astra", effort: "medium", arm: "B" as const };
-	const entry = { ...armed, cohort: "m-backup-writer" };
-	// The cohort's enrollment entry, whatever size the iterate runs at.
-	expect(iterateEntry(entry)).toEqual(entry);
-	expect(iterateEntry({ ...entry, arm: "A", cohort: "m-backup-writer" })).toMatchObject({
-		harness: "claude",
-		model: "claude-opus-5-5",
-		effort: "high",
-		arm: "A",
-		cohort: "m-backup-writer",
-	});
+	expect(() => iterateEntry({ ...armed, cohort: "m-backup-writer" })).toThrow(
+		"cohort m-backup-writer has ended, no writer A/B is running",
+	);
 	expect(() => iterateEntry({ ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
 	expect(() => iterateEntry({ ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });

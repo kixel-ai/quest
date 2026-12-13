@@ -2022,7 +2022,7 @@ function agyAgent(context: Context): string {
  * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
  * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
+export function agyTurn(context: Context, prompt: string, schema: boolean, session?: string): Turn {
 	const files: Record<string, string> = {
 		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
 		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
@@ -2061,6 +2061,7 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
+			...(session !== undefined ? ["--conversation", session] : []),
 			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
@@ -2130,13 +2131,14 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and, off macOS, configuration
- * directory, where it keeps its login when no keyring holds it, as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out,
- * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
- * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and serves as the backup reviewer seat. It runs
+ * on the user's own login and, off macOS, configuration directory, where it keeps its login when no keyring holds it,
+ * as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out, except their
+ * skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the account's
+ * models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
  */
-const agy: Asker = {
+const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
@@ -2153,6 +2155,7 @@ const agy: Asker = {
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
+	resume: (context, session, prompt) => agyTurn(context, prompt, true, session),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2236,9 +2239,8 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
-/** The CLIs that review; agy never reviews. */
-const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
+const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<HarnessName, Asker> = REVIEWERS;
 
 /** All-zero usage carries no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -4853,8 +4855,16 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
+	// A CLI with no shell, as agy, reads an export of the head and the diff of each range its turn writes beside it,
+	// which the turn's prompt names; it can read nothing else.
+	const isolated = reviewer.isolated === true;
+	const ranges: string[] = [];
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
 	const write = (name: string, range: string) => {
+		if (isolated) {
+			ranges.push(range);
+			return `the file named above that holds \`git diff ${range}\``;
+		}
 		const file = join(readable, name);
 		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
 		return `\`${file}\``;
@@ -4870,6 +4880,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		env: cli.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
+		...(isolated && { head: change.head, ranges }),
 	};
 
 	const usage: Usage[] = [];
@@ -4964,14 +4975,31 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		throw error;
 	} finally {
 		// A failed turn may have spent tokens in a different session.
+		const end = Math.max(started, Date.now());
 		for (const id of new Set([session, cli.failed])) {
 			if (id === undefined) continue;
+			const tokens =
+				id === session
+					? [...usage, ...(cli.failed === session && reported(cli.failedUsage) ? [cli.failedUsage] : [])]
+					: reported(cli.failedUsage)
+						? [cli.failedUsage]
+						: [];
 			shared.queued({
 				harness,
 				session: id,
 				cwd: root,
 				start: started,
 				role: "reviewing",
+				...(harness === "agy" && {
+					untracked: {
+						model: picked.model,
+						effort: picked.effort,
+						input: tokens.reduce((sum, u) => sum + u.input, 0),
+						cached: tokens.reduce((sum, u) => sum + u.cached, 0),
+						output: tokens.reduce((sum, u) => sum + u.output, 0),
+						end,
+					},
+				}),
 				...(shared.routing && { routing: shared.routing(picked) }),
 			});
 		}
