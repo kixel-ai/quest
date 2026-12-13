@@ -184,7 +184,21 @@ agyFakes(
 		// One post holds the passed run, its raw findings, and their refuted outcomes, which the store's parser takes.
 		const post = github.posts.at(-1)!;
 		expect(() => parseWorkerReviews(post)).not.toThrow();
-		expect(post.runs[0]).toMatchObject({ outcome: "passed", rounds: [{ findings: [{}] }, { findings: [{}] }] });
+		expect(post.runs[0]).toMatchObject({
+			outcome: "passed",
+			disputes: out.rounds.map((round: { reviewer: string; session: string }, i: number) => ({
+				roundId: `${round.reviewer}:${round.session}:1`,
+				finding: 1,
+				body: MEDIUM.body,
+				writer: null,
+				peer: {
+					harness: out.rounds[1 - i].reviewer,
+					session: out.tiebreak.checks[1 - i].session,
+					refutation: "Checked src/lib.ts:2.",
+				},
+				ruling: { ...out.tiebreak.advisor, verdict: "dismiss", closed: true, irreversible: false },
+			})),
+		});
 		const refuted = post.outcomes.filter((each) => each.outcome === "refuted");
 		expect(refuted.map((each) => [each.harness, each.round, each.finding])).toEqual([
 			["codex", 1, 1],
@@ -201,7 +215,10 @@ agyFakes(
 		const repeat = await quest("--root", s.repo, "review", "--size", "M", "--json");
 		expect(repeat.code, repeat.stderr).toBe(0);
 		expect(JSON.parse(repeat.stdout).next).toStartWith("next done");
-		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
+		expect(github.posts.at(-1)!.runs[0]).toMatchObject({
+			outcome: "passed",
+			disputes: expect.arrayContaining([expect.objectContaining({ body: MEDIUM.body })]),
+		});
 	},
 );
 
@@ -253,6 +270,9 @@ async function contributorDispute(findings = [BODY], ruling = { verdict: "uphold
 
 fakes("fixing a contributor's disputed PR body retires the hand-back across reruns and --accept", async () => {
 	const { pull, github, respond, run } = await contributorDispute();
+	expect(github.posts[0]!.runs[0]).toMatchObject({
+		disputes: [1, 2].map(() => ({ ruling: { verdict: "uphold", closed: false } })),
+	});
 	pull.body = "Fixes rounding.";
 	const second = await respond();
 	expect(second.code, second.stderr).toBe(0);
@@ -271,7 +291,10 @@ fakes("fixing a contributor's disputed PR body retires the hand-back across reru
 });
 
 fakes("a dismissed high body finding still needs its own fix after an earlier medium ruling closed", async () => {
-	const { pull, respond } = await contributorDispute([MEDIUM, BODY], { verdict: "dismiss" });
+	const { pull, respond, github } = await contributorDispute([MEDIUM, BODY], { verdict: "dismiss" });
+	expect(github.posts[0]!.runs[0]).toMatchObject({
+		disputes: [true, true, false].map((closed) => ({ ruling: { verdict: "dismiss", closed } })),
+	});
 	pull.body = "Fixes rounding.";
 	const second = await respond();
 	expect(second.code, second.stderr).toBe(0);
@@ -475,7 +498,12 @@ agyFakes("an attested --accept settles a redesign hand-back with no finding left
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(accepted.stdout).toContain("next done");
 	const post = github.posts.at(-1)!;
-	expect(post.runs[0]!.outcome).toBe("findings accepted");
+	expect(post.runs[0]).toMatchObject({
+		outcome: "findings accepted",
+		disputes: expect.arrayContaining([
+			expect.objectContaining({ ruling: expect.objectContaining({ closed: true }) }),
+		]),
+	});
 	// The refutations the earlier post carried go again with the accepted rounds.
 	expect(post.outcomes.filter((each) => each.outcome === "refuted")).toHaveLength(2);
 	// The settled hand-back takes no second acceptance.

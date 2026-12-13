@@ -32,6 +32,7 @@ import {
 	type Size,
 	storedSize,
 	type FindingOutcome,
+	type PostedDispute,
 	matches,
 	type Doc,
 	holds as epicHolds,
@@ -708,6 +709,8 @@ export interface Reviewed {
 	partial?: true;
 	/** Each reviewer's round. */
 	rounds: Round[];
+	/** Disputes attached to the posted rounds, including those a repeat or acceptance re-posts. */
+	disputes: PostedDispute[];
 	tallies: Tally[];
 	/** The level the run reviewed at: the size moved by the PR's draw, or the branch's earlier level, which never lowers. */
 	level: Size;
@@ -954,6 +957,8 @@ interface Session {
 	}[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
+	/** Reposting the last round replaces its run in ClickHouse, so it must keep its disputes. */
+	disputes?: PostedDispute[];
 	/**
 	 * The PR `last` was posted on. Kixel Quest refuses an outcome for a finding it never stored, as one a failed post or
 	 * an older quest left unposted, and takes one only for the PR that holds it.
@@ -2757,8 +2762,9 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 			!SEVERITIES.includes(finding.severity as Finding["severity"]) ||
 			typeof finding.title !== "string" ||
 			typeof finding.body !== "string" ||
-			// Kixel Quest stores a finding only by its path and title; a note is never posted.
-			(finding.severity !== "low" && (finding.file.trim() === "" || finding.title.trim() === ""))
+			finding.file.trim() === "" ||
+			finding.title.trim() === "" ||
+			finding.body.trim() === ""
 		) {
 			throw new Error(`the reviewer's finding ${index + 1} does not match the schema`);
 		}
@@ -4270,6 +4276,7 @@ async function reviewHead(
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
+			disputes: accepting.flatMap((session) => session.disputes ?? []),
 			tallies,
 			level,
 			explored,
@@ -4377,7 +4384,44 @@ async function reviewHead(
 				options.responses,
 			)
 		: undefined;
-	if (tiebreak !== undefined) done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	if (options.responses) {
+		// The response file is free-form. Only a lone finding can take an unnumbered answer unambiguously.
+		const parts = options.responses.split(/^ *(\d+)[.):]\s+/m);
+		const answers = new Map<number, string>();
+		if (parts.length === 1 && next === 2) answers.set(1, options.responses.trim());
+		for (let i = 1; i < parts.length; i += 2) answers.set(Number(parts[i]), parts[i + 1]!.trim());
+		for (const [i, { round, session }] of done.entries()) {
+			const seat = seats[i]!;
+			if (round.unchanged || !seat.session) continue;
+			const last = seat.session.last;
+			const open = openIndexed(last);
+			for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
+				const refutation = answers.get(number);
+				if (!refutation || disposition === "fixed") continue;
+				(session.disputes ??= []).push({
+					...disputedFinding(last, open[number - seat.first]!.index + 1),
+					writer: { refutation, reviewerReply: reason },
+					peer: null,
+					ruling: null,
+				});
+			}
+		}
+	}
+	// Bind rulings to this cross-check, not a prior hand-back still locking the branch.
+	if (tiebreak) {
+		for (const ruling of tiebreak.rulings) {
+			const { round, session } = done[ruling.round]!;
+			const { harness, model, effort, session: peer } = tiebreak.checks[1 - ruling.round]!;
+			const { verdict, irreversible, closed, reason } = ruling;
+			(session.disputes ??= []).push({
+				...disputedFinding(round, ruling.finding),
+				writer: null,
+				peer: { harness, model, effort, session: peer, refutation: ruling.refutation },
+				ruling: { ...tiebreak.advisor!, verdict, irreversible, closed, reason },
+			});
+		}
+		done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	}
 	const rounds = done.map((each) => each.round);
 	if (reviewed) {
 		for (const prior of tiebreaks) {
@@ -4444,6 +4488,7 @@ async function reviewHead(
 	store(null);
 	return {
 		rounds,
+		disputes: done.flatMap((each) => each.session.disputes ?? []),
 		...(rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
@@ -5056,6 +5101,20 @@ interface Seat {
 interface Seated {
 	round: Round;
 	session: Session;
+}
+
+/** A dispute names the raising round and its raw, one-based finding, even after closures renumber responses. */
+function disputedFinding(round: Round, finding: number) {
+	const { file, line, title, body } = round.findings[finding - 1]!;
+	return {
+		roundId: `${round.reviewer}:${round.session}:${round.round}`,
+		finding,
+		path: file,
+		start: line,
+		end: line,
+		title,
+		body,
+	};
 }
 
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */

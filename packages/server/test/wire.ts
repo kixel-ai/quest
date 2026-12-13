@@ -22,7 +22,7 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
 	records: "breakerVerdict";
-	reviews: "risk" | "closed";
+	reviews: "risk";
 	decisions: "outcome" | "disputes" | "dialogId";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
@@ -352,7 +352,14 @@ export const CANONICAL = {
 							body: "Details.",
 							writer: { refutation: "Not a bug.", reviewerReply: "It is." },
 							peer: { ...seat, session: "p1", refutation: "Agreed, not a bug." },
-							ruling: { ...seat, session: "t1", verdict: "uphold", irreversible: false, reason: "Real." },
+							ruling: {
+								...seat,
+								session: "t1",
+								verdict: "uphold",
+								irreversible: false,
+								closed: false,
+								reason: "Real.",
+							},
 						},
 					],
 					rulesVersion: "v0.37.0",

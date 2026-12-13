@@ -237,13 +237,11 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
 	);
-	// Kixel Quest stores each finding by its path and title, so neither may be blank; a note is never posted.
-	for (const blank of [{ file: "" }, { title: " " }]) {
-		expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, ...blank }] } }, 0)).toThrow(
-			"does not match",
-		);
-		const note = { ...FINDING, severity: "low", ...blank };
-		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
+	for (const severity of ["high", "low"]) {
+		for (const blank of [{ file: "" }, { title: " " }, { body: " " }]) {
+			const finding = { ...FINDING, severity, ...blank };
+			expect(() => verdict({ structured: { ...scored, findings: [finding] } }, 0)).toThrow("does not match");
+		}
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
 	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");

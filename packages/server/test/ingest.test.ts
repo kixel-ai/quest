@@ -1,3 +1,4 @@
+import { readPostedReviews } from "../../cli/src/posted-reviews";
 import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { heartbeat } from "../../cli/src/send";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -557,6 +558,18 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
 	};
+	const posted = await readPostedReviews({ owner: "kixel-ai", repo: "quest", id: QUEST_ID }, [9], {
+		env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
+		fetch,
+	});
+	expect(posted.get(9)?.review.find((seat) => seat.seat === "pick")?.tally).toMatchObject({
+		findings: { medium: 1, low: 0 },
+		refuted: 1,
+		open: 0,
+	});
+	expect(
+		await query("SELECT round_id, raising_model, tiebreaker_model FROM ui_tiebreaker_escapes WHERE number = 9"),
+	).toEqual([{ round_id: dispute.roundId, raising_model: "gpt-5", tiebreaker_model: dispute.ruling.model }]);
 	const [stored] = await query(
 		"SELECT level, rules_version, outcome, disputes FROM review_runs FINAL WHERE number = 9",
 	);

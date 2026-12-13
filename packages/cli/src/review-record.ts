@@ -38,6 +38,7 @@ import { type ForgeDependencies, KixelQuest } from "./forge";
 import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
+	type Finding,
 	type IdentifiedPull,
 	type PostedOn,
 	type PostingCheck,
@@ -1061,6 +1062,10 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 	return "passed";
 }
 
+function postedFinding({ file, line, severity, title, body }: Finding) {
+	return { path: file, start: line, end: line, severity, title, body };
+}
+
 /**
  * A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`, ordered
  * by the id of the status it set before posting, where it set one.
@@ -1077,6 +1082,7 @@ export function reviewRun(
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
 		level: reviewed.level,
+		disputes: reviewed.disputes,
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,
@@ -1086,13 +1092,8 @@ export function reviewRun(
 			round: round.round,
 			score: round.score,
 			rationale: round.rationale,
-			findings: round.findings.map((finding) => ({
-				path: finding.file,
-				start: finding.line,
-				end: finding.line,
-				severity: finding.severity,
-				title: finding.title,
-			})),
+			findings: round.findings.map(postedFinding),
+			notes: round.notes.map(postedFinding),
 		})),
 		...(pull.order !== undefined && { order: pull.order }),
 	};
