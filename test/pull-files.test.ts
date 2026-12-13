@@ -162,6 +162,7 @@ describe("quest pr list in a fork on GitHub", () => {
 				updatedAt: "2026-12-01T00:00:00Z",
 				mergeable: "mergeable",
 				handedBack: false,
+				afkUnsure: 0,
 				hold: null,
 				holdTakenAt: null,
 				autoMerge: false,
@@ -210,6 +211,7 @@ describe("the files wire", () => {
 			updatedAt: "2026-12-01T00:00:00Z",
 			mergeable: "unknown",
 			handedBack: true,
+			afkUnsure: 1,
 			hold: "quest:active",
 			holdTakenAt: null,
 			autoMerge: false,
@@ -225,6 +227,12 @@ describe("the files wire", () => {
 		);
 		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], hold: 1 }], asOf: null })).toThrow(
 			"answer.value[0].hold",
+		);
+		// A Kixel Quest predating `afkUnsure` sends the rest of the triage state without it.
+		const { afkUnsure: _, ...older } = pulls[0]!;
+		expect(parseForgeAnswer("files", { value: [older], asOf: null }).value).toEqual([older]);
+		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], afkUnsure: -1 }], asOf: null })).toThrow(
+			"answer.value[0].afkUnsure",
 		);
 	});
 
@@ -276,6 +284,7 @@ describe("GitHub's files", () => {
 		updatedAt: "2026-12-01T00:00:00Z",
 		mergeable: "mergeable",
 		handedBack: false,
+		afkUnsure: 0,
 		hold: null,
 		holdTakenAt: null,
 		autoMerge: false,
@@ -356,6 +365,10 @@ describe("GitHub's files", () => {
 				// A failing review, and one on an older commit that says nothing about the head.
 				node(7, [], false, { commits: status(HEAD, "FAILURE", null) }),
 				node(8, [], false, { commits: status("o".repeat(40), "SUCCESS", "quest review passed") }),
+				// Unsettled AFK decisions, one settled, and one an example in a fence.
+				node(9, [], false, {
+					body: "## Decisions\n\n- AFK (unsure): kept it\n- Maintainer: split it\n- AFK (unsure): cut it\n\n```\n- AFK (unsure): example\n```\n",
+				}),
 			),
 			{ owner: "acme", repo: "proj" },
 		);
@@ -380,6 +393,7 @@ describe("GitHub's files", () => {
 			[6, base(6)],
 			[7, { ...base(7), reviewStatus: { state: "failure", description: null } }],
 			[8, base(8)],
+			[9, { ...base(9), afkUnsure: 2 }],
 		]);
 		// No PR body travels in the answer.
 		expect(JSON.stringify(pulls)).not.toContain("Maintainer: pick one");

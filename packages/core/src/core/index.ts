@@ -196,6 +196,7 @@ export {
 	type DecisionRecord,
 	type DecisionUpload,
 	type DecisionAnswer,
+	afkUnsure,
 	decisionKey,
 	parseDecisions,
 } from "./decisions";

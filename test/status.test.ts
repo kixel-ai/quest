@@ -138,6 +138,25 @@ test("lists the signals that hold the head: required reviewers' unanswered findi
 	]);
 });
 
+test("prints an afk-unsure line only while the body's ## Decisions holds unsettled AFK (unsure) items", async () => {
+	const decisions = (...items: string[]) =>
+		pull({
+			body: `Summary.\n\n## Decisions\n\n${items.join("\n")}\n`,
+			checks: null,
+			reviews: page([]),
+			threads: page([]),
+		});
+	const unsure = await pullRequestStatus(
+		pr,
+		setup([decisions("- AFK (unsure): kept the cache", "- AFK: renamed it", "- AFK (unsure): split it")]).deps,
+	);
+	expect(unsure.afkUnsure).toBe(2);
+	expect(statusLines(unsure).slice(-2)).toEqual(["afk-unsure 2", "hold -"]);
+	const settled = await pullRequestStatus(pr, setup([decisions("- Maintainer: kept the cache")]).deps);
+	expect(settled.afkUnsure).toBe(0);
+	expect(statusLines(settled).filter((line) => line.startsWith("afk-unsure"))).toEqual([]);
+});
+
 test("a queued PR with auto-merge and no checks reports both, and JSON is deterministic", async () => {
 	const body = pull({
 		state: "OPEN",
