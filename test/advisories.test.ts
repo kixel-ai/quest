@@ -63,11 +63,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	// Nothing reached the disk cache or the request log.
-	expect(existsSync(join(cache, "quest")) ? readdirSync(join(cache, "quest")) : []).toEqual([]);
-	expect(existsSync(join(state, "quest", "github-requests"))).toBe(false);
-	unstubAllEnvs();
-	unstubAllGlobals();
+	try {
+		// Nothing reached the disk cache or the request log.
+		expect(existsSync(join(cache, "quest")) ? readdirSync(join(cache, "quest")) : []).toEqual([]);
+		expect(existsSync(join(state, "quest", "github-requests"))).toBe(false);
+	} finally {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	}
 });
 
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -90,7 +93,20 @@ describe("quest advisories", () => {
 			body: [advisory("GHSA-bbbb-bbbb-bbbb", { severity: null })],
 		});
 		routes.set(`${LISTING}?state=triage&per_page=100`, {
-			body: [advisory("GHSA-cccc-cccc-cccc", { private_fork: fork("widget-ghsa-cccc") })],
+			body: [
+				advisory("GHSA-cccc-cccc-cccc", { private_fork: fork("widget-ghsa-cccc") }),
+				advisory("GHSA-dddd-dddd-dddd", { private_fork: fork("widget-ghsa-dddd") }),
+			],
+		});
+		routes.set("/repos/acme/widget-ghsa-dddd/pulls?state=open&per_page=100", {
+			body: [
+				{
+					number: 7,
+					html_url: "https://github.com/acme/widget-ghsa-dddd/pull/7",
+					draft: false,
+					updated_at: "2026-12-11T00:00:00Z",
+				},
+			],
 		});
 		routes.set("/repos/acme/widget-ghsa-aaaa/pulls?state=open&per_page=100", {
 			body: [
@@ -121,25 +137,28 @@ describe("quest advisories", () => {
 		const plain = await cli();
 		expect(plain.code).toBe(0);
 		const lines = plain.stdout.trimEnd().split("\n");
-		expect(lines[0]).toMatch(
-			/^GHSA-aaaa-aaaa-aaaa draft high created 2026-12-01T00:00:00Z \(\d+d ago\) updated 2026-12-10T00:00:00Z https:\/\/github\.com\/acme\/widget\/security\/advisories\/GHSA-aaaa-aaaa-aaaa$/,
-		);
-		expect(lines.slice(1)).toEqual([
-			"  fork acme/widget-ghsa-aaaa https://github.com/acme/widget-ghsa-aaaa 2 open PRs",
-			"  pr #1 draft updated 2026-12-11T00:00:00Z https://github.com/acme/widget-ghsa-aaaa/pull/1",
-			"  pr #2 ready updated 2026-12-11T12:00:00Z https://github.com/acme/widget-ghsa-aaaa/pull/2",
-			expect.stringMatching(/^GHSA-bbbb-bbbb-bbbb draft unrated created /) as unknown as string,
-			"  no private fork",
+		expect(lines).toEqual([
 			expect.stringMatching(/^GHSA-cccc-cccc-cccc triage high created /) as unknown as string,
 			"  fork acme/widget-ghsa-cccc https://github.com/acme/widget-ghsa-cccc pulls unavailable (GitHub HTTP 404)",
+			expect.stringMatching(/^GHSA-dddd-dddd-dddd triage high created /) as unknown as string,
+			"  fork acme/widget-ghsa-dddd https://github.com/acme/widget-ghsa-dddd 1 open PR",
+			"    pr #7 ready updated 2026-12-11T00:00:00Z https://github.com/acme/widget-ghsa-dddd/pull/7",
+			expect.stringMatching(
+				/^GHSA-aaaa-aaaa-aaaa draft high created 2026-12-01T00:00:00Z \(\d+d ago\) updated 2026-12-10T00:00:00Z https:\/\/github\.com\/acme\/widget\/security\/advisories\/GHSA-aaaa-aaaa-aaaa$/,
+			) as unknown as string,
+			"  fork acme/widget-ghsa-aaaa https://github.com/acme/widget-ghsa-aaaa 2 open PRs",
+			"    pr #1 draft updated 2026-12-11T00:00:00Z https://github.com/acme/widget-ghsa-aaaa/pull/1",
+			"    pr #2 ready updated 2026-12-11T12:00:00Z https://github.com/acme/widget-ghsa-aaaa/pull/2",
+			expect.stringMatching(/^GHSA-bbbb-bbbb-bbbb draft unrated created /) as unknown as string,
+			"  no private fork",
 		]);
 		expect(plain.stdout).not.toContain("secret");
 
 		const json = await cli("--json");
 		expect(json.code).toBe(0);
 		const found = JSON.parse(json.stdout) as unknown[];
-		expect(found).toHaveLength(3);
-		expect(found[2]).toEqual({
+		expect(found).toHaveLength(4);
+		expect(found[0]).toEqual({
 			ghsaId: "GHSA-cccc-cccc-cccc",
 			state: "triage",
 			severity: "high",
@@ -166,15 +185,15 @@ describe("quest advisories", () => {
 		});
 		expect((await cli("--json")).stdout).toBe("[]\n");
 		expect(requests).toEqual([
-			`${LISTING}?state=draft&per_page=100`,
 			`${LISTING}?state=triage&per_page=100`,
 			`${LISTING}?state=draft&per_page=100`,
 			`${LISTING}?state=triage&per_page=100`,
+			`${LISTING}?state=draft&per_page=100`,
 		]);
 	});
 
 	test.each([403, 404])("a %i on the listing fails naming the permission, probing nothing else", async (status) => {
-		routes.set(`${LISTING}?state=draft&per_page=100`, {
+		routes.set(`${LISTING}?state=triage&per_page=100`, {
 			status,
 			body: { message: "Resource not accessible by personal access token" },
 		});
@@ -183,6 +202,7 @@ describe("quest advisories", () => {
 		expect(result.stdout).toBe("");
 		expect(result.stderr).toContain("repository_advisories:read");
 		expect(result.stderr).toContain("not 0 advisories");
-		expect(requests).toEqual([`${LISTING}?state=draft&per_page=100`]);
+		expect(result.stderr).toContain(`HTTP ${status} (Resource not accessible by personal access token)`);
+		expect(requests).toEqual([`${LISTING}?state=triage&per_page=100`]);
 	});
 });

@@ -27,7 +27,7 @@ export interface PrivateFork {
 	pulls: { status: "listed"; pulls: ForkPull[] } | { status: "unavailable"; http: 403 | 404 };
 }
 
-/** A draft or triage advisory, without its summary or description so a paste of the output leaks no details. */
+/** A draft or triage advisory, without its summary or description to minimize accidental exposure of a paste. */
 export interface Advisory {
 	ghsaId: string;
 	state: "draft" | "triage";
@@ -40,9 +40,10 @@ export interface Advisory {
 
 /** GitHub refused the advisory listing: the token lacks `repository_advisories:read` or cannot see the repository. */
 export class AdvisoriesUnavailable extends Error {
-	constructor(repository: Repository, http: number) {
+	constructor(repository: Repository, refused: Refused) {
 		super(
-			`GitHub HTTP ${http} listing ${repository.owner}/${repository.repo}'s security advisories: the token needs ` +
+			`GitHub HTTP ${refused.http}${refused.message ? ` (${refused.message})` : ""} listing ` +
+				`${repository.owner}/${repository.repo}'s security advisories: the token needs ` +
 				"repository_advisories:read (Repository security advisories: read) and access to the repository; " +
 				"this is not 0 advisories",
 		);
@@ -57,12 +58,29 @@ export function advisoryReader(token: string, warn: (message: string) => void): 
 	return new GitHubReader({ fetch, now: Date.now, sleep, readToken: token, warn, quota: "fail" });
 }
 
-/** Every page of `path`, or the 403/404 status GitHub refused it with. */
-async function pages(github: GitHubReader, path: string): Promise<ObjectValue[] | 403 | 404> {
+/** A 403 or 404 GitHub refused a read with, and its error message when the body carries one. */
+interface Refused {
+	http: 403 | 404;
+	message: string | null;
+}
+
+/** GitHub's `message` from an error body, or null when it is not JSON or has none. */
+async function errorMessage(response: Response): Promise<string | null> {
+	try {
+		const body: unknown = await response.json();
+		if (typeof body === "object" && body !== null && "message" in body && typeof body.message === "string")
+			return body.message;
+	} catch {}
+	return null;
+}
+
+/** Every page of `path`, or how GitHub refused it. */
+async function pages(github: GitHubReader, path: string): Promise<ObjectValue[] | Refused> {
 	const rows: ObjectValue[] = [];
 	for (let next: string | undefined = path; next;) {
 		const response = await github.request(next, { allow: [403, 404] });
-		if (response.status === 403 || response.status === 404) return response.status;
+		if (response.status === 403 || response.status === 404)
+			return { http: response.status, message: await errorMessage(response) };
 		rows.push(...array(await response.json()));
 		next = link(response, "next");
 	}
@@ -81,12 +99,12 @@ function optional(value: unknown): string | null {
  */
 export async function advisories(github: GitHubReader, repository: Repository): Promise<Advisory[]> {
 	const found: Advisory[] = [];
-	for (const state of ["draft", "triage"] as const) {
+	for (const state of ["triage", "draft"] as const) {
 		const rows = await pages(
 			github,
 			`${repositoryPath(repository)}/security-advisories?state=${state}&per_page=100`,
 		);
-		if (typeof rows === "number") throw new AdvisoriesUnavailable(repository, rows);
+		if (!Array.isArray(rows)) throw new AdvisoriesUnavailable(repository, rows);
 		for (const row of rows) {
 			const fork = row.private_fork == null ? null : object(row.private_fork);
 			found.push({
@@ -109,7 +127,7 @@ export async function advisories(github: GitHubReader, repository: Repository): 
 
 async function forkPulls(github: GitHubReader, fullName: string): Promise<PrivateFork["pulls"]> {
 	const rows = await pages(github, `${forkPath(fullName)}/pulls?state=open&per_page=100`);
-	if (typeof rows === "number") return { status: "unavailable", http: rows };
+	if (!Array.isArray(rows)) return { status: "unavailable", http: rows.http };
 	return {
 		status: "listed",
 		pulls: rows.map((pull) => {
@@ -149,9 +167,12 @@ export function advisoryLines(repository: Repository, found: Advisory[], now: nu
 			lines.push(`  fork ${fork.repository} ${fork.url} pulls unavailable (GitHub HTTP ${fork.pulls.http})`);
 			continue;
 		}
-		lines.push(`  fork ${fork.repository} ${fork.url} ${fork.pulls.pulls.length} open PRs`);
+		const count = fork.pulls.pulls.length;
+		lines.push(`  fork ${fork.repository} ${fork.url} ${count} open PR${count === 1 ? "" : "s"}`);
 		for (const pull of fork.pulls.pulls)
-			lines.push(`  pr #${pull.number} ${pull.draft ? "draft" : "ready"} updated ${pull.updatedAt} ${pull.url}`);
+			lines.push(
+				`    pr #${pull.number} ${pull.draft ? "draft" : "ready"} updated ${pull.updatedAt} ${pull.url}`,
+			);
 	}
 	return lines;
 }
