@@ -20,6 +20,8 @@ export const INGEST = {
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
 	/** A {@link QueueUpload}: the daemon's candidate state changes and live queue. */
 	queue: { path: "/ingest/queue", limit: MiB },
+	/** A {@link SubscriptionQuotaUpload}: a tick's or a backfill's subscription quota samples, a few hundred bytes each. */
+	"subscription-quota": { path: "/ingest/subscription-quota", limit: MiB },
 	/** An opted-in host's hourly samples and buffered events. */
 	"host-metrics": { path: "/ingest/host-metrics", limit: 10 * MiB },
 	/** A {@link TranscriptUpload}: whole lines of one transcript file, the largest a harness writes about 1 MiB. */
