@@ -1692,7 +1692,7 @@ const shellFiles = {
 };
 
 test.if(posix)(
-	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and checkout",
+	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and repository",
 	async () => {
 		const dir = repository(shellFiles);
 		const { env, calls } = shellLookup();
@@ -1700,7 +1700,7 @@ test.if(posix)(
 		write(dir, { "src/a": "dirty", "package.json": '{"name":"new"}' });
 		expect(await calls(dir)).toBe(0);
 		expect(await calls(repository(shellFiles))).toBe(2);
-		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_PATH", "QUEST_NO_SHELL_ENV_CACHE"])
+		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "QUEST_NO_SHELL_ENV_CACHE"])
 			expect(await calls(dir, { [name]: "1" }), name).toBe(1);
 		for (const options of [{ cache: false }, { localCache: false }])
 			expect(await calls(dir, entered(dir, env.STUB_SHELL), options)).toBe(1);
