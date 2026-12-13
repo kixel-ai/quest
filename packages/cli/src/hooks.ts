@@ -286,7 +286,29 @@ export function hookState(target: Target): "current" | "missing" | "drifted" {
 	if (withHooks(settings, [], path) === settings) return "missing";
 	const entries =
 		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
-	return withHooks(settings, entries, path) === settings ? "current" : "drifted";
+	// Only Quest's own handlers count, not where other tools' groups sit around them: Codex keys trust by a group's
+	// index, so advising a rewrite over another tool's appended group would invalidate trust that still holds.
+	const installed = Object.entries(settings.hooks as Json).flatMap(([event, groups]) =>
+		(groups as Json[]).flatMap((group) =>
+			(group.hooks as unknown[]).filter(isOurs).map((handler) => ({ event, matcher: group.matcher, handler })),
+		),
+	);
+	const wanted = entries.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
+		event,
+		matcher,
+		handler: { type: "command", command, ...extra },
+	}));
+	// A stable sort keeps each event's own order, which Codex's trust keys follow.
+	const key = (hooks: { event: string }[]) =>
+		canonical([...hooks].sort((a, b) => (a.event < b.event ? -1 : a.event > b.event ? 1 : 0)));
+	return key(installed) === key(wanted) ? "current" : "drifted";
+}
+
+/** `value` as JSON with each object's keys sorted, so a formatter's key order is no difference. */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_, v: unknown) =>
+		isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+	);
 }
 
 /** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */

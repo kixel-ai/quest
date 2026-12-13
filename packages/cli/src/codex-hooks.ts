@@ -18,9 +18,13 @@ export interface ListedHook {
 	eventName: string;
 	command?: string;
 	sourcePath: string;
+	/** Where Codex found it, such as `user` or `project`. */
+	source: string;
 	displayOrder: number;
 	enabled: boolean;
-	trustStatus: "managed" | "untrusted" | "trusted" | "modified";
+	/** The hash `config.toml` must trust for Codex to run it. */
+	currentHash: string;
+	trustStatus: string;
 }
 
 /** Why Codex will not run one of Quest's hooks. */
@@ -64,6 +68,14 @@ export async function codexHooks(target: Target, list: () => Promise<ListedHook[
 			path,
 			reason: `Codex lists ${ours.length} of Quest's ${target.hooks.length} hooks from ${path}; it may read another CODEX_HOME`,
 		};
+	// Only a status Quest knows is evidence; a Codex that renames or drops one leaves trust unknown.
+	const strange = ours.find((hook) => !["trusted", "managed", "untrusted", "modified"].includes(hook.trustStatus));
+	if (strange !== undefined)
+		return {
+			kind: "unknown",
+			path,
+			reason: `Codex reports ${strange.key} as ${JSON.stringify(strange.trustStatus)}`,
+		};
 	const skipped: Skipped[] = ours.flatMap((hook): Skipped[] => {
 		if (!hook.enabled) return [{ key: hook.key, status: "disabled" }];
 		if (hook.trustStatus === "untrusted" || hook.trustStatus === "modified")
@@ -80,8 +92,12 @@ export function describe(hooks: CodexHooks): string {
 			return `${hooks.path} lacks Quest's Codex hooks; run \`quest setup\`, then trust them with /hooks in Codex`;
 		case "drifted":
 			return `${hooks.path} holds Quest hooks other than quest ${version} installs; run \`quest setup\`, then trust them again with /hooks in Codex`;
-		case "untrusted":
-			return `Codex skips Quest's hooks ${hooks.hooks.map((h) => `${h.key} (${h.status})`).join(", ")}; review and trust them with /hooks in Codex`;
+		case "untrusted": {
+			const disabled = hooks.hooks.some((h) => h.status === "disabled");
+			const untrusted = hooks.hooks.some((h) => h.status !== "disabled");
+			const fix = [untrusted ? "review and trust" : "", disabled ? "enable" : ""].filter(Boolean).join(" and ");
+			return `Codex skips Quest's hooks ${hooks.hooks.map((h) => `${h.key} (${h.status})`).join(", ")}; ${fix} them with /hooks in Codex`;
+		}
 		case "trusted":
 			return `Quest's Codex hooks in ${hooks.path} are installed and trusted`;
 		case "unknown":
@@ -184,10 +200,13 @@ export async function probe(env: NodeJS.ProcessEnv, path: string): Promise<Probe
 			const listed = await server.list(cwd);
 			const runs: HookRun[] = [];
 			let ranTool = false;
+			let turnStatus: unknown;
 			const turnDone = server.until((method, params) => {
 				if (method === "hook/completed") runs.push(hookRun(params));
 				if (method === "item/started" && isCommand(params)) ranTool = true;
-				return method === "turn/completed";
+				if (method !== "turn/completed") return false;
+				turnStatus = (params as { turn?: { status?: unknown } } | null)?.turn?.status;
+				return true;
 			});
 			// A failed request below fails this too; the await after it reports that.
 			turnDone.catch(() => {});
@@ -204,6 +223,9 @@ export async function probe(env: NodeJS.ProcessEnv, path: string): Promise<Probe
 				input: [{ type: "text", text: "Run the shell command `true` once, then reply ok.", text_elements: [] }],
 			});
 			await turnDone;
+			// A turn that failed before any command, as when logged out or over quota, says nothing about the hooks.
+			if (turnStatus !== "completed" && !ranTool)
+				throw new Error(`the probe's Codex turn ended ${JSON.stringify(turnStatus)} without running a command`);
 			return observe(listed, path, runs, ranTool);
 		});
 	} finally {

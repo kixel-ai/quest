@@ -44,8 +44,10 @@ function listed(path: string): ListedHook[] {
 		eventName: "sessionStart",
 		command: "dev-shell-hook codex",
 		sourcePath: path,
+		source: "user",
 		displayOrder: 0,
 		enabled: true,
+		currentHash: "sha256:user",
 		trustStatus: "trusted",
 	};
 	return [
@@ -58,8 +60,10 @@ function listed(path: string): ListedHook[] {
 				eventName: event,
 				command: CODEX_HOOK_COMMAND,
 				sourcePath: path,
+				source: "user",
 				displayOrder: index + 1,
 				enabled: true,
+				currentHash: `sha256:${index}`,
 				trustStatus: "trusted",
 			};
 		}),
@@ -95,6 +99,18 @@ test("a matcher or command another quest wrote is drifted", async () => {
 	expect(describe(drifted)).toContain("trust them again with /hooks");
 });
 
+test("another tool's group around Quest's, or a formatter's key order, is no drift", async () => {
+	const { target } = installed();
+	const settings = JSON.parse(readFileSync(target.path, "utf8"));
+	// Appended after Quest's SessionStart group, so Codex's index-keyed trust for Quest's hooks still holds.
+	settings.hooks.SessionStart.push({ hooks: [{ type: "command", command: "later-hook" }] });
+	settings.hooks.PreToolUse[0].hooks[0] = { command: CODEX_HOOK_COMMAND, type: "command" };
+	const { Stop, ...rest } = settings.hooks;
+	settings.hooks = { Stop, ...rest };
+	writeFileSync(target.path, JSON.stringify(settings));
+	expect(await codexHooks(target, async () => listed(target.path))).toEqual({ kind: "trusted", path: target.path });
+});
+
 test("a stale trusted hash, an untrusted hook, or a disabled one names each skipped hook", async () => {
 	const { target } = installed();
 	const hooks = listed(target.path);
@@ -114,6 +130,10 @@ test("a stale trusted hash, an untrusted hook, or a disabled one names each skip
 		],
 	});
 	expect(describe(result)).toContain(`${hooks[2]!.key} (modified)`);
+	expect(describe(result)).toContain("review and trust and enable them");
+	hooks[1]!.trustStatus = "trusted";
+	hooks[2]!.trustStatus = "trusted";
+	expect(describe(await codexHooks(target, async () => hooks))).toContain("; enable them with /hooks");
 });
 
 test("matching trusted or managed hashes are trusted, through a linked hooks.json too", async () => {
@@ -139,6 +159,10 @@ test("trust is unknown, never trusted, when Codex cannot be asked or lists other
 	// Codex reading another CODEX_HOME lists none of these hooks.
 	const elsewhere = listed(join(tempDir(), "hooks.json"));
 	expect((await codexHooks(target, async () => elsewhere)).kind).toBe("unknown");
+	// A status this quest does not know is no evidence of trust.
+	const renamed = listed(target.path);
+	renamed[1]!.trustStatus = "approved";
+	expect((await codexHooks(target, async () => renamed)).kind).toBe("unknown");
 	writeFileSync(target.path, "{");
 	expect((await codexHooks(target, never)).kind).toBe("unknown");
 });
@@ -171,7 +195,8 @@ test("quest records route --harness codex fails closed, naming the diagnosis", a
 		expect(stderr).toContain("Quest's Codex PreToolUse hook did not intercept this routing call:");
 		expect(stderr).toContain(`${join(home, "hooks.json")} lacks Quest's Codex hooks`);
 	} finally {
-		process.env.CODEX_HOME = saved;
+		if (saved === undefined) delete process.env.CODEX_HOME;
+		else process.env.CODEX_HOME = saved;
 	}
 });
 
