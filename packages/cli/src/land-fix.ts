@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import prompt from "../../../assets/land-fix.md";
 import { discoveryEnv } from "./git";
-import { programEnvironment, requireProgram } from "./program";
+import { programEnvironment, requireProgram, spawnPiped } from "./program";
 
 export class FixerAgentError extends Error {
 	constructor(readonly exitCode: number) {
@@ -451,7 +451,7 @@ function generateInput(root: string): { paths: string[]; command: string[] } | n
  * exit rather than a `close` event, which a child exiting during spawn can emit before a listener is attached.
  */
 export async function relayGenerator(
-	child: { exited: Promise<number>; signalCode: NodeJS.Signals | null; stdout: ReadableStream; stderr: ReadableStream },
+	child: Pick<ReturnType<typeof spawnPiped>, "exited" | "signalCode" | "stdout" | "stderr">,
 	out: NodeJS.WritableStream = process.stdout,
 	err: NodeJS.WritableStream = process.stderr,
 ) {
@@ -490,15 +490,7 @@ async function regenerate(root: string, numbers: number[], input: { paths: strin
 	const program = name.includes("/") ? resolve(root, name) : requireProgram(name, env);
 	// Piped rather than inherited, as the agent's output is, so the command cannot mark our pipes non-blocking.
 	// A multi-call program, such as nix-shell, a link to nix, picks what it runs by the name it was called by.
-	const child = Bun.spawn([program, ...args], {
-		argv0: name,
-		cwd: root,
-		env,
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
-		windowsHide: true,
-	});
+	const child = spawnPiped([program, ...args], { argv0: name, cwd: root, env, stdin: "ignore", detached: false });
 	await relayGenerator(child);
 	// A declared path the command left absent, with nothing tracked there, is no pathspec Git accepts.
 	const present = input.paths.filter((path) => existsSync(join(root, path)) || git("ls-files", "--", path) !== "");

@@ -17,6 +17,7 @@ import {
 	relayGenerator,
 } from "../packages/cli/src/land-fix";
 import { prepare } from "../packages/cli/src/land-fixer";
+import { spawnPiped } from "../packages/cli/src/program";
 import {
 	GenerateRefusal,
 	generatedBy,
@@ -275,7 +276,7 @@ describe("a generate pass", () => {
 describe("a generator's exit", () => {
 	/** Relay a command that has already exited, its output still unread in the pipes, as a fast child leaves it. */
 	async function exited(script: string) {
-		const child = Bun.spawn(["sh", "-c", script], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		const child = spawnPiped(["sh", "-c", script], { stdin: "ignore", env: process.env, detached: false });
 		await child.exited;
 		const capture = () => {
 			const stream = new PassThrough();
