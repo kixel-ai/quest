@@ -38,6 +38,7 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
+import { hostCpuFeatures } from "./cpu-features";
 import { GROUP_TREE } from "./gate";
 import { CANCEL_GRACE } from "./gate-lifetime";
 import { GitError, git } from "./git";
@@ -131,6 +132,8 @@ export interface TestIO {
 	entry?: string[];
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
+	/** This host's CPU instruction-set features, defaulting to what the host reports. */
+	cpuFeatures?: () => string[];
 }
 
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -845,6 +848,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (caching) {
 		const cargoInputs = new WeakMap<TreeFile[], Map<string, string>>();
 		const cargoHomes = new Map<string, CargoConfigs>();
+		// Read once, and only when a task keys on them, since a host may have no way to.
+		let cpuFeatures: string[] | undefined;
 		digestOf = (group, files, prior) => {
 			const { task, member } = group[0]!;
 			const isCargo = task.workspace === "cargo";
@@ -895,6 +900,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
 				version: isCargo ? 8 : 7,
 				system: `${process.arch}-${process.platform}`,
+				// Undefined, which JSON leaves out, keeps the keys of tasks that do not opt in.
+				cpu: task.cpuFeatures ? (cpuFeatures ??= (io.cpuFeatures ?? hostCpuFeatures)()) : undefined,
 				shell: shell.drv,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
