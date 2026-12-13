@@ -21,7 +21,8 @@ export function routeCommand(command = new Command("route")): Command {
 				"Repeat --passed in rank order, using these reasons: " +
 				PASSED_REASONS.join(", ") +
 				". Use missing when no supported dispatch path can run the entry. Run it as a standalone Bash call " +
-				"with quest setup's PreToolUse hook installed. Codex's trusted hook records it outside the sandbox, " +
+				"with quest setup's PreToolUse hook installed. Codex's trusted hook records it outside the sandbox; " +
+				"a Codex call that reaches quest instead fails, naming why Codex skipped the hook (see quest setup --status). " +
 				"Claude Code's hook supplies the session ID, and Antigravity reads ANTIGRAVITY_CONVERSATION_ID.",
 		)
 		.addOption(

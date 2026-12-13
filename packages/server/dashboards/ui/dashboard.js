@@ -294,6 +294,21 @@ const priceSwitch = () =>
 		],
 		price,
 	);
+function releases() {
+	return panel(
+		"Releases",
+		table(
+			["Upstream", "Latest stable", "Consumer", "Input", "Lag"],
+			D.releases.map((r) => [
+				e(r.upstream_repository),
+				link(github(r.upstream_repository) + "/releases/tag/" + encodeURIComponent(r.tag), e(r.tag)),
+				e(r.repository),
+				e(r.input_name),
+				r.current ? pill("Current", "green") : pill(duration(Number(r.lag_seconds)), "gold"),
+			]),
+		),
+	);
+}
 function overview() {
 	const toolbar = `<div class="line flow">${tabs(
 		"mode",
@@ -317,7 +332,7 @@ function overview() {
 		metrics() +
 		alertBar() +
 		`<div class="two"><div class="stack">${panel("Repositories " + count(allOpen.length), '<div id="matrix">' + repositoryTable() + "</div>", toolbar)}
- ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
+ ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
 	);
 }
 function quietHosts() {
@@ -398,8 +413,9 @@ function bigChart(k, c) {
 function chartPair(a, b) {
 	return `<div class="pair">${join([a, b], (k) => panel("", `<div class="pad">${bigChart(k, dimensions.find((x) => x[0] === k)?.[3])}</div>`))}</div>`;
 }
+const prCommand = (r, n) => "pr:" + encodeURIComponent(r) + ":" + n;
 function linkPR(r, n) {
-	return !n ? "—" : link(github(r) + "/pull/" + n, "PR " + n);
+	return !n ? "—" : button(prCommand(r, n), "PR " + n, "blue");
 }
 const buttonRepo = (r) => {
 	let p = projects.find((x) => x.r === r);
@@ -407,7 +423,7 @@ const buttonRepo = (r) => {
 };
 function prList(ps) {
 	return ps.length
-		? `<div class="list">${join(ps, (p) => action(p.w ? "answer" : "queue", p.w ? "gold" : status[p.s][1], e(p.t), slug(p.r) + " · PR " + p.n + " · " + (p.w ? p.w + (p.w === 1 ? " wait" : " waits") : p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0]) + " · " + age(p.u), "pr:" + allP.indexOf(p)))}</div>`
+		? `<div class="list">${join(ps, (p) => action(p.w ? "answer" : "queue", p.w ? "gold" : status[p.s][1], e(p.t), slug(p.r) + " · PR " + p.n + " · " + (p.w ? p.w + (p.w === 1 ? " wait" : " waits") : p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0]) + " · " + age(p.u), prCommand(p.r, p.n)))}</div>`
 		: empty("No open PRs match this view.");
 }
 const repoSelect = () =>
@@ -618,7 +634,7 @@ function watch() {
 			`<div class="split"><h2 class="title"><span class="dot ${c}"></span>${k} ${count(items.length)}</h2>${items.length > 5 ? button(k === "Open PR waits" ? "inbox" : k === "Open drafts" ? "drafts" : "dropped", "View all", "small muted") : ""}</div>` +
 				join(items.slice(0, 5), (p) =>
 					button(
-						"pr:" + allP.indexOf(p),
+						prCommand(p.r, p.n),
 						`<div class="split">${repo(p.r)}<small>${age(p.u || p.x)}</small></div><b>${e(p.t)}</b><div class="split"><small>${"PR " + p.n + " · " + (p.w ? p.w + " waits" : e(p.o || "No review yet"))}</small>${icon("chev", 13)}</div>`,
 						"slot",
 					),
@@ -1257,15 +1273,15 @@ function showReport(id) {
 	);
 	const result = $("result");
 	result.closest(".sheet").classList.add("report");
-	let seq = 0;
-	const run = async (offset = 0) => {
-		const request = ++seq;
-		const params = new URLSearchParams({ offset });
-		for (const key of report.filters) params.set(key, $(key).value);
-		result.innerHTML = note("Loading…");
-		try {
-			const { rows, more } = await fetchData("/reports/" + id + "?" + params);
-			if (request !== seq) return;
+	const run = reportPages(
+		result,
+		id,
+		() => {
+			const params = new URLSearchParams();
+			for (const key of report.filters) params.set(key, $(key).value);
+			return params;
+		},
+		(rows) => {
 			const cols = Object.keys(rows[0] || {});
 			const cell = (key, x) =>
 				x == null
@@ -1275,23 +1291,44 @@ function showReport(id) {
 						: typeof x === "number"
 							? num(x)
 							: e(typeof x === "object" ? JSON.stringify(x) : x);
+			return table(
+				cols.map((k) => e(k.replaceAll("_", " "))),
+				rows.map((row) =>
+					cols.map((k) =>
+						k === "number" && row.repository ? linkPR(row.repository, row.number) : cell(k, row[k]),
+					),
+				),
+			);
+		},
+	);
+	$("filters").onsubmit = (ev) => {
+		ev.preventDefault();
+		void run();
+	};
+	if (!report.filters.includes("pr")) void run();
+}
+function reportPages(result, id, filters, renderRows) {
+	let seq = 0;
+	const run = async (offset = 0) => {
+		const request = ++seq;
+		const params = filters();
+		params.set("offset", offset);
+		result.innerHTML = note("Loading…");
+		try {
+			const { rows, more } = await fetchData("/reports/" + id + "?" + params);
+			if (request !== seq) return;
 			result.innerHTML =
-				table(
-					cols.map((k) => e(k.replaceAll("_", " "))),
-					rows.map((row) => cols.map((k) => cell(k, row[k]))),
-				) +
-				`<div class="split pad">${offset ? '<button id="prev">← Previous</button>' : ""}<small>${rows.length ? num(offset + 1) + " – " + num(offset + rows.length) : ""}</small>${more ? '<button id="next">Next →</button>' : ""}</div>`;
+				renderRows(rows) +
+				(!offset && !more
+					? ""
+					: `<div class="split pad">${offset ? '<button id="prev">← Previous</button>' : ""}<small>${rows.length ? num(offset + 1) + " – " + num(offset + rows.length) : ""}</small>${more ? '<button id="next">Next →</button>' : ""}</div>`);
 			result.querySelector("#prev")?.addEventListener("click", () => run(offset - 100));
 			result.querySelector("#next")?.addEventListener("click", () => run(offset + 100));
 		} catch {
 			if (request === seq) result.innerHTML = notice("Report unavailable. Check the filters and retry.");
 		}
 	};
-	$("filters").onsubmit = (ev) => {
-		ev.preventDefault();
-		void run();
-	};
-	if (!report.filters.includes("pr")) void run();
+	return run;
 }
 function other() {
 	return { watch, queue: pipeline, perf: performancePage, data: sources, cost: budget, models, quality, activity }[
@@ -1503,16 +1540,21 @@ function repoSheet(v, kind) {
 						: ""),
 	);
 }
-function showPR(p) {
-	const q = allQ.find((x) => x.pr === p),
-		ev = D.traffic.filter((x) => x.r === p.r && x.n === p.n);
+function showPR(r, n) {
+	const p = allP.find((x) => x.r === r && x.n === n);
+	const q = p && allQ.find((x) => x.pr === p);
+	const ev = D.traffic.filter((x) => x.r === r && x.n === n);
 	openSheet(
-		repo(p.r),
-		`<h2>${e(p.t)}</h2><div class="split">${pill(p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0], status[p.s][1])}${linkPR(p.r, p.n)}</div>` +
-			panel(
-				"Status",
-				`<div class="stack pad divider"><div class="split"><small>Review</small>${e(p.o || "Not reported")}</div><div class="split"><small>Open waits</small>${p.w}</div>${join(p.waits, (w) => "<p>" + e(w) + "</p>")}<div class="split"><small>Updated</small>${age(p.u)} ago</div>${p.w ? link(github(p.r) + "/pull/" + p.n, "Read waiting items on GitHub") : ""}</div>`,
-			) +
+		repo(r) + " · PR " + n,
+		`<div class="split">${p ? pill(p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0], status[p.s][1]) : ""}${r.includes(" ") ? "" : link(github(r) + "/pull/" + n, "Open on GitHub")}</div>` +
+			`<h2 id="prTitle">${e(p?.t)}</h2><div id="prSummary" class="stack">${note("Loading…")}</div>` +
+			(p
+				? panel(
+						"Status",
+						`<div class="stack pad divider"><div class="split"><small>Review</small>${e(p.o || "Not reported")}</div><div class="split"><small>Open waits</small>${p.w}</div>${join(p.waits, (w) => "<p>" + e(w) + "</p>")}<div class="split"><small>Updated</small>${age(p.u)} ago</div>${p.w ? link(github(p.r) + "/pull/" + p.n, "Read waiting items on GitHub") : ""}</div>`,
+					)
+				: "") +
+			panel("Timeline · UTC", '<div id="prEvents"></div>') +
 			(q
 				? panel("Quest", list(action("book", "gold", title(q.t), e(q.m) + " · " + e(q.z), "quest:" + q.id)))
 				: "") +
@@ -1529,6 +1571,67 @@ function showPR(p) {
 					)
 				: ""),
 	);
+
+	const filters = () => new URLSearchParams({ repo: r, pr: n });
+	const summary = $("prSummary"),
+		heading = $("prTitle");
+	const ms = (x) => (x == null ? "—" : x < 1000 ? num(x) + " ms" : duration(x / 1000));
+	const metrics = (values) => table(["Measure", "Value"], Object.entries(values));
+	void Promise.all(["prLifecycle", "prWaits", "prSpend"].map((id) => fetchData("/reports/" + id + "?" + filters())))
+		.then(([life, waits, spend]) => {
+			const a = life.rows[0],
+				w = waits.rows[0],
+				c = spend.rows[0];
+			if (a) heading.textContent = a.title;
+			const cost = (key) => (c[key + "_complete"] === false ? "≥ " : "") + money(c[key]);
+			summary.innerHTML =
+				(a && w
+					? panel(
+							"Lifecycle",
+							metrics({
+								Total: ms(w.total_ms),
+								Claim: ms(a.claim_ms),
+								Implementation: ms(a.implement_ms),
+								"Review window": ms(a.review_ms),
+								"Review active": ms(a.review_active_ms),
+								"Review gaps": ms(a.review_gap_ms),
+								"Reviewer sessions (sum)": ms(a.review_session_ms),
+								"Post-review": ms(a.post_review_ms),
+								"Merge queue": ms(a.queue_ms),
+							}),
+						) +
+						panel(
+							"Overlapping time",
+							metrics({
+								Iteration: ms(w.iterate_ms),
+								Decisions: ms(w.decision_wait_ms),
+								"Person waits": ms(w.person_wait_ms),
+								"Queue waits": ms(w.queue_wait_ms),
+							}),
+						)
+					: note("No lifecycle recorded.")) +
+				(c
+					? panel(
+							"Lifetime API cost",
+							metrics({ PR: cost("spend_usd"), Fixes: cost("fix_usd"), Total: cost("total_usd") }),
+						)
+					: note("No cost recorded."));
+		})
+		.catch(() => {
+			summary.innerHTML = notice("PR summary unavailable.");
+		});
+	const run = reportPages($("prEvents"), "prTimeline", filters, (rows) =>
+		rows.length
+			? list(
+					join(
+						rows,
+						(x) =>
+							`<div class="trace"><div class="split"><b>${e(x.kind)} · ${e(x.status)}</b><small>${ms(x.duration_ms)}</small></div><small>${e(x.at)}${x.end_at ? " → " + e(x.end_at) : ""}</small><p>${e(x.actor)}</p><p class="muted">${e(x.detail)}</p></div>`,
+					),
+				)
+			: empty("No events recorded."),
+	);
+	void run();
 }
 function showQuest(q) {
 	const [name, c, m] = status[q.s],
@@ -1621,7 +1724,7 @@ function dispatch(command) {
 	if (key === "repo") return repoSheet(v, b);
 	if (key === "host") return hostSheet(+a);
 	if (key === "quest") return showQuest(allQ[a]);
-	if (key === "pr") return showPR(allP[a]);
+	if (key === "pr") return showPR(decodeURIComponent(a), +b);
 	if (key === "inbox" || key === "dropped" || key === "drafts") {
 		const ps =
 			key === "inbox" ? openWaits() : key === "dropped" ? droppedPRs() : activePRs().filter((x) => x.d && !x.w);

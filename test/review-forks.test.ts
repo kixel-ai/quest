@@ -464,6 +464,11 @@ fakes(
 
 			stubEnv("QUEST_INGEST_URL", QUERY);
 			stubEnv("QUEST_QUERY_TOKEN", "reader");
+			// A default review seats no model a writer can outrank, so it reads no writers at all.
+			rows = [writer("claude-opus-5-5", 2)];
+			expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
+			expect(asked).toEqual([]);
+
 			rows = [writer("claude-sonnet-5-5", 1), writer("claude-opus-5-5", 2)];
 			const avoided = await quest(...sonnet);
 			expect(avoided.code).toBe(2);
@@ -542,7 +547,7 @@ fakes("a review uses the PR's Implementer models when the writer query is unavai
 	try {
 		const continued = await quest(...args);
 		expect(continued.code, continued.stderr).toBe(0);
-		expect(continued.stderr).toContain(warning);
+		expect(continued.stderr).not.toContain(warning);
 		expect(continued.stdout).toContain("reviewer codex gpt-6.3-astra");
 		for (const size of [[], ["--size", "S"]]) {
 			const avoided = await quest(...args, ...size, "--harness", "claude", "--model", "claude-sonnet-5-5");
@@ -884,7 +889,7 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 	}
 });
 
-fakes("--accept records the findings of a lone harness's level L round", async () => {
+fakes("--accept refuses the findings of a lone harness's level L round", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const head = git(s.repo, "rev-parse", "HEAD");
@@ -895,13 +900,11 @@ fakes("--accept records the findings of a lone harness's level L round", async (
 		expect(reviewed.level).toBe("L");
 		const calls = s.calls().length;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
-		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(accepted.code, accepted.stderr).toBe(2);
+		expect(accepted.stderr).toContain("second reviewer");
 		expect(s.calls()).toHaveLength(calls);
 		expect(reviewed.rounds).toMatchObject([{ reviewer: "codex", head }]);
-		expect(writes.posts.at(-1)!.runs).toMatchObject([
-			{ head, outcome: "findings accepted", rounds: [{ round: 1 }] },
-		]);
-		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
 	} finally {
 		unstubAllGlobals();
 	}

@@ -3,6 +3,9 @@
 // n for number or count, x for time, t for title and s for state.
 export const pages = {
 	overview: {
+		releases: `SELECT upstream_repository, tag, repository, input_name, current, lag_seconds
+    FROM ui_release_propagation
+    ORDER BY upstream_repository, current, repository, input_name`,
 		repositories: `SELECT r.shown AS r, a.archived AS archived, s.began AS seeded,
      t.last_push AS tree, p.last_pull AS pull
     FROM v_repositories r

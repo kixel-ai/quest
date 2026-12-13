@@ -56,6 +56,9 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 export const weaker = (reviewer: string, writer: string): boolean =>
 	reviewer !== writer && reviewer === "claude-sonnet-5-5";
 
+/** Whether some writer's model can make `model` {@link weaker}; without one, no writer's record can avoid it. */
+export const outrankable = (model: string): boolean => weaker(model, "");
+
 /**
  * Whether an entry runs model `model` or a {@link weaker} one, as `--exclude-model` avoids. `model` is a listed
  * model's ID, so callers pass a record's or flag's spelling through `canonicalModel` first.

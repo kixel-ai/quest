@@ -69,6 +69,7 @@ import {
 	type Shift,
 	fill,
 	higher,
+	outrankable,
 	reviewShift,
 	shifted,
 	unfit,
@@ -99,6 +100,10 @@ import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
+
+/** A policy refusal ends the run, including a question that normally tries another provider. */
+class ProviderRefusal extends Error {}
+
 /** No model could answer a question, with the turns that replied unusably, which the caller may still count. */
 export class UnansweredError extends ReviewInputError {
 	constructor(
@@ -273,6 +278,9 @@ export interface Round {
 	closed?: { finding: number; reason: string }[];
 }
 
+// Earlier CLIs could save a zero with no findings after a failed review.
+const unread = (round: Round) => round.score === 0 && round.findings.length === 0 && round.notes.length === 0;
+
 /** The findings of `round` that still hold its head: all but those the tiebreaker closed. */
 export const openFindings = (round: Pick<Round, "findings" | "closed">): Finding[] =>
 	openIndexed(round).map((each) => each.finding);
@@ -285,8 +293,9 @@ export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "fi
 const FINDINGS = {
 	type: "object",
 	additionalProperties: false,
-	required: ["score", "rationale", "recommendation", "findings"],
+	required: ["reviewed", "score", "rationale", "recommendation", "findings"],
 	properties: {
+		reviewed: { type: "boolean" },
 		score: { type: "integer", minimum: 0, maximum: 10 },
 		rationale: { type: "string" },
 		recommendation: { type: ["string", "null"] },
@@ -675,6 +684,8 @@ export interface Tally {
 
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
 export interface Reviewed {
+	/** The level requires a seat absent from this run. */
+	partial?: true;
 	/** Each reviewer's round. */
 	rounds: Round[];
 	tallies: Tally[];
@@ -1021,6 +1032,8 @@ interface Reply {
 	error?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
+	/** The CLI ended without the final result event, so `error` is only the reader's fallback, not the CLI's own. */
+	noResult?: true;
 	/**
 	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
@@ -1234,12 +1247,19 @@ const claude: Reviewer = {
 			},
 			reply(code, stderr) {
 				const reply = text(result?.result);
-				const failed = code !== 0 || result === undefined || result.is_error === true;
 				// Only the CLI's own error, never a reply the model wrote, which may quote a limit's message.
-				const error = result?.is_error === true ? (reply ?? "") : "";
-				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`))
+				const error =
+					result?.is_error === true || result?.api_error_status != null
+						? reply || "claude reported an error"
+						: undefined;
+				if (
+					(code !== 0 || result === undefined || error !== undefined) &&
+					!limited &&
+					LIMIT.test(`${error ?? ""}\n${stderr}`)
+				)
 					limited = { until: null, outranksLogin: false };
-				if (result === undefined) return { session, error: "claude printed no result", limited };
+				if (result === undefined)
+					return { session, error: "claude printed no result", noResult: true, limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
 				input += count(usage.cache_creation_input_tokens);
@@ -1261,7 +1281,7 @@ const claude: Reviewer = {
 					text: text(result.result),
 					structured: result.structured_output,
 					usage: { input, cached, output },
-					error: result.is_error === true ? (text(result.result) ?? "claude reported an error") : undefined,
+					error,
 					status: typeof result.api_error_status === "number" ? result.api_error_status : undefined,
 					limited,
 				};
@@ -1467,7 +1487,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
 		const started = await sandboxed("exit 0");
 		if (started.code !== 0) {
-			const code = started.code >>> 0;
+			const code = (started.code ?? 1) >>> 0;
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
 			const said = started.stderr.trim();
 			throw unavailable(
@@ -2169,6 +2189,7 @@ const agy: Asker = {
 				if (result === undefined)
 					return {
 						error: "agy printed no result",
+						noResult: true,
 						session,
 						...(steps.size > 0 && { usage }),
 						limited: limit(stderr),
@@ -2264,7 +2285,7 @@ async function run(
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
-): Promise<{ code: number; stderr: string }> {
+): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string }> {
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
@@ -2336,13 +2357,18 @@ async function run(
 		]);
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
-		// A CLI ended by a signal has no exit code, and fails.
-		return { code: child.exitCode ?? 1, stderr };
+		// The code is null when a signal ended the CLI.
+		return { code: child.exitCode, signal: child.signalCode, stderr };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
 		signal?.removeEventListener("abort", stop);
 		clearTimeout(killing);
 	}
+}
+
+/** How a CLI ended, for an error message: its exit status, or the signal that killed it. */
+function ended({ code, signal }: { code: number | null; signal: NodeJS.Signals | number | null }): string {
+	return signal !== null || code === null ? `terminated by signal ${signal ?? "unknown"}` : `exit status ${code}`;
 }
 
 /** Read `stream` as UTF-8 text, a chunk at a time. */
@@ -2445,11 +2471,12 @@ async function prepare(
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
 			const sandbox = reviewer.sandbox?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
+			const exit = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
 				reader,
 				signal,
 				sandbox: sandbox?.profile,
 			});
+			const { code, stderr } = exit;
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2457,7 +2484,7 @@ async function prepare(
 				throw new ReviewerUnavailableError(
 					harness,
 					"unavailable",
-					`\`${reviewer.status.join(" ")}\` failed: ${output || `exit ${code}`}`,
+					`\`${reviewer.status.join(" ")}\` failed: ${output || ended(exit)}`,
 				);
 			return code === 0;
 		} finally {
@@ -2514,9 +2541,9 @@ export async function reviewerEnvironment(
 }
 
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
-async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<Reply> {
+async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
-	let ran: { code: number; stderr: string };
+	let ran: Awaited<ReturnType<typeof run>>;
 	try {
 		const at = call.workspace?.cwd ?? cwd;
 		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
@@ -2535,10 +2562,15 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	} finally {
 		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
-	const { code, stderr } = ran;
+	const { stderr } = ran;
+	// A CLI ended by a signal has no exit code, and fails.
+	const code = ran.code ?? 1;
 	const reply = reader.reply(code, stderr);
+	// Some CLIs report provider failures as ordinary messages on successful exits.
+	const message = reply.text?.trim() ?? "";
+	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 	if (code !== 0 || reply.error !== undefined) {
-		const error = failure(cli, call, model, reply, stderr, code);
+		const error = failure(cli, call, model, reply, stderr, ran, phase);
 		// A rejected login spent nothing; a limit or any other failure may have.
 		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
@@ -2550,8 +2582,31 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	return reply;
 }
 
-/** Why a turn failed: logged out, at its usage limit, or the CLI's own error. */
-function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
+// Match provider diagnostics, not a finding that quotes one from the diff.
+const API_ERROR =
+	/^(?:API Error:|Unknown (?:slash )?command:|Error (?:running|executing) (?:slash command|\/code-review))/i;
+const LOGIN_ERROR =
+	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|Login expired|401 Unauthorized|Authentication failed|Please sign in)/i;
+const POLICY =
+	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+
+/** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
+function failure(
+	cli: Cli,
+	call: Turn,
+	model: string,
+	reply: Reply,
+	stderr: string,
+	exit: Awaited<ReturnType<typeof run>>,
+	phase: string,
+): Error {
+	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
+	if (LOGIN_ERROR.test(reply.error ?? ""))
+		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
+	if (reply.status === 403 || POLICY.test(reply.error?.trim() ?? ""))
+		return new ProviderRefusal(
+			`${cli.harness} failed: provider refused the request${reply.status === 403 || reply.error?.includes("403") ? " (403)" : ""}`,
+		);
 	// A login can expire or be revoked while the status check still passes. A CLI may report it
 	// only on stderr, behind a reader's fallback error such as "claude printed no result".
 	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
@@ -2561,11 +2616,20 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
+	if (reply.noResult) return new Error(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
-	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
+	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
 	return new Error(message);
+}
+
+/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+export class UnreviewedError extends Error {
+	constructor() {
+		super("the reviewer did not review the head; no completed verdict");
+	}
 }
 
 /**
@@ -2574,8 +2638,11 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
+	// Checked before any other field, so no reply saying it did not review reaches a repair turn.
+	if (fields?.reviewed === false) throw new UnreviewedError();
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
+	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0)) throw new UnreviewedError();
 	const score = fields!.score;
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
@@ -2781,6 +2848,8 @@ const SEVERITY =
 	"in a later round.";
 
 const REPORT =
+	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
+	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`. " +
 	`${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
@@ -2980,6 +3049,24 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 			"Read no files and run no commands: the review above already holds every finding, its severity, and the score.",
 		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in `earlier`, as your review did,")] : []),
 		REPORT,
+	].join("\n\n");
+}
+
+/** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
+export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
+	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
+	return [
+		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
+		"Read no files, run no commands, and do not review again: report the review you already completed as JSON " +
+			"matching exactly this schema, with its field names as given:\n\n" +
+			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
+		...(earlier > 0
+			? [
+					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
+						"with a `disposition` and a `reason`, and for each one left `open`, report a finding above low whose " +
+						"`carries` is that number.",
+				]
+			: []),
 	].join("\n\n");
 }
 
@@ -3515,6 +3602,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 				),
 				question.cwd,
 				entry.model,
+				question.who,
 			);
 		} catch (error) {
 			// A turn that failed after opening its session still spent tokens there.
@@ -3525,7 +3613,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
 				skipped.push({ ...entry, reason: error.reason });
-			} else if (question.failover && !question.signal?.aborted) {
+			} else if (!(error instanceof ProviderRefusal) && question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
 				skipped.push({ ...entry, reason: "failed" });
 			} else throw error;
@@ -3632,8 +3720,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const record = options.size === undefined ? await readModels() : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
+	// Writers only avoid a model that some writer outranks, so a run whose candidates (the size's lists and a named
+	// --model) hold none skips the transcript and Kixel Quest reads.
+	const candidates = [
+		...Object.values(REVIEWS).flatMap((ladder) => ladder.models.map((e) => e.model)),
+		options.model,
+	];
 	const writers =
-		(options.exclude ?? []).length > 0 || options.accept !== undefined
+		(options.exclude ?? []).length > 0 ||
+		options.accept !== undefined ||
+		!candidates.some((model) => model !== undefined && outrankable(canonicalModel(model)))
 			? []
 			: ((await deps.writers?.(checked, async () => (options.size === undefined ? record : readModels()))) ?? []);
 	const avoided = authored(options, writers);
@@ -3828,6 +3924,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				`the PR body changed since ${head} was last reviewed; review it again before accepting its findings`,
 			);
 		const last = accepting.map((session) => session.last);
+		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
 		// Reported too, since the rounds were reviewed at it, as at a planned size this run does not read.
@@ -3846,15 +3943,20 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			throw new ReviewInputError(
 				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
 			);
-		if (!accepting.every((session) => session.rounds.at(-1)!.alone === true)) {
-			const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
-				(seat) => !last.some((round) => round.seat === seat),
+		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
+			(seat) => !last.some((round) => round.seat === seat),
+		);
+		if (missing !== undefined)
+			throw new ReviewInputError(
+				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 			);
-			if (missing !== undefined)
-				throw new ReviewInputError(
-					`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
-				);
-		}
+		if (
+			REVIEWS[needed].seats > 1 &&
+			!accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone)
+		)
+			throw new ReviewInputError(
+				"the level's first reviewer must review this head without --harness before acceptance",
+			);
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
 		const handBacks = tiebreaks.filter(holdsDiff);
@@ -4093,6 +4195,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	store(null);
 	return {
 		rounds,
+		...(rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
 		explored,
@@ -4724,6 +4827,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const same =
 		previous !== undefined &&
 		last !== undefined &&
+		!unread(last) &&
 		sameSeat(stored!, { reviewer: harness, seat: role }) &&
 		stored!.given.instructions === given.instructions &&
 		stored!.given.rules === given.rules &&
@@ -4790,11 +4894,12 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
-		const done = await turn(cli, call, root, context.model);
+		const done = await turn(cli, call, root, context.model, phase);
 		if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
 		return done;
 	};
 	let reply: Reply;
+	let checked: Verdict;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
@@ -4808,6 +4913,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
+			if (!opened.text?.trim()) throw new Error(`${cli.harness} produced no review output`);
 			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
 		} else {
 			const since = `${previous!.head} ${change.head}`;
@@ -4837,6 +4943,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = reply.session;
 		}
+		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
+		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
+		// review the head fails closed, since a reformat would only invent a verdict.
+		try {
+			checked = verdict(reply, earlier.length, first);
+		} catch (error) {
+			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
+			const prompt = repairPrompt(error.message, replySchema, earlier.length, first);
+			reply = await step(reviewer.resume(context, session, prompt), "findings");
+			try {
+				checked = verdict(reply, earlier.length, first);
+			} catch (repaired) {
+				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+			}
+		}
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
@@ -4855,7 +4977,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	}
 	// Either turn that failed threw, so a session is open here.
 	const sessionId = session!;
-	const { score, rationale, recommendation, findings: all, earlier: answers } = verdict(reply, earlier.length, first);
+	const { score, rationale, recommendation, findings: all, earlier: answers } = checked;
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");

@@ -60,12 +60,13 @@ const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
 	reason: "Checked against the head.",
 }));
-let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
+let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
 	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
-	const final = JSON.parse(reply);
+	const final = { reviewed: true, ...JSON.parse(reply) };
+	reply = JSON.stringify(final);
 	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
 	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
 	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
@@ -125,8 +126,9 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
+ * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
@@ -171,6 +173,18 @@ if (rejected) {
 const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
 const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
 const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+// FAKE_NO_RESULT_TURN limits it to the findings turn.
+if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)) {
+	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
+	endsWithoutResult();
+}
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
 if (process.env.FAKE_QUOTED && findingsTurn) {
 	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
@@ -207,6 +221,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema") && !findings
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
+		...JSON.parse(process.env.FAKE_REVIEW_RESULT ?? "{}"),
 		usage,
 		modelUsage: {
 			"claude-small": { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
@@ -256,6 +271,7 @@ if (pid ? !fs.existsSync(pid) : ready) {
 		if (ready) fs.readFileSync(ready + ".waiting");
 		else slowExit();
 		fs.writeFileSync(pid, String(process.pid));
+		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
@@ -390,6 +406,14 @@ const fail = (error) => {
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+if (fake("FAKE_NO_RESULT")) endsWithoutResult();
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
@@ -518,6 +542,7 @@ export function setup(
 		"FAKE_HANG",
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",
+		"FAKE_HANG_READY",
 		"FAKE_DISPOSITION",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
