@@ -17,7 +17,7 @@ Decided 2026-12-12 (maintainer, `/quest-plan`):
 Implementation design (`packages/cli/src/review.ts`, `packages/cli/src/review-record.ts`, `packages/cli/src/main.ts`, `assets/AGENTS.md`, `assets/skills/review.md`, `assets/skills/iterate.md`, `README.md`):
 
 1. **CLI flag & PR resolution (`packages/cli/src/main.ts`, `packages/cli/src/review.ts`, `packages/cli/src/review-record.ts`):**
-   - Accept `--pr <number|url>` on `quest review` (refusing conflicting branch/head selectors such as `--branch`, and `--head` if `/quest/m2/review-range.md` has landed).
+   - Accept `--pr <number|url>` on `quest review` (refusing conflicting branch/head selectors such as `--branch` and `--head`).
    - Resolve the PR directly by number/URL from GitHub (recording its exact `headRefOid`, `headRefName`, `baseRefName`, base repository, author write permission, and body) and plumb that resolved PR through `openPull` / `pullContributor` / `pullModels` / `pullBody` / `pullOn` / status attestation rather than requiring `HEAD` to contain the PR head or searching open PRs by branch name, so contributor fork PRs whose head branch collides with a base branch name (such as `fork:main`) resolve unambiguously.
    - Resolve the base remote from the remote matching the PR's base repository (or `--base <remote>/<branch>` when given, following `parseBase`/`upstream` in `packages/cli/src/review-record.ts`) instead of hardcoding `origin`, so clones where `origin` is a fork and `upstream` is the base repository fetch the right base.
    - Fetch the PR head (`refs/pull/<number>/head`) into a quest-owned ref (`refs/quest/pr/<number>`, keeping previously reviewed heads reachable across `git gc` for incremental rounds) and fetch the base ref (`<base-remote>/<baseRefName>`) into the repository's object store without touching the caller's `HEAD`, index, or working tree. Verify the fetched commit matches the resolved `headRefOid` (failing loudly on race/force-push rather than reviewing a different commit than the PR body/metadata came from).
@@ -39,4 +39,4 @@ Implementation design (`packages/cli/src/review.ts`, `packages/cli/src/review-re
 
 ## Related
 
-- [Offline commit-range review for mesh reviewer hosts](/quest/m2/review-range.md) - [kixel-ai/quest#1897](https://github.com/kixel-ai/quest/pull/1897) introduces the safe `--no-checkout` + `--attr-source=<empty-tree>` detached worktree helper that `--pr` should share or match
+- [kixel-ai/quest#1897](https://github.com/kixel-ai/quest/pull/1897) - its offline `--head` range review checks the head out with `exportHead(root, head, into, "keep")`, a scratch repository borrowing the repository's objects that reads no configuration, attributes, or hooks, which `--pr` should share
