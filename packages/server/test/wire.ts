@@ -114,6 +114,7 @@ const HOUR_START = Math.floor(NOW / HOUR) * HOUR - HOUR;
 const SESSION = "0d8f2c1e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 
+type QuotaSample = Body<"subscription-quota">["samples"][number];
 /** A seven-day sample; the quota variants start from it with one seat field replaced. */
 const quotaSample = {
 	at: iso(NOW - MINUTE),
@@ -126,14 +127,7 @@ const quotaSample = {
 	monthly_usd: 100,
 	share_of_weekly: null,
 	grant_claim: null,
-} satisfies Body<"subscription-quota">["samples"][number];
-const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
-	samples: [{ ...quotaSample, ...seat }],
-});
-const claude = quota({ provider: "claude", pool: "claude" });
-const codex = quota({ provider: "codex", pool: "codex" });
-// Antigravity's pools both come from one seat, so a pool variant keeps its provider.
-const gemini = quota({ provider: "antigravity", pool: "gemini" });
+} satisfies QuotaSample;
 
 const usage = {
 	cpuMs: 1,
@@ -749,11 +743,11 @@ export const CANONICAL = {
 				},
 			],
 		},
-		// A sample claiming no grant, and one with no reset or price; the parser reads an omitted `grant_claim` as null,
-		// which skew.test.ts's round trip would not match, so the payload names it.
+		// A sample leaving `grant_claim` out, as senders do and the parser reads as null, which its output type always
+		// names (so the cast); one with no reset or price. skew.test.ts's round trip expects that null.
 		{
 			samples: [
-				{ ...quotaSample, window: "five_hour" },
+				{ ...quotaSample, window: "five_hour", grant_claim: undefined } as unknown as QuotaSample,
 				{ ...quotaSample, resets_at: null, monthly_usd: null },
 			],
 		},
@@ -782,6 +776,14 @@ const ROLES = {
 } as const;
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { claude: null, codex: null } as const;
+
+const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
+	samples: [{ ...quotaSample, ...seat }],
+});
+const claude = quota({ provider: "claude", pool: "claude" });
+const codex = quota({ provider: "codex", pool: "codex" });
+// Antigravity's pools both come from one seat, so a pool variant keeps its provider.
+const gemini = quota({ provider: "antigravity", pool: "gemini" });
 
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
