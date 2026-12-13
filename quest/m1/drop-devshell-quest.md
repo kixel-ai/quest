@@ -17,7 +17,7 @@ Implementation guidance:
   - Update `mkFlake` comments and `flake.nix`'s `mkFlake` checks (`fixtureOf`, verifying `devShells` no longer inject `quest` while `checks.quest` still runs `quest --root ${self} check`).
   - Keep `kixel-ai/quest`'s own development guidance (`bun run --silent quest` in this checkout, host-installed `quest` for `quest review` / `quest merge`).
 - **Setup and user docs (`SETUP.md`, `docs/getting-started.md`, `docs/windows.md`, `README.md`):**
-  - Replace `SETUP.md`'s "Install and pin" section with global/host installation: `nix profile add github:kixel-ai/quest` (or tracking `main`), `mise use -g github:kixel-ai/quest@latest`, or the standalone shell installer / verified Windows ZIP.
+  - Replace `SETUP.md`'s "Install and pin" section with global/host installation: `nix profile add github:kixel-ai/quest` (or tracking `main`), `mise use -g github:kixel-ai/quest@latest`, or the standalone shell installer / verified Windows ZIP—explicitly keeping `SETUP.md`'s ask-first rule requiring the user's consent before modifying their global environment.
   - Document keeping `quest` in `flake.nix` *only* when a repository uses `quest.lib.mkFlake` / `nixpkgs.follows` (and `nix run github:kixel-ai/quest -- check` for hosted-runner workflows that lack a host-installed `quest`), never adding `quest.packages.${system}.default` to `devShells`.
   - Update the Uninstall section in `SETUP.md` and `docs/windows.md` to match.
 - Verification: `just check`, `just test`, and `nix flake check` (confirming `mkFlake` devShells omit `quest` and `checks.quest` still passes).
