@@ -1081,9 +1081,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const script = ["-eo", "pipefail", "-c", task.run];
 		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
-		return "develop" in runtime
-			? inShell(runtime.develop, [...launch, "bash", ...script])
-			: [...launch, runtime.bash, ...script];
+		if (!("develop" in runtime)) return [...launch, runtime.bash, ...script];
+		// `envOf` stripped the caller's CI, but the dev shell may set it again.
+		const unset = task.ci ? [] : ["env", "-u", "CI"];
+		return inShell(runtime.develop, [...unset, ...launch, "bash", ...script]);
 	};
 
 	const outcomes = new Map<Unit, Outcome>();

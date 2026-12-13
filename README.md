@@ -2165,7 +2165,9 @@ A task with `ci = false`, its own or `[repo] ci`'s, never gets the caller's
 (`CI=true`) serves a host without `CI` on the same commit; set it only on a task
 whose result `CI` cannot change, such as one without snapshot tests that `CI`
 makes strict. Such a task cannot name `CI` in `pass` or `environment`; one that
-sets `ci = true` keeps it over `[repo] ci = false`.
+sets `ci = true` keeps it over `[repo] ci = false`. Its digest covers those of
+the tasks it runs after, so they need `ci = false` too for its pass to be
+shared.
 
 Every `QUEST_TASK_CACHE_*` variable and the Actions OIDC request variables
 (`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
