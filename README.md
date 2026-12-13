@@ -396,12 +396,16 @@ them broken.
 ```sh
 quest mv quest/m0/export.md quest/m1/export.md
 quest mv quest/m0/drain quest/m1/drain
+quest mv quest/m0/export.md quest/m0/drain quest/m1
 quest rm quest/m0/download.md
 quest rm -r quest/m1/drain
 ```
 
-`mv` rewrites every root-absolute link to the moved path, and to everything
-under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
+`mv` takes its destination last, as `git mv` does: several sources move into an
+existing directory, and a single source moves into one or is renamed to any
+other path. It checks every move and claim before changing anything, then
+rewrites every root-absolute link to the moved paths, and to everything under
+a moved epic, in one pass. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry,
 and turns any other link to it, such as one in prose, into its plain text.
 It also drops every `Required` link to a finished milestone, including one it
@@ -419,8 +423,8 @@ never moved. `rm` retires a milestone only once it holds no other quest
 checks; an open PR that adds quests into it is not checked. `rm`
 deletes only the quest documents git tracks: an epic's other tracked files,
 such as designs, and its untracked drafts stay and are named on stderr, and it
-refuses an untracked draft on its own. `mv` refuses a destination that exists,
-and refuses to move a quest while it has a claim branch or open PR on
+refuses an untracked draft on its own. `mv` refuses an existing destination other than a directory to move into,
+overlapping moves, untracked sources, and refuses to move a quest while it has a claim branch or open PR on
 `origin`, or on the upstream that holds its claims, since the branch would no
 longer name it.
 Neither command touches branches or PRs.
