@@ -464,7 +464,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
-				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. When no " +
+				"QUEST_TASK_CACHE_URL* variable is set, each run rereads them from $XDG_CONFIG_HOME/quest/task-cache.json " +
+				'(owner-only {"url", "fallback_url", "read_token", "write_token"}, only url required), so replacing the ' +
+				"file rotates tokens; mount its directory, not the file, into containers so replacements show. " +
 				"--no-cache bypasses all caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
 				"and uses the remote cache for reads only. " +
@@ -601,7 +604,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
 				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
 				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
-				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+				"both files and bind only on a trusted network such as Tailscale. Clients take the URL and tokens from " +
+				"QUEST_TASK_CACHE_URL* variables or $XDG_CONFIG_HOME/quest/task-cache.json; see quest test --help.",
 		)
 		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
 		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)

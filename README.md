@@ -2371,6 +2371,28 @@ Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 and its hits are not copied back. A fallback other than Kixel Quest gets no
 token, so it serves only public repositories, anonymously.
 
+Instead of the variables, a host can keep these settings in
+`$XDG_CONFIG_HOME/quest/task-cache.json` (`~/.config/quest/task-cache.json`),
+readable only by its owner (`chmod 600`):
+
+```json
+{
+	"url": "http://100.64.0.7:8080",
+	"fallback_url": "https://kixel.quest",
+	"read_token": "...",
+	"write_token": "..."
+}
+```
+
+Only `url` is required. Each run rereads the file, so replacing it atomically
+rotates tokens without restarting runners. Any non-empty
+`QUEST_TASK_CACHE_URL`, `QUEST_TASK_CACHE_FALLBACK_URL`,
+`QUEST_TASK_CACHE_URL_TOKEN`, or `QUEST_TASK_CACHE_URL_WRITE_TOKEN` makes the
+environment the only source and the file is ignored, so a read-only setup
+never picks up the file's write token. `QUEST_TASK_CACHE_TOKEN` and Actions
+OIDC stay in the environment. Mount the config directory, not the file, into
+a container, so a replaced file shows on the next run.
+
 Plain HTTP does not authenticate the server: while it is down, another local
 account could bind its port and collect the token. A privileged port prevents
 this on Linux but not on macOS, where any account may bind one, so there serve

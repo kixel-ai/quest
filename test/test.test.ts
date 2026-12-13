@@ -38,6 +38,7 @@ import {
 import { reportProblem } from "../packages/cli/src/reports";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
+import { writeObject } from "../packages/cli/src/user-config";
 import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 import { waitFor } from "./stubs";
@@ -3906,6 +3907,82 @@ test.if(posix)(
 		]);
 		// Kixel Quest never sees a request or a host token.
 		expect(kixel).toEqual([]);
+	},
+);
+
+test.if(posix)(
+	"task-cache.json configures the host cache, is reread each run, and any variable replaces it whole",
+	async () => {
+		const { dir, calls: kixel, fetch: inner } = remoteFixture("private");
+		const server = hostCache(inner);
+		const config = tempDir();
+		const file = join(config, "quest", "task-cache.json");
+		const run = (env: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}) =>
+			runIn(
+				dir,
+				{ all: true, cache: true, ...options },
+				{ XDG_CACHE_HOME: tempDir(), XDG_CONFIG_HOME: config, ...env },
+				undefined,
+				undefined,
+				server.fetch,
+			);
+		const ops = () => server.calls.splice(0).map((call) => `${call.op} ${call.auth}`);
+
+		// The read token alone looks up; replacing the file rotates it on the next run.
+		writeObject(file, { url: HOST_CACHE, read_token: "r" });
+		expect((await run()).code).toBe(0);
+		writeObject(file, { url: HOST_CACHE, read_token: "r2" });
+		expect((await run()).code).toBe(0);
+		expect(ops()).toEqual(["lookup Bearer r", "lookup Bearer r2"]);
+
+		// With a write token it publishes, and a read-only run reads with the read token.
+		writeObject(file, {
+			url: HOST_CACHE,
+			fallback_url: "https://cache.example",
+			read_token: "r",
+			write_token: "w",
+		});
+		expect((await run({}, { localCache: false })).code).toBe(0);
+		expect(ops()).toEqual(["lookup Bearer r"]);
+		const writer = await run({ QUEST_TASK_CACHE_URL: " " });
+		expect(writer.code, writer.stderr).toBe(0);
+		expect(ops()).toEqual(["lookup Bearer w", "upload Bearer w"]);
+		// The file's fallback gets no host token, so this private repository skips it.
+		expect(writer.stderr).toContain("skipping the fallback task cache at https://cache.example");
+
+		// Any variable makes the environment the only source: no file token, fallback, or write access.
+		const url = await run({ QUEST_TASK_CACHE_URL: HOST_CACHE });
+		expect(ops()).toEqual([]);
+		const reader = await run({ QUEST_TASK_CACHE_URL: HOST_CACHE, QUEST_TASK_CACHE_URL_TOKEN: "r9" });
+		expect(ops()).toEqual(["lookup Bearer r9", "download Bearer r9"]);
+		for (const { stderr } of [url, reader]) expect(stderr).not.toContain("fallback");
+		expect(kixel).toEqual([]);
+
+		// Invalid files fail loud without repeating a token.
+		const refused = async (value: object, message: string) => {
+			writeObject(file, value);
+			const error = await run().then(
+				() => null,
+				(error: Error) => error.message,
+			);
+			expect(error).toContain(message);
+			expect(error).not.toContain("s3cret");
+		};
+		await refused({ url: HOST_CACHE, token: "s3cret" }, `${file} must hold {"url"`);
+		await refused({ read_token: "s3cret" }, `${file} must hold {"url"`);
+		await refused({ url: HOST_CACHE, write_token: "" }, `${file}: write_token must be a non-empty string`);
+		await refused(
+			{ url: HOST_CACHE, read_token: "s3cret!" },
+			`${file}: read_token must be a base64url bearer token`,
+		);
+		await refused({ url: "http://cache.example" }, `${file}: url must use HTTPS, or HTTP to a loopback`);
+		await refused(
+			{ url: HOST_CACHE, fallback_url: `${HOST_CACHE}/` },
+			`${file}: fallback_url names the same server as ${file}: url`,
+		);
+		writeObject(file, { url: HOST_CACHE, read_token: "s3cret" });
+		chmodSync(file, 0o644);
+		await expect(run()).rejects.toThrow(`${file} is accessible by other users`);
 	},
 );
 
