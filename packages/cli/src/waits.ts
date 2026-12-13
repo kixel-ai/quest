@@ -15,7 +15,7 @@ export interface EnvSession {
 
 /**
  * One outermost `quest gate` run, as the gate logs it; a record takes its queue and run waits from it.
- * `waited` is null if the run failed before admission began and absent from older lines.
+ * `waited` is null if the run failed before admission began. Older lines may omit it, lack load or use null on cancellation.
  */
 export type GateLine = { kind: "gate"; waited?: GateWaited | null } & GatedRun;
 

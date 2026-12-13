@@ -2439,7 +2439,12 @@ test.each([true, false])(
 		const state = { now: 0, memory: 0 };
 		const host = testHost(tempDir(), state);
 		host.publish(host.ledger(), [{ id: "build", at: 0, ...me, ...unit, cpu: hostLimits().cpu }]);
-		host.sleep = async () => {
+		host.sleep = async (ms, signal) => {
+			// On Windows hold() also sleeps here, until the command exits.
+			if (ms !== POLL_MS)
+				return new Promise<void>((_, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
 			if (state.now === 0) {
 				state.now = 10;
 				release(host, "build");
