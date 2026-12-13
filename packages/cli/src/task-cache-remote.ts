@@ -61,7 +61,7 @@ export function taskCacheHttpAllowed(url: URL): boolean {
 	return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
 }
 
-/** Where a host keeps its `QUEST_TASK_CACHE_URL*` settings when the environment names none. */
+/** Where a host keeps its cache server URL, fallback, and tokens when the environment names none. */
 export function taskCachePath(env: NodeJS.ProcessEnv): string {
 	return join(configDirectory(env), "task-cache.json");
 }
@@ -83,7 +83,7 @@ interface HostSettings {
 const FILE_FIELDS = { url: "url", fallback: "fallback_url", read: "read_token", write: "write_token" } as const;
 
 /**
- * Any non-blank `QUEST_TASK_CACHE_URL*` variable makes the environment the only source, so an explicit server or a
+ * Any non-blank `QUEST_TASK_CACHE_URL`, `_FALLBACK_URL`, `_URL_TOKEN`, or `_URL_WRITE_TOKEN` variable makes the environment the only source, so an explicit server or a
  * read-only setup never picks up a token from `task-cache.json`; else the file, reread on every run so a host rotates
  * tokens by replacing it.
  */
