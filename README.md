@@ -3026,10 +3026,11 @@ the diff for the dependents left on the old one. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
-Missing or invalid confirmation, an explicit refusal, or zero with no findings
-fails the run without repair. The error names the harness, model, turn and failed
-check without printing the reply. Other malformed replies get one repair turn in
-the same session and fail the run if still invalid.
+Quest rejects empty output and JSON verdicts with missing, invalid or negative
+confirmation or a zero score without findings. The error names the harness,
+model, turn and failed check without printing the reply. Nonempty prose and
+other schema errors get one repair turn in the same session. That turn must
+confirm review under the same rule and preserve any refusal.
 Each review includes a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.

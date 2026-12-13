@@ -136,6 +136,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
+		expect(stdin).toContain("Set `reviewed` to true only if you actually read and reviewed");
 		expect(stdin).toContain('"required"');
 		expect(stdin).not.toContain("by its `finding` number");
 	}
@@ -202,11 +203,17 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 
 	// Codex resumes its session for the repair too.
 	const other = setup();
+	stubEnv("FAKE_REPLY", "I could not open the diff.");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Private reply." }));
+	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
+	expect(unreadRepair.code).toBe(1);
+	expect(unreadRepair.stderr).toContain("codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false)");
+	expect(unreadRepair.stderr).not.toContain("Private reply.");
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(codex.code, codex.stderr).toBe(0);
-	const repair = other.calls().find(({ stdin }) => stdin.includes("<validation-error>"))!;
+	const repair = other.calls().at(-1)!;
 	expect(repair.argv.slice(-2)).toEqual(["thread-1", "-"]);
 	stubEnv("FAKE_REPAIR_SESSION", "different-thread");
 	const lost = await quest("--root", other.repo, "review", "--harness", "codex", "--new");

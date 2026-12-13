@@ -104,6 +104,11 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 
 fakes("Codex distinguishes missing and invalid confirmation and an empty zero without repairing them", async () => {
 	const s = setup();
+	stubEnv("FAKE_REPLY", "   ");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	const empty = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(empty.code).toBe(1);
+	expect(empty.stderr).toContain("codex gpt-6.3-astra findings turn: no review output");
 	for (const [fields, reason] of [
 		[{}, "missing reviewed"],
 		[{ reviewed: "false", findings: null }, "invalid reviewed"],

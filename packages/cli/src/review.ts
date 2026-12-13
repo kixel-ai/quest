@@ -341,9 +341,8 @@ const EARLIER = {
 } as const;
 
 /**
- * The reply a round's last turn must match; both CLIs enforce it, and `verdict` checks it again. Only a
- * round with the last round's findings to settle has `earlier`: given one, a first round settled its own
- * review turn's findings there, and bounded to none, it never finished its reply.
+ * Only include `earlier` when the round has previous findings to settle. Otherwise the reviewer may
+ * try to settle the findings it just raised.
  */
 export const schema = (earlier: number) =>
 	earlier === 0
@@ -2241,7 +2240,7 @@ const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
 /** The CLIs that review; agy never reviews. */
 const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
 
-/** Codex's review turn reports all zeros, which is no measurement. */
+/** All-zero usage carries no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
 	usage !== undefined && usage.input + usage.output > 0;
 
@@ -2632,7 +2631,7 @@ export class UnreviewedError extends Error {
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
-	// A schema repair must never supply confirmation that the original verdict lacked.
+	// A parsed verdict must confirm review before any of its other fields can be repaired.
 	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
 	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false");
 	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed");
@@ -2843,10 +2842,12 @@ const SEVERITY =
 	"until fixed or refuted. Low ones are notes: the author takes or leaves them unanswered, so never report one again " +
 	"in a later round.";
 
-const REPORT =
+const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
-	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`. " +
-	`${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
+	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
+
+const REPORT =
+	`${CONFIRM} ${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again.";
@@ -2943,8 +2944,7 @@ function scope({ base, mergeBase, head }: Change): string {
  */
 function reading(file: string): string {
 	return (
-		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
-		"and replaces any diff step of the review command's own. " +
+		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`. ` +
 		"Read the change from the diff files named here, never a plain `git diff`, `git show`, or `git log -p`: the " +
 		"checkout's git config and the head's own .gitmodules and .gitattributes can leave a submodule update out of " +
 		"those or show a file as binary or rewritten."
@@ -3056,7 +3056,8 @@ export function repairPrompt(error: string, schema: object, earlier: number, fir
 	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
 	return [
 		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
-		"Read no files, run no commands, and do not review again: report the review you already completed as JSON " +
+		CONFIRM,
+		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +
 			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
 		...(earlier > 0
@@ -4885,9 +4886,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		cli.failedUsage = undefined;
 		const done = await turn(cli, call, root, context.model, phase);
 		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
-		if (session !== undefined && done.session !== session)
+		if (session !== undefined && done.session !== session) {
+			cli.failed = done.session;
 			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+		}
 		session = done.session;
+		if (done.structured === undefined && !done.text?.trim())
+			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
 		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
 		return done;
 	};
@@ -4926,8 +4931,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				noted,
 			});
 		} else if (reviewer.review) {
-			const opened = await step(reviewer.review(context, randomUUID(), reviewPrompt(full, "native")), "review");
-			if (!opened.text?.trim()) throw new Error(`${harness} ${context.model} review turn: no review output`);
+			await step(reviewer.review(context, randomUUID(), reviewPrompt(full, "native")), "review");
 			prompt = reportPrompt(change.head, earlier, first);
 		} else {
 			prompt = reviewPrompt(full, "schema");
@@ -4955,21 +4959,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			}
 		}
 	} catch (error) {
-		// A turn that failed or was cancelled after its session opened still spent tokens.
-		session ??= cli.failed;
 		if (error instanceof UnreviewedError)
 			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
 		throw error;
 	} finally {
-		if (session !== undefined)
+		// A failed turn may have spent tokens in a different session.
+		for (const id of new Set([session, cli.failed])) {
+			if (id === undefined) continue;
 			shared.queued({
 				harness,
-				session,
+				session: id,
 				cwd: root,
 				start: started,
 				role: "reviewing",
 				...(shared.routing && { routing: shared.routing(picked) }),
 			});
+		}
 		rmSync(readable, { recursive: true, force: true });
 	}
 	// Either turn that failed threw, so a session is open here.

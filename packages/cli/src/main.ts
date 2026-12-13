@@ -2733,9 +2733,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the range, Quest's shared review rules, the base's REVIEW.md, if any (which adds to them and takes precedence), " +
 				"and any responses up front. `codex exec --output-schema` reads and reports in one turn. Claude Code runs " +
 				"`/code-review <effort> <merge-base>...HEAD` and reports in the same session without reading again. " +
-				"Both must confirm they reviewed this head. Missing or invalid confirmation, an explicit refusal, or zero " +
-				"with no findings fails without repair. Other malformed replies get one more turn quoting the " +
-				"error and schema, and fails the run if still invalid. Each finding is high, medium, or low, its body ending with the " +
+				"Both must confirm they reviewed this head. Quest rejects empty output and JSON verdicts with missing, " +
+				"invalid or negative confirmation or a zero score without findings. Nonempty prose and other schema errors " +
+				"get one repair turn in the same session under the same confirmation rule. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
 				"the last round's findings, required while that round reported any; the reply settles each of those " +

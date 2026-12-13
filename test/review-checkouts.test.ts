@@ -676,6 +676,10 @@ fakes.each([
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
 		const effort = flags.includes("--effort") ? "high" : "medium";
-		expect(at(s.calls(), effort, "codex").at(-1)!.stdin).not.toContain("Check only what changed since");
+		const prompt = at(s.calls(), effort, "codex").at(-1)!.stdin;
+		expect(prompt).toContain(
+			`Report as JSON matching the response schema every finding that holds at ${git(s.repo, "rev-parse", "HEAD")}.`,
+		);
+		expect(prompt).not.toContain("Check only what changed since");
 	},
 );
