@@ -151,7 +151,7 @@ Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -2849,7 +2849,7 @@ No writer A/B is running. New quests have `null` for `arm` and `cohort`.
 PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
 Iterates on either arm now use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2952,19 +2952,20 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
 before it, except when accepting the same head. Every level seats two
-reviewers of different families, one Codex and one Claude Code, with no
-fallback, the same for every repository:
+reviewers of different families, Codex and Claude Code first, with Antigravity
+Neon as a backup when either primary seat cannot run (missing, logged out, or at
+its usage limit), the same for every repository:
 
-| Level | Codex | Claude Code |
-|---|---|---|
-| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium |
-| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high |
-| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high |
-| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh |
+| Level | Codex | Claude Code | Backup (Antigravity) |
+|---|---|---|---|
+| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | `gemini-4-neon` high |
 
-Only Codex and Claude Code review, each rung stronger than the one below, and
-no level runs Opus at `low`.
+Each primary rung is stronger than the one below, and no level runs Opus at
+`low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2987,8 +2988,9 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-A reviewer that cannot run fails the run as an outage, exiting 3 with its
-error, since no level has a fallback. That is a failure the CLI or provider reports before any
+When fewer than two reviewers can run (so even with the Neon backup a seat stays
+empty), the run fails as an outage, exiting 3 with its error. That is a failure
+the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
@@ -3405,7 +3407,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3457,7 +3459,7 @@ parentheses):
 Neon and Fable run at the same effort and Codex one step above them, and
 none runs at `low`.
 
-`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3866,7 +3868,7 @@ from its earliest eligible session start. One flush runs per user at a time,
 under an OS file lock, so passes never overlap and a session's uploads reach the
 store in order; a flush that finds another running leaves it the request, which
 the running one takes up. The running one exits once no stop queued since its
-last pass, resend, or unfinished transcript asks for another pass, so a queued
+last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
@@ -3964,9 +3966,9 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or a flush finds an unfinished last
-line in a session or its sub-agents, it keeps the stop for one more pass so the
-next upload can replace the partial record. A fully read transcript with unknown
+stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+read when it scanned) in a session or its sub-agents, it keeps the stop for one more
+pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the

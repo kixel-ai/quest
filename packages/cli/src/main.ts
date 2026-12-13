@@ -850,7 +850,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
-				"a code quest draws pre-start `quest advise --quest <path>` (75% of L/XL, 25% of M, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort with quest records route.\n\n" +
@@ -2104,9 +2104,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.join("; ");
 	};
 	const advisorLevels = groupLevels((level) => ADVICE[level].models);
-	const reviewLevels = SIZES.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
-		"; ",
-	);
+	const seatSummary = (level: Size) => {
+		const { seats, models } = REVIEWS[level];
+		const primary = models.slice(0, seats).map(entryText).join(" + ");
+		const backup = models.slice(seats).map(entryText).join(", ");
+		return backup ? `${primary}, fallback ${backup}` : primary;
+	};
+	const reviewLevels = SIZES.map((level) => `${level} ${seatSummary(level)}`).join("; ");
 	program
 		.command("models")
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
@@ -2114,7 +2118,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others. Roles: code (default, sizes XS-XL: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				"); review (all listed seats run together: " +
+				"); review (first two runnable seats run together: " +
 				reviewLevels +
 				"); advice (used by quest advise, thinking/planning quests, and the review tiebreaker: " +
 				advisorLevels +
@@ -2499,7 +2503,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
-				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
+				"upload with skipped lines or token-max deferred bytes (a line it had not yet read when it scanned) keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
@@ -2671,10 +2675,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			else for (const line of messageLines(found)) print(line);
 		});
 
-	const reviewers = SIZES.map((level) => {
-		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		return `${level}: ${named.join(" + ")}`;
-	}).join("; ");
+	const reviewers = SIZES.map((level) => `${level}: ${seatSummary(level)}`).join("; ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
 		const outage =
@@ -2694,8 +2695,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch and --carry, and with --accept creates no worktree. " +
 				"Reviewers are picked by review level, never one " +
-				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
-				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except when accepting the same head. A reviewer that cannot run, as its CLI or provider reports before any " +
+				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except when accepting the same head. When fewer than two reviewers can run, as a CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
 				"The run's report names each that could not run and why. " +

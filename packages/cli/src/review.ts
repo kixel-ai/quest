@@ -1000,6 +1000,12 @@ export interface Context {
 	head?: string;
 	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
 	ranges?: string[];
+	/**
+	 * Shared turn directory kept across turns of one isolated review round (e.g. an initial turn and its verdict
+	 * repair) so the resumed turn sees the same exported head/diffs and, on macOS, the same isolated HOME. The caller
+	 * removes `path` once the round ends.
+	 */
+	isolatedDir?: { path?: string };
 }
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
@@ -1039,7 +1045,7 @@ interface Turn {
 	 * A private directory outside any repository, removed once the turn ends, and the directory in it the turn runs in
 	 * instead of the checkout.
 	 */
-	workspace?: { dir: string; cwd: string };
+	workspace?: { dir: string; cwd: string; keep?: true };
 	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
 	sandbox?: string;
 }
@@ -1825,7 +1831,7 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
  * The Seatbelt profile that keeps an agy run in `dir`, run on a home of its own in `dir` so that none of the user's agy
  * state or configuration is readable; none off macOS, where agy's rules alone hold.
  */
-function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
+function agySandbox(dir: string, env: NodeJS.ProcessEnv, reuse = false): Sandbox | undefined {
 	if (!SEATBELT) return undefined;
 	const program = installed("agy", env);
 	let programs: ReturnType<typeof agyPrograms>;
@@ -1835,7 +1841,7 @@ function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
 		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
 	}
 	const home = join(dir, AGY_HOME);
-	agyHome(userHome(env), home);
+	if (!reuse) agyHome(userHome(env), home);
 	return { profile: agyProfile({ programs, turn: dir, home }), env: { HOME: home } };
 }
 
@@ -2057,25 +2063,36 @@ function agyAgent(context: Context): string {
  * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
  * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
-	const files: Record<string, string> = {
-		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
-		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
-		...headList(context),
-	};
-	// Created last, since a turn that is never run leaves its directory behind.
-	const dir = workspace(files, context.env, "agy");
-	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
-	const settings = join(dir, AGY_SETTINGS);
+export function agyTurn(context: Context, prompt: string, schema: boolean, session?: string): Turn {
+	const reused = context.isolatedDir?.path;
+	let dir: string;
+	let settings: string;
 	let sandbox: Sandbox | undefined;
-	try {
-		// The rules first, since they refuse a host agy cannot be confined on before any export.
-		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
-		sandbox = agySandbox(dir, context.env);
-		exported(context, dir);
-	} catch (error) {
-		rmSync(dir, { recursive: true, force: true });
-		throw error;
+	if (reused !== undefined) {
+		dir = reused;
+		settings = join(dir, AGY_SETTINGS);
+		if (schema) writeFileSync(join(dir, AGY_SCHEMA), JSON.stringify(context.schema), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env, true);
+	} else {
+		const files: Record<string, string> = {
+			[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+			...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
+			...headList(context),
+		};
+		// Created last, since a turn that is never run leaves its directory behind.
+		dir = workspace(files, context.env, "agy");
+		// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
+		settings = join(dir, AGY_SETTINGS);
+		try {
+			// The rules first, since they refuse a host agy cannot be confined on before any export.
+			writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+			sandbox = agySandbox(dir, context.env);
+			exported(context, dir);
+		} catch (error) {
+			rmSync(dir, { recursive: true, force: true });
+			throw error;
+		}
+		if (context.isolatedDir !== undefined) context.isolatedDir.path = dir;
 	}
 	return {
 		argv: [
@@ -2096,11 +2113,16 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
+			...(session !== undefined ? ["--resume", session] : []),
 			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
-		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
+		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: session === undefined ? exportPrompt(context, dir, prompt) : prompt } })}\n`,
 		env: sandbox?.env ?? {},
-		workspace: { dir, cwd: join(dir, "workspace") },
+		workspace: {
+			dir,
+			cwd: join(dir, "workspace"),
+			...(context.isolatedDir !== undefined && { keep: true as const }),
+		},
 		sandbox: sandbox?.profile,
 	};
 }
@@ -2165,13 +2187,14 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and, off macOS, configuration
- * directory, where it keeps its login when no keyring holds it, as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out,
- * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
- * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and serves as the backup reviewer seat. It runs
+ * on the user's own login and, off macOS, configuration directory, where it keeps its login when no keyring holds it,
+ * as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out, except their
+ * skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the account's
+ * models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
  */
-const agy: Asker = {
+const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
@@ -2188,6 +2211,7 @@ const agy: Asker = {
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
+	resume: (context, session, prompt) => agyTurn(context, prompt, true, session),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2271,9 +2295,8 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
-/** The CLIs that review; agy never reviews. */
-const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
+const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<HarnessName, Asker> = REVIEWERS;
 
 /** All-zero usage carries no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -2624,7 +2647,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 		}
 		throw error;
 	} finally {
-		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
+		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
 	const { stderr } = ran;
 	// A CLI ended by a signal has no exit code, and fails.
@@ -5125,8 +5148,17 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
+	// A CLI with no shell, as agy, reads an export of the head and the diff of each range its turn writes beside it,
+	// which the turn's prompt names; it can read nothing else.
+	const isolated = reviewer.isolated === true;
+	const ranges: string[] = [];
+	const isolatedDir: { path?: string } = {};
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
 	const write = (name: string, range: string) => {
+		if (isolated) {
+			ranges.push(range);
+			return `the file named above that holds \`git diff ${range}\``;
+		}
 		const file = join(readable, name);
 		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
 		return `\`${file}\``;
@@ -5142,6 +5174,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		env: cli.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
+		...(isolated && { head: change.head, ranges, isolatedDir }),
 	};
 
 	const usage: Usage[] = [];
@@ -5236,17 +5269,35 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		throw error;
 	} finally {
 		// A failed turn may have spent tokens in a different session.
+		const end = Math.max(started, Date.now());
 		for (const id of new Set([session, cli.failed])) {
 			if (id === undefined) continue;
+			const tokens =
+				id === session
+					? [...usage, ...(cli.failed === session && reported(cli.failedUsage) ? [cli.failedUsage] : [])]
+					: reported(cli.failedUsage)
+						? [cli.failedUsage]
+						: [];
 			shared.queued({
 				harness,
 				session: id,
 				start: started,
 				role: "reviewing",
+				...(harness === "agy" && {
+					untracked: {
+						model: picked.model,
+						effort: picked.effort,
+						input: tokens.reduce((sum, u) => sum + u.input, 0),
+						cached: tokens.reduce((sum, u) => sum + u.cached, 0),
+						output: tokens.reduce((sum, u) => sum + u.output, 0),
+						end,
+					},
+				}),
 				...(shared.routing && { routing: shared.routing(picked) }),
 			});
 		}
 		rmSync(readable, { recursive: true, force: true });
+		if (isolatedDir.path !== undefined) rmSync(isolatedDir.path, { recursive: true, force: true });
 	}
 	// Either turn that failed threw, so a session is open here.
 	const sessionId = session!;
