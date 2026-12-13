@@ -26,6 +26,7 @@ export type FakePull = {
 	number: number;
 	body: string | null;
 	head?: string;
+	branch?: string;
 	sha?: string;
 	/** Its author, an owner of `acme/widget` named acme by default. */
 	author?: { login: string; association: string };
@@ -138,7 +139,7 @@ export function onGitHub(
 			});
 			// The record's PR among others: one from another branch, and one from the same branch into another base.
 			return json([
-				...pulls.map((p) => row(p, "feature", p.base ?? "main")),
+				...pulls.map((p) => row(p, p.branch ?? "feature", p.base ?? "main")),
 				row({ number: 90, body: "other" }, "other", "main"),
 				row({ number: 91, body: "other" }, "feature", "release"),
 			]);
@@ -193,7 +194,9 @@ export function onGitHub(
 			return json({
 				merged_at: null,
 				state: "open",
-				base: { ref: pull.base ?? "main" },
+				number: pull.number,
+				base: { ref: pull.base ?? "main", repo: { full_name: at![1] + "/widget" } },
+				head: { ref: pull.branch ?? "feature", sha: pull.sha },
 				body: pull.body,
 				user: { login: pull.author?.login ?? "acme", type: "User" },
 				author_association: pull.author?.association ?? "OWNER",

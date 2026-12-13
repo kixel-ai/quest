@@ -1617,8 +1617,10 @@ formatters out of the gate: the first two wait rather than compute, a server
 would hold its admission for its lifetime, and a quick tool would
 only wait for room it barely uses.
 
-The default deadline is 55 minutes from admission. Time spent queued for
-resources is outside that budget. Pass `--timeout` to override it. A nested
+The default deadline is 55 minutes from admission, or twice the command's
+longest successful run among its last 8 within a week, up to 4 hours, when
+that is longer; failed, cancelled, and expired runs never lengthen it. Time
+spent queued for resources is outside that budget. Pass `--timeout` to override it. A nested
 gate runs immediately and has a deadline only when given `--timeout`.
 Gate exits 124 if the deadline expires and also passes through 124 if the
 command returns it. At expiry or when the gate's parent exits, gate asks the
@@ -2371,6 +2373,28 @@ Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
 and its hits are not copied back. A fallback other than Kixel Quest gets no
 token, so it serves only public repositories, anonymously.
 
+Instead of the variables, a host can keep these settings in
+`$XDG_CONFIG_HOME/quest/task-cache.json` (`~/.config/quest/task-cache.json`),
+readable only by its owner (`chmod 600`):
+
+```json
+{
+	"url": "http://100.64.0.7:8080",
+	"fallback_url": "https://kixel.quest",
+	"read_token": "...",
+	"write_token": "..."
+}
+```
+
+Only `url` is required. Each run rereads the file, so replacing it atomically
+rotates tokens without restarting runners. Any non-empty
+`QUEST_TASK_CACHE_URL`, `QUEST_TASK_CACHE_FALLBACK_URL`,
+`QUEST_TASK_CACHE_URL_TOKEN`, or `QUEST_TASK_CACHE_URL_WRITE_TOKEN` makes the
+environment the only source and the file is ignored, so a read-only setup
+never picks up the file's write token. `QUEST_TASK_CACHE_TOKEN` and Actions
+OIDC stay in the environment. Mount the config directory, not the file, into
+a container, so a replaced file shows on the next run.
+
 Plain HTTP does not authenticate the server: while it is down, another local
 account could bind its port and collect the token. A privileged port prevents
 this on Linux but not on macOS, where any account may bind one, so there serve
@@ -2866,6 +2890,27 @@ report.
 
 ## Review locally
 
+Before checking out another contributor's PR, run an installed Quest from outside
+any untrusted tree against a clean base checkout.
+
+```sh
+quest --root /path/to/base review --pr 42
+quest --root /path/to/base review --pr https://github.com/owner/repo/pull/42
+```
+
+`--pr` reviews any open GitHub PR in a private detached worktree. It leaves your
+branch, index and files alone, even with uncommitted changes. A number uses the
+upstream of `origin` or of the remote in `--base <remote>/<branch>`. The PR's
+base repository must have a matching fetch remote, and an explicit base must
+match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
+and removes the worktree after review. Use Git object reads such as
+`git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
+live `QUEST_FORGE=github quest status <pr>` shows as `security-pass clear` or
+`exempt`. A new head or body needs a fresh check.
+
+`--pr` excludes `--branch` and `--carry`. With `--accept` it verifies the PR
+and uses its saved rounds without creating a worktree.
+
 `quest review` has a model no weaker than the PR's writers review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size. To measure the rungs beside each
@@ -2902,13 +2947,13 @@ a failure is a high finding titled `Security pass:`, so a head with none open ha
 attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
 reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
-which reads no forge, tells no reviewer.
+which can review a checkout without forge access, still reads the PR under `--pr`.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone.
 
 A `quest` run from the source of the checkout it judges (`bun packages/cli/src/bin.ts`, or
-a build made there) is that PR's own build, which never records its own review:
+a build made there), or with `--pr` from another checkout containing that head, is that PR's own build, which never records its own review:
 the round runs, but posts nothing and sets no `quest review`
 status, and prints `record skipped:` telling you to rerun with an installed
 `quest`. `quest merge` run that way refuses.
@@ -3107,9 +3152,11 @@ or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. Each reviewer settles only its own findings,
 and gets `--responses` only when it has some, so on the same head only a
-reviewer with findings runs. Each reviewer's state is kept per branch in the
-clone's common Git directory, so any worktree of the clone continues it; `--new`
-starts new review sessions, but continues each reviewer's tally of its findings
+reviewer with findings runs. Each reviewer's state is kept per PR in the
+clone's common Git directory, so a checkout after takeover continues its
+`--pr` rounds. Before a PR opens, checkout reviews use the branch name.
+A direct `--pr` review never inherits a same-named local branch's state.
+`--new` starts new review sessions, but continues each reviewer's tally of its findings
 on the branch, less those it drops unsettled, unless the saved state is one this
 quest cannot read.
 `--branch` names the branch instead of the checked-out one, which a detached
@@ -3170,7 +3217,7 @@ push to <owner>/<repo>, so only a maintainer's round counts`). For other
 recording runs, `quest review` checks that the host signed in with
 [`quest login`](#read-through-kixel-quest) and that Kixel Quest serves the
 repository of the branch's open PR before running reviewers.
-After each run, `quest review` finds the open PR from the branch into the base,
+Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
 checked-out `HEAD` contains, as in a maintainer's checkout of a contributor's
@@ -3364,7 +3411,9 @@ One model advises, chosen by the quest's declared size for `--quest` (defaulting
 (its exploration draw included). Before any review, or with no PR, branch advice uses
 the size `quest review` reads, planned quests and oversized diffs included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
-limit, or unable to run sandboxed on this host, each named in a `skipped` line:
+limit, unable to run sandboxed on this host, or whose login check did not answer
+within 60s, each named in a `skipped` line (a timed-out check adds the command in
+parentheses):
 
 | Levels | First | Then | Then |
 |---|---|---|---|
@@ -4494,7 +4543,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests, asking only about open decisions (batched into multi-question dialogs) and about each external or unconfirmed-author issue in its own single-issue call. |
+| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |

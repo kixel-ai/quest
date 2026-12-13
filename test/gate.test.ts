@@ -65,8 +65,16 @@ import {
 	passwdDir,
 	spawnedHome,
 } from "../packages/cli/src/gate";
-import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { fileRuns, LIGHT_CPU, LIGHT_MEMORY, LIGHT_MS, RECENT_RUNS } from "../packages/cli/src/gate-runs";
+import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
+import {
+	deadline,
+	fileRuns,
+	LIGHT_CPU,
+	LIGHT_MEMORY,
+	LIGHT_MS,
+	RECENT_RUNS,
+	type Runs,
+} from "../packages/cli/src/gate-runs";
 import { withPeak } from "../packages/cli/src/job";
 import {
 	type GroupProbe,
@@ -834,7 +842,7 @@ test("a command whose last runs were all short and light backfills, until one ru
 	const runs = fileRuns(join(tempDir(), "runs"));
 	const command = [process.execPath, "-e", ""];
 	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
-	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20 };
+	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20, ok: true };
 	// With fewer than RECENT_RUNS short runs, it waits in the queue.
 	for (let run = 1; run < RECENT_RUNS; run++) runs.record(work, short);
 	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
@@ -872,8 +880,57 @@ test("only a success or a run of at least LIGHT_MS teaches the next run", async 
 	const passing = [process.execPath, "-e", ""];
 	expect(await gate(passing, { host, runs })).toBe(0);
 	expect(runs.read({ command: passing, cwd: process.cwd(), units: process.env.QUEST_UNITS })).toEqual([
-		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number) },
+		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: true },
 	]);
+});
+
+test("a long failure still charges its use but never lengthens the default deadline", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const runs = fileRuns(join(tempDir(), "runs"));
+	// Each reading of the monotonic clock steps LIGHT_MS, so the quick failure counts as long enough to teach its use.
+	let clock = 0;
+	const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += LIGHT_MS));
+	const failing = [process.execPath, "-e", "process.exit(3)"];
+	try {
+		expect(await gate(failing, { host, runs })).toBe(3);
+	} finally {
+		now.mockRestore();
+	}
+	const recent = runs.read({ command: failing, cwd: process.cwd(), units: process.env.QUEST_UNITS });
+	expect(recent).toEqual([
+		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: false },
+	]);
+	expect(deadline(recent)).toBe(DEFAULT_TIMEOUT);
+});
+
+test("an outermost gate takes its learned deadline unless given --timeout", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const hour = 60 * 60_000;
+	// One success of 90 minutes, as under --timeout 2h, earns 3 hours.
+	const runs: Runs = { read: () => [{ ms: 1.5 * hour, cpu: 0, memory: 0, ok: true }], record() {} };
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const timers = vi.spyOn(globalThis, "setTimeout");
+	const deadlines = () => timers.mock.calls.map(([, ms]) => ms).filter((ms) => ms !== undefined && ms >= hour / 2);
+	try {
+		expect(await gate([process.execPath, "-e", ""], { host, runs })).toBe(0);
+		expect(deadlines()).toEqual([3 * hour]);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("deadline 180 minutes"));
+		// An explicit --timeout wins whether shorter or longer, and announces nothing.
+		for (const timeout of [hour, 4 * hour + 1]) {
+			stderr.mockClear();
+			timers.mockClear();
+			expect(await gate([process.execPath, "-e", ""], { host, runs, timeout })).toBe(0);
+			expect(deadlines()).toEqual([timeout]);
+			expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("deadline"));
+		}
+	} finally {
+		stderr.mockRestore();
+		timers.mockRestore();
+	}
 });
 
 test("an outermost gate releases its charge as soon as its command ends", async () => {

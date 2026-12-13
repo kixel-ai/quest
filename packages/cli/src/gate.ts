@@ -44,7 +44,7 @@ import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
 /** Which callers go first among those waiting in the queue: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
@@ -1581,6 +1581,7 @@ async function gated(
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
 	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
+	let learned: number | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
@@ -1607,6 +1608,7 @@ async function gated(
 				tier,
 				charge: charge(recent, coldCharge(limits)),
 			});
+			learned = deadline(recent);
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();
 			observed.waited = waited;
@@ -1615,7 +1617,11 @@ async function gated(
 			throw error;
 		}
 	}
-	startDeadline(options.timeout ?? (outermost ? DEFAULT_TIMEOUT : undefined));
+	if (options.timeout === undefined && learned !== undefined && learned > DEFAULT_TIMEOUT)
+		process.stderr.write(
+			`quest gate: deadline ${Math.ceil(learned / 60_000)} minutes, learned from this command's recent successes\n`,
+		);
+	startDeadline(options.timeout ?? (outermost ? (learned ?? DEFAULT_TIMEOUT) : undefined));
 	if (cancel.signal.aborted) {
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		return cancelled(cancel.signal);
@@ -1664,7 +1670,14 @@ async function gated(
 		const memory = ("peak" in run ? run.peak() : null) ?? observed.resources?.peakMemBytes ?? null;
 		// A run whose use could not be read teaches nothing, so the command keeps the charge it had.
 		if (cpuMs !== null && memory !== null)
-			advisory(() => history.record(work, { ms: ran!, cpu: ran! > 0 ? cpuMs / ran! : 0, memory }));
+			advisory(() =>
+				history.record(work, {
+					ms: ran!,
+					cpu: ran! > 0 ? cpuMs / ran! : 0,
+					memory,
+					ok: result === 0 && !cancel.signal.aborted,
+				}),
+			);
 	}
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
