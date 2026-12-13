@@ -77,6 +77,29 @@ function normalizeTask(raw: string): string {
 	return signature(raw).replace(/^tests\./, "");
 }
 
+/** A test runner's failure patterns, each capturing the failing test's name. */
+const TEST_FAILURES = [
+	/^\(fail\)\s+(.+?)(?:\s+\[\d+(?:\.\d+)?m?s\])?$/, // bun
+	/^FAIL\s+\[\s*[\d.]+s\]\s+(.+)$/, // nextest
+	/^test\s+(\S+)\s+\.\.\.\s+FAILED$/, // cargo
+	/^FAILED\s+(\S+)/, // pytest
+	/^--- FAIL:\s+(\S+)/, // go
+	/^[×✕]\s+(.+?)(?:\s+\d+\s*m?s)?$/, // vitest
+];
+
+/** `quest test`'s `<unit> | ` prefix on a task's output line, capturing the unit. */
+export const UNIT_PREFIX = /^\s*([a-zA-Z0-9._:@/-]+)\s+\|\s+/;
+
+/** The failing test a log line names, by its runner's failure line, with `quest test`'s `<unit> | ` prefix stripped. */
+export function failedTest(line: string): string | undefined {
+	const body = line.replace(UNIT_PREFIX, "").trim();
+	for (const pattern of TEST_FAILURES) {
+		const match = pattern.exec(body);
+		if (match) return signature(match[1]!) || undefined;
+	}
+	return undefined;
+}
+
 /**
  * Extract structured task, test, and error-annotation signatures from a gate failure log.
  * Stops before any appended PR-head checks section so untrusted PR checks never pollute the queue signature.
@@ -138,43 +161,8 @@ function extractLogDetails(text: string): { tasks: string[]; tests: string[]; an
 			tasks.add(normalizeTask(bracket[1]!));
 		}
 
-		// Strip `quest test`'s `<task> | ` line prefix before matching test runner failure lines.
-		const body = cleaned.replace(/^\s*[a-zA-Z0-9._:@/-]+\s+\|\s+/, "");
-		const bunFail = /^\(fail\)\s+(.+?)(?:\s+\[\d+(?:\.\d+)?m?s\])?$/.exec(body.trim());
-		if (bunFail) {
-			const name = signature(bunFail[1]!);
-			if (name) tests.add(name);
-			continue;
-		}
-		const nextestFail = /^\s*FAIL\s+\[\s*[\d.]+s\]\s+(.+)$/.exec(body);
-		if (nextestFail) {
-			const name = signature(nextestFail[1]!);
-			if (name) tests.add(name);
-			continue;
-		}
-		const cargoFail = /^test\s+(\S+)\s+\.\.\.\s+FAILED$/.exec(body.trim());
-		if (cargoFail) {
-			const name = signature(cargoFail[1]!);
-			if (name) tests.add(name);
-			continue;
-		}
-		const pytestFail = /^FAILED\s+(\S+)/.exec(body.trim());
-		if (pytestFail) {
-			const name = signature(pytestFail[1]!);
-			if (name) tests.add(name);
-			continue;
-		}
-		const goFail = /^--- FAIL:\s+(\S+)/.exec(body.trim());
-		if (goFail) {
-			const name = signature(goFail[1]!);
-			if (name) tests.add(name);
-			continue;
-		}
-		const vitestFail = /^\s*[×✕]\s+(.+?)(?:\s+\d+\s*m?s)?$/.exec(body);
-		if (vitestFail) {
-			const name = signature(vitestFail[1]!);
-			if (name) tests.add(name);
-		}
+		const test = failedTest(cleaned);
+		if (test) tests.add(test);
 	}
 	return {
 		tasks: [...tasks].sort(),

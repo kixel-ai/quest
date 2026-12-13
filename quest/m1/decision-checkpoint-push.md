@@ -39,5 +39,4 @@ Implementation guidance:
 
 ## Related
 
-- [Turn /quest-import into its own orchestrated loop](/quest/m1/separate-quest-import-loop.md) - sibling workflow quest planned together
 - [kixel-ai/dotfiles#833](https://github.com/kixel-ai/dotfiles/issues/833) - earlier dotfiles alignment issue superseded by [kixel-ai/dotfiles#888](https://github.com/kixel-ai/dotfiles/pull/888)
