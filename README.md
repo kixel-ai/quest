@@ -650,6 +650,7 @@ comes last, and a missing value prints as `-`:
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 | `short-url` | The Kixel Quest brief, when the repository has a published slug. |
@@ -801,7 +802,9 @@ changes, so a search for a path names the PRs changing it. `--json` prints each
 PR's triage state beside its files, so one call triages every open PR:
 `number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
 `mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
-(its body has `## Waiting`), `hold` (`quest:active` or null), `holdTakenAt`
+(its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
+items its body's `## Decisions` holds, which `quest merge --land` refuses;
+absent from an older Kixel Quest), `hold` (`quest:active` or null), `holdTakenAt`
 (when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
 `reviewStatus` (the head's raw `quest review` commit status, `{state,
 description}` or null, advisory only: `quest status` decides whether a review
@@ -813,6 +816,28 @@ possibly incomplete list.
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
+
+## List unpublished security advisories with `quest advisories`
+
+`quest advisories [--remote <name>] [--json]` lists the triage and draft
+security advisories of the GitHub repository a remote (default `origin`) names,
+with each temporary private fork's open PRs, read straight from GitHub on your
+token. It only reads, and caches, logs, counts, and sends nothing: no response
+cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+which minimizes accidental exposure when a listing is pasted, and never feeds
+private-fork PRs into `/quest-run` or `quest review`.
+
+```sh
+quest advisories
+quest advisories --json
+```
+
+GitHub shows unpublished advisories only to administrators, security managers,
+and advisory collaborators, and answers anyone else with an empty list, so an
+empty result reads `0 draft/triage advisories visible to this token`. A 403 or
+404 on the listing fails with exit 1, naming the `repository_advisories:read`
+permission and carrying GitHub's message, instead of reporting none; a fork whose PRs GitHub refuses reads
+`pulls unavailable` rather than 0 PRs.
 
 ## Own a pull request
 
@@ -2838,7 +2863,6 @@ nix = false
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Codex Astra
 leads every code size, followed by Claude Code and then Antigravity's Neon.
-No size writes with Fable.
 
 | Size | Writers, in order |
 |---|---|
@@ -2879,7 +2903,6 @@ agy	gemini-4-neon	medium
 $ quest models M --role advice
 agy	gemini-4-neon	high
 codex	gpt-6.3-astra	xhigh
-claude	claude-fable-5-2	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -3140,8 +3163,10 @@ and `--accept` included, is a usage error that runs nothing unless prefixed with
 rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
 lock it again. The branch counts its rounds across sessions and seats, each run
 that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
-the prefix on an unlocked branch moves nothing. A PR's own build is never
-locked.
+the prefix on an unlocked branch moves nothing. An unattended `/quest-afk`
+session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
+which unlocks the same way but only once until the user's next unlock, even
+across `--new`, and never for `--accept`. A PR's own build is never locked.
 
 From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
@@ -3150,7 +3175,7 @@ them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
-Astra, then Fable), which upholds or dismisses each, says whether each is an
+Astra), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
@@ -3454,15 +3479,14 @@ limit, unable to run sandboxed on this host, or whose login check did not answer
 within 60s, each named in a `skipped` line (a timed-out check adds the command in
 parentheses):
 
-| Levels | First | Then | Then |
-|---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
+| Levels | First | Then |
+|---|---|---|
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh |
 
-Neon and Fable run at the same effort and Codex one step above them, and
-none runs at `low`.
+Codex runs one effort step above Neon, and neither runs at `low`.
 
-`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Codex runs as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3491,7 +3515,7 @@ refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
-on, and Codex and Claude read the change from diff files written as a review's
+on, and Codex reads the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
@@ -3706,7 +3730,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-finish`, `/quest-yolo`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
@@ -3944,7 +3968,11 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Quest samples no OS or cache-server metrics;
+which only an older `quest` sent. Cache savings include each unit’s cache lookup
+time and SHA-256 key (which hashes keyed variables by value) and, for units
+that ran, the batch finish time and whether they passed. Skipped units, units
+without a lookup, and passes with malformed reports or changed inputs carry
+no key. Quest samples no OS or cache-server metrics;
 run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
@@ -4194,7 +4222,7 @@ coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+quest records route --size M --harness claude --model claude-opus-5-5 --effort high --passed codex/gpt-6.3-astra/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
@@ -4582,16 +4610,17 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. |
+| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest agent admit` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and, in an active `quest-run`, its auto-merges; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

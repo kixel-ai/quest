@@ -31,6 +31,7 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-run": "coordinating",
 	"quest-finish": "coordinating",
 	"quest-yolo": "coordinating",
+	"quest-back": "coordinating",
 	"quest-spawn": "coordinating",
 };
 

@@ -34,6 +34,8 @@ Keep each question short and scannable with blank-line spacing (never one dense 
 
 Confirm Goals only for overridden Close or reshaped keepers before dependent design questions. Ask to close issues dropped during planning. Leave declined closures open unlabeled for this run.
 
+With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk`: decide internal `Plan`/`Fix` picks you would otherwise ask, recording them in the PR's `## Decisions`. For external or unconfirmed-author issues, prepare any recommended `Plan`/`Fix` PR marked `AFK (unsure):`. Leave issues you would ask to close open, and queue those closes and every external comment for `/quest-back`.
+
 ## Write
 
 Run checks and `/quest-review` on each PR. Leave unresolved choices in draft `## Waiting`. Use settled Goals without re-interviewing. Return proposed drops to the coordinator. Replace `/quest-plan`’s Land step with these PRs.

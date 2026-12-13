@@ -41,7 +41,3 @@ Implementation guidance:
     - `review-record.ts` never attributes a private-of-public fork's PR/review to its public parent.
     - `host-logs.ts` nulls unserved `repository` slugs on `gateRuns` and `cacheSavings` (and fails closed to `null` when served status is unavailable) before uploading to `/ingest/host-metrics`, while preserving served slugs.
     - `response-cache.ts` / `GitHubReader` bypasses disk caching for `/security-advisories` requests and private-of-public forks while continuing to cache ordinary private repositories.
-
-## Related
-
-- [Add opt-in read-only quest advisories command](/quest/m1/advisories-command.md) - surfaces draft/triage security advisories and their temporary private-fork PRs

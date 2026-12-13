@@ -571,7 +571,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						os: options.os,
 					})
 						.filter((each) => !tasks.some((task) => task.name === each.name))
-						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
+						.map((each) =>
+							blankSaving({ unit: each.name, task: each.name, crate: null }, { outcome: "skipped-diff" }),
+						)
 						.concat(deselected);
 		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
 		// A baseline stands for the whole task, which a diff-narrowed run is not.
@@ -799,7 +801,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					deselected.push(
 						blankSaving(
 							{ unit: `${task.name}:${member.name}`, task: task.name, crate: member.name },
-							"skipped-diff",
+							{ outcome: "skipped-diff" },
 						),
 					);
 		}
@@ -821,6 +823,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			);
 
 	const cache = caching && local ? taskCache(io.env) : null;
+	const lookups = new Map<Unit, { digest: string; lookedUpAt: string }>();
+	const noteLookup = (groups: Unit[][]) => {
+		if (!capture) return;
+		const lookedUpAt = isoTime(io.now());
+		for (const group of groups) for (const unit of group) lookups.set(unit, { digest: cacheKey(unit), lookedUpAt });
+	};
 	const hits = new Map<Unit, { result: TaskResult; latencyMs: number | null }>();
 	// Cache groups the disk cache missed, with each unit's remote key.
 	const remoteMisses: { group: Unit[]; keys: TaskUnit[] }[] = [];
@@ -937,6 +945,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			cached.push(group);
 		}
 		// Every disk lookup at once, each group's units included.
+		if (cache !== null) noteLookup(cached);
 		const found =
 			cache === null
 				? null
@@ -960,6 +969,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const remoteCache =
 		remoteMisses.length === 0 ? null : await remoteTaskCache(top, manifest.repo.taskCache!, io, !local);
 	if (remoteCache !== null) {
+		noteLookup(remoteMisses.map(({ group }) => group));
 		const found: (RemoteHit | null)[] = await remoteCache.lookup(remoteMisses.flatMap(({ keys }) => keys));
 		let next = 0;
 		// Like the disk cache, a group replays only when every unit in it hits.
@@ -1277,10 +1287,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				outcomes.set(unit, "passed");
 				results.set(unit, "hit");
 				if (capture)
-					savings.set(
-						unit,
-						hitSaving(savingName(unit), remoteHit ? "hit-remote" : "hit-local", hit.result, hit.latencyMs),
-					);
+					savings.set(unit, hitSaving(savingName(unit), lookups.get(unit)!, hit.result, hit.latencyMs));
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
 			/**
@@ -1409,7 +1416,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				child.on("close", (code, signal) => {
 					for (const flush of lines) flush();
 					for (const unit of batch) running.delete(unit);
-					const seconds = (io.now() - started) / 1000;
+					const closed = io.now();
+					const seconds = (closed - started) / 1000;
 					for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
 					const status = failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
 					let problems: string[];
@@ -1464,24 +1472,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 									ioWriteBytes: share(measured.ioWriteBytes),
 								};
 					const unitSeconds = seconds / batch.length;
-					if (capture)
-						for (const unit of batch)
-							savings.set(unit, {
-								...blankSaving(savingName(unit), "ran"),
-								seconds: unitSeconds,
-								cpuMs: unitMeasured?.cpuMs ?? null,
-								peakMemBytes: unitMeasured?.peakMemBytes ?? null,
-								reportBytes: reportBytes(reports.get(unit) ?? []),
-							});
+					const passed = status === null && problems.length === 0;
+					const save = (unit: Unit, digest: string | null) => {
+						if (!capture) return;
+
+						savings.set(unit, {
+							...blankSaving(savingName(unit), {
+								outcome: "ran",
+								passed,
+								finishedAt: isoTime(closed),
+								lookedUpAt: lookups.get(unit)?.lookedUpAt ?? null,
+								digest,
+							}),
+							seconds: unitSeconds,
+							cpuMs: unitMeasured?.cpuMs ?? null,
+							peakMemBytes: unitMeasured?.peakMemBytes ?? null,
+							reportBytes: reportBytes(reports.get(unit) ?? []),
+						});
+					};
 					// A malformed report fails the run, not the task, so the tasks after it still run.
 					for (const each of malformed) {
 						refused.push(`${label}: ${each}`);
 						io.stderr(`quest: ${label} left out ${each}\n`);
 					}
-					if (status === null && problems.length === 0) {
-						// Record only passes with valid reports.
+					if (passed) {
+						// Even a read-only remote miss needs its inputs verified before logging a reusable pass.
+						const writable = cache !== null || remoteCache?.upload !== undefined;
 						const record = (unit: Unit) =>
-							(cache !== null || remoteCache?.upload !== undefined) &&
+							(writable || lookups.has(unit)) &&
 							task.cache &&
 							unit.digest !== null &&
 							malformed.length === 0;
@@ -1505,8 +1523,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
 						for (const unit of batch) {
 							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
-							if (!record(unit)) continue;
+							if (!record(unit)) {
+								save(unit, null);
+								continue;
+							}
 							const changed = Array.isArray(files) ? recheck(unit, files) : files;
+							save(unit, changed === null ? (lookups.get(unit)?.digest ?? null) : null);
+							if (!writable) continue;
 							if (changed !== null) {
 								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
 								continue;
@@ -1532,7 +1555,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
 						// Decided once, since the batch's own first failure starts --fail-fast's stop.
 						const outcome = stopping && status !== null ? "cancelled" : "failed";
-						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+						for (const unit of batch) {
+							save(unit, lookups.get(unit)?.digest ?? null);
+							finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+						}
 					}
 					schedule();
 				});

@@ -141,6 +141,19 @@ export function gitHubDependencies(
 	warn: (message: string) => void,
 	quota: GitHubDependencies["quota"] = "fail",
 ): GitHubDependencies {
+	return {
+		fetch: countGitHubRequests(fetch, process.env, Date.now, warn),
+		now: Date.now,
+		sleep,
+		token: gitHubToken(),
+		warn,
+		quota,
+		cache: diskResponseCache(responseCacheDirectory()),
+	};
+}
+
+/** The caller's GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`. */
+export function gitHubToken(): string {
 	let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 	if (!token) {
 		try {
@@ -153,13 +166,5 @@ export function gitHubDependencies(
 		}
 	}
 	if (!token) throw new Error("GitHub authentication returned an empty token");
-	return {
-		fetch: countGitHubRequests(fetch, process.env, Date.now, warn),
-		now: Date.now,
-		sleep,
-		token,
-		warn,
-		quota,
-		cache: diskResponseCache(responseCacheDirectory()),
-	};
+	return token;
 }

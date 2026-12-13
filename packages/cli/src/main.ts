@@ -86,7 +86,8 @@ import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { BACKLOG, gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
-import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
+import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
+import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1263,7 +1264,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README). " +
+				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
+				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them. " +
 				"When Kixel Quest publishes a repository slug, a short-url line ends each PR's lines. " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
@@ -1566,6 +1568,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(writes.release(pull, token), (hold) => print(`released ${hold.label}`));
 		});
 
+	program
+		.command("advisories")
+		.summary("List a repository's draft and triage security advisories and their private forks' open PRs")
+		.description(
+			"Read-only: list the draft and triage GitHub security advisories of the repository --remote names, with " +
+				"each temporary private fork's open PRs, straight from GitHub. Nothing is cached, logged, counted, or " +
+				"sent to Kixel Quest, and advisory summaries and descriptions are left out. Plain output prints a line " +
+				"per advisory (GHSA ID, state, severity, created with age, updated, URL), then its fork line and, indented under it, a " +
+				"pr line per open fork PR (number, draft or ready, updated, URL). GitHub shows unpublished advisories only " +
+				"to administrators, security managers, and advisory collaborators, answering anyone else with none, so " +
+				"an empty result reads 0 draft/triage advisories visible to this token (--json prints []). --json " +
+				"prints a deterministic array of {ghsaId, state, severity, createdAt, updatedAt, url, privateFork}, " +
+				"privateFork null or {repository, url, pulls}, pulls {status: listed, pulls: [{number, url, draft, " +
+				"updatedAt}]} or {status: unavailable, http} when GitHub refuses the fork with a 403 or 404.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
+				"other failures, including a 403 or 404 on the advisory listing, which names the missing " +
+				"repository_advisories:read permission and carries GitHub's message rather than reporting 0 advisories.",
+		)
+		.option("--remote <name>", "Remote naming the GitHub repository", "origin")
+		.option("--json", "Print a deterministic JSON array")
+		.action((options: { remote: string; json?: boolean }) => {
+			settle(
+				(async () => {
+					const remote = readRemote(root(), options.remote);
+					if (remote === null) throw new InputError(`no ${options.remote} remote in ${root()}`);
+					const { repository } = remoteRepository(remote);
+					if (repository === null)
+						throw new InputError(`${options.remote} does not name a github.com repository`);
+					return {
+						repository,
+						found: await advisories(advisoryReader(gitHubToken(), warn), repository),
+					};
+				})(),
+				({ repository, found }) => {
+					if (options.json) print(JSON.stringify(found));
+					else for (const line of advisoryLines(repository, found, Date.now())) print(line);
+				},
+			);
+		});
+
 	const pr = program
 		.command("pr")
 		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
@@ -1614,8 +1656,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a PR; it fails on a PR with 3,000 files or more, which GitHub cuts. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
 				"array by number, listing a PR without files too, of {number, url, draft, base, headRef, headSha, author, " +
-				"updatedAt, mergeable, handedBack, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
-				"mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; hold is " +
+				"updatedAt, mergeable, handedBack, afkUnsure, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
+				"mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; afkUnsure counts " +
+				"the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses; hold is " +
 				"quest:active or null, and holdTakenAt when that label was last added, null if unread; reviewStatus is the " +
 				"head's raw quest review commit status, {state, description} or null, advisory only, since quest status " +
 				"decides whether a review counts.",
@@ -2789,8 +2832,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
-				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
-				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder (Neon, then Astra, then Fable), which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
+				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. " +
+				"An unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, which unlocks the same way but only once until the user's next unlock, even across --new, and never for --accept. A PR's own build is never locked. " +
+				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder, which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
@@ -3153,8 +3197,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
-				"--effort replaces them, and passes it over to none. Each runs read-only: Claude Code and Codex as `quest review` runs its reviewers, " +
-				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
+				"--effort replaces them, and passes it over to none. Each runs read-only: Codex as in `quest review`, " +
+				"in the checkout in a read-only sandbox with user configuration ignored, and agy with no shell, reading " +
 				"an export of the head (or base with --quest) and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
 				"rules case-sensitively, so on macOS it also runs on a home of its own in that directory, holding only its " +
