@@ -18,8 +18,8 @@
 set -euo pipefail
 
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-cd "$root"
 target=$(git -C "${BENCH_TARGET:-$root}" rev-parse --show-toplevel)
+cd "$root"
 mode=${1:-}
 [[ $mode == same || $mode == fresh ]] || {
     echo "usage: $0 same|fresh [runs] [quest test arguments]" >&2
