@@ -632,3 +632,20 @@ fakes("Codex sent to a gateway with no credential never gets the stored login", 
 	// Refused before Codex runs at all, not even its status check.
 	expect(s.calls()).toEqual([]);
 });
+
+fakes.each([
+	["0", "review", "exit status 0"],
+	["2", "review", "exit status 2"],
+	["SIGTERM", "review", "terminated by signal SIGTERM"],
+	["SIGKILL", "findings", "terminated by signal SIGKILL"],
+])("a Claude turn that exits %s without a result reports its %s phase and how it ended", async (how, phase, ended) => {
+	const s = setup();
+	stubEnv("FAKE_NO_RESULT", how);
+	if (phase === "findings") stubEnv("FAKE_NO_RESULT_TURN", "findings");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain(`claude printed no result in the ${phase} phase (${ended})`);
+	// Not a pass, and nothing but the diagnosis: no model output or stderr.
+	expect(result.stderr).not.toContain("Found an off-by-one");
+	expect(result.stderr).not.toContain("socket hang up");
+});

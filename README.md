@@ -2605,7 +2605,8 @@ them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. None returns a JSON schema
 itself, so the round resumes that session for one turn that reads nothing and
-reports the review in one schema, with a score from 0 to 10 for how ready the
+reports the review in one schema (a reply that breaks the schema gets one more
+turn quoting the error and schema, and fails the run if still invalid), with a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any

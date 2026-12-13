@@ -1,15 +1,17 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // The own queue's batch-and-bisect landing, against the shared fake GitHub and local git repositories standing in for
 // github.com (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 
 import { GitHub } from "../../core/src/github/client";
 import { ownQueue, watchPermissions } from "../src/land-watch";
 import { readRemoval } from "../src/land-recovery";
-import { run } from "../../../test/fixture";
+import { readRemote, run } from "../../../test/fixture";
 import { type Pull } from "../../../test/github";
+import { candidateBranch } from "../src/land-queue";
 import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 
 questOnPath();
@@ -257,6 +259,71 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass()).toEqual(["landed 2"]);
 		// The fast-forward and the PR branch's move both carry the workflow change.
 		expect(grants.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+	});
+
+	describe("replacing a candidate branch another checkout pushed", () => {
+		/** A commit only the forge holds, on main's tree plus `files`, pushed to the candidate branch as another checkout would. */
+		const foreign = (forge: Forge, files: Record<string, string> = {}) => {
+			const index = join(forge.dir, `index-${Math.random()}`);
+			const env = { ...process.env, GIT_INDEX_FILE: index };
+			const sh = (...args: string[]) =>
+				execFileSync("git", args, { cwd: forge.origin, encoding: "utf8", env }).trim();
+			sh("read-tree", forge.main());
+			for (const [path, text] of Object.entries(files)) {
+				const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+					cwd: forge.origin,
+					encoding: "utf8",
+					input: text,
+				}).trim();
+				sh("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+			}
+			const commit = sh("commit-tree", sh("write-tree"), "-p", forge.main(), "-m", `foreign ${Math.random()}`);
+			git(forge.origin, "update-ref", `refs/heads/${candidateBranch("main")}`, commit);
+			return commit;
+		};
+
+		test.each([
+			["without", {}, false],
+			["with", { ".github/workflows/foreign.yml": "foreign" }, true],
+		])("fetches it to diff workflows %s a change against it", async (_, files, workflows) => {
+			const { forge, queue, pass, hooks } = queueSetup({}, true);
+			// The first pass clears queue branches, so the other checkout pushes after it.
+			await pass();
+			const lease = foreign(forge, files);
+			expect(() => git(queue.root, "cat-file", "-e", lease)).toThrow();
+			const grants: boolean[] = [];
+			hooks.token = (workflows) => void grants.push(workflows);
+			forge.pull("Code", { "code.txt": "one" });
+			expect(await pass()).toEqual(["building 1"]);
+			expect(queued(forge)).not.toBe(lease);
+			expect(grants.includes(true)).toBe(workflows);
+		});
+
+		test("fails the pass when the candidate moves before it can be fetched, and the next pass replaces it", async () => {
+			let first = "";
+			let second = "";
+			const forged: { forge?: Forge } = {};
+			const { forge, pass } = queueSetup({
+				read: async (root, args) => {
+					if (args[0] === "fetch" && args.includes(first)) {
+						second = foreign(forged.forge!);
+						throw new Error("not our ref");
+					}
+					return readRemote(root, args);
+				},
+			});
+			forged.forge = forge;
+			await pass();
+			first = foreign(forge);
+			forge.pull("Code", { "code.txt": "one" });
+			await expect(pass()).rejects.toThrow("not our ref");
+			expect(second).not.toBe("");
+			// Nothing was pushed over the concurrent writer's head.
+			expect(queued(forge)).toBe(second);
+			// The next pass looks the moved head up and replaces it.
+			expect(await pass()).toEqual(["building 1"]);
+			expect(queued(forge)).not.toBe(second);
+		});
 	});
 });
 

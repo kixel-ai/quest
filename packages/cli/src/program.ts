@@ -28,7 +28,8 @@ declare const Bun: {
 		stderr: ReadableStream<Uint8Array> & { text(): Promise<string> };
 		exited: Promise<number>;
 		exitCode: number | null;
-		signalCode: NodeJS.Signals | null;
+		// Bun reports an unnamed signal, such as Linux's real-time 34, by number.
+		signalCode: NodeJS.Signals | number | null;
 		kill(signal?: NodeJS.Signals): void;
 	};
 };

@@ -652,6 +652,11 @@ class Queue {
 		const ref = `refs/heads/${branch}`;
 		// A branch an earlier candidate left behind, as before a crash, is replaced.
 		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
+		// Another checkout may have pushed it, so fetch it to diff workflows against. A head that moved or went away before
+		// the fetch fails the pass, and the next pass looks it up again.
+		if (lease !== "" && tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status !== 0) {
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
+		}
 		const workflows = touchesWorkflows(root, candidate.base, candidate.tip);
 		const pushed = await push(this.github, root, {
 			remote: this.remote,
