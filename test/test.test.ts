@@ -3943,6 +3943,22 @@ test.if(posix)(
 				`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
 			);
 		}
+		// A redirect is a misconfigured URL, not an outage.
+		const redirecting = (async () =>
+			new Response(null, {
+				status: 302,
+				headers: { location: "https://elsewhere.example/" },
+			})) as unknown as typeof globalThis.fetch;
+		await expect(
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), QUEST_TASK_CACHE_URL: "https://cache.example" },
+				undefined,
+				undefined,
+				redirecting,
+			),
+		).rejects.toThrow("task cache at https://cache.example lookup answered a redirect (HTTP 302)");
 		// An unavailable one warns and runs the task locally.
 		for (const status of [502, 503]) {
 			server.setStatus(status);
