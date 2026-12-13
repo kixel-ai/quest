@@ -32,5 +32,5 @@ Implementation (`packages/core/src/core/manifest.ts`, `packages/cli/src/test.ts`
 
 ## Related
 
-- [Keep task-cache Cargo config digests portable across worktrees](/quest/m0/ci/cargo-config-portable-flags.md) - handles `~/.cargo/config.toml` ancestor provenance and portable `rustflags`
+- [Keep task-cache Cargo config digests portable across worktrees](https://github.com/kixel-ai/quest/pull/1933) - handles `~/.cargo/config.toml` ancestor provenance and portable `rustflags`
 - [kixel-ai/dotfiles#1026](https://github.com/kixel-ai/dotfiles/issues/1026) - align CI runner Cargo incremental/debug settings with `~/.cargo/config.toml` so host and CI digests match without normalizing Cargo precedence in Quest
