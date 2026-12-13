@@ -5,8 +5,7 @@ import { closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, r
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { type GatedRun, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core/core";
-import type { Waited } from "./gate";
+import { type GatedRun, type GateWaited, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core/core";
 
 /** A session a harness names in a command's environment. */
 export interface EnvSession {
@@ -15,10 +14,10 @@ export interface EnvSession {
 }
 
 /**
- * One outermost `quest gate` run, as the gate logs it; a record takes its queue and run waits from it. `waited` stays
- * on this host: what its admission waited on, null for a run that ended while queued, and absent from older lines.
+ * One outermost `quest gate` run, as the gate logs it; a record takes its queue and run waits from it.
+ * `waited` is null if the run failed before admission began and absent from older lines.
  */
-export type GateLine = { kind: "gate"; waited?: Waited | null } & GatedRun;
+export type GateLine = { kind: "gate"; waited?: GateWaited | null } & GatedRun;
 
 /** One logged wait or gate run, with every session its environment named and the directory it ran in. */
 export type LoggedWait = (SessionWait | GateLine) & {

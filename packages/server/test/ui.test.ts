@@ -1183,6 +1183,13 @@ test("host uploads, late events and record retries reach the distilled operation
 				gateRuns: [
 					{
 						...manual,
+						command: "setup",
+						start: iso(hour + 1100),
+						waitReason: null,
+						waited: { load: 0, memory: 0, queue: 0 },
+					},
+					{
+						...manual,
 						command: "bun test",
 						context: "agent",
 						repository: null,
@@ -1213,7 +1220,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
 		),
 	).toEqual([
-		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 3, gate_queue_ms: 1400, admit_waits: 1 },
 		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
 	]);
 	// A sender's per-reason split lands beside its single reason; an older sender's run, without one, reads null.
@@ -1224,6 +1231,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_waits WHERE host = 'ops-fixture' AND kind = 'gate-queue' ORDER BY start DESC, wait_reason`,
 		),
 	).toEqual([
+		{ wait_reason: null, wait_ms: 400, waited_load_ms: 0, waited_memory_ms: 0, waited_queue_ms: 0 },
 		{ wait_reason: "load", wait_ms: 500, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 300 },
 		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
@@ -1274,10 +1282,25 @@ test("host uploads, late events and record retries reach the distilled operation
 			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
 		]),
 	);
-	expect((await data("hostWaits", filter)).rows).toEqual(
+	const waits = (await data("hostWaits", filter)).rows;
+	expect(waits).toHaveLength(5);
+	expect(waits).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ context: "manual", kind: "gate-queue", reason: "load", wait_seconds: 0.5 }),
-			expect.objectContaining({ context: "agent", kind: "gate-queue", reason: "queue", wait_seconds: 0.5 }),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "queue",
+				waits: 1,
+				wait_seconds: 0.3,
+			}),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "memory",
+				waits: 1,
+				wait_seconds: 0.2,
+			}),
 			expect.objectContaining({
 				context: "agent",
 				kind: "agent-admit",
@@ -1352,7 +1375,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
 		),
 	).toEqual([
-		{ person: "dev", gate_runs: 3, cache_hits: 3 },
+		{ person: "dev", gate_runs: 4, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
 });

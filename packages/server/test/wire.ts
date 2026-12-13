@@ -19,12 +19,11 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
 	records: "breakerVerdict";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes" | "dialogId";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
+	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt";
 };
 
 /**
@@ -601,6 +600,7 @@ export const CANONICAL = {
 					admitted: iso(NOW - 19 * MINUTE),
 					end: iso(NOW - 18 * MINUTE),
 					waitReason: "load",
+					waited: { load: 10000, memory: 20000, queue: 30000 },
 					exit: 0,
 					cancelled: false,
 					...command,
