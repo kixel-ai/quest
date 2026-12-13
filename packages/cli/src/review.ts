@@ -1032,6 +1032,8 @@ interface Reply {
 	error?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
+	/** The CLI ended without the final result event, so `error` is only the reader's fallback, not the CLI's own. */
+	noResult?: true;
 	/**
 	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
@@ -1256,7 +1258,8 @@ const claude: Reviewer = {
 					LIMIT.test(`${error ?? ""}\n${stderr}`)
 				)
 					limited = { until: null, outranksLogin: false };
-				if (result === undefined) return { session, error: "claude printed no result", limited };
+				if (result === undefined)
+					return { session, error: "claude printed no result", noResult: true, limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
 				input += count(usage.cache_creation_input_tokens);
@@ -1484,7 +1487,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
 		const started = await sandboxed("exit 0");
 		if (started.code !== 0) {
-			const code = started.code >>> 0;
+			const code = (started.code ?? 1) >>> 0;
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
 			const said = started.stderr.trim();
 			throw unavailable(
@@ -2186,6 +2189,7 @@ const agy: Asker = {
 				if (result === undefined)
 					return {
 						error: "agy printed no result",
+						noResult: true,
 						session,
 						...(steps.size > 0 && { usage }),
 						limited: limit(stderr),
@@ -2281,7 +2285,7 @@ async function run(
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
-): Promise<{ code: number; stderr: string }> {
+): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string }> {
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
@@ -2353,13 +2357,18 @@ async function run(
 		]);
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
-		// A CLI ended by a signal has no exit code, and fails.
-		return { code: child.exitCode ?? 1, stderr };
+		// The code is null when a signal ended the CLI.
+		return { code: child.exitCode, signal: child.signalCode, stderr };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
 		signal?.removeEventListener("abort", stop);
 		clearTimeout(killing);
 	}
+}
+
+/** How a CLI ended, for an error message: its exit status, or the signal that killed it. */
+function ended({ code, signal }: { code: number | null; signal: NodeJS.Signals | number | null }): string {
+	return signal !== null || code === null ? `terminated by signal ${signal ?? "unknown"}` : `exit status ${code}`;
 }
 
 /** Read `stream` as UTF-8 text, a chunk at a time. */
@@ -2462,11 +2471,12 @@ async function prepare(
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
 			const sandbox = reviewer.sandbox?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
+			const exit = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
 				reader,
 				signal,
 				sandbox: sandbox?.profile,
 			});
+			const { code, stderr } = exit;
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2474,7 +2484,7 @@ async function prepare(
 				throw new ReviewerUnavailableError(
 					harness,
 					"unavailable",
-					`\`${reviewer.status.join(" ")}\` failed: ${output || `exit ${code}`}`,
+					`\`${reviewer.status.join(" ")}\` failed: ${output || ended(exit)}`,
 				);
 			return code === 0;
 		} finally {
@@ -2531,9 +2541,9 @@ export async function reviewerEnvironment(
 }
 
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
-async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<Reply> {
+async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
-	let ran: { code: number; stderr: string };
+	let ran: Awaited<ReturnType<typeof run>>;
 	try {
 		const at = call.workspace?.cwd ?? cwd;
 		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
@@ -2552,13 +2562,15 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	} finally {
 		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
-	const { code, stderr } = ran;
+	const { stderr } = ran;
+	// A CLI ended by a signal has no exit code, and fails.
+	const code = ran.code ?? 1;
 	const reply = reader.reply(code, stderr);
 	// Some CLIs report provider failures as ordinary messages on successful exits.
 	const message = reply.text?.trim() ?? "";
 	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 	if (code !== 0 || reply.error !== undefined) {
-		const error = failure(cli, call, model, reply, stderr, code);
+		const error = failure(cli, call, model, reply, stderr, ran, phase);
 		// A rejected login spent nothing; a limit or any other failure may have.
 		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
@@ -2579,7 +2591,15 @@ const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
 
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
-function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
+function failure(
+	cli: Cli,
+	call: Turn,
+	model: string,
+	reply: Reply,
+	stderr: string,
+	exit: Awaited<ReturnType<typeof run>>,
+	phase: string,
+): Error {
 	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
 	if (LOGIN_ERROR.test(reply.error ?? ""))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
@@ -2596,8 +2616,10 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
+	if (reply.noResult) return new Error(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
-	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
+	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
 	return new Error(message);
@@ -3554,6 +3576,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 				),
 				question.cwd,
 				entry.model,
+				question.who,
 			);
 		} catch (error) {
 			// A turn that failed after opening its session still spent tokens there.
@@ -4845,7 +4868,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
-		const done = await turn(cli, call, root, context.model);
+		const done = await turn(cli, call, root, context.model, phase);
 		if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
 		return done;
 	};
