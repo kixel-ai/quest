@@ -264,6 +264,31 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	return changes;
 }
 
+/**
+ * Whether `target`'s file holds exactly the hooks this `quest` installs (`current`), none of them (`missing`), or
+ * others, as an older or newer `quest setup` wrote (`drifted`). Worktree hooks count when present. A malformed file
+ * throws, as `setup` does.
+ */
+export function hookState(target: Target): "current" | "missing" | "drifted" {
+	const { path } = target;
+	if (!existsSync(path)) return "missing";
+	let settings: unknown;
+	try {
+		settings = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		throw new Error(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (target.kind === "agy") {
+		if (settings[AGY_HOOK_NAME] === undefined) return "missing";
+		return withNamedHook(settings, target.hooks, path) === settings ? "current" : "drifted";
+	}
+	if (withHooks(settings, [], path) === settings) return "missing";
+	const entries =
+		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
+	return withHooks(settings, entries, path) === settings ? "current" : "drifted";
+}
+
 /** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */
 function write(path: string, settings: Json): void {
 	mkdirSync(dirname(path), { recursive: true });

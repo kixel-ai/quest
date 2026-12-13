@@ -148,10 +148,12 @@ import {
 	WORKTREE_HOOKS,
 	checkPin,
 	hook as handleHook,
+	hookState,
 	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
+import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
@@ -2445,10 +2447,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action((options: RouteOptions & { claudeSession?: string }) => {
-			if (options.harness === "codex")
-				throw new UsageError(
-					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+			if (options.harness === "codex") {
+				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
+				settle(
+					unrouted(process.env, process.cwd()).then((reason) => {
+						throw new InputError(
+							`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`,
+						);
+					}),
+					() => {},
 				);
+				return;
+			}
 			if (options.harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
 				if (!conversation) throw new UsageError("the environment names no agy conversation");
@@ -3440,6 +3450,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	const listed = (hooks: readonly HookEntry[]) =>
 		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
+	type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
+		remove?: boolean;
+		worktrees?: boolean;
+		status?: boolean;
+		probe?: boolean;
+	};
+	// Report each agent's hooks; for Codex, whether it trusts them, and with `probe`, whether they ran in a fresh turn.
+	const setupStatus = async (wantProbe: boolean): Promise<boolean> => {
+		let ok = true;
+		const found = targets();
+		const codex = found.find((target) => target.kind === "codex");
+		if (wantProbe && codex === undefined)
+			throw new UsageError("--probe needs Codex's home directory ($CODEX_HOME, else ~/.codex)");
+		for (const target of found) {
+			if (target.kind === "codex") {
+				const hooks = await codexHooks(target, () => listHooks(process.env, process.cwd()));
+				print(`${target.name}: ${describe(hooks)}`);
+				if (hooks.kind !== "trusted") ok = false;
+				continue;
+			}
+			let state: ReturnType<typeof hookState>;
+			try {
+				state = hookState(target);
+			} catch (error) {
+				print(`${target.name}: ${error instanceof Error ? error.message : String(error)}`);
+				ok = false;
+				continue;
+			}
+			if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
+			else {
+				print(
+					`${target.name}: ${target.path} ${state === "missing" ? "lacks Quest's hooks" : `holds Quest hooks other than quest ${version} installs`}; run \`quest setup\``,
+				);
+				ok = false;
+			}
+		}
+		if (wantProbe && codex !== undefined) {
+			const observed = await probe(process.env, codex.path);
+			print(`Codex probe: ${describeObservation("SessionStart", observed.sessionStart)}`);
+			print(`Codex probe: ${describeObservation("PreToolUse", observed.preToolUse)}`);
+			if (!probeOk(observed)) ok = false;
+		}
+		return ok;
+	};
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
@@ -3481,7 +3535,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
-				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",
+				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.\n\n" +
+				"With --status, setup changes nothing and reports whether each settings file holds this quest's hooks, " +
+				"and, from Codex's own `codex app-server` hooks/list, whether Codex trusts them: Codex silently skips a " +
+				"hook it has not trusted or whose trusted hash a later setup invalidated, until it is trusted again " +
+				"through /hooks. Trust that cannot be read is reported unknown, never trusted. --probe also runs one " +
+				"short, ephemeral, read-only Codex turn in an empty directory and reports whether Quest's SessionStart " +
+				"and PreToolUse hooks ran in it. Exits 1 unless every hook is current, trusted, and, with --probe, ran.",
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
@@ -3499,7 +3559,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
-		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
+		.option(
+			"--status",
+			"Change nothing; report whether each agent has Quest's current hooks, and whether Codex trusts them",
+		)
+		.option(
+			"--probe",
+			"With --status, run one short Codex turn and report whether its SessionStart and PreToolUse hooks ran",
+		)
+		.action((options: SetupOptions) => {
+			if (options.probe && !options.status) throw new UsageError("--probe needs --status");
+			if (options.status) {
+				const { status: _, probe: wantProbe, ...rest } = options;
+				if (Object.values(rest).some((value) => value !== undefined))
+					throw new UsageError("--status changes nothing; give it no other option but --probe");
+				return settle(setupStatus(wantProbe === true), (ok) => (ok ? 0 : 1));
+			}
 			const hooks = () => {
 				for (const target of targets()) {
 					const changes = setup(target, options);
