@@ -12,7 +12,7 @@ Current ladders in `packages/cli/src/models.ts` (as of 2026-12-13, calibrated fo
 
 - **`WRITERS`:** `XS`: Astra 6.3 med → Sonnet 5.5 high → Neon med; `S`: Astra 6.3 med → Opus 5.5 medium → Neon med; `M`: Astra 6.3 med → Opus 5.5 high → Neon high; `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high.
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, Neon backup 3rd, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med (fallback Neon med); `S`: Astra 6.3 med + Opus med (fallback Neon med); `M`: Astra 6.3 med + Opus high (fallback Neon high); `L`: Astra 6.3 high + Opus high (fallback Neon high); `XL`: Astra 6.3 xhigh + Opus xhigh (fallback Neon high).
-- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%.
+- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M`/`L`/`XL` 75% (expanded `M` from 25% → 75% on 2026-12-13).
 
 What to check each milestone:
 

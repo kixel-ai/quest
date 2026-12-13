@@ -189,11 +189,10 @@ const drawArm = (path: string, shareB: number): Arm => {
 
 /**
  * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `L`/`XL` (keeping a 25% control arm) and 25% on `M` (A/B while measuring whether M earns its call); 0% on
- * `XS`/`S` and `advice` quests.
+ * 75% on `M`/`L`/`XL` (keeping a 25% control arm); 0% on `XS`/`S` and `advice` quests.
  */
 const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
-	M: 64,
+	M: 192,
 	L: 192,
 	XL: 192,
 };
