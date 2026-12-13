@@ -606,7 +606,6 @@ describe("buildRecords", () => {
 				[b, p2],
 			]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [
 				logged("gate-run", "10:40:00", ["run"], "/w/.worktrees/a/src"),
 				logged("gate-queue", "10:25:00", ["run"], "/w"),
@@ -691,8 +690,7 @@ describe("buildRecords", () => {
 				[reviewer, p],
 				[remote, p],
 			]),
-			reviewers: new Set(["r"]),
-			classifiers: new Set(["far"]),
+			reviewers: new Set(["r", "far"]),
 			waits: [
 				{
 					...logged("gate-run", "10:40:00", []),
@@ -705,7 +703,7 @@ describe("buildRecords", () => {
 			since: 0,
 		});
 		expect(records.get(merger)).toMatchObject({ role: "merging", waits: [] });
-		expect(records.get(remote)!.role).toBe("classifying");
+		expect(records.get(remote)!.role).toBe("reviewing");
 		expect(records.get(reviewer)!.role).toBe("reviewing");
 		expect(records.get(reviewer)!.waits!.map((w) => w.kind)).toEqual(["gate-run"]);
 		expect(records.get(remote)!.waits).toBeNull();
@@ -755,7 +753,6 @@ describe("buildRecords", () => {
 				[opened, created],
 			]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [],
 			since: 0,
 		});
@@ -775,7 +772,6 @@ describe("buildRecords", () => {
 			own: new Map([[parent, pull(1, "quest/m0/a", "09:00:00")]]),
 			known: (s) => (s === elsewhere ? ["acme/other"] : s === here ? null : ["acme/proj"]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [],
 			since: 0,
 		});
@@ -791,7 +787,6 @@ describe("buildRecords", () => {
 			sessions: [on, off],
 			own: new Map([[on, pull(1, "quest/m0/a", "09:00:00")]]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [],
 			since: 0,
 		});
@@ -810,7 +805,6 @@ describe("buildRecords", () => {
 				[named, pull(1, "quest/m0/a", "09:00:00")],
 			]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			// Begun at 10:10, before the window opened at 10:20 and before the session's first request in it.
 			waits: [{ ...logged("pull", "10:10:00", ["n"]), end: "2026-11-06T10:40:00.000Z" }],
 			since: at("10:20:00"),
@@ -841,7 +835,6 @@ describe("buildRecords", () => {
 				[remote, pull(1, "quest/m0/a", "09:00:00")],
 			]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [gate("10:20:00", "10:21:00", "10:30:00", 1500), gate("10:40:00", null, "10:41:00", null)],
 			since: at("10:00:00"),
 		};
@@ -901,7 +894,6 @@ describe("buildRecords", () => {
 				[skipped, p],
 			]),
 			reviewers: new Set<string>(),
-			classifiers: new Set<string>(),
 			waits: [],
 			since: at("09:00:00"),
 		};
@@ -933,7 +925,6 @@ describe("buildRecords", () => {
 				["agy\0iter", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
 			]),
 			reviewers: new Set(),
-			classifiers: new Set(),
 			waits: [],
 			emit: new Set([plan, impl, iter]),
 			since: 0,

@@ -22,11 +22,17 @@ export interface Missed {
 	target: string;
 }
 
+/** One path's move: a quest, or an epic directory that moves everything beneath it. */
+export interface Move {
+	from: string;
+	to: string;
+}
+
 /** What a move changes. */
 export interface Moved {
 	/** The new text of every document whose links changed, keyed by its path after the move. */
 	texts: Map<string, string>;
-	/** Links to a moved path that could not be rewritten in place. */
+	/** Links to a moved path that could not be rewritten in place, at their document's path after the move. */
 	missed: Missed[];
 }
 
@@ -39,31 +45,42 @@ export function relocate(path: string, from: string, to: string): string | null 
 	return path.startsWith(`${from}/`) ? to + path.slice(from.length) : null;
 }
 
+/** Where `path` lands under the first of `moves` that moves it, or `null` if it stays. */
+export function relocateAll(path: string, moves: readonly Move[]): string | null {
+	for (const { from, to } of moves) {
+		const moved = relocate(path, from, to);
+		if (moved !== null) return moved;
+	}
+	return null;
+}
+
 /**
- * Rewrite every root-absolute link to `from`, or to a document under it, to
- * point at its new path under `to`. Fragments are kept; each path segment is
- * percent-encoded the way a Markdown destination needs.
+ * Rewrite every root-absolute link to a moved path, or to a document under
+ * one, to point at its new path, all in one pass. The moves must not overlap.
+ * Fragments are kept; each path segment is percent-encoded the way a Markdown
+ * destination needs.
  */
-export function move(sources: Source[], from: string, to: string): Moved {
+export function move(sources: Source[], moves: readonly Move[]): Moved {
 	const texts = new Map<string, string>();
 	const missed: Missed[] = [];
 	for (const source of sources) {
 		const doc = parse(source.path, source.text);
+		const path = relocateAll(source.path, moves) ?? source.path;
 		const edits = new Map<number, { length: number; text: string }>();
 		for (const link of doc.links) {
 			const target = rooted(link.target);
-			const moved = target === null ? null : relocate(target, from, to);
+			const moved = target === null ? null : relocateAll(target, moves);
 			if (moved === null) continue;
 			const at = source.text.indexOf(link.target, link.span[0]);
 			if (at < 0 || at + link.target.length > link.span[1]) {
-				missed.push({ path: source.path, line: link.line, target: link.target });
+				missed.push({ path, line: link.line, target: link.target });
 				continue;
 			}
 			const fragment = link.target.slice(withoutFragment(link.target).length);
 			// Reference-style links share their definition, which is rewritten once.
 			edits.set(at, { length: link.target.length, text: `/${encode(moved)}${fragment}` });
 		}
-		if (edits.size > 0) texts.set(relocate(source.path, from, to) ?? source.path, splice(source.text, edits));
+		if (edits.size > 0) texts.set(path, splice(source.text, edits));
 	}
 	return { texts, missed };
 }

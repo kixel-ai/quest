@@ -15,6 +15,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -53,14 +54,44 @@ const CARGO_PATH_KEYS = new Set([
 	"target-dir",
 ]);
 
+// Linker switches that take no operand, so they cannot name a file; anything else, such as `--version-script=x` or
+// `-Map=x`, may name one relative to the directory the linker runs in.
+const OPERAND_FREE_LINKER_SWITCHES = new Set([
+	"as-needed",
+	"build-id",
+	"export-dynamic",
+	"gc-sections",
+	"no-as-needed",
+	"no-gc-sections",
+	"no-undefined",
+	"strip-all",
+	"strip-debug",
+]);
+
+/** Whether `-C` option `option` is a link argument that names a library or switch but no file. */
+function portableCodegenOption(option: string): boolean {
+	const linkArg = /^link-arg=(.*)$/.exec(option)?.[1];
+	if (linkArg === undefined) return false;
+	// `-l:name` names a file, so only a bare library name passes.
+	if (/^-l[\w+.-]+$/.test(linkArg)) return true;
+	const linker = /^-Wl,--([\w-]+)$/.exec(linkArg)?.[1];
+	return linker !== undefined && OPERAND_FREE_LINKER_SWITCHES.has(linker);
+}
+
 function portableCompilerFlags(value: unknown): boolean {
 	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
 	if (!Array.isArray(args)) return false;
-	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
+	// Only an explicit allowlist of flags has operands we know cannot name files. Other flags can pass bare paths to
 	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
 		if (typeof arg !== "string") return false;
+		const codegen = /^-C(.*)$/.exec(arg)?.[1];
+		if (codegen !== undefined) {
+			const option = codegen === "" ? args[++index] : codegen;
+			if (typeof option !== "string" || !portableCodegenOption(option)) return false;
+			continue;
+		}
 		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
 		if (flag === null) return false;
 		if (flag[1] === "") {
@@ -135,9 +166,15 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	}
 	if (home !== null) dirs.push(["home", home]);
 
+	let canonicalHome: string | null = null;
+	try {
+		if (home !== null) canonicalHome = realpathSync(home);
+	} catch {}
 	const found: CargoConfig[] = [];
 	const ancestorDirs = new Map<string, string>();
 	for (const [origin, dir] of dirs) {
+		// Cargo reads a home that is also an ancestor once, at the ancestor's place.
+		if (origin === "home" && ancestorDirs.has(dir)) continue;
 		for (const name of ["config", "config.toml"]) {
 			const path = join(dir, name);
 			let text: string;
@@ -158,10 +195,14 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
 			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
-			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
-			if (origin !== "home") ancestorDirs.set(dir, canonical);
-			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
+			if (origin !== "home") {
+				ancestorDirs.set(dir, canonical);
+				// The Cargo home as an ancestor is labeled as the home, not by its depth, so checkouts at any depth under
+				// it, or outside it, share keys; its place in the list still keeps Cargo's precedence.
+				if (dir === home || canonical === canonicalHome) provenance = "home";
+			}
+			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
 			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
 			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
@@ -399,28 +440,93 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
+/** A path input's file, holding the exact bytes (or link target) both its key and the filtered copy use. */
+interface PathFile {
+	path: string;
+	mode: string;
+	bytes: Buffer;
+}
+
+/** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
+function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
+	const paths = new Map<string, PathFile>();
+	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
+	let nodes: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }> | undefined;
+	try {
+		({ nodes } = JSON.parse(lock));
+	} catch {
+		// Leave a broken lock for the live evaluation to report.
+		return null;
+	}
+	if (!nodes) return null;
+	for (const node of Object.values(nodes)) {
+		if (node.locked?.type !== "path") continue;
+		const path = node.locked.path;
+		if (typeof path !== "string" || !path || isAbsolute(path) || node.parent?.length) return null;
+		const full = resolve(top, path);
+		const dir = relative(top, full);
+		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
+			return null;
+		const submodule = gitlinks.has(dir);
+		if (submodule && !existsSync(join(full, ".git"))) return null;
+		// Git decides membership; the working tree supplies each file's bytes and mode.
+		const entries = submodule
+			? git(full, ["ls-files", "-z"])
+					.split("\0")
+					.filter(Boolean)
+					.map((path) => `${dir}/${path}`)
+			: git(top, ["ls-files", "-z", "--", `:(literal)${dir}`])
+					.split("\0")
+					.filter(Boolean);
+		if (submodule) gitlinks.set(dir, false);
+		if (!entries.length) return null;
+		for (const name of entries) {
+			const file = join(top, name);
+			// A deleted file or nested gitlink (a directory) can't be snapshotted.
+			const info = lstatSync(file, { throwIfNoEntry: false });
+			if (info?.isSymbolicLink())
+				paths.set(name, { path: name, mode: "120000", bytes: Buffer.from(readlinkSync(file, "utf8")) });
+			else if (info?.isFile())
+				paths.set(name, {
+					path: name,
+					mode: info.mode & 0o100 ? "100755" : "100644",
+					bytes: readFileSync(file),
+				});
+			else return null;
+		}
+	}
+	return paths;
+}
+
 /** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
 	const present = new Map<string, "file" | "directory">();
-	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
-		if (!path) continue;
+	// A declared gitlink must be covered by a relative input before we can reproduce it.
+	const gitlinks = new Map<string, boolean>();
+	for (const entry of git(top, ["ls-files", "--stage", "-z"]).split("\0")) {
+		if (!entry) continue;
+		const path = entry.slice(entry.indexOf("\t") + 1);
 		const root = path.split("/", 1)[0]!;
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
+		if (entry.startsWith("160000 ")) {
+			gitlinks.set(path, include || SHELL_PROBES.has(root));
+			continue;
+		}
 		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links or try to reproduce submodules in the filtered tree.
+		// Don't follow links in the filtered tree.
 		if (!info.isFile() || realpathSync(full) !== full) return null;
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
-	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
-	return { files, present };
+	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString(), gitlinks);
+	if ([...gitlinks.values()].includes(true)) return null;
+	return paths && { files, present, paths };
 }
 
 /**
@@ -451,21 +557,36 @@ export async function cachedDevShell(
 	const { nix, env, patterns } = options;
 	if (
 		!options.useCache ||
-		["NIX_CONFIG", "NIX_PATH", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
+		["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
 	)
 		return devShell(options);
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
-	const { files, present } = inputs;
+	const { files, present, paths } = inputs;
+	// A probe inside a path input sees files no key covers, so the shell can never be reused.
+	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
+		return devShell(options);
+	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
+	// give the derivation. Distinct clones still keep their own.
+	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 1,
-		top,
+		version: 2,
+		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
+		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
+		nixPath: env.NIX_PATH ?? null,
 		system: nixSystem(),
 		output: options.name,
 		patterns,
 		present: [...present],
+		paths: paths.size
+			? [...paths.values()].map(({ path, mode, bytes }) => [
+					path,
+					mode,
+					createHash("sha256").update(bytes).digest("hex"),
+				])
+			: undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -484,7 +605,7 @@ export async function cachedDevShell(
 	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
 	try {
 		for (const [path, kind] of present) {
-			if (files.has(path)) continue;
+			if (files.has(path) || paths.has(path)) continue;
 			if (kind === "directory") mkdirSync(join(dir, path));
 			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
 			// valid TOML and mask a content dependency until a later edit changes a default.
@@ -495,15 +616,25 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
+		for (const { path, mode, bytes } of paths.values()) {
+			if (files.has(path)) continue;
+			const dest = join(dir, path);
+			mkdirSync(dirname(dest), { recursive: true });
+			if (mode === "120000") symlinkSync(bytes.toString(), dest);
+			else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+		}
 		let filtered: string;
 		try {
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
 			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
 		} catch (error) {
+			if (paths.size) return drv;
 			throw new Error(
 				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
 			);
 		}
+		// A relative input can embed its parent store path, which changes when the snapshot omits files.
+		if (filtered !== drv && paths.size) return drv;
 		if (filtered !== drv)
 			throw new Error(
 				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
@@ -1016,6 +1147,8 @@ export interface CargoCrate extends WorkspaceMember {
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
+	/** Each registry or git package the resolve graph holds, by name, version, and source, as `Cargo.lock` names it. */
+	locked: ReadonlySet<string>;
 	/** The root manifest and every local package manifest, relative to the workspace root. */
 	manifests: string[];
 }
@@ -1147,8 +1280,56 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	return {
 		crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)),
 		dirs: [...dirs].sort(),
+		locked: new Set(
+			metadata.packages.flatMap(({ name, version, source }) =>
+				source === null ? [] : [`${name} ${version} ${source}`],
+			),
+		),
 		manifests: [...manifests].sort(),
 	};
+}
+
+/** Bits of what a task's own patterns say of a path, the same for each of its units. */
+const INVALIDATES = 1;
+const INPUT = 2;
+const EXCLUDED = 4;
+const SELECTED = 8;
+
+/**
+ * Each task's patterns evaluated once per path, which every unit of a workspace task asks of every file: keyed by the
+ * task and the `invalidate_all` list it was evaluated with. Both are keyed by identity, as a parsed manifest is never
+ * mutated; a caller passing a fresh copy of `invalidate_all` for each unit stays correct but loses the reuse.
+ */
+const taskMatches = new WeakMap<ManifestTask, { invalidateAll: string[]; paths: Map<string, number> }>();
+
+function taskFlags(task: ManifestTask, invalidateAll: string[]): (path: string) => number {
+	let memo = taskMatches.get(task);
+	if (memo?.invalidateAll !== invalidateAll) {
+		memo = { invalidateAll, paths: new Map() };
+		taskMatches.set(task, memo);
+	}
+	const { paths } = memo;
+	return (path) => {
+		let flags = paths.get(path);
+		if (flags === undefined) {
+			flags =
+				(invalidateAll.some((pattern) => matches(pattern, path)) ? INVALIDATES : 0) |
+				(task.inputs.some((pattern) => matches(pattern, path)) ? INPUT : 0) |
+				(task.exclude.some((pattern) => matches(pattern, path)) ? EXCLUDED : 0) |
+				(task.paths?.some((pattern) => matches(pattern, path)) ? SELECTED : 0);
+			paths.set(path, flags);
+		}
+		return flags;
+	};
+}
+
+/** The longest of `path`'s proper ancestor directories in `dirs`, or undefined. */
+function longestAncestor(dirs: ReadonlySet<string>, path: string): string | undefined {
+	for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+		const dir = path.slice(0, at);
+		if (dirs.has(dir)) return dir;
+	}
+	return undefined;
 }
 
 /**
@@ -1160,45 +1341,46 @@ export function reads(
 	invalidateAll: string[],
 	unit: WorkspaceUnit | null,
 ): (path: string, mode: string) => boolean {
-	const inputs =
-		unit === null
-			? task.inputs
-			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
-	const owner = (path: string): string | undefined => {
-		let found: string | undefined;
-		for (const dir of unit!.dirs)
-			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
-				found = dir;
-		return found;
-	};
-	const own = (path: string, mode: string): boolean => {
-		if (inputs.some((pattern) => matches(pattern, path))) return true;
-		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
-		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
-		const { dirs, local, reads } = unit.member;
+	const flagsOf = taskFlags(task, invalidateAll);
+	if (unit === null)
+		return (path) => {
+			const flags = flagsOf(path);
+			return (
+				(flags & INVALIDATES) !== 0 ||
+				((flags & EXCLUDED) === 0 && ((flags & (INPUT | SELECTED)) !== 0 || task.paths === null))
+			);
+		};
+	const unitInputs = unit.member.units.flatMap((name) => task.unitInputs[name] ?? []);
+	const all = new Set(unit.dirs);
+	const { dirs, local, reads } = unit.member;
+	const owned = new Set([...dirs, ...local]);
+	const named = new Set(reads);
+	const shared = WORKSPACE_SHARED[unit.kind] as readonly string[];
+	const locks = WORKSPACE_LOCKS[unit.kind] as readonly string[];
+	const own = (path: string, mode: string, flags: number): boolean => {
+		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
+		if (shared.includes(path)) return true;
 		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
 		if (
 			mode === "160000" &&
 			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
 		)
 			return true;
-		const dir = owner(path);
-		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
+		// The member owning it, with `""` for a root package.
+		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
+		if (dir !== undefined && owned.has(dir)) return true;
 		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
 		// directory they name, or an import's file, which the source names without its extension.
-		const stem = path.replace(/\.[^./]*$/, "");
-		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
+		if (named.has(path) || named.has(path.replace(/\.[^./]*$/, "")) || longestAncestor(named, path) !== undefined)
+			return true;
 		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
 		// configuration. Workspace manifests and lockfiles have their own place in the cache key.
-		return (
-			(dir === undefined || dir === "") &&
-			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
-			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
-		);
+		return (dir === undefined || dir === "") && !locks.includes(path) && (flags & SELECTED) !== 0;
 	};
-	return (path, mode) =>
-		invalidateAll.some((pattern) => matches(pattern, path)) ||
-		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
+	return (path, mode) => {
+		const flags = flagsOf(path);
+		return (flags & INVALIDATES) !== 0 || ((flags & EXCLUDED) === 0 && own(path, mode, flags));
+	};
 }
 
 /** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */
@@ -1212,23 +1394,123 @@ export function inputFiles(
 	return files.filter((file) => read(file.path, file.mode));
 }
 
+/** Which of a workspace task's units a change to its lockfile reaches: every one, or those named. */
+export type LockReach = { kind: "all" } | { kind: "units"; names: ReadonlySet<string> };
+
+/** A lockfile change reaching every unit, as when the lockfile's base or format is unknown. */
+export const EVERY_UNIT: LockReach = { kind: "all" };
+
+/** Each workspace kind's lockfile, which selects only the units a `LockReach` names. */
+const LOCKFILE = { cargo: "Cargo.lock", js: "bun.lock" } as const satisfies Record<WorkspaceKind, string>;
+
 /**
  * Whether a change to `changed` can reach `unit`'s tests, through its files, an unlisted path dependency,
- * or a shared workspace input.
+ * a shared workspace input, or its lockfile, which reaches the units `lock` names.
  */
 export function unitSelected(
 	task: ManifestTask,
 	invalidateAll: string[],
 	unit: WorkspaceUnit,
 	changed: readonly string[],
+	lock: LockReach = EVERY_UNIT,
 ): boolean {
 	const read = reads(task, invalidateAll, unit);
 	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
 	const unlisted = (path: string) =>
 		unit.member.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
 		!task.exclude.some((pattern) => matches(pattern, path));
+	const locked = lock.kind === "all" || lock.names.has(unit.member.name);
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
-	return changed.some((path) => workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path));
+	return changed.some(
+		(path) =>
+			(path === LOCKFILE[unit.kind] ? locked : workspaceRoot(unit.kind, path)) ||
+			read(path, "160000") ||
+			unlisted(path),
+	);
+}
+
+/** The units of `head` whose locked packages differ from the same unit's in `base`, or every one without a base. */
+export function lockReach(head: readonly WorkspaceMember[], base: readonly WorkspaceMember[] | null): LockReach {
+	if (base === null) return EVERY_UNIT;
+	const before = new Map(base.map((member) => [member.name, JSON.stringify(member.packages)]));
+	return {
+		kind: "units",
+		names: new Set(
+			head
+				.filter((member) => before.get(member.name) !== JSON.stringify(member.packages))
+				.map(({ name }) => name),
+		),
+	};
+}
+
+/** The `Cargo.lock` formats read structurally, whose `[[package]]` entries are unique by name, version, and source. */
+const CARGO_LOCK_VERSIONS: readonly unknown[] = [3, 4];
+
+/**
+ * Each `[[package]]` entry of a `Cargo.lock`'s text, serialized whole, by name, version, and source, or by name alone
+ * for a path crate, and the rest, its format version included, serialized; null where it is missing, unparsed, or of
+ * an unknown format.
+ */
+function cargoLockEntries(text: string | null): { entries: Map<string, string>; rest: string } | null {
+	if (text === null) return null;
+	let lock: TomlTable;
+	try {
+		lock = parse(text);
+	} catch {
+		return null;
+	}
+	const { package: packages = [], ...rest } = lock;
+	if (!CARGO_LOCK_VERSIONS.includes(rest.version) || !Array.isArray(packages)) return null;
+	const entries = new Map<string, string>();
+	for (const entry of packages) {
+		const { name, version, source } = entry as TomlTable;
+		if (typeof name !== "string" || typeof version !== "string") return null;
+		if (source !== undefined && typeof source !== "string") return null;
+		const key = source === undefined ? name : `${name} ${version} ${source}`;
+		if (entries.has(key)) return null;
+		entries.set(key, JSON.stringify(entry));
+	}
+	return { entries, rest: JSON.stringify(rest) };
+}
+
+/**
+ * The crates of `workspace` a change of `Cargo.lock` from `base` to `head`, its text at each (null where missing),
+ * reaches: each whose closure holds a package entry added, removed, or changed, or a member whose own entry changed, or
+ * that may build a path crate the metadata leaves out. A removed package reaches its former dependents through the
+ * entry that depended on it, which changes too. Every crate where either side is unknown, other tables differ, or a
+ * changed entry is a path crate outside the members or a package the resolve graph lacks, since the lockfile and the
+ * metadata then disagree.
+ */
+export function cargoLockReach(base: string | null, head: string | null, workspace: CargoWorkspace): LockReach {
+	const before = cargoLockEntries(base);
+	const after = cargoLockEntries(head);
+	if (before === null || after === null || before.rest !== after.rest) return EVERY_UNIT;
+	const members = new Set(workspace.crates.map(({ name }) => name));
+	const packages = new Set<string>();
+	const units = new Set<string>();
+	for (const key of new Set([...before.entries.keys(), ...after.entries.keys()])) {
+		if (before.entries.get(key) === after.entries.get(key)) continue;
+		if (!key.includes(" ")) {
+			if (!members.has(key)) return EVERY_UNIT;
+			units.add(key);
+		} else if (after.entries.has(key) && !workspace.locked.has(key)) return EVERY_UNIT;
+		else packages.add(key);
+	}
+	return {
+		kind: "units",
+		names: new Set(
+			workspace.crates
+				.filter(
+					(crate) =>
+						// A path dependency the metadata leaves out may use any package, which no closure here names.
+						crate.unlisted.length > 0 ||
+						crate.units.some((name) => units.has(name)) ||
+						// Each names a package as `name version source [features]`.
+						crate.packages.some((each) => packages.has(each.slice(0, each.lastIndexOf(" [")))),
+				)
+				.map(({ name }) => name),
+		),
+	};
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */
