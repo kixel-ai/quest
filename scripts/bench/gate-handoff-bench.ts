@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { fileHost, POLL_MS } from "../../packages/cli/src/gate";
 
@@ -52,9 +53,13 @@ try {
 	const host = fileHost(directory);
 	host.publish(host.ledger(), []);
 	const children = Array.from({ length: waiters }, () => {
-		const child = spawn(process.execPath, [import.meta.path, "waiter", directory, mode, String(publishes)], {
-			stdio: ["ignore", "pipe", "inherit"],
-		});
+		const child = spawn(
+			process.execPath,
+			[fileURLToPath(import.meta.url), "waiter", directory, mode, String(publishes)],
+			{
+				stdio: ["ignore", "pipe", "inherit"],
+			},
+		);
 		const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 		return { child, lines };
 	});
@@ -73,7 +78,10 @@ try {
 	let cpu = 0;
 	for (const { lines } of children) {
 		const { value } = await lines.next();
-		const result = JSON.parse(value as string) as { seen: [number, number][]; cpu: number };
+		const result = JSON.parse(value as string) as {
+			seen: [number, number][];
+			cpu: number;
+		};
 		cpu += result.cpu;
 		for (const [version, time] of result.seen) {
 			const sent = published.get(version);
@@ -81,7 +89,8 @@ try {
 		}
 	}
 	latencies.sort((x, y) => x - y);
-	const pick = (q: number) => (latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))] ?? NaN).toFixed(1);
+	const pick = (q: number) =>
+		(latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))] ?? NaN).toFixed(1);
 	console.log(
 		`${process.platform} ${mode} waiters=${waiters} publishes=${publishes} samples=${latencies.length}: ` +
 			`median ${pick(0.5)} ms, p95 ${pick(0.95)} ms, max ${pick(1)} ms; ` +
