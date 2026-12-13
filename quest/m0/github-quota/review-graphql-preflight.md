@@ -2,16 +2,16 @@
 
 ## Goal
 
-Move `quest review`'s read-only preflight lookups (`GET /repos/:o/:r`, `GET /pulls/:n`, and the common-case `GET /commits/:sha/statuses` check in `packages/cli/src/review-record.ts` and `packages/cli/src/review.ts`) into a single 1-point GraphQL query so `quest review` shifts most of its ~31.5k/week charged `core` REST reads onto the 80–95% free GraphQL bucket without losing target-specific status history.
+Move `quest review`'s read-only upfront selection and preflight lookups (`GET /repos/:o/:r` in `upstream`, `GET /pulls/:n` snapshot at `packages/cli/src/review-record.ts:353`, and `baseTip` branch tip read) into a single 1-point GraphQL query so `quest review` shifts ~20k/week of charged `core` REST reads onto the 80–95% free GraphQL bucket while preserving all post-write status and fresh-body guards on REST.
 
 ## Plan
 
-1. Replace the separate REST preflight reads in `packages/cli/src/review-record.ts` (repository info/push permission, `body()`, `baseTip()`, and common-case `latest()`/`newest()`) and `packages/cli/src/review.ts` with one GraphQL query reading `repository(owner, name)` (`databaseId`, `viewerPermission`, `isPrivate`, `isFork`, `parent { isPrivate }`, `ref(qualifiedName: $baseRef) { target { oid } }`), `pullRequest(number)` (`body`, `baseRefName`, `headRefOid`, `author { login }`), and the head commit's `status { context(name: "quest review") { state description targetUrl creator { __typename login } } }`.
-2. **Preserve full status history where target-specific matching matters:** GraphQL `status.context(name:)` returns only the single newest status for that context. Keep the REST `/commits/:sha/statuses?per_page=100` history walk (`latest()` in `packages/cli/src/review-record.ts:460-473`) whenever:
-   - `newest(sha, from)` (`review-record.ts:540`) is called with a specific diff `target` and the latest GraphQL `quest review` status's `targetUrl` does not match that target (handles two PRs sharing a head commit with different merge bases); or
-   - fresh post-write upload/carry guards (`review-record.ts:826, 938`) need an exact history/ID check after posting a status.
-3. Keep `POST /repos/:o/:r/statuses/:sha` on REST (GitHub exposes commit-status writes only on REST).
-4. Preserve private-of-public fork isolation (coordinate with [kixel-ai/quest#1890](https://github.com/kixel-ai/quest/pull/1890) in `packages/cli/src/review-record.ts`) so fork attribution and cache bypass stay intact.
-5. Add/update unit tests in `packages/cli/test/` verifying:
-   - common-path `quest review` resolves push permission, PR body, base tip, and matching `quest review` status via GraphQL with zero REST `GET /repos/:o/:r`, `GET /pulls/:n`, or `GET /commits/:sha/statuses` calls; and
-   - when two PRs share a head SHA with different merge bases (latest status's `targetUrl` belongs to the other PR), `newest(sha, from)` falls back to REST status history and finds the matching older status.
+1. Replace the separate REST preflight reads in `packages/cli/src/review-record.ts` (repository lookup/push permission in `upstream`, PR snapshot at line 353, and `baseTip()`) and `packages/cli/src/review.ts` with one GraphQL query reading `repository(owner, name)` (`databaseId`, `viewerPermission`, `isPrivate`, `isFork`, `parent { isPrivate }`) and `pullRequest(number)` (`body`, `baseRefName`, `baseRef { target { oid } }`, `headRefOid`, `author { login }`).
+2. **Keep fresh post-write and mid-run guards on REST:**
+   - Keep `latest()` and `newest()` (`packages/cli/src/review-record.ts:460-473, 540`) on REST `/commits/:sha/statuses?per_page=100` — every caller (`review-record.ts:826, 938, 1014, 1020`) is a post-write supersession, retry, or carry guard that compares numeric REST status IDs (`statusId()`) and walks per-diff `target_url` history across PRs sharing a head SHA, which GraphQL `StatusContext` does not expose.
+   - Keep `body()` (`review-record.ts:485-487`) reading fresh PR state on REST when `edited()` (`review-record.ts:992`) checks for mid-run PR body edits, so a round never records a pass against a stale preflight body.
+   - Keep `POST /repos/:o/:r/statuses/:sha` on REST (GitHub exposes commit-status writes only on REST).
+3. Preserve private-of-public fork isolation (coordinate with [kixel-ai/quest#1890](https://github.com/kixel-ai/quest/pull/1890) in `packages/cli/src/review-record.ts`) so fork attribution and cache bypass stay intact.
+4. Add/update unit tests in `packages/cli/test/` verifying:
+   - `quest review` preflight resolves repository metadata/push permission, PR snapshot, and `baseRef.target.oid` in one GraphQL query with zero REST `GET /repos/:o/:r`, `GET /pulls/:n` (selection), or `GET /branches/:base` calls; and
+   - mid-run body edits (`edited()`) and post-write status guards (`latest()`/`newest()`) still read fresh REST state.
