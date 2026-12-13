@@ -73,9 +73,15 @@ export interface Admission extends Entry, Charge {
 	light?: true;
 	/** The cap of the command's private tmpfs, which `memory` includes (see gate-tmpfs.ts). */
 	tmpfs?: number;
-	/** The systemd scope that runs the command, whose cgroup holds its tmpfs pages. */
-	unit?: string;
+	/**
+	 * The cgroup of the systemd scope that runs the command, which holds its tmpfs pages, as a path under the user's
+	 * `background.slice`: the scope, or inside a CI stage the stage's slice and the scope (see `ciSlice`).
+	 */
+	group?: string;
 }
+
+/** A scope's group read from the ledger, which `tmpfsUsed` reads under the slice, must name a gate scope there. */
+const SCOPE_GROUP = /^(?:background-questci[0-9a-f]+\.slice\/)?quest-gate-[\w-]+\.scope$/;
 
 /** One version of a ledger. Versions only grow; 0 is the empty ledger. */
 export interface Ledger<T extends Entry = Admission> {
@@ -97,8 +103,8 @@ export interface Host<T extends Entry = Admission> {
 	 * `background.slice`'s Linux PSI `avg10`, and 0 where the kernel reports none (see `memoryPressure`).
 	 */
 	pressure(): number;
-	/** The bytes of tmpfs held by the command of scope `unit` in the user's `background.slice`; 0 where unknown. */
-	tmpfsUsed(unit: string): number;
+	/** The bytes of tmpfs held by the command whose scope's cgroup is `group` (see `Admission`); 0 where unknown. */
+	tmpfsUsed(group: string): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
 	now(): number;
 	/** Whether the process that recorded this entry still runs. */
@@ -529,7 +535,7 @@ function isAdmission(value: unknown): value is Admission {
 		(entry.queued === undefined || entry.queued === "finish" || entry.queued === "start") &&
 		(entry.light === undefined || (entry.light === true && entry.queued === undefined)) &&
 		(entry.tmpfs === undefined || (amount(entry.tmpfs) && entry.tmpfs <= entry.memory!)) &&
-		(entry.unit === undefined || typeof entry.unit === "string")
+		(entry.group === undefined || (typeof entry.group === "string" && SCOPE_GROUP.test(entry.group)))
 	);
 }
 
@@ -659,11 +665,8 @@ function ledgerHost<T extends Entry>(
 					: process.availableMemory(),
 		idleFloor: process.platform !== "darwin",
 		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
-		tmpfsUsed: (unit) =>
-			// A unit name read from the ledger must name a gate scope, never a path out of the slice.
-			uid === undefined || !/^quest-gate-[\w-]+\.scope$/.test(unit)
-				? 0
-				: cgroupStat(join("/sys/fs/cgroup", slicePath(uid), unit), "shmem"),
+		tmpfsUsed: (group) =>
+			uid === undefined ? 0 : cgroupStat(join("/sys/fs/cgroup", slicePath(uid), group), "shmem"),
 		now,
 		running(entry) {
 			const { pid, start } = entry;
@@ -859,8 +862,8 @@ export interface AdmitOptions {
 	charge?: Charge;
 	/** The cap of the command's private tmpfs, added to its memory charge. */
 	tmpfs?: number;
-	/** The systemd scope the command will run in, through which other callers read how much of its tmpfs it fills. */
-	unit?: string;
+	/** The cgroup of the scope the command will run in, through which others read how much of its tmpfs it fills. */
+	group?: string;
 }
 
 /** The sum of `charges`' `key`. */
@@ -926,7 +929,7 @@ export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
-	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits), tmpfs, unit }: AdmitOptions = {},
+	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits), tmpfs, group }: AdmitOptions = {},
 ): Promise<{ id: string; admission: Admission; waited: Waited; expires: boolean }> {
 	// An idle head still needs one command's memory beside its uncut cap, so a larger cap could never start.
 	if (tmpfs !== undefined && tmpfs + commandMemory(limits.memory) > limits.memory)
@@ -941,7 +944,7 @@ export async function admit(
 		start: processStart(process.pid),
 		cpu: charge.cpu,
 		memory: charge.memory + (tmpfs ?? 0),
-		...(tmpfs !== undefined && { tmpfs, ...(unit !== undefined && { unit }) }),
+		...(tmpfs !== undefined && { tmpfs, ...(group !== undefined && { group }) }),
 	};
 
 	/** One decision against the newest ledger: true once admitted. */
@@ -997,7 +1000,8 @@ export async function admit(
 				.filter((entry) => entry.tmpfs !== undefined && !ramping(entry))
 				.reduce(
 					(total, entry) =>
-						total + Math.max(0, entry.tmpfs! - (entry.unit === undefined ? 0 : host.tmpfsUsed(entry.unit))),
+						total +
+						Math.max(0, entry.tmpfs! - (entry.group === undefined ? 0 : host.tmpfsUsed(entry.group))),
 					0,
 				);
 			// So does a priority caller, which no admission timeout ends, whatever its recorded peak. A tmpfs cap is a
@@ -1388,13 +1392,13 @@ const TOKEN = 3;
  * Pick the host's process owner, attaching it to any enclosing gate. Linux normally uses a
  * background scope, which also accounts for CPU and memory. macOS and Linux without a systemd
  * user manager use process groups. Windows uses nested Job Objects. A background scope leaves the pages of a private
- * tmpfs of cap `tmpfs` out of the peak it measures.
+ * tmpfs of cap `tmpfs` out of the peak it measures, and comes with its `unit` and its cgroup's `group` (see `Admission`).
  */
 export function owner(
 	env = process.env,
 	cgroup = "/proc/self/cgroup",
 	{ explicit = false, tmpfs }: { explicit?: boolean; tmpfs?: number } = {},
-): { run: Owner | Measuring; unit?: string } {
+): { run: Owner | Measuring; unit?: string; group?: string } {
 	// A Quest scope around this process holds the command too, since it shares the cgroup or an ancestor.
 	const enclosing = process.platform === "linux" ? questScope(cgroup) : undefined;
 	if (process.platform === "win32") return { run: job };
@@ -1416,12 +1420,19 @@ export function owner(
 		};
 	}
 	const unit = `${name}.scope`;
-	if (enclosing) return { run: bound(unit, enclosing.unit, tmpfs), unit };
+	if (enclosing) {
+		const slice = ciSlice(enclosing.unit);
+		return {
+			run: bound(unit, enclosing.unit, tmpfs),
+			unit,
+			group: slice === undefined ? unit : `${slice}/${unit}`,
+		};
+	}
 	if (env[ADMITTED] === "1") return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
 	if (process.platform !== "linux") return { run: group };
 	try {
 		systemdScopes.check();
-		return { run: scope(unit, tmpfs), unit };
+		return { run: scope(unit, tmpfs), unit, group: unit };
 	} catch {
 		return { run: group };
 	}
@@ -1614,7 +1625,7 @@ async function gated(
 	startDeadline: (timeout: number | undefined) => void,
 	tmpfs: Tmpfs | undefined,
 ): Promise<number> {
-	const { run, unit } = owner(process.env, undefined, {
+	const { run, unit, group } = owner(process.env, undefined, {
 		explicit: options.timeout !== undefined,
 		tmpfs: tmpfs?.size,
 	});
@@ -1644,7 +1655,7 @@ async function gated(
 				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
 				charge: charge(recent, coldCharge(limits)),
-				...(tmpfs !== undefined && { tmpfs: tmpfs.size, unit }),
+				...(tmpfs !== undefined && { tmpfs: tmpfs.size, group }),
 			});
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();

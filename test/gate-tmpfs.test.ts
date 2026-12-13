@@ -48,7 +48,7 @@ function testHost(state: { now: number; memory: number; filled: Record<string, n
 		memory: () => state.memory,
 		idleFloor: true,
 		pressure: () => 0,
-		tmpfsUsed: (unit) => state.filled[unit] ?? 0,
+		tmpfsUsed: (group) => state.filled[group] ?? 0,
 		sleep: async () => {
 			throw new Error("waited");
 		},
@@ -77,24 +77,24 @@ test("a tmpfs cap adds to the memory charge, and stays claimed until filled", as
 		filled: {} as Record<string, number>,
 	};
 	const host = testHost(state);
-	const unit = "quest-gate-a.scope";
+	const group = "quest-gate-a.scope";
 	expect(
 		await atOnce(host, {
 			charge: { cpu: 1, memory: GiB },
 			tmpfs: 4 * GiB,
-			unit,
+			group,
 		}),
 	).toBe("started");
 	const [entry] = host.ledger().admissions as Admission[];
-	expect(entry).toMatchObject({ memory: 5 * GiB, tmpfs: 4 * GiB, unit });
+	expect(entry).toMatchObject({ memory: 5 * GiB, tmpfs: 4 * GiB, group });
 
 	// Past its ramp, the command has filled 1 GiB, which available memory already shows; the other 3 GiB stay claimed.
 	state.now = RAMP_MS + 1;
-	state.filled[unit] = GiB;
+	state.filled[group] = GiB;
 	const big = { charge: { cpu: 1, memory: 8 * GiB } };
 	expect(await atOnce(host, big)).toBe("memory");
 	// Once full, its pages count once, in available memory, and nothing more is claimed.
-	state.filled[unit] = 4 * GiB;
+	state.filled[group] = 4 * GiB;
 	expect(await atOnce(host, big)).toBe("started");
 });
 
@@ -104,7 +104,7 @@ test("an idle queue's head has its recorded peak cut to one command's memory, bu
 	const options = {
 		charge: { cpu: 1, memory: 64 * GiB },
 		tmpfs: 4 * GiB,
-		unit: "quest-gate-b.scope",
+		group: "quest-gate-b.scope",
 	};
 	expect(await atOnce(testHost(state), options)).toBe("memory");
 	state.memory = 8 * GiB;
