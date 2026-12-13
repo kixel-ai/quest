@@ -2,9 +2,9 @@
 
 ## Goal
 
-Drop the broken `Shell group CPU` (`ui_shell_cpu`, `v_shell_cpu`, `v_shell_groups`) and `Shell exits` (`ui_shell_exits`) ClickHouse views and their `Ops: Hosts & Waits` Grafana panels ahead of `/quest/m1/slim-quest/slim-host-metrics-and-sender.md`'s 2027-01-11 wire contraction, eliminating the production ClickHouse 26.8 HTTP 400 (`AMBIGUOUS_COLUMN_NAME`, code 352) failure on `ui_shell_cpu`.
+Drop the broken `Shell group CPU` (`ui_shell_cpu`, `v_shell_cpu`, `v_shell_groups`) and `Shell exits` (`ui_shell_exits`) ClickHouse views and their dashboard reports ahead of `/quest/m1/slim-quest/slim-host-metrics-and-sender.md`'s 2027-01-11 wire contraction, eliminating the production ClickHouse 26.8 HTTP 400 (`AMBIGUOUS_COLUMN_NAME`, code 352) failure on `ui_shell_cpu`.
 
-Non-goals: writing a ClickHouse 26.8 migration to keep a dead 30-day view alive, removing `sessions.shell_groups` or the `shell` wire field before `slim-host-metrics-and-sender.md` contracts the wire, or moving dashboards off Grafana (declarative Grafana remains settled per `quest/README.md`).
+Non-goals: writing a ClickHouse 26.8 migration to keep a dead 30-day view alive, removing `sessions.shell_groups` or the `shell` wire field before `slim-host-metrics-and-sender.md` contracts the wire, or changing the rest of the dashboard.
 
 ## Plan
 
@@ -12,9 +12,9 @@ Decided 2026-12-12 (maintainer, `/quest-import` of `#1918`): ✅ delete the dead
 
 Implementation (`packages/server/migrations/`, `packages/server/dashboards/`, `packages/server/test/`):
 1. Add a forward ClickHouse migration dropping `ui_shell_cpu`, `v_shell_cpu`, `v_shell_groups`, and `ui_shell_exits` (`DROP VIEW IF EXISTS ...`); do not edit already-deployed migrations `0015_host_metrics.sql` or `0023_ui_views.sql`.
-2. Remove the `shellCpu` and `shellExits` queries and panels from `packages/server/dashboards/queries.ts` and `packages/server/dashboards/dashboards.ts`.
+2. Remove the `shellCpu` and `shellExits` queries and any remaining references in `packages/server/dashboards/`.
 3. Keep `sessions.shell_groups` storage and the wire-level `shell` parser intact so `server-skew` passes across mixed client versions until `slim-host-metrics-and-sender.md` contracts the wire.
-4. Update `packages/server/test/ui.test.ts` and `packages/server/test/pages.test.ts` to drop expectations on the removed views/panels while keeping full panel coverage on `Ops: Hosts & Waits`.
+4. Update `packages/server/test/ui.test.ts` and `packages/server/test/pages.test.ts` to drop expectations on the removed views/panels while keeping full panel coverage for Performance and gate-run accounting.
 5. Verification: `just check`, `just test`, and `server-skew` pass cleanly.
 
 ## Closes

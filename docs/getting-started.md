@@ -68,8 +68,8 @@ queue lands it once its checks pass. `/quest-run` queues a write-access author's
 ready, cleanly reviewed PR without asking (unless your `CONTRIBUTING.md` opts
 out), and still asks before merging external-contributor, release,
 agent-instruction or merge-gate (`CODEOWNERS`, `.github/`),
-untracked feature/API, standalone `quest-plan/*`, unpicked/`Agent:`-decision
-`quest-import/*`, disputed-decision, or verification-gap PRs. Trivial
+untracked feature/API, standalone `quest-plan/*`, `quest-import/*`,
+disputed-decision, or verification-gap PRs. Trivial
 post-review edits skip re-review, except on a PR changing `.github/workflows/`
 or `.github/actions/`, which still requires a review covering the head.
 The quest is complete, its plan leaves the tree, and the quests that required it

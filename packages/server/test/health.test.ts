@@ -47,10 +47,7 @@ const get = async (handler: ReturnType<typeof routes>, path: string, token: stri
 	const request = new Request(`http://server${path}`, {
 		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
 	});
-	// Only proxied WebSocket upgrades use the server, and these routes are the server's own.
-	const response = await handler.fetch(request, undefined as never);
-	if (!response) throw new Error(`${path} answered nothing`);
-	return response;
+	return handler.fetch(request);
 };
 
 test("/healthz answers ok without authentication, and unavailable with no details when ClickHouse is down", async () => {

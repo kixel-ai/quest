@@ -18,20 +18,6 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
-	// The CI and land senders switch to these fields after the visibility server deploys.
-	ci:
-		| "stages"
-		| "cpuMs"
-		| "peakMemoryBytes"
-		| "ioReadBytes"
-		| "ioWriteBytes"
-		| "psiCpuMs"
-		| "psiMemoryMs"
-		| "psiIoMs"
-		| "nixBuiltPaths"
-		| "nixSubstitutedPaths"
-		| "nixDownloadedBytes";
-	queue: "snapshot";
 	records: "breakerVerdict";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes";
@@ -46,8 +32,6 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	ci: `stages.status=${string}`;
-	queue: `snapshot.entries.state=${string}`;
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
 	// quest reads no culprit's tier.
 	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
@@ -158,6 +142,26 @@ const command = {
 	psiMemMs: 12,
 	psiIoMs: 13,
 };
+
+/** A job posting reports alone, also used for missing-data coverage. */
+export const legacyCi = {
+	run: {
+		repository: REPOSITORY,
+		runId: 1,
+		attempt: 1,
+		workflow: "ci",
+		job: "test",
+		event: "push",
+		branch: "main",
+		commit: sha(1),
+		number: 7,
+		status: "success",
+		startedAt: iso(NOW - 10 * MINUTE),
+		endedAt: iso(NOW - MINUTE),
+	},
+	tests: [{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" }],
+	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
+} satisfies Body<"ci">;
 
 /** Each endpoint's canonical bodies: one with every optional field, then any without them. */
 export const CANONICAL = {
@@ -458,29 +462,34 @@ export const CANONICAL = {
 	heartbeats: [{ ended: [{ repository: REPOSITORY, harness: "claude", session: "s1" }] }],
 	ci: [
 		{
+			...legacyCi,
 			run: {
-				repository: REPOSITORY,
-				runId: 1,
-				attempt: 1,
-				workflow: "ci",
-				job: "test",
-				event: "push",
-				branch: "main",
-				commit: sha(1),
-				number: 7,
-				status: "success",
-				startedAt: iso(NOW - 10 * MINUTE),
-				endedAt: iso(NOW - MINUTE),
+				...legacyCi.run,
+				cpuMs: 1.5,
+				peakMemoryBytes: 100,
+				ioReadBytes: 3,
+				ioWriteBytes: 4,
+				psiCpuMs: 5,
+				psiMemoryMs: 6,
+				psiIoMs: 7,
+				nixBuiltPaths: 0,
+				nixSubstitutedPaths: 1,
+				nixDownloadedBytes: 50,
 			},
-			tests: [
-				{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" },
+			stages: [
+				{ name: "build", status: "success", wallMs: 10, cpuMs: 1.5, peakMemoryBytes: 100, nixBuiltPaths: 0 },
 			],
-			benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 		},
 	],
 	queue: [
 		{
 			repositoryId: REPOSITORY_ID,
+			snapshot: {
+				repository: REPOSITORY,
+				base: "main",
+				at: iso(NOW),
+				entries: [{ number: 8, state: "queued", enqueuedAt: iso(NOW - MINUTE) }],
+			},
 			events: [
 				{
 					repository: REPOSITORY,
@@ -782,10 +791,26 @@ const ENUMS = {
 	quota: { "samples.resource": { core: null, graphql: null } },
 	heartbeats: {},
 	ci: {
+		"stages.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"run.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"tests.status": { failed: null, flaky: null, passed: null, skipped: null },
 	},
-	queue: { "events.state": { dropped: null, landed: null, queued: null, testing: null } },
+	queue: {
+		"snapshot.entries.state": {
+			queued: null,
+			testing: {
+				repositoryId: REPOSITORY_ID,
+				events: [],
+				snapshot: {
+					repository: REPOSITORY,
+					base: "main",
+					at: iso(NOW),
+					entries: [{ number: 8, state: "testing", enqueuedAt: iso(NOW - MINUTE), testingSince: iso(NOW) }],
+				},
+			},
+		},
+		"events.state": { dropped: null, landed: null, queued: null, testing: null },
+	},
 	"host-metrics": {
 		"gateRuns.kind": { gate: null },
 		"gateRuns.context": { agent: null, ci: null, land: null, manual: null },

@@ -13,7 +13,7 @@ const TIMEOUT = 5_000;
 /** The default age past which an expected host's latest heartbeat is stale. */
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes. */
-const QUEUE_STALL_MINUTES = 60;
+export const QUEUE_STALL_MINUTES = 60;
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */
 const MAX_STALE_MINUTES = 7 * 24 * 60;
 /** The recent window a cache hit rate is compared against its baseline over. */
