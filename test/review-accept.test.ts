@@ -119,8 +119,6 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 	const unscored = await quest("--root", s.repo, "review");
 	expect(unscored.code).toBe(1);
 	expect(unscored.stderr).toContain("no score from 0 to 10");
-	// Each failed run sent each of its two seats at most one repair turn, and the seats never left a session.
-	expect(s.calls().filter(({ stdin }) => stdin.includes("<validation-error>")).length).toBeLessThanOrEqual(6);
 	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
 });
 
@@ -183,6 +181,20 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 		expect(readFileSync(sessionFile(state, "feature"), "utf8")).toBe(saved);
 	}
 	expect(repairs()).toHaveLength(4);
+
+	// A reviewer that says it did not review the head fails closed, with no repair turn to invent a verdict.
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, score: 9, rationale: "Unread.", findings: [] }));
+	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(unread.code).toBe(1);
+	expect(unread.stderr).toContain("did not review");
+	expect(repairs()).toHaveLength(4);
+	// A repair that still fails names both replies' errors.
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	stubEnv("FAKE_REPAIR", "Still prose.");
+	const twice = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(twice.code).toBe(1);
+	expect(twice.stderr).toContain("is not JSON after a repair turn (first reply: the reviewer's earlier entry 1");
+	expect(repairs()).toHaveLength(5);
 
 	// Codex resumes its session for the repair too.
 	const other = setup();
@@ -465,7 +477,7 @@ fakes("a new size pick settles the open findings of the reviewer it replaces", a
 	const unanswered = await quest("--root", s.repo, "review", ...other);
 	expect(unanswered.code).toBe(2);
 	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
-	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", ...other, "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);

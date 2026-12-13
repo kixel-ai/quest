@@ -2602,6 +2602,13 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	return new Error(message);
 }
 
+/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+export class UnreviewedError extends Error {
+	constructor() {
+		super("the reviewer did not review the head; no completed verdict");
+	}
+}
+
 /**
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
  * and settling each of the last round's `earlier` findings, numbered from `first`, exactly once.
@@ -2610,8 +2617,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	const fields = record(replied(reply, "the reviewer's reply"));
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0))
-		throw new Error("the reviewer did not review the head; no completed verdict");
+	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0)) throw new UnreviewedError();
 	const score = fields!.score;
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
@@ -4904,13 +4910,20 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			session = reply.session;
 		}
 		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
-		// failure throws, saving no round so the head stays eligible for retry.
+		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
+		// review the head fails closed, since a reformat would only invent a verdict.
 		try {
 			checked = verdict(reply, earlier.length, first);
 		} catch (error) {
-			const prompt = repairPrompt((error as Error).message, replySchema, earlier.length, first);
+			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
+			const prompt = repairPrompt(error.message, replySchema, earlier.length, first);
 			reply = await step(reviewer.resume(context, session, prompt), "findings");
-			checked = verdict(reply, earlier.length, first);
+			try {
+				checked = verdict(reply, earlier.length, first);
+			} catch (repaired) {
+				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+			}
 		}
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
