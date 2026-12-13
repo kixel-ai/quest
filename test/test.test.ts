@@ -176,6 +176,7 @@ async function runIn(
 	/** Where the run makes its scratch directories, as `TMPDIR` names it, for the run alone. */
 	scratch?: string,
 	remoteFetch?: typeof globalThis.fetch,
+	now = () => 0,
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
@@ -205,7 +206,7 @@ async function runIn(
 			// The test's own config home, since Bun's homedir() ignores the HOME test/state.ts sets: the host's
 			// config, such as its host metrics consent, would change the commands a run starts.
 			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
-			now: () => 0,
+			now,
 			entry,
 			fetch: remoteFetch,
 		},
@@ -1064,10 +1065,13 @@ test.if(posix)("a pass whose inputs changed while the task ran is not recorded",
 		"quest.toml": '[tests.edit]\ntier = "pr"\nrun = "echo ran; date +%N >> src/a"\npaths = ["src/"]\n',
 		"src/a": "",
 	});
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const first = await runIn(dir, { all: true, cache: true }, env);
+	const { env, state, entry } = optedIn();
+	const first = await runIn(dir, { all: true, cache: true }, env, entry);
+	expect(savingsLog(state)[0]!.units).toContainEqual(
+		expect.objectContaining({ unit: "edit", passed: true, digest: null, lookedUpAt: instant }),
+	);
 	expect(first.stderr).toContain("quest: edit is not cached, since its inputs changed while it ran\n");
-	expect((await runIn(dir, { all: true, cache: true }, env)).stdout).toBe("edit | ran\n");
+	expect((await runIn(dir, { all: true, cache: true }, env, entry)).stdout).toBe("edit | ran\n");
 });
 
 /** `cargo metadata` output for a workspace at `top` of crates in their own directories, each with its dependencies. */
@@ -2368,12 +2372,15 @@ test.if(posix)(
 			].join(""),
 			".gitignore": "out/\n",
 		});
-		const env = { XDG_CACHE_HOME: tempDir() };
+		const { env, state, entry } = optedIn();
 		const bytes = Buffer.from("\ufeff<testsuites>\r\n</testsuites>");
-		expect((await runIn(dir, { all: true, cache: true }, env)).code).toBe(1);
+		expect((await runIn(dir, { all: true, cache: true }, env, entry)).code).toBe(1);
+		expect(savingsLog(state)[0]!.units).toContainEqual(
+			expect.objectContaining({ unit: "bad", passed: true, digest: null, lookedUpAt: instant }),
+		);
 		expect(readFileSync(join(dir, "out", "junit.xml"))).toEqual(bytes);
 		const report = join(tempDir(), "report");
-		const second = await runIn(dir, { all: true, cache: true, report }, env);
+		const second = await runIn(dir, { all: true, cache: true, report }, env, entry);
 		expect(second.stderr).toContain("quest: cached (hit) test\n");
 		expect(second.stdout).toBe("bad  | bad\n");
 		expect(readFileSync(join(dir, "out", "junit.xml"))).toEqual(bytes);
@@ -2566,12 +2573,86 @@ function savingsLog(state: string): Record<string, unknown>[] {
 		.map((line) => JSON.parse(line));
 }
 
+function cachedKeys(env: NodeJS.ProcessEnv): string[] {
+	return readdirSync(join(env.XDG_CACHE_HOME!, "quest", "tasks")).filter((name) => /^[0-9a-f]{64}$/.test(name));
+}
+
 function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
 	const dir = join(env.XDG_CACHE_HOME!, "quest", "tasks");
-	return readdirSync(dir)
-		.filter((name) => /^[0-9a-f]{64}$/.test(name))
-		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+	return cachedKeys(env).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
+
+const instant = new Date(0).toISOString();
+const key = expect.stringMatching(/^[a-f0-9]{64}$/);
+
+test.if(posix)("failed and cancelled units retain their lookup keys", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml":
+			'[tests.slow]\ntier = "pr"\nrun = "exec sleep 300"\n[tests.broken]\ntier = "pr"\nrun = "exit 1"\n',
+	});
+	const { state, entry, env } = optedIn();
+	const out = await runIn(dir, { all: true, cache: true, failFast: true }, env, entry);
+	expect(out.stderr).toContain("1 failed, 1 cancelled");
+	expect(savingsLog(state)[0]!.units).toEqual(
+		["slow", "broken"].map((unit) =>
+			expect.objectContaining({ unit, digest: key, passed: false, lookedUpAt: instant, finishedAt: instant }),
+		),
+	);
+});
+
+test.if(posix)(
+	"only reusable passes name a digest, with lookup before prerequisites and finish at batch close",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+			"a/Cargo.toml": "",
+			"b/Cargo.toml": "",
+			"Cargo.lock": "",
+			"quest.toml": `[tests.prepare]
+tier = "pr"
+run = "true"
+cache = false
+[tests.test]
+tier = "pr"
+workspace = "cargo"
+after = ["prepare"]
+run = "true"
+`,
+		});
+		writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, { a: {}, b: {} }));
+		const { state, entry, env } = optedIn();
+		let clock = 0;
+		const go = () =>
+			runIn(dir, { all: true, cache: true }, env, entry, undefined, undefined, () => (clock += 1000));
+		const first = await go();
+		expect(first.code, first.stderr).toBe(0);
+		const second = await go();
+		expect(second.code, second.stderr).toBe(0);
+		const [ran, hit] = savingsLog(state).map((value) => parseHostLogEntry(value, 0));
+		if (ran?.kind !== "run" || hit?.kind !== "run") throw new Error("expected two runs");
+		const [prepare, a, b] = ran.units;
+		expect(prepare).toMatchObject({ unit: "prepare", digest: null, lookedUpAt: null, passed: true });
+		expect(a!.digest).not.toBe(b!.digest);
+		for (const unit of [a!, b!]) {
+			expect(unit.digest).toEqual(key);
+			expect(unit).toMatchObject({ passed: true, finishedAt: a!.finishedAt });
+			expect(Date.parse(unit.lookedUpAt!)).toBeLessThan(
+				Date.parse(prepare!.finishedAt!) - prepare!.seconds! * 1000,
+			);
+			expect(Date.parse(unit.finishedAt!)).toBeGreaterThan(Date.parse(prepare!.finishedAt!));
+			const pass = JSON.parse(readFileSync(join(env.XDG_CACHE_HOME!, "quest", "tasks", unit.digest!), "utf8"));
+			expect(pass.crate).toBe(unit.crate);
+			expect(hit.units.find((each) => each.unit === unit.unit)).toMatchObject({
+				outcome: "hit-local",
+				digest: unit.digest,
+				passed: null,
+				finishedAt: null,
+			});
+		}
+	},
+);
 
 test.if(posix)("a complete Cargo task retains its baseline when the outcome list is full", async () => {
 	const manifest = [
@@ -2626,6 +2707,10 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 	const second = await runIn(dir, { all: true, cache: true }, env, entry);
 	expect(second.stderr).toContain("quest: cached (hit) test\n");
 	const [ran, hit] = savingsLog(state);
+	const [digest] = cachedKeys(env);
+	expect(digest).toEqual(key);
+	expect(ran).toMatchObject({ units: [{ digest, passed: true, lookedUpAt: instant, finishedAt: instant }] });
+	expect(hit).toMatchObject({ units: [{ digest, passed: null, lookedUpAt: instant, finishedAt: null }] });
 	expect(ran).toMatchObject({
 		kind: "run",
 		tier: "pr",
@@ -2724,12 +2809,27 @@ test.if(posix)("an opted-in run logs the tasks its diff skipped, even when none 
 	expect((await runIn(dir, {}, env, entry)).stdout).toBe("app | app\n");
 	const [none, one] = savingsLog(state);
 	expect(none!.units).toEqual([
-		expect.objectContaining({ unit: "docs", outcome: "skipped-diff", savedSeconds: null }),
+		expect.objectContaining({
+			unit: "docs",
+			outcome: "skipped-diff",
+			digest: null,
+			passed: null,
+			lookedUpAt: null,
+			finishedAt: null,
+		}),
 		expect.objectContaining({ unit: "app", outcome: "skipped-diff" }),
 	]);
 	expect(none).toMatchObject({ devShellEvalMs: null, devShellCaptureMs: null, nix: null });
 	expect(one!.units).toEqual([
-		expect.objectContaining({ unit: "app", outcome: "ran", cpuMs: 1500 }),
+		expect.objectContaining({
+			unit: "app",
+			outcome: "ran",
+			cpuMs: 1500,
+			digest: null,
+			passed: true,
+			lookedUpAt: null,
+			finishedAt: instant,
+		}),
 		expect.objectContaining({ unit: "docs", outcome: "skipped-diff" }),
 	]);
 	// --all picks no diff to skip by.
@@ -3427,7 +3527,18 @@ test.if(posix)(
 		expect(readFileSync(join(report, "check/junit.xml"), "utf8")).toContain('testcase name="t"');
 		expect(cachedPasses(consumerMetrics)[0]).toMatchObject({ resources: { provenance: "remote" } });
 		expect(savingsLog(consumerState)[0]).toMatchObject({
-			units: [{ unit: "check", outcome: "hit-remote", baselineProvenance: "remote", savedCpuMs: 1500 }],
+			units: [
+				{
+					unit: "check",
+					outcome: "hit-remote",
+					digest: cachedKeys(consumerMetrics)[0],
+					lookedUpAt: instant,
+					passed: null,
+					finishedAt: null,
+					baselineProvenance: "remote",
+					savedCpuMs: 1500,
+				},
+			],
 		});
 
 		// --no-remote-cache reuses the warmed local copy without hitting the network and keeps remote provenance.
@@ -3643,15 +3754,19 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 	expect(captures()).toBe(1);
 
 	// Remote-only mode ignores those local disk entries and does not upload even with protected OIDC.
+	const metrics = optedIn();
 	const out = await runIn(
 		dir,
 		{ all: true, cache: true, localCache: false },
-		{ ...sharedDisk, ...producer, ...reader },
-		undefined,
+		{ ...sharedDisk, ...producer, ...reader, XDG_CONFIG_HOME: metrics.state, XDG_STATE_HOME: metrics.state },
+		metrics.entry,
 		undefined,
 		fetch,
 	);
 	expect(out.code, out.stderr).toBe(0);
+	expect(savingsLog(metrics.state)[0]).toMatchObject({
+		units: [{ digest: key, lookedUpAt: instant, passed: true, finishedAt: instant }],
+	});
 	expect(out.stdout).toContain("ran");
 	expect(calls.map((c) => c.op)).toEqual(["lookup"]);
 	// The dev shell is captured afresh rather than read from the planted environment entry, which stays as it was.
