@@ -620,6 +620,58 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 	await lookup(false, "refreshed");
 });
 
+test.if(posix)("worktrees of one clone share a verified dev shell, and other clones do not", async () => {
+	const top = initRepository(tempDir());
+	const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	const log = join(bin, "log");
+	// CHECKOUT stands in for a shell that captures its checkout, which the filtered copy cannot reproduce.
+	writeFileSync(
+		nix,
+		'#!/bin/sh\necho >> "$LOG"\nif [ -n "$CHECKOUT" ]; then echo "$PWD.drv"; else echo "$DRV"; fi\n',
+		{
+			mode: 0o755,
+		},
+	);
+	const drv = join(bin, "shell.drv");
+	writeFileSync(drv, "");
+	const patterns = ["flake.nix", "flake.lock"];
+	const evaluations = async (dir: string, extra: Record<string, string> = {}) => {
+		writeFileSync(log, "");
+		const env = { XDG_CACHE_HOME: join(bin, "cache"), DRV: drv, LOG: log, ...extra };
+		expect(await cachedDevShell({ top: dir, nix, name: "default", env, patterns, useCache: true })).toBe(drv);
+		return readFileSync(log, "utf8").length;
+	};
+	for (const path of ["flake.nix", "flake.lock"]) writeFileSync(join(top, path), "{}");
+	git(top, "add", "-A");
+	git(top, "commit", "-q", "-m", "flake");
+	const worktree = join(tempDir(), "worktree");
+	git(top, "worktree", "add", "-q", "--detach", worktree);
+	const clone = join(tempDir(), "clone");
+	execFileSync("git", ["clone", "-q", top, clone], { stdio: "ignore" });
+
+	expect(await evaluations(top)).toBe(2);
+	expect(await evaluations(worktree)).toBe(0);
+	expect(await evaluations(top)).toBe(0);
+	// NixOS sets NIX_PATH everywhere, so it keys the entry rather than turning the cache off.
+	expect(await evaluations(top, { NIX_PATH: "nixpkgs=/a" })).toBe(2);
+	expect(await evaluations(worktree, { NIX_PATH: "nixpkgs=/a" })).toBe(0);
+	// Another clone with the same bytes still verifies its own.
+	expect(await evaluations(clone)).toBe(2);
+	// A declared input edited in one worktree misses there alone.
+	writeFileSync(join(worktree, "flake.nix"), "{ }");
+	expect(await evaluations(worktree)).toBe(2);
+	expect(await evaluations(top)).toBe(0);
+
+	// A shell bound to its checkout is never cached, so no worktree reuses it.
+	writeFileSync(join(top, "flake.lock"), "{ }");
+	writeFileSync(join(worktree, "flake.lock"), "{ }");
+	writeFileSync(join(worktree, "flake.nix"), "{}");
+	for (const dir of [top, worktree])
+		await expect(evaluations(dir, { CHECKOUT: "1" })).rejects.toThrow("captures self directly");
+});
+
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {
 	const dir = initRepository(tempDir());
 	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });

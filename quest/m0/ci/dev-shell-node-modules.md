@@ -20,7 +20,3 @@ Implementation notes:
 - Fast path when the stamp matches: zero network calls, zero `bun install` invocations, <10 ms shell entry overhead.
 
 Tests: shell-entry integration test (in a fresh temporary git worktree with no `node_modules`) verifying entering the dev shell provisions `node_modules` so `bun run --silent quest --version` succeeds immediately, a second shell entry skips reinstall when `bun.lock` is unchanged, concurrent shell entries do not corrupt `node_modules`, and `nix flake check` passes.
-
-## Related
-
-- [Share verified dev-shell derivation cache entries across repository worktrees](/quest/m0/ci/dev-shell-shared-worktree-key.md) - shared worktree dev-shell caching
