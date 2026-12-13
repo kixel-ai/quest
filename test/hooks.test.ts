@@ -216,6 +216,27 @@ test("setup configures Antigravity only where its config directory exists", () =
 		["claude", join(home, "claude", "settings.json")],
 		["agy", join(home, ".gemini", "config", "hooks.json")],
 	]);
+	// T3 Code runs agy with each profile as its Gemini directory, so each profile's config gets the hook too.
+	const profiles = join(home, ".t3", "userdata", "providers", "antigravity");
+	mkdirSync(join(profiles, "b", "config"), { recursive: true });
+	mkdirSync(join(profiles, "a", "config"), { recursive: true });
+	mkdirSync(join(profiles, "unlaunched"));
+	writeFileSync(join(profiles, "stray.json"), "{}");
+	const agy = (env: NodeJS.ProcessEnv) =>
+		targets(env)
+			.filter((target) => target.kind === "agy")
+			.map((target) => target.path);
+	expect(agy(env)).toEqual([
+		join(home, ".gemini", "config", "hooks.json"),
+		join(profiles, "a", "config", "hooks.json"),
+		join(profiles, "b", "config", "hooks.json"),
+	]);
+	const t3Home = join(home, "t3");
+	mkdirSync(join(t3Home, "userdata", "providers", "antigravity", "c", "config"), { recursive: true });
+	expect(agy({ ...env, T3CODE_HOME: t3Home })).toEqual([
+		join(home, ".gemini", "config", "hooks.json"),
+		join(t3Home, "userdata", "providers", "antigravity", "c", "config", "hooks.json"),
+	]);
 	// With no home named, setup stops rather than writing the account's own, where os.homedir() would look.
 	const { HOME: _home, USERPROFILE: _profile, ...homeless } = env;
 	expect(() => targets(homeless)).toThrow(`${process.platform === "win32" ? "USERPROFILE" : "HOME"} is unset`);
@@ -986,16 +1007,18 @@ test.each([
 	// Print mode (`quest agent`'s workers) holds like any unattended session.
 	const entry = (CLAUDE_CODE_ENTRYPOINT: string) => ({ ...deps, env: { ...deps.env, CLAUDE_CODE_ENTRYPOINT } });
 	expect(JSON.parse(hook(ungated, entry("sdk-cli"))).reason).toContain(wait.command);
+	expect(JSON.parse(hook(stop, entry("sdk-cli"))).reason).toContain(gate.command);
 	for (const attended of ["cli", "t3-code"].map(entry)) {
+		// A subagent's background commands stop when it ends, even in an attended session.
 		if (event === "SubagentStop") {
-			expect(JSON.parse(hook(ungated, attended)).reason).toContain(wait.command);
+			const held = JSON.parse(hook(stop, attended)).reason;
+			expect(held).toContain(gate.command);
+			expect(held).toContain(wait.command);
 			continue;
 		}
-		// An attended session's Stop ends on agent turns and waits, since the harness wakes it when each ends.
-		const ends = JSON.parse(hook(stop, attended)).reason;
-		expect(ends).toContain(gate.command);
-		for (const task of [agent, wait, rooted, login, collect]) expect(ends).not.toContain(task.command);
-		expect(hook(ungated, attended)).toBe("");
+		// An attended session's Stop ends on long gates, agent turns, and waits, since the harness wakes it when each ends.
+		expect(hook(stop, attended)).toBe("");
+		expect(hook({ ...stop, [key]: "" }, attended)).toBe("");
 	}
 });
 

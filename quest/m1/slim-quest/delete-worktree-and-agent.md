@@ -18,6 +18,3 @@ Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ keep slimmed `
 - Downstream host cleanup (`clean-worktrees.py`) tracked in [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878).
 - Verification: `just check` and `just test` pass.
 
-## Required
-
-- [Count delegated and native Antigravity sessions via token-max](/quest/m1/agy-delegated-spend.md) - lands the active `agy` spend PR before removing `agent.ts` direct-launcher dedup
