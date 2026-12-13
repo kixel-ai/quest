@@ -755,6 +755,12 @@ describe("wire", () => {
 			parseForgeAnswer("status", { ...older, value: { ...attested, securityPassExempt: true } }).value
 				.securityPassExempt,
 		).toBe(true);
+		// A server before the AFK count sends none, which prints no `afk-unsure` line; one that does keeps it.
+		expect(read).not.toHaveProperty("afkUnsure");
+		expect(parseForgeAnswer("status", { ...older, value: { ...attested, afkUnsure: 2 } }).value.afkUnsure).toBe(2);
+		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, afkUnsure: "2" } })).toThrow(
+			"answer.value.afkUnsure: expected a count",
+		);
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(

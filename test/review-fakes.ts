@@ -649,14 +649,20 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env.QUEST_USER_ASKED;
-	process.env.QUEST_USER_ASKED = "1";
+/** Run the CLI as `quest` does, prefixed with `<name>=1`. */
+async function prefixed(name: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env[name];
+	process.env[name] = "1";
 	try {
 		return await quest(...args);
 	} finally {
-		if (before === undefined) delete process.env.QUEST_USER_ASKED;
-		else process.env.QUEST_USER_ASKED = before;
+		if (before === undefined) delete process.env[name];
+		else process.env[name] = before;
 	}
 }
+
+/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export const asked = (...args: string[]) => prefixed("QUEST_USER_ASKED", args);
+
+/** Run the CLI prefixed with `QUEST_AFK_UNLOCK=1`, as an unattended `/quest-afk` session unlocks a checkpoint. */
+export const afk = (...args: string[]) => prefixed("QUEST_AFK_UNLOCK", args);

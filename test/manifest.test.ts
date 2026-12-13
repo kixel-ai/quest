@@ -83,6 +83,7 @@ nix = false
 		unitInputs: {},
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
+		cpuFeatures: false,
 		releaseGate: true,
 		environment: {},
 		pass: [],
@@ -992,4 +993,18 @@ run = "x"
 			'[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n',
 		),
 	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
+});
+
+test("cpu_features opts a Nix task into keying on the host's CPU, and a task without Nix cannot", () => {
+	const opted = manifest('[tests.a]\ntier = "pr"\nrun = "x"\ncpu_features = true\n[setup.b]\nrun = "x"\n');
+	expect(opted.tasks.map(({ name, cpuFeatures }) => ({ name, cpuFeatures }))).toEqual([
+		{ name: "a", cpuFeatures: true },
+		{ name: "b", cpuFeatures: false },
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncpu_features = true\n')).toEqual([
+		"quest.toml: [tests.a] cpu_features: a task without Nix has no digest to name the host's CPU features in",
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncpu_features = "yes"\n')).toEqual([
+		"quest.toml: [tests.a] cpu_features: expected true or false",
+	]);
 });
