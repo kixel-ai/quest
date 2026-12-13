@@ -79,7 +79,8 @@ test("both land hosts confirm landings, and only they can post or clear a snapsh
 		{ number: 12 },
 	]);
 	expect(await read("SELECT * FROM ui_queue_backlog")).toEqual([]);
-	expect(await health(200)).toEqual({ ok: true, stallMinutes: 60, stale: [], stalled: [] });
+	// No snapshot yet, so nothing shows the land daemon is alive.
+	expect(await health(503)).toEqual({ ok: false, status: "never-seen", stallMinutes: 60 });
 });
 
 test("a refreshed snapshot reports each stall by time in state and clears on empty across renames", async () => {
@@ -98,7 +99,10 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 	).toEqual([{ repository, base, depth: 3, queued: 1, testing: 2, wait: 85, build: 70 }]);
 	expect(await health(503)).toEqual({
 		ok: false,
+		status: "reported",
 		stallMinutes: 60,
+		queues: 1,
+		empty: 0,
 		stale: [],
 		stalled: [
 			{ repository, base, number: 1, state: "queued", ageMinutes: 85 },
@@ -109,7 +113,7 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 	expect(await read("SELECT depth, oldest_wait_ms, longest_build_ms FROM ui_queue_backlog")).toEqual([
 		{ depth: 0, oldest_wait_ms: null, longest_build_ms: null },
 	]);
-	expect(await health(200)).toMatchObject({ ok: true, stalled: [] });
+	expect(await health(200)).toMatchObject({ ok: true, queues: 1, empty: 1, stalled: [] });
 });
 
 test("approval waits omitted from snapshots never page, stale snapshots page even when empty, and expire after a week", async () => {

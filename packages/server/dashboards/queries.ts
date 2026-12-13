@@ -63,11 +63,12 @@ export const queries = {
 	health: {
 		title: "Ingestion health",
 		description:
-			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, and streams with no arrivals in the window.",
-		sql: `SELECT active_hosts, quiet_hosts, empty_streams
+			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, streams never seen, and streams with partial coverage. Quiet streams and empty polls are not gaps; queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them.",
+		sql: `SELECT active_hosts, quiet_hosts, missing_streams, partial_streams
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
-				(SELECT countIf(events = 0) AS empty_streams FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
+				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
+					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
 	attribution: {
 		title: "Spend attribution",
@@ -80,15 +81,17 @@ export const queries = {
 	ingestion: {
 		title: "Stream freshness",
 		description:
-			"Each stream's latest arrival and its arrivals in the window, empty streams first. App repositories count those admitted now.",
-		sql: `SELECT stream, latest_at, dateDiff('second', latest_at, now64(3)) / 3600 AS age_hours, events
-			FROM ui_ingestion_health WHERE ${WINDOW} ORDER BY events = 0 DESC, stream`,
+			"Each stream's status, latest observation and arrival, and arrivals in the window, gaps first. A delayed upload of old data arrives late but never freshens the observation. CI runs cover the window's non-skipped jobs of a workflow job that sends stage resources. Queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them. App repositories count those admitted now.",
+		sql: `SELECT stream, status, reason, observed_at, dateDiff('second', observed_at, now64(3)) / 3600 AS age_hours,
+			latest_at, events, covered, expected
+			FROM ui_ingestion_health WHERE ${WINDOW}
+			ORDER BY indexOf(['never-seen', 'partial', 'quiet', 'fresh (empty)', 'fresh'], status), stream`,
 	},
 	coverage: {
 		title: "Host coverage",
 		description:
 			"What each host seen in the last 30 days sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived or names the backfill's placeholder host. Historical imports fall outside every window.",
-		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, gate_runs, cache_savings, quota_samples
 			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 	milestones: {
@@ -231,7 +234,7 @@ export const queries = {
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the tier of the passing or accepted review on the queue-tested or landed head (none when neither passed). A PR can have several writers.",
 		sql: `SELECT repository, model, risk_tier, merged AS merged_prs, culprit_count AS culprits,
 			100 * culprits / merged_prs AS culprit_pct FROM ui_culprits WHERE ${WINDOW} AND ${REPO}
 			ORDER BY repository, model, risk_tier`,

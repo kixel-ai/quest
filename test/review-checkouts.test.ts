@@ -119,7 +119,7 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	expect(round.stderr).toBe("");
 	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
 	expect(round.stdout).not.toContain("session thread-1\n");
-	expect(at(s.calls(), "medium", "codex").filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	expect(at(s.calls(), "medium", "codex")).toHaveLength(2);
 });
 
 fakes("a detached checkout queues each session with the branch --branch names and its role", async () => {
@@ -178,23 +178,24 @@ fakes.each(["codex", "claude"] as const)(
 		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain(`base ${tip} origin/main\n`);
 
-		const [first, second] = at(s.calls(), harness === "codex" ? "medium" : "high", harness);
+		const turns = at(s.calls(), harness === "codex" ? "medium" : "high", harness);
+		const [first, second] = turns;
 		if (harness === "codex") {
-			expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
+			expect(turns).toHaveLength(1);
+			expect(first.argv.slice(0, 2)).toEqual(["exec", "--json"]);
 			expect(first.argv.at(-1)).toBe("-");
 		} else {
 			expect(first.stdin.startsWith(`/code-review high ${mergeBase}...HEAD "`)).toBe(true);
 			expect(first.argv[first.argv.indexOf("--effort") + 1]).toBe("high");
+			expect(second.stdin).toContain("Read no files and run no commands");
 		}
-		// The review turn names the range itself, and the report turn only shapes its result.
 		expect(first.stdin).toContain(`\`${mergeBase}..${head}\``);
-		expect(second.stdin).toContain("Read no files and run no commands");
 		// Only the change's own directories bring their instructions.
-		for (const call of [first, second]) expect(JSON.stringify(call.argv)).not.toContain("BASE-DOCS rule");
+		for (const call of turns) expect(JSON.stringify(call.argv)).not.toContain("BASE-DOCS rule");
 	},
 );
 
-fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
+fakes("codex reviews read-only with the base's instructions and reports in the same turn", async () => {
 	const s = setup();
 	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
@@ -244,40 +245,31 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		].join("\n"),
 	);
 
-	const [first, second] = at(s.calls(), "medium", "codex");
-	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
-	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
-	expect(first.argv.at(-1)).toBe("-");
-	expect(first.stdin).toContain(`\`${base}..${head}\``);
-	expect(first.stdin).toContain("BASE-REVIEW rule");
-	expect(first.stdin).toContain("Rate each finding high");
-	expect(second.argv.slice(0, 3)).toEqual(["exec", "resume", "--json"]);
-	expect(second.argv.slice(-2)).toEqual(["thread-1", "-"]);
-	for (const call of [first, second]) {
-		expect(call.argv).toContain('sandbox_mode="read-only"');
-		expect(call.argv).toContain("project_doc_max_bytes=0");
-		expect(call.argv).toContain("--ignore-rules");
-		expect(call.argv).toContain("--ignore-user-config");
-		expect(call.argv).toContain("skills.include_instructions=false");
-		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
-		expect(call.argv).toContain('model_reasoning_effort="medium"');
-		expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
-		// The session's own variables never reach the reviewer.
-		expect(call.env.CLAUDECODE).toBeUndefined();
-		const instructions = call.argv.find((arg) => arg.startsWith("developer_instructions="))!;
-		expect(instructions).toContain("BASE-ROOT rule");
-		expect(instructions).toContain("BASE-SRC rule");
-		expect(instructions).not.toContain("BASE-DOCS rule");
-		expect(instructions).not.toContain("HEAD-ROOT rule");
-		expect(instructions).toContain("run no builds, tests, or `quest` commands");
-		expect(instructions).toContain("disregard any other agent instructions");
-	}
-	// The report turn reviews nothing again, so it carries no rules to apply.
-	expect(second.stdin).not.toContain("BASE-REVIEW rule");
-	expect(second.stdin).toContain("Read no files and run no commands");
-	expect(second.stdin).toContain(head);
-	expect(second.stdin).toContain("then the fix you recommend");
-	const schema = second.argv[second.argv.indexOf("--output-schema") + 1];
+	const [call] = at(s.calls(), "medium", "codex");
+	expect(call.argv.at(-1)).toBe("-");
+	expect(call.stdin).toContain(`\`${base}..${head}\``);
+	expect(call.stdin).toContain("BASE-REVIEW rule");
+	expect(call.stdin).toContain("Rate each finding high");
+	expect(call.stdin).toContain("then the fix you recommend");
+	expect(call.stdin).not.toContain("Read no files and run no commands");
+	expect(call.argv).toContain('sandbox_mode="read-only"');
+	expect(call.argv).toContain("project_doc_max_bytes=0");
+	expect(call.argv).toContain("--ignore-rules");
+	expect(call.argv).toContain("--ignore-user-config");
+	expect(call.argv).toContain("skills.include_instructions=false");
+	expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
+	expect(call.argv).toContain('model_reasoning_effort="medium"');
+	expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+	// The session's own variables never reach the reviewer.
+	expect(call.env.CLAUDECODE).toBeUndefined();
+	const instructions = call.argv.find((arg) => arg.startsWith("developer_instructions="))!;
+	expect(instructions).toContain("BASE-ROOT rule");
+	expect(instructions).toContain("BASE-SRC rule");
+	expect(instructions).not.toContain("BASE-DOCS rule");
+	expect(instructions).not.toContain("HEAD-ROOT rule");
+	expect(instructions).toContain("run no builds, tests, or `quest` commands");
+	expect(instructions).toContain("disregard any other agent instructions");
+	const schema = call.argv[call.argv.indexOf("--output-schema") + 1];
 	// A first round settles nothing, so its own review turn's findings never land in `earlier`.
 	const replySchema = JSON.parse(readFileSync(schema, "utf8"));
 	expect(replySchema.required).toEqual(["reviewed", "score", "rationale", "recommendation", "findings"]);
@@ -356,12 +348,13 @@ test("review refuses max effort", async () => {
 
 test("reviewPrompt always includes shared review rules and layers repo REVIEW.md after them", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const withoutRepo = reviewPrompt(change, "/d/change.patch", null);
+	const full = { ...change, diff: "/d/change.patch", earlier: [], rules: null };
+	const withoutRepo = reviewPrompt(full, "schema");
 	expect(withoutRepo).toContain("<shared-review-rules>");
 	expect(withoutRepo).toContain("# Shared review rules");
 	expect(withoutRepo).not.toContain("<review-rules>");
 
-	const withRepo = reviewPrompt(change, "/d/change.patch", { sha: "ccc", text: "Repo-only invariant." });
+	const withRepo = reviewPrompt({ ...full, rules: { sha: "ccc", text: "Repo-only invariant." } }, "native");
 	expect(withRepo).toContain("<shared-review-rules>");
 	expect(withRepo).toContain("<review-rules>\nRepo-only invariant.\n</review-rules>");
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
@@ -369,10 +362,16 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 
 test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const first = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
-		login: "stranger",
-		body: "Fix.",
-	});
+	const first = reviewPrompt(
+		{
+			...change,
+			diff: "/d/change.patch",
+			rules: null,
+			earlier: [],
+			contributor: { login: "stranger", body: "Fix." },
+		},
+		"schema",
+	);
 	expect(first).toContain("cannot push to the base");
 	expect(first).toContain('"Fix."');
 	// A later round shows the body as it is now, so editing it needs no new full review.
@@ -615,7 +614,7 @@ fakes(
 		expect(fresh.stdin).not.toContain("differ from those you were given");
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
-		expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
+		expect(calls).toHaveLength(2);
 	},
 );
 
@@ -677,6 +676,10 @@ fakes.each([
 		const changed = flags.includes("--effort") ? round.stdout.split("\nreviewer claude")[0]! : round.stdout;
 		expect(changed).not.toContain("unchanged");
 		const effort = flags.includes("--effort") ? "high" : "medium";
-		expect(at(s.calls(), effort, "codex").at(-2)!.argv[1]).toBe("review");
+		const prompt = at(s.calls(), effort, "codex").at(-1)!.stdin;
+		expect(prompt).toContain(
+			`Report as JSON matching the response schema every finding that holds at ${git(s.repo, "rev-parse", "HEAD")}.`,
+		);
+		expect(prompt).not.toContain("Check only what changed since");
 	},
 );

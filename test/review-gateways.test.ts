@@ -22,7 +22,7 @@ fakes.each([
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.length).toBeGreaterThan(1);
+	expect(calls).toHaveLength(1);
 	for (const call of calls) {
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
@@ -52,11 +52,13 @@ fakes.each([
 	write(home, "config.toml", config);
 	stubEnv("CODEX_HOME", home);
 	stubEnv(credential, "gateway-credential");
+	stubEnv("FAKE_REPLY", "Malformed");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
+	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec --json", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
 		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
@@ -168,7 +170,7 @@ fakes(
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
 		const turns = calls.filter((call) => call.argv[0] === "exec");
-		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+		expect(turns).toHaveLength(1);
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
 			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));

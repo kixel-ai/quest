@@ -2601,18 +2601,22 @@ quest review --branch quest/m1/foo --responses .tmp/responses.md  # a detached c
 Every turn reviews only the branch's own change, from the merge base of `HEAD`
 with the base's tip, so a branch behind its base draws no findings on code the
 base gained since, which a diff against its tip shows as reverted.
-The first round explores the change once. It runs the reviewer's own review,
-`codex exec review` with custom instructions or Claude Code's `/code-review
-<effort> <merge-base>...HEAD` with text after the target, given the range and a file
+The first round explores the change once. Each reviewer gets the range and a file
 of its diff, written with flags that keep the checkout's config and the head's
 `.gitmodules` and `.gitattributes` from hiding a change, Quest's shared
 review rules (`assets/REVIEW.md`), the base's `REVIEW.md`, if any (which adds to
 them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
-the diff for the dependents left on the old one. None returns a JSON schema
-itself, so the round resumes that session for one turn that reads nothing and
-reports the review in one schema (a reply that breaks the schema gets one more
-turn quoting the error and schema, and fails the run if still invalid), with a score from 0 to 10 for how ready the
+the diff for the dependents left on the old one. `codex exec --output-schema`
+reads the change and reports the verdict in the same turn. Claude Code runs
+`/code-review <effort> <merge-base>...HEAD`, then reports in the same session
+without reading the change again. Both must confirm they reviewed this head.
+Quest rejects empty output and JSON verdicts with missing, invalid or negative
+confirmation or a zero score without findings. The error names the harness,
+model, turn and failed check without printing the reply. Nonempty prose and
+other schema errors get one repair turn in the same session. That turn must
+confirm review under the same rule and preserve any refusal.
+Each review includes a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any
@@ -3301,6 +3305,20 @@ GitHub ID and events. The server accepts snapshots only from a sender in
 The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
+Hosts that read subscription quotas outside `quest` post them to
+`POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
+of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC
+ending in `Z`), `provider` (`codex`, `claude`, or `antigravity`), `pool`
+(`codex`, `claude`, or Antigravity's `gemini` and `antigravity_claude_gpt`),
+an opaque `account` that is stable across hosts, `window` (`five_hour`,
+`seven_day`, or `fable`), and `used_percent`. Each also has `resets_at`,
+`monthly_usd`, and `share_of_weekly` (a `fable` window's fraction of the weekly
+window), which may be null but are always present. An optional `grant_claim`
+(`{"grant", "result", "at"}`) can mark a reading. A malformed reading refuses
+the whole post. Every five-minute tick can be posted as is: ClickHouse's
+`v_subscription_quota` and `v_subscription_cost` views collapse retries and
+hosts that read the same seat.
+
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
 covered by the Kixel Quest App. On every record or review upload, including
@@ -3542,7 +3560,8 @@ $ quest query --schema --format markdown
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
-GitHub or landed by the trusted merge queue),
+GitHub or landed by the trusted merge queue, with the head the queue tested),
+`v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
@@ -4187,12 +4206,13 @@ the result. Claude Code stops a subagent's background commands when it ends,
 and a print-mode or Agent SDK session's when its turn ends. A session someone
 attends (`CLAUDE_CODE_ENTRYPOINT` of `cli`, `claude-desktop`, `claude-vscode`,
 or `t3-code`) keeps them and wakes when each ends, so its `Stop` hook refuses
-only on gates: an orchestrator can wait on agents and PRs in the background
-while the user keeps talking to it.
+none of them: an orchestrator can wait on agents, PRs, and gated commands that
+may outlast Claude Code's 55-minute foreground cap in the background while the
+user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
-subagent Claude Code keeps no transcript for is held only by gates, which are
-short, never by another agent's long turn or wait. Claude Code lists a command
+subagent Claude Code keeps no transcript for is held by every running gate,
+since losing one loses a whole build, but never by another agent's turn or wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.

@@ -63,7 +63,7 @@ const totalOrUnknown = (items, fn = (x) => x) => (items.some((x) => fn(x) != nul
 
 const queueLabel = (p) => (p.verified ? num(p.merging) : p.merging ? num(p.merging) + "*" : "—");
 const queueNote = "* Inferred or partial. A dash means no complete Quest queue poll.";
-const noPlans = "No subscription quota feed yet. Spend estimates use recorded model usage.";
+const noPlans = "No subscription quota readings yet. Spend estimates use recorded model usage.";
 const labels = {
 	home: "Overview",
 	watch: "Watch",
@@ -335,6 +335,26 @@ function overview() {
  ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
 	);
 }
+/** The panel a stream's gap affects, so Overview links each gap where its missing data would show. */
+const STREAM_PANELS = {
+	queue_snapshots: "page:queue",
+	queue_events: "page:queue",
+	ci_runs: "perf:CI",
+	ci_stages: "perf:CI",
+	host_gate_runs: "perf:CPU & waits",
+	cache_savings: "perf:Caches",
+};
+const STREAM_TONES = {
+	stale: "red",
+	"never-seen": "gold",
+	partial: "gold",
+	quiet: "muted",
+	"fresh (empty)": "blue",
+	disabled: "muted",
+};
+function streamStatus(x) {
+	return pill(e(x.st === "fresh" ? "Fresh" : x.st[0].toUpperCase() + x.st.slice(1)), STREAM_TONES[x.st] || "green");
+}
 function quietHosts() {
 	return D.expected.filter((name) => !fresh(hosts.find((h) => h.h === name)?.x, D.stale)).length;
 }
@@ -343,6 +363,9 @@ function attention() {
 		dropped = droppedPRs().length;
 	const silent = quietHosts();
 	const missing = allOpen.filter((v) => !v.seeded).length;
+	// Null when stream health could not be read; the rest of Overview still loads.
+	const gaps = D.gaps || [],
+		unseen = gaps.filter((x) => x.st === "never-seen");
 	const items = [
 		waits && action("answer", "gold", waits + " PRs with open waits", "Review blockers and handoffs", "inbox"),
 		dropped && action("warning", "red", dropped + " open PRs last dropped", "Check queue exit reasons", "dropped"),
@@ -363,11 +386,162 @@ function attention() {
 				"Missing or stale heartbeat",
 				"perf:Fleet",
 			),
+		...gaps
+			.filter((x) => x.st !== "never-seen")
+			.map((x) =>
+				action(
+					"warning",
+					x.st === "stale" ? "red" : "gold",
+					e(x.s) + " " + e(x.st),
+					e(x.why),
+					STREAM_PANELS[x.s] || "page:data",
+				),
+			),
+		D.gaps === null &&
+			action("data", "gold", "Stream health unavailable", "Check Sources and the server log", "page:data"),
+		unseen.length &&
+			action(
+				"data",
+				"gold",
+				unseen.length + (unseen.length === 1 ? " stream never seen" : " streams never seen"),
+				e(unseen.map((x) => x.s).join(", ")),
+				"page:data",
+			),
 	].filter(Boolean);
 	return panel(icon("bell", 18) + " Needs attention", list(items.join("")));
 }
+/** Minutes a quota reading stays current: three missed five-minute ticks. */
+const PLAN_FRESH = 15;
+/** Whether a reading is current, allowing the five minutes a sender's clock may run ahead, as ingest does. */
+const planFresh = (x) => x != null && now - utc(x) <= PLAN_FRESH * 60000 && utc(x) <= now + 300000;
+const WINDOWS = [
+	["five_hour", "5h"],
+	["seven_day", "7d"],
+	["fable", "Fable"],
+];
+/** Each seat's pool with its windows' current use: none from a stale reading, zero once a reading's reset has passed. */
+function seats() {
+	const map = new Map();
+	for (const x of D.plans) {
+		const key = x.o + "\u0000" + x.a;
+		const s = map.get(key) ?? { o: x.o, p: x.p, a: x.a, x: null, m: null, w: {} };
+		const reset = x.r != null && utc(x.r) <= now;
+		s.w[x.w] = { u: planFresh(x.x) ? (reset ? 0 : x.u) : null, r: reset ? null : x.r };
+		if (!s.x || utc(x.x) > utc(s.x)) Object.assign(s, { x: x.x, m: x.m });
+		map.set(key, s);
+	}
+	return [...map.values()].map((s) => {
+		// The scoped Fable window limits one model family, never the seat.
+		const [limit, top] =
+			WINDOWS.slice(0, 2)
+				.map(([w]) => [w, s.w[w]])
+				.filter(([, v]) => v?.u != null)
+				.sort((a, b) => b[1].u - a[1].u)[0] ?? [];
+		return { ...s, limit, used: top?.u ?? null, reset: top?.r ?? null, up: top != null && top.u < 100 };
+	});
+}
+const POOLS = { codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity_claude_gpt: "AG Claude/GPT" };
+const poolName = (o) => e(POOLS[o] ?? o);
+const untilReset = (r) => (r ? duration((utc(r) - now) / 1000) : "—");
 function capacity() {
-	return panel("Subscriptions", note(noPlans), button("perf:Plans", icon("right"), "muted", "Subscription windows"));
+	const all = seats(),
+		pools = uniq(all.map((s) => s.o)).sort((a, b) => (POOLS[a] ?? a).localeCompare(POOLS[b] ?? b)),
+		end = button("perf:Plans", icon("right"), "muted", "Subscription windows");
+	if (!all.length) return panel("Subscriptions", note(noPlans), end);
+	return panel(
+		"Subscriptions " + count(pools.length),
+		`<div class="list">${join(pools, (o) => {
+			const here = all.filter((s) => s.o === o),
+				up = here.filter((s) => s.up),
+				best = up.sort((a, b) => a.used - b.used)[0],
+				next = here
+					.map((s) => s.reset)
+					.filter(Boolean)
+					.sort((a, b) => utc(a) - utc(b))[0];
+			return button(
+				"perf:Plans",
+				`<span class="clip">${poolName(o)} <small class="muted">${up.length}/${here.length}</small></span>${meter(best?.used, best?.used >= 80 ? "gold" : "green")}<span class="right mono">${pct(best?.used)}</span><span class="right mono">${untilReset(next)}</span>`,
+				"acct",
+			);
+		})}</div>${note(`Accounts available · lowest limiting use · next reset. Readings over ${PLAN_FRESH} minutes old are unavailable.`)}`,
+		end,
+	);
+}
+function plans() {
+	const all = seats().sort((a, b) => a.o.localeCompare(b.o) || a.a.localeCompare(b.a));
+	if (!all.length) return "";
+	return panel(
+		"Subscription windows",
+		table(
+			[
+				"Pool",
+				"Account",
+				...WINDOWS.map(([, name]) => name),
+				"Limiting",
+				"Next reset",
+				"Price / mo",
+				"Sample age",
+			],
+			all.map((s) => [
+				poolName(s.o),
+				e(s.a),
+				...WINDOWS.map(([w]) => pct(s.w[w]?.u)),
+				s.limit ? WINDOWS.find(([w]) => w === s.limit)[1] : "—",
+				untilReset(s.reset),
+				money(s.m),
+				planFresh(s.x) ? age(s.x) : pill("Stale · " + age(s.x), "gold"),
+			]),
+		) +
+			note(
+				"Latest reading per window. A dash is a stale or missing reading; a window whose reset has passed reads 0%. Fable limits one model family, never the account.",
+			),
+	);
+}
+function pools() {
+	if (!D.pools.length) return panel("Subscription pools", note(noPlans));
+	const rows = bucket(D.pools),
+		days = dates.slice(-range);
+	return panel(
+		"Subscription pools",
+		table(
+			[
+				"Pool",
+				"Burn · seat-week %",
+				"Trend",
+				"Capacity $",
+				"Seat $",
+				"API value",
+				"API $ per $1",
+				"Coverage",
+				"Gaps",
+			],
+			uniq(rows.map((x) => x.o))
+				.sort()
+				.map((o) => {
+					const here = rows.filter((x) => x.o === o),
+						known = (k) => (here.every((x) => x[k] != null) ? sum(here, (x) => x[k]) : null),
+						seat = known("s"),
+						api = sum(here, (x) => x.a);
+					return [
+						poolName(o),
+						pct(sum(here, (x) => x.b)),
+						`<div class="mini">${chart(
+							days.map((d) => here.find((x) => time(x.x) === d)?.b ?? NaN),
+							"blue",
+						)}</div>`,
+						money(known("c")),
+						money(seat),
+						money(api) + (here.every((x) => x.ok) ? "" : " *"),
+						seat ? num(api / seat) : "—",
+						pct((100 * sum(here, (x) => x.v)) / range),
+						num(sum(here, (x) => x.g) + sum(here, (x) => x.u)),
+					];
+				}),
+		) +
+			note(
+				"Burn sums each seat's 7-day window use over the period, so three seats each burning 60% read 180%; capacity $ prices it at the seat's weekly rate (monthly / 4.33). Seat $ prorates each monthly price once per seat, split over the pools it supplies by burn. API value is the list price of every session on the pool's harness, whichever account ran it. Coverage counts days without readings as 0%. A dash means an unpriced seat; * incomplete API pricing; gaps count missing ticks and unexplained drops.",
+			),
+	);
 }
 function alertBar() {
 	const stale = quietHosts();
@@ -865,6 +1039,7 @@ function budget() {
 	return stack(
 		`<div class="split flow">${priceSwitch()}<small>${sum(tot, (x) => x.i)} incomplete records · ${money(un)} unmapped API value</small></div>` +
 			chartPair("cost", "merged") +
+			pools() +
 			panel(
 				"Cost by repository",
 				table(
@@ -1032,6 +1207,7 @@ function performancePage() {
 	if (perf === "Plans")
 		body =
 			capacity() +
+			plans() +
 			(D.quota.length
 				? panel(
 						"GitHub rate limits",
@@ -1188,16 +1364,31 @@ function catalog(query = "") {
 	});
 }
 function sources() {
-	const observed = D.events.concat(D.counts.map((x) => ({ s: x.k, t: x.x, n: x.n, all: true })));
 	return stack(
 		`<div class="pair">${panel(
 			"Ingestion",
 			table(
-				["Stream", "Records", "Last seen"],
-				observed.map((x) => [e(x.s), num(x.n) + (x.all ? " *" : ""), x.t ? age(x.t) : pill("No rows", "gold")]),
+				["Stream", "Status", "Records", "Observed", "Arrived"],
+				D.events
+					.map((x) => [
+						e(x.s),
+						streamStatus(x) + (x.why ? "<small>" + e(x.why) + "</small>" : ""),
+						num(x.n) + (x.z == null ? "" : " · " + num(x.c) + "/" + num(x.z) + " staged"),
+						x.o ? age(x.o) : "—",
+						x.t ? age(x.t) : pill("No rows", "gold"),
+					])
+					.concat(
+						D.counts.map((x) => [
+							e(x.k),
+							"",
+							num(x.n) + " *",
+							"—",
+							x.x ? age(x.x) : pill("No rows", "gold"),
+						]),
+					),
 			) +
 				note(
-					"7 days · * all records · repository count is current. Task cache uses the hour of the latest requests. Queue polls use observation time.",
+					"7 days · * all records · repository count is current. Observed is when the source took the data; a late upload of old data arrives without freshening it. Quiet streams saw no work; empty polls found nothing queued. Staged counts CI jobs that sent stage resources. Task cache uses the hour of the latest requests.",
 				),
 		)}
  ${stack(
@@ -1222,7 +1413,14 @@ function sources() {
 							"Subscription equivalents and API value. Incomplete costs remain partial.",
 							"page:cost",
 						],
-						["clock", "Hosts & plans", noPlans, "perf:Plans"],
+						[
+							"clock",
+							"Hosts & plans",
+							D.plans.length
+								? `Quota readings from ${uniq(D.plans.map((x) => x.p + "/" + x.a)).length} subscription seats. GitHub rate limits per host.`
+								: noPlans,
+							"perf:Plans",
+						],
 						[
 							"models",
 							"Experiments",

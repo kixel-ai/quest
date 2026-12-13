@@ -417,9 +417,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		expect((await asked("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-		const fresh = at(s.calls(), "medium", "codex")
-			.filter((call) => call.argv[1] === "review")
-			.at(-1)!;
+		const fresh = at(s.calls(), "medium", "codex").at(-1)!;
 		expect(fresh.stdin).toContain(`<settled-findings>\n${refuted}\n`);
 		expect(fresh.stdin).toContain("- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>");
 	} finally {
