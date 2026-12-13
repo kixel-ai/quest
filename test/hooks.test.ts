@@ -576,6 +576,7 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		["echo $(quest implementer)", "implementer"],
 		["sh -c 'quest records route --size S'", "records route"],
 		["bun run --silent quest records route --size S | cat", "records route"],
+		["quest review -- --help | cat", "review"],
 	] as const) {
 		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
 		expect(permissionDecision).toBe("deny");
@@ -590,6 +591,10 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
+		// A carry, an acceptance, and an --exclude-model round never read the session.
+		"quest review --carry abc --reason 'docs only' --json | jq .",
+		`${USER_ASKED} quest review --accept ok && echo ok`,
+		"quest review --exclude-model=x | tail",
 	])
 		expect(output(command)).toBe("");
 	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.
@@ -601,6 +606,7 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		"quest implementer 2>&1",
 		"quest review > review.txt",
 		"(quest review)",
+		"quest.exe review",
 	]) {
 		const result = JSON.parse(output(command)).hookSpecificOutput;
 		expect(result.updatedInput.command).toContain("--claude-session 'child'");

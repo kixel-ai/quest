@@ -15,7 +15,7 @@ import {
 	realpathSync,
 	writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	type Repository,
 	programName,
@@ -710,7 +710,7 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	const session = value.agent_id || value.session_id;
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
 	const call = standaloneCommand(command);
-	const [group, action] = call && basename(call.argv[0]!) === "quest" ? questCommand(call.argv.slice(1)) : [];
+	const [group, action] = call && programName(call.argv[0]!) === "quest" ? questCommand(call.argv.slice(1)) : [];
 	if (!call || !((group === "records" && action === "route") || group === "implementer" || group === "review")) {
 		// The call would fail closed on the parent's session anyway, so say why before it runs.
 		const named = unnamedCalls(command);
@@ -739,7 +739,7 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 }
 
 /**
- * The session-naming commands (`PIN_COMMANDS`) `line` runs, at any depth, other than as `--help`; each needs the hook
+ * The session-naming commands (`PIN_COMMANDS`) `line` runs, at any depth, that read the session; each needs the hook
  * to name its session, which it does only for a standalone call.
  */
 function unnamedCalls(line: string): string[] {
@@ -748,9 +748,14 @@ function unnamedCalls(line: string): string[] {
 		const { argv } = unwrap(simple.argv);
 		const script = shellScript(argv);
 		if (script !== undefined) found.push(...unnamedCalls(script));
-		if (programName(argv[0] ?? "") !== "quest" || argv.some((arg) => arg === "--help" || arg === "-h")) continue;
+		if (programName(argv[0] ?? "") !== "quest") continue;
+		const end = argv.indexOf("--");
+		const options = end === -1 ? argv : argv.slice(0, end);
+		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
+		// A carry, an acceptance, and an --exclude-model round never read the session.
+		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model)(=|$)/.test(arg))) continue;
 		if (PIN_COMMANDS.some((command) => command === name)) found.push(name!);
 	}
 	return found;
