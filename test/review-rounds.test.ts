@@ -31,6 +31,15 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 			expect(failed.code, failed.stderr).toBe(1);
 			expect(failed.stderr).toContain(diagnostic);
 		}
+		for (const [api_error_status, result] of [
+			[403, "Failed to authenticate. API Error: 403 OAuth token has been revoked"],
+			[429, "All credentials for model opus are cooling down"],
+		] as const) {
+			stubEnv("FAKE_REVIEW_RESULT", JSON.stringify({ api_error_status, result }));
+			const outage = await run();
+			expect(outage.code, outage.stderr).toBe(3);
+			expect(outage.stderr).toContain(api_error_status === 403 ? "claude auth login" : "usage limit");
+		}
 		expect(s.calls().some(({ argv }) => argv.includes("--resume"))).toBe(false);
 		stubEnv("FAKE_REVIEW_RESULT", undefined);
 		for (const verdict of [
@@ -63,9 +72,15 @@ fakes("a clean lone seat cannot certify a contributor's head", async () => {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Looks good.", findings: [] }));
 		const lone = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
 		expect(lone.code, lone.stderr).toBe(0);
-		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
-		expect(writes.statuses[0]?.description).not.toContain("security clear");
+		expect(writes.statuses).toEqual([]);
+		expect(writes.posts).toEqual([]);
 		expect(lone.stdout).toContain("without --harness");
+		const full = await quest("--root", repo, "review", "--size", "M");
+		expect(full.code, full.stderr).toBe(0);
+		const retry = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
+		expect(retry.code, retry.stderr).toBe(0);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+		expect(writes.statuses.at(-1)?.description).toContain("security clear");
 	} finally {
 		unstubAllGlobals();
 	}
@@ -104,7 +119,7 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 	}
 });
 
-fakes("--new supersedes both posted seats even when only the pick runs again", async () => {
+fakes("--new with a lone clean seat defers superseding both posted seats until a full review", async () => {
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
 	try {
@@ -113,6 +128,9 @@ fakes("--new supersedes both posted seats even when only the pick runs again", a
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const fresh = await quest("--root", repo, "review", "--new", "--harness", "claude", "--json");
 		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(posts).toHaveLength(1);
+		const full = await quest("--root", repo, "review", "--size", "M");
+		expect(full.code, full.stderr).toBe(0);
 		expect(posts.map(({ runs }) => runs)).toMatchObject([
 			[
 				{
@@ -123,9 +141,17 @@ fakes("--new supersedes both posted seats even when only the pick runs again", a
 					],
 				},
 			],
-			[{ number: 7, rounds: [{ harness: "claude", seat: "pick", round: 1, findings: [] }] }],
+			[
+				{
+					number: 7,
+					rounds: [
+						{ seat: "pick", findings: [] },
+						{ seat: "second", findings: [] },
+					],
+				},
+			],
 		]);
-		expect(posts[1]!.runs[0]!.rounds).toHaveLength(1);
+
 		expect(posts[1]!.outcomes).toMatchObject(
 			posts[0]!.runs[0]!.rounds.map(({ harness, session, round }) => ({
 				harness,
@@ -710,7 +736,7 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 		"error: too few level XL reviewers could run: gpt-6.3-astra xhigh (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
-	// --harness runs one reviewer alone, which a person may pass while too few can run.
+	// --harness runs one reviewer alone, which cannot certify the head.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(0);

@@ -228,12 +228,12 @@ export const passed = ({
 	tiebreak,
 	partial,
 }: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
-	accepted !== undefined ||
-	(!partial &&
-		rounds.length > 0 &&
-		tiebreak?.decide !== true &&
-		rounds.every((round) => openFindings(round).length === 0) &&
-		tallies.every((tally) => counted(tally).open === 0));
+	!partial &&
+	rounds.length > 0 &&
+	(accepted !== undefined ||
+		(tiebreak?.decide !== true &&
+			rounds.every((round) => openFindings(round).length === 0) &&
+			tallies.every((tally) => counted(tally).open === 0)));
 
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
@@ -610,6 +610,9 @@ export async function recordRounds(
 	reviewed: Reviewed,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
 ): Promise<Recorded> {
+	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
+	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
+		return { skipped: "complete the review without --harness to record it" };
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);

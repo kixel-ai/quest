@@ -1244,11 +1244,16 @@ const claude: Reviewer = {
 			},
 			reply(code, stderr) {
 				const reply = text(result?.result);
-				const failed =
-					code !== 0 || result === undefined || result.is_error === true || result.api_error_status != null;
 				// Only the CLI's own error, never a reply the model wrote, which may quote a limit's message.
-				const error = result?.is_error === true ? (reply ?? "") : "";
-				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`))
+				const error =
+					result?.is_error === true || result?.api_error_status != null
+						? reply || "claude reported an error"
+						: undefined;
+				if (
+					(code !== 0 || result === undefined || error !== undefined) &&
+					!limited &&
+					LIMIT.test(`${error ?? ""}\n${stderr}`)
+				)
 					limited = { until: null, outranksLogin: false };
 				if (result === undefined) return { session, error: "claude printed no result", limited };
 				const usage = record(result.usage) ?? {};
@@ -1272,10 +1277,7 @@ const claude: Reviewer = {
 					text: text(result.result),
 					structured: result.structured_output,
 					usage: { input, cached, output },
-					error:
-						result.is_error === true || result.api_error_status != null
-							? reply || "claude reported an error"
-							: undefined,
+					error,
 					status: typeof result.api_error_status === "number" ? result.api_error_status : undefined,
 					limited,
 				};
@@ -2571,13 +2573,15 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 const API_ERROR =
 	/^(?:API Error:|Unknown (?:slash )?command:|Error (?:running|executing) (?:slash command|\/code-review))/i;
 const LOGIN_ERROR =
-	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|401 Unauthorized|Authentication failed|Please sign in)/i;
+	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|Login expired|401 Unauthorized|Authentication failed|Please sign in)/i;
 const POLICY =
-	/^(?:(?:API Error:|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
 
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
 function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
-	// A refusal must not be routed around, even if the CLI also reports a login or limit.
+	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
+	if (LOGIN_ERROR.test(reply.error ?? ""))
+		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.status === 403 || POLICY.test(reply.error?.trim() ?? ""))
 		return new ProviderRefusal(
 			`${cli.harness} failed: provider refused the request${reply.status === 403 || reply.error?.includes("403") ? " (403)" : ""}`,
@@ -2588,7 +2592,7 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (LOGIN_ERROR.test(reply.error ?? "") || cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
+	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
@@ -3881,15 +3885,20 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			throw new ReviewInputError(
 				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
 			);
-		if (!accepting.every((session) => session.rounds.at(-1)!.alone === true)) {
-			const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
-				(seat) => !last.some((round) => round.seat === seat),
+		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
+			(seat) => !last.some((round) => round.seat === seat),
+		);
+		if (missing !== undefined)
+			throw new ReviewInputError(
+				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 			);
-			if (missing !== undefined)
-				throw new ReviewInputError(
-					`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
-				);
-		}
+		if (
+			REVIEWS[needed].seats > 1 &&
+			!accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone)
+		)
+			throw new ReviewInputError(
+				"the level's first reviewer must review this head without --harness before acceptance",
+			);
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
 		const handBacks = tiebreaks.filter(holdsDiff);
@@ -3953,7 +3962,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
-			...(last.every((round) => round.seat === undefined) && REVIEWS[needed].seats > 1 && { partial: true }),
 			tallies,
 			level,
 			explored,
