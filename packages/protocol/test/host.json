@@ -1,0 +1,36 @@
+{
+	"version": 1,
+	"scope": "hosts/build",
+	"startedAt": 1700000000000,
+	"incarnation": "abc",
+	"sample": 3,
+	"capturedAt": 1700000002000,
+	"sources": [
+		{
+			"kind": "cpu",
+			"id": "host",
+			"status": "ok",
+			"observation": {
+				"observedAt": 1700000002000,
+				"reading": {
+					"kind": "cpu",
+					"epoch": "boot",
+					"cores": 2,
+					"userSeconds": 20,
+					"systemSeconds": 5,
+					"idleSeconds": 75
+				}
+			}
+		},
+		{
+			"kind": "cache",
+			"id": "server",
+			"status": "error",
+			"observation": {
+				"observedAt": 1700000001000,
+				"reading": { "kind": "cache", "epoch": "abc:1", "lookupHits": 0, "lookupMisses": 0 }
+			}
+		},
+		{ "kind": "ci", "id": "work", "status": "unavailable", "observation": null }
+	]
+}
