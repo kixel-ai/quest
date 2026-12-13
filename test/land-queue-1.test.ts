@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { authenticatedRead } from "../packages/cli/src/land-git";
-import { enqueue } from "../packages/cli/src/land";
+import { enqueue, MergeWorktree } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
 import { gitAuthentication } from "../packages/core/src/github/git-auth";
 import {
@@ -20,7 +20,7 @@ import {
 	stopRule,
 } from "../packages/cli/src/land-fixer";
 import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../packages/cli/src/land-queue";
-import { QUEUE_CHECK } from "../packages/core/src/github/land";
+import { pin, QUEUE_CHECK } from "../packages/core/src/github/land";
 import { memoryResponseCache } from "../packages/cli/src/land-daemon";
 import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
@@ -697,6 +697,65 @@ describe("the watcher's own queue", () => {
 		await pass();
 		expect(summary()).toContain("the required check or workflow `test` to pass.");
 		expect(summary()).not.toContain("approving review");
+	});
+
+	test("a pick missing its required checks because it conflicts with the base is dropped, once", async () => {
+		const { forge, queue, pass } = setup();
+		// GitHub runs no PR workflow on a conflicting head, so its required check never reports.
+		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		expect(forge.comment(1)).toContain("because it conflicts with");
+		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue" });
+		expect(await pass()).toEqual([]);
+		expect(queued(forge)).toBeNull();
+	});
+
+	test("a pick missing its required checks that merges cleanly is logged once per head and base, and never built", async () => {
+		const { forge, queue, pass } = setup();
+		const pick = forge.pull("Quiet", { "one.txt": "1\n" }, { pull: { runs: [] } });
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(await pass()).toEqual([]);
+		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
+		expect(queued(forge)).toBeNull();
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// The base moving checks it again.
+		forge.advance({ "other.txt": "moved\n" });
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(await pass()).toEqual([]);
+		// So does a new head, armed again at its pin.
+		const again = git(forge.origin, "commit-tree", `${pick.head}^{tree}`, "-p", pick.head!, "-m", "again");
+		git(forge.origin, "update-ref", `refs/heads/${pick.branch}`, again);
+		pick.autoMerge = { enabledAt: "2026-10-26T00:01:00Z", commitBody: pin(again) };
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(pick.merged).toBeFalsy();
+	});
+
+	test("a waiting pick that conflicts only with a pick ahead of it, not the base, keeps waiting", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("Ahead", { "code.txt": "one\nII\nthree\n" });
+		forge.pull("Behind", { "code.txt": "one\n2\nthree\n" }, { pull: { runs: [] } });
+		expect(await pass()).toEqual(["building 1", "waiting 2"]);
+		expect(readRemoval(queue.state, 2)).toBeUndefined();
+		expect(shown(forge)[2]).toBe("queued Waiting");
+	});
+
+	test("a merge git itself fails is an error, not a conflict", () => {
+		const { queue } = setup();
+		const orphan = git(
+			queue.root,
+			"commit-tree",
+			git(queue.root, "hash-object", "-t", "tree", "-w", "/dev/null"),
+			"-m",
+			"orphan",
+		);
+		const worktree = new MergeWorktree(queue.root, git(queue.root, "rev-parse", "HEAD"));
+		try {
+			expect(() => worktree.merge(orphan, git(queue.root, "rev-parse", "HEAD"))).toThrow("failed");
+		} finally {
+			worktree.close();
+		}
 	});
 
 	test("a held pick keeps its place unbuilt, and stale queue branches and their runs are cleared on the first pass", async () => {

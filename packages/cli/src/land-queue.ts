@@ -31,6 +31,7 @@ import {
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
+	type Waiting,
 	readPull,
 	type RemoteRead,
 	requiredChecks,
@@ -97,6 +98,8 @@ export interface OwnQueue {
 	refuseForks?: boolean;
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
+	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
+	triaged?: Map<number, string>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -584,6 +587,50 @@ class Queue {
 		}
 		if (members.length === 0) return undefined;
 		return { base: plan.base.sha, members, tip, started: "" };
+	}
+
+	/**
+	 * Check each pick waiting on required checks against the base, once per head and base. GitHub runs no PR workflow
+	 * on a head that conflicts with its base, so its checks never report and it would wait unseen: a conflict drops it
+	 * for the land fixer, as {@link assemble} does, and a clean merge logs what it waits on and leaves it unbuilt.
+	 */
+	async triage(plan: Plan, waits: Waiting[]): Promise<void> {
+		const { root, read } = this.queue;
+		const triaged = (this.queue.triaged ??= new Map());
+		const key = (entry: Entry) => `${entry.head} ${plan.base.sha}`;
+		const live = new Set(waits.map(({ entry }) => entry.number));
+		for (const number of triaged.keys()) if (!live.has(number)) triaged.delete(number);
+		const fresh: Waiting[] = [];
+		for (const wait of waits) {
+			if (wait.pending.length === 0 || triaged.get(wait.entry.number) === key(wait.entry)) continue;
+			// Another session holding it may be fixing it, as for a pick in the queue.
+			if (isHeld(await readPull(this.github, wait.entry.id))) continue;
+			fresh.push(wait);
+		}
+		if (fresh.length === 0) return;
+		await read(root, [
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			this.remote,
+			plan.base.sha,
+			...new Set(fresh.map(({ entry }) => entry.head)),
+		]);
+		const worktree = new MergeWorktree(root, plan.base.sha);
+		try {
+			for (const { entry, pending } of fresh) {
+				const merged = worktree.merge(entry.head, plan.base.sha);
+				if ("reason" in merged) {
+					const { pick } = await this.pickOf(entry);
+					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
+				} else {
+					this.lines.push(`waiting ${entry.number} ${entry.head} on ${pending.join(", ")}`);
+				}
+				triaged.set(entry.number, key(entry));
+			}
+		} finally {
+			worktree.close();
+		}
 	}
 
 	/** `candidate` committed again with a fresh date, the same trees on the same base, so its push fires a new run. */
@@ -1173,6 +1220,8 @@ export async function ownPass(
 		}
 	}
 
+	await own.triage(plan, plan.waiting ?? []);
+
 	const open = new Set<number>();
 	const current = own.data.active;
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
@@ -1230,13 +1279,14 @@ export async function ownPass(
 		);
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
-	for (const pending of plan.waiting ?? []) {
-		open.add(pending.number);
+	for (const { entry, pending, approval } of plan.waiting ?? []) {
+		if (own.ended.has(entry.number)) continue;
+		open.add(entry.number);
 		const waits = [
-			...pending.pending.map((name) => `the required check or workflow \`${name}\` to pass`),
-			...(pending.approval ? [`an approving review, which ${base} requires`] : []),
+			...pending.map((name) => `the required check or workflow \`${name}\` to pass`),
+			...(approval ? [`an approving review, which ${base} requires`] : []),
 		];
-		await own.show(pending.number, pending.head, {
+		await own.show(entry.number, entry.head, {
 			status: "queued",
 			title: "Waiting",
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
