@@ -6,7 +6,6 @@ import {
 	type BigIntStats,
 	accessSync,
 	constants,
-	copyFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -412,9 +411,16 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
+/** A path input's file, holding the exact bytes (or link target) both its key and the filtered copy use. */
+interface PathFile {
+	path: string;
+	mode: string;
+	bytes: Buffer;
+}
+
 /** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
 function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
-	const paths = new Map<string, TreeFile>();
+	const paths = new Map<string, PathFile>();
 	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
 	const { nodes } = JSON.parse(lock) as {
 		nodes?: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }>;
@@ -436,7 +442,17 @@ function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 		for (const file of entries) {
 			if (file.mode === "160000") return null;
 			const name = submodule ? `${dir}/${file.path}` : file.path;
-			paths.set(name, { ...file, path: name });
+			const full = join(top, name);
+			const info = lstatSync(full, { throwIfNoEntry: false });
+			if (!info) return null;
+			const bytes =
+				file.mode === "120000"
+					? Buffer.from(readlinkSync(full, "utf8"))
+					: info.isFile()
+						? readFileSync(full)
+						: null;
+			if (bytes === null) return null;
+			paths.set(name, { path: name, mode: file.mode, bytes });
 		}
 	}
 	return paths;
@@ -516,7 +532,13 @@ export async function cachedDevShell(
 		output: options.name,
 		patterns,
 		present: [...present],
-		paths: paths.size ? [...paths.values()] : undefined,
+		paths: paths.size
+			? [...paths.values()].map(({ path, mode, bytes }) => [
+					path,
+					mode,
+					createHash("sha256").update(bytes).digest("hex"),
+				])
+			: undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -546,13 +568,12 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
-		for (const { path, mode } of paths.values()) {
+		for (const { path, mode, bytes } of paths.values()) {
 			if (files.has(path)) continue;
 			const dest = join(dir, path);
 			mkdirSync(dirname(dest), { recursive: true });
-			const source = join(top, path);
-			if (mode === "120000") symlinkSync(readlinkSync(source), dest);
-			else copyFileSync(source, dest);
+			if (mode === "120000") symlinkSync(bytes.toString(), dest);
+			else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
 		}
 		let filtered: string;
 		try {
@@ -573,7 +594,10 @@ export async function cachedDevShell(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	if (![...files].some(([path, { bytes }]) => customProbe(path, bytes))) await cache.set(key, drv);
+	const probed =
+		[...files].some(([path, { bytes }]) => customProbe(path, bytes)) ||
+		[...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes));
+	if (!probed) await cache.set(key, drv);
 	return drv;
 }
 

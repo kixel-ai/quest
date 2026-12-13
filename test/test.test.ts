@@ -1738,6 +1738,10 @@ test.if(posix)("dev-shell lookup verifies and keys tracked relative path inputs,
 	expect(await calls(dir)).toBe(0);
 	write(dir, { "src/a": "changed" });
 	expect(await calls(dir)).toBe(2);
+	// A probe inside a path input sees files no key covers, so its shell stays live.
+	write(dir, { "src/a": "builtins.pathExists ../optional" });
+	expect(await calls(dir)).toBe(2);
+	expect(await calls(dir)).toBe(2);
 	write(dir, { "untracked/file": "" });
 	for (const path of ["../outside", inner, "./untracked", "./missing"]) {
 		write(dir, { "flake.lock": lock(path) });
