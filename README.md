@@ -650,6 +650,7 @@ comes last, and a missing value prints as `-`:
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 | `short-url` | The Kixel Quest brief, when the repository has a published slug. |
@@ -801,7 +802,9 @@ changes, so a search for a path names the PRs changing it. `--json` prints each
 PR's triage state beside its files, so one call triages every open PR:
 `number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
 `mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
-(its body has `## Waiting`), `hold` (`quest:active` or null), `holdTakenAt`
+(its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
+items its body's `## Decisions` holds, which `quest merge --land` refuses;
+absent from an older Kixel Quest), `hold` (`quest:active` or null), `holdTakenAt`
 (when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
 `reviewStatus` (the head's raw `quest review` commit status, `{state,
 description}` or null, advisory only: `quest status` decides whether a review
@@ -3078,8 +3081,10 @@ and `--accept` included, is a usage error that runs nothing unless prefixed with
 rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
 lock it again. The branch counts its rounds across sessions and seats, each run
 that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
-the prefix on an unlocked branch moves nothing. A PR's own build is never
-locked.
+the prefix on an unlocked branch moves nothing. An unattended `/quest-afk`
+session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
+which unlocks the same way but only once until the user's next unlock, even
+across `--new`, and never for `--accept`. A PR's own build is never locked.
 
 From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
@@ -4523,10 +4528,10 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` (or `quest-import` when asked) with `/quest-start`, `/quest-iterate`, `/quest-review`, and `/quest-import` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest agent admit` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest agent admit` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: defaults to making decisions automatically, auto-merging confident reversible PRs within `quest-run`'s `Auto-merge` rules, holding ready any PR carrying `AFK (unsure)` decisions or `Ask first` exclusions for `quest-back`, and pausing on hard gates (review `next decide`/`--accept` lockouts, untrusted PRs lacking a security pass, external issue closes/replies, teammates' stale claims, releases, human-only actions); `afk soon` asks pending questions in one batch before you leave. |
-| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready, closed, and merged PRs, spot-check confident `AFK:` merges, settle queued hard blockers, and resume interactive mode. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

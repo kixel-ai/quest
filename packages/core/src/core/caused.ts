@@ -1,5 +1,5 @@
 import { SEVERITIES, type Severity } from "./reviews";
-import { section } from "./review";
+import { sectionItems } from "./review";
 import { type BreakageRecord, FINDERS, type Finder } from "./breakage";
 
 // A PR body's `## Caused by` lines, as the guide writes them:
@@ -48,40 +48,9 @@ function replacedFix(field: string): Caused["replaces"] {
 	return { repository: (match[1] as string).toLowerCase(), number };
 }
 
-/** The list items of a body's `## Caused by` section with their line numbers, each with its continuation lines joined. */
-function items(body: string): { line: number; text: string }[] {
-	const found = section(body, "Caused by");
-	if (found === null) return [];
-	const out: { line: number; text: string }[] = [];
-	const first = body.slice(0, found.start).split("\n").length;
-	let fenced = false;
-	let open = false;
-	let after = false;
-	for (const [i, raw] of body.slice(found.start, found.end).split(/\r?\n/).entries()) {
-		// An example in a code fence is text, as the section's own headings are.
-		if (/^\s*(```|~~~)/.test(raw)) {
-			fenced = !fenced;
-			open = false;
-			continue;
-		}
-		if (fenced) continue;
-		if (/^\s*([-*+]|\d+[.)])\s/.test(raw)) {
-			out.push({ line: first + i, text: raw.replace(/^\s*([-*+]|\d+[.)])\s+/, "").trim() });
-			open = true;
-			after = false;
-		} else if (raw.trim() === "") after = open;
-		// A continuation line, as Markdown renders it, belongs to the item above: lazy, or indented after a blank line.
-		else if (open && (!after || /^\s/.test(raw))) {
-			(out[out.length - 1] as { text: string }).text += ` ${raw.trim()}`;
-			after = false;
-		} else open = false;
-	}
-	return out;
-}
-
 /** Every line of `body`'s `## Caused by` that starts with a culprit. */
 export function causedBy(body: string): Caused[] {
-	return items(body).flatMap(({ line, text }) => {
+	return sectionItems(body, "Caused by").flatMap(({ line, text }) => {
 		const culprit = CULPRIT.exec(text);
 		const fields = GROUP.exec(text)?.[1]?.split(";") ?? [];
 		const said = FOUND.exec(fields[0] ?? "");

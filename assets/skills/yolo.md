@@ -3,7 +3,7 @@ description: Use to run /quest-run across this machine and linked remote environ
 skills: run
 ---
 
-Run `/quest-run` (or `/quest-import` when asked) with start/iterate/review/import workers across local and reachable linked hosts; `/quest-run` (or `/quest-import`) applies except here. Keep reads, picks, questions, and `/quest-merge` local.
+Run `/quest-run` with start/iterate/review workers across local and reachable linked hosts; `/quest-run` applies except here. Keep reads, picks, questions, and `/quest-merge` local.
 
 - **Pool**: call `t3_environment_links` (if off, ask before running locally). `afk` / `afk soon` in args runs this session under `/quest-afk` from the start; args matching link labels limit remotes (keep local unless asked to drop or excluded by host-placement rules); report unknown/unreachable labels once; rest filter quests. Read OS (`t3_environment_read`: `darwin`->`macos`, `win32`/`windows`->`windows`), repos (`t3_project_list`), and `orchestrator_capabilities`; skip remotes without this repo unless asked to clone.
 - **Schedule**: match `## Hosts` (base quest for PRs too) to OS and `models`, constrained first; keep dirty local PRs local. Rank eligible hosts by any repo/user host-placement rules and live capacity, least-busy first. Before each dispatch, admit locally via `quest agent admit`, and on remotes run `quest agent admit` there (falling back to at most 1 active `t3_thread_list` (`allProjects: true`, active `statuses`, paging `nextCursor`) task/host when remote admission is unavailable).

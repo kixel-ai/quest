@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { isHoldLabel, refused, type Signal, type Status } from "@kixel-ai/quest-core/core";
+import { afkUnsure, isHoldLabel, refused, type Signal, type Status } from "@kixel-ai/quest-core/core";
 import { GitHubReader, landedComment, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { Access } from "./access";
 import * as fanout from "./fanout";
@@ -914,6 +914,8 @@ export class Pass {
 			const caused = refused(node.body);
 			let wait: string | null = null;
 			if (node.labels.nodes.some((label) => isHoldLabel(label.name))) wait = "a session holds it";
+			// Settled by /quest-back rewriting the line, so it waits rather than drops.
+			else if (afkUnsure(node.body) > 0) wait = "an `AFK (unsure)` decision in `## Decisions`, which /quest-back settles";
 			else if (node.reviewDecision === "CHANGES_REQUESTED") {
 				await this.#drop(entry, "changes_requested", "a reviewer requested changes");
 				continue;

@@ -7,7 +7,7 @@ skills: grill, merge
 The user is back. End `/quest-afk` across all hosts and return to normal interactive prompting; let running workers finish, telling each that the user is back (new choices go to the coordinator) and briefing any an overturned decision affects.
 
 1. **Gather**: collect everything that needs review (even after compaction or in a fresh session):
-   - Open PRs (`quest pr list --json`, batched `quest status <pr>...`) whose `## Decisions` still has `AFK (unsure):` lines.
+   - Open PRs with unresolved `AFK (unsure):` decisions (`afkUnsure` in `quest pr list --json`, `afk-unsure` in `quest status`), including review locks AFK resolved.
    - PRs merged since the AFK run started (`gh pr list --state merged --search 'AFK in:body merged:>=<start>' --limit 1000`; in a fresh session without the start time, `--search 'AFK in:body sort:updated-desc' --limit 100`): list those with confident `AFK:` decisions briefly by full URL so the user can spot-check and call out any to revisit (no prompt per decision). Merge picks keep `AFK (unsure)` PRs unmerged.
    - Open hard blockers (`quest waiting --json`, review `next decide` / `--accept` lockouts, untrusted/release PR picks, queued PR closes and untracked PRs' close-vs-keep picks, queued `/quest-import` issue closes and external replies, `Maintainer (action):` / `Maintainer (PC):` waits).
 2. **Relitigate uncertain decisions**: walk through all `AFK (unsure)` items using the grill skill and Questions rules, batching independent items into multi-question dialogs. Each question states the PR/quest URL, what AFK chose and why, the alternatives, and a recommendation — offering `"Keep AFK choice (Recommended)"`, the concrete alternative(s), `/quest-advice`, and `"Explain it first"`.
