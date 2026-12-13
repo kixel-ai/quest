@@ -202,3 +202,23 @@ fakes("--pr keeps seat and cross-check records in the caller's checkout", async 
 	expect(sessions.length).toBeGreaterThan(2);
 	for (const session of sessions) expect(session).toMatchObject({ cwd: repo, branch: "main" });
 });
+
+fakes("a checkout round between PRs survives a reopening and a replacement", async () => {
+	const { repo } = setup();
+	const pulls = [{ number: 7, body: "" }];
+	onGitHub(repo, pulls);
+	const args = ["--root", repo, "review", "--harness", "codex"];
+	const first = await quest(...args);
+	expect(first.code, first.stderr).toBe(0);
+	write(repo, ".tmp/response", "1. Checked against the head.\n");
+	const responses = ["--responses", join(repo, ".tmp/response")];
+	pulls.length = 0;
+	const second = await quest(...args, ...responses);
+	expect(second.code, second.stderr).toBe(0);
+	pulls.push({ number: 7, body: "" });
+	const third = await quest(...args, ...responses);
+	expect(third.code, third.stderr).toBe(0);
+	expect(third.stdout).toContain("next decide");
+	pulls[0]!.number = 8;
+	expect((await quest(...args, "--new")).stderr).toContain("locked at its Round 3");
+});

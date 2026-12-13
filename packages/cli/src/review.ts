@@ -3315,10 +3315,13 @@ function reviewState(
 		path,
 		saved,
 		store(state: State) {
-			save(path, state);
+			// A checkout may still continue a PR between closing it and opening its replacement.
+			// Write the continued state where the next PR lookup will find it, even during that gap.
+			const owner = state.floor.pull;
+			save(owner ? sessionPath(common, pullKey(owner), own) : local, state);
 			if (isolated) return;
-			if (pull) {
-				save(local + ".last", pullKey(pull));
+			if (owner) {
+				save(local + ".last", pullKey(owner));
 				if (last === local && saved && saved !== exact) rmSync(local, { force: true });
 			} else rmSync(local + ".last", { force: true });
 		},
