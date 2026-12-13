@@ -921,7 +921,9 @@ It is moving to Kixel Quest's queue, which squashes its picks in order onto
 build runs on each push there, checking every pick's quest with the base's
 `quest check` and running `just gate` against the base once for the whole
 candidate, and reports `Queue` on the candidate's commit; the queue
-fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+fast-forwards `main` to a candidate whose required checks pass; there, unlike on
+a PR head, a required check run passes only on `success`, so one a pick makes
+skip or conclude neutral fails it. Once `main`'s
 ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
 an emergency fix, such as one for a deploy that broke the queue, by merging its
 PR past the ruleset after running `just ci` on its head:
