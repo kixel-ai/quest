@@ -1,6 +1,6 @@
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
@@ -252,23 +251,7 @@ function deps(world: World): GitHubDependencies {
 				if (query.includes("viewer")) return Response.json({ data: { viewer: { login: `${APP}[bot]` } } });
 				if (query.includes("defaultBranchRef"))
 					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });
-				if (query.includes("query BaseRisk")) {
-					const [ref, file] = String(variables.expression).split(":");
-					const read = (args: string[]) =>
-						world.origin ? spawnSync("git", args, { cwd: world.origin, encoding: "utf8" }) : null;
-					const oid = read(["rev-parse", "--verify", "--quiet", `${ref}:${file}`]);
-					const found =
-						oid && oid.status === 0
-							? {
-									oid: oid.stdout.trim(),
-									text: read(["cat-file", "blob", oid.stdout.trim()])!.stdout,
-									isBinary: false,
-									isTruncated: false,
-								}
-							: null;
-					return Response.json({ data: { repository: { object: found } } });
-				}
-				if (query.includes("query ReviewTiers")) {
+				if (query.includes("query ReviewStatuses")) {
 					const nodes = Object.entries(world.reviews ?? {}).map(([oid, set]) => ({
 						commit: { oid, status: { context: set.at(-1) ?? null } },
 					}));
@@ -1900,15 +1883,18 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		expect(handback).toContain("off-limits fixer edit");
 	});
 
-	test("a fixed head that touches a high path is pushed but waits for a review", async () => {
+	test("a fixed head whose PR touches a protected path is pushed but waits for a review", async () => {
 		const cases = [
-			{ body: "", file: "high.txt", why: "it changes high.txt, which is always high: every agent loads it" },
+			{
+				body: "",
+				file: "fixed.txt",
+				why: "it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets",
+			},
 		];
 		for (const { body, file, why } of cases) {
 			const { repo, state, fix, context } = setup();
-			repo.advance({ "RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n" });
 			const base = repo.main();
-			const head = repo.pull(5, { "feature.txt": "new\n" });
+			const head = repo.pull(5, { ".github/workflows/ci.yml": "new\n" });
 			const pull: Pull = {
 				number: 5,
 				head,
@@ -1929,11 +1915,10 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(fixed).not.toBe(head);
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
-			expect(handback).toContain(`its head ${fixed} is high, since `);
 			expect(handback).toContain(
-				`${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
+				`${fixed} needs a review of its own, since ${why}, and no quest review status covers it (GitHub lists none on ${fixed}); ${fixed} is not `,
 			);
-			// The fixer's own edit to high.txt is no `quest check --fix` replay on the reviewed head.
+			// The fixer's own edit is no `quest check --fix` replay on the reviewed head.
 			expect(handback).toContain(` replayed on ${head}. Recommendation`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
@@ -1966,13 +1951,12 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		}
 	});
 
-	test("a high head requeued unchanged counts its newest quest review status, and a handback names the one it rejects", async () => {
+	test("a protected head requeued unchanged counts its newest quest review status, and a handback names the one it rejects", async () => {
 		for (const newest of ["success", "failure"] as const) {
 			const { repo, state, fix, context } = setup();
-			repo.advance({ "RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n" });
 			const base = repo.main();
-			const earlier = repo.pull(5, { "high.txt": "old\n" });
-			const head = repo.push(5, { "high.txt": "new\n" });
+			const earlier = repo.pull(5, { ".github/workflows/ci.yml": "old\n" });
+			const head = repo.push(5, { ".github/workflows/ci.yml": "new\n" });
 			const pull: Pull = {
 				number: 5,
 				head,
@@ -1987,10 +1971,9 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 				git(repo.origin, "merge-base", "refs/heads/main", head),
 				head,
 			);
-			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
 			const status = (state: string, outcome: string, minute: number) => ({
 				state,
-				description: `${risk}: ${outcome}`,
+				description: `Review: ${outcome}`,
 				targetUrl: target,
 				createdAt: at(minute),
 				creator: { __typename: "User", login: "maintainer" },
@@ -2015,7 +1998,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
+				`${head} needs a review of its own, since it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets, and the quest review status on ${head}, the newest on its diff, is failure: Review: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}); ${head} is not `,
 			);
 			expect(github.comments[5].at(-1)!.body).toContain(
 				` replayed on ${earlier}. Recommendation: run /quest-review on its head before picking it again.`,
@@ -2023,16 +2006,13 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		}
 	});
 
-	test("a fix that only replays quest check --fix on a reviewed high head carries its review", async () => {
+	test("a fix that only replays quest check --fix on a reviewed protected head carries its review", async () => {
 		const misleveled = "# [S] One\n\n## Goal\n\nOne.\n\n### Waiting\n\n- Maintainer: pick the name\n";
 		for (const extra of [false, true]) {
 			const { repo, state, fix, context } = setup();
-			repo.advance({
-				"RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n",
-				"quest/one.md": misleveled,
-			});
+			repo.advance({ "quest/one.md": misleveled });
 			const base = repo.main();
-			const head = repo.pull(5, { "high.txt": "new\n" });
+			const head = repo.pull(5, { ".github/workflows/ci.yml": "new\n" });
 			const pull: Pull = {
 				number: 5,
 				head,
@@ -2047,12 +2027,11 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 				git(repo.origin, "merge-base", "refs/heads/main", head),
 				head,
 			);
-			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
 			github.reviews = {
 				[head]: [
 					{
 						state: "SUCCESS",
-						description: `${risk}: passed`,
+						description: "Review: passed",
 						targetUrl: target,
 						createdAt: at(0),
 						creator: { __typename: "User", login: "maintainer" },
@@ -2108,10 +2087,9 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		}
 	});
 
-	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`, with `nix/` high in its risk file. */
+	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
 	const GENERATED = {
 		"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n',
-		"RISK.md": "# Risk\n\n## High\n\n- `nix/` - every build evaluates it\n",
 		lock: "1\n",
 		"nix/hash": "1\n",
 	};
@@ -2121,19 +2099,18 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 	exit
 fi
 ${script}`;
-	/** PR 5's passing `quest review` status at `tier` on `head`, as a writer sets it. */
-	function reviewed(repo: ReturnType<typeof upstream>, head: string, tier: string) {
+	/** PR 5's passing `quest review` status on `head`, as a writer sets it. */
+	function reviewed(repo: ReturnType<typeof upstream>, head: string) {
 		const target = reviewTarget(
 			{ owner: "upstream", repo: "project" },
 			git(repo.origin, "merge-base", "refs/heads/main", head),
 			head,
 		);
-		const risk = `Risk ${tier}, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
 		return {
 			[head]: [
 				{
 					state: "SUCCESS",
-					description: `${risk}: passed`,
+					description: "Review: passed",
 					targetUrl: target,
 					createdAt: at(0),
 					creator: { __typename: "User", login: "maintainer" },
@@ -2148,6 +2125,8 @@ ${script}`;
 		const head = repo.pull(5, {
 			lock: "2\n",
 			"nix/hash": "2\n",
+			// Protected, so only the carried review lands it.
+			".github/workflows/ci.yml": "new\n",
 			// The PR's own command never runs: only the base's manifest counts.
 			"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "echo pwned > nix/hash"]\n',
 		});
@@ -2162,7 +2141,7 @@ ${script}`;
 			mergeState: "BLOCKED",
 		};
 		const github = { ...world([pull]), origin: repo.origin };
-		github.reviews = reviewed(repo, head, "high");
+		github.reviews = reviewed(repo, head);
 		github.now = Date.parse(at(6));
 		fix.round(5, generateScript("exit 1"));
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
@@ -2213,10 +2192,10 @@ ${script}`;
 		expect(history(state, 5)!.rounds.map((round) => round.outcome)).toEqual(["generated", "generated"]);
 	});
 
-	test("a failed build's stale [land.generated] files are regenerated, carrying a medium review onto a high path", async () => {
+	test("a failed build's stale [land.generated] files are regenerated, carrying the protected head's review", async () => {
 		const { repo, state, fix, context } = setup();
 		const built = repo.advance(GENERATED);
-		const head = repo.pull(5, { lock: "2\n" });
+		const head = repo.pull(5, { lock: "2\n", ".github/workflows/ci.yml": "new\n" });
 		const pull: Pull = {
 			number: 5,
 			head,
@@ -2226,7 +2205,7 @@ ${script}`;
 			],
 		};
 		const github = { ...world([pull], [failedRun(5, at(3), built)]), origin: repo.origin };
-		github.reviews = reviewed(repo, head, "medium");
+		github.reviews = reviewed(repo, head);
 		github.now = Date.parse(at(6));
 		fix.round(5, generateScript("exit 1"));
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
@@ -2300,11 +2279,10 @@ ${script}`;
 
 	test("a failure a [land.generated] pass left recurring still gets the fixer's round", async () => {
 		const { repo, state, fix, context } = setup();
-		// Nothing is high here, so no review stands in the way of either head. The generator is not deterministic, so
+		// Nothing is protected here, so no review stands in the way of either head. The generator is not deterministic, so
 		// regenerating the watcher's own regeneration would put back a new head that fails the same way, forever.
 		const built = repo.advance({
 			...GENERATED,
-			"RISK.md": "# Risk\n",
 			"quest.toml":
 				'[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash; date +%s%N > nix/stamp"]\n',
 		});
@@ -2358,7 +2336,7 @@ ${script}`;
 
 	test("host trouble that interrupts a [land.generated] pass runs it again rather than spending it", async () => {
 		const { repo, state, fix, context } = setup();
-		const built = repo.advance({ ...GENERATED, "RISK.md": "# Risk\n" });
+		const built = repo.advance(GENERATED);
 		const head = repo.pull(5, { lock: "2\n" });
 		const pull: Pull = {
 			number: 5,

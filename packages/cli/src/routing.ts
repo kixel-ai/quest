@@ -1,6 +1,6 @@
 // Quest keeps separate files for each session's routing and where it started. The delegated session itself,
 // `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -201,8 +201,20 @@ export interface RemoteState {
 	routing: (harness: string, session: string) => Routing | null;
 }
 
+/** Runs `ssh` with `args`, feeding it `input`; the default spawns the real one, and a test stands in for the host. */
+export type RunSsh = (
+	args: string[],
+	input: string,
+) => Pick<SpawnSyncReturns<string>, "status" | "signal" | "stdout" | "stderr" | "error">;
+
+const spawnSsh: RunSsh = (args, input) => spawnSync("ssh", args, { input, encoding: "utf8", maxBuffer: 1 << 30 });
+
 /** Read only the starts and routing requested by a usage report, in one SSH call to their host. */
-export function readRemoteState(host: string, sessions: { harness: string; id: string }[]): RemoteState {
+export function readRemoteState(
+	host: string,
+	sessions: { harness: string; id: string }[],
+	runSsh: RunSsh = spawnSsh,
+): RemoteState {
 	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
 	const header = "quest-starts";
 	// A single command line lets non-POSIX login shells pass the script to sh. Base64 keeps file bytes out of the framing.
@@ -218,8 +230,7 @@ while IFS= read -r name; do
     printf "\\000" || exit 1;
   done;
 done'`.replaceAll("\n", " ");
-	const result = spawnSync(
-		"ssh",
+	const result = runSsh(
 		[
 			"-T",
 			"-x",
@@ -242,7 +253,7 @@ done'`.replaceAll("\n", " ");
 			host,
 			command,
 		],
-		{ input: files.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 },
+		files.join("\n") + "\n",
 	);
 	const failure = `Cannot read session starts and routing on SSH host ${JSON.stringify(host)}`;
 	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
