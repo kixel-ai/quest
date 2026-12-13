@@ -68,13 +68,13 @@ import {
 	worktreePath,
 } from "./worktree";
 
-/** The CLIs that review PRs; Antigravity never reviews. */
-export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review PRs and run `quest`'s ranked lists. */
+export const REVIEW_HARNESSES = ["claude", "codex", "agy"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 
 /** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
-export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
-export type HarnessName = (typeof HARNESSES)[number];
+export const HARNESSES = REVIEW_HARNESSES;
+export type HarnessName = ReviewHarness;
 
 /** Everything a launch names on its command line. */
 export interface Launch {

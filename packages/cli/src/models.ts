@@ -27,22 +27,19 @@ export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
-const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
+const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude leads XS-M (Opus/Sonnet carry a
- * ~66x subsidy on Claude Ultra) with Astra 6.3 second (~46x on ChatGPT Pro 20x), while Astra 6.3 leads L and XL with
- * Opus second; Neon sits last as the third-vendor backup on every size (~48x on Google AI Ultra 20x). A spawn or
- * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
- * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
+ * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
+ * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
  * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
  * low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("high"), astra("medium"), neon("high")],
+	XS: [astra("medium"), sonnet("high"), neon("medium")],
+	S: [astra("medium"), opus("medium"), neon("medium")],
+	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
@@ -79,17 +76,18 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
- * with no fallback, so either one unable to run is an outage.
- * M upgrades the cheaper Opus seat before L upgrades Astra. Neon raised few valid findings the other seats
- * missed, and most of Sonnet's findings were refuted.
+ * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
+ * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra. Neon has very low
+ * refute rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were
+ * refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
-	XS: { seats: 2, models: [astra("low"), opus("medium")] },
-	S: { seats: 2, models: [astra("medium"), opus("medium")] },
-	M: { seats: 2, models: [astra("medium"), opus("high")] },
-	L: { seats: 2, models: [astra("high"), opus("high")] },
-	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
+	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
+	S: { seats: 2, models: [astra("medium"), opus("medium"), neon("medium")] },
+	M: { seats: 2, models: [astra("medium"), opus("high"), neon("high")] },
+	L: { seats: 2, models: [astra("high"), opus("high"), neon("high")] },
+	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh"), neon("high")] },
 };
 
 /** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
@@ -152,14 +150,7 @@ export interface WriterCohort {
  * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
  * runs.
  */
-export const COHORTS: readonly WriterCohort[] = [
-	{
-		cohort: "m-backup-writer",
-		size: "M",
-		shareB: 192,
-		arms: { A: WRITERS.M[0]!, B: WRITERS.M[1]! },
-	},
-];
+export const COHORTS: readonly WriterCohort[] = [];
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it

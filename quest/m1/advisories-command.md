@@ -10,7 +10,7 @@ Non-goals: surfacing advisories in `/quest-run`, `quest unblocked`, `quest waiti
 
 Decided 2026-12-11 (maintainer, `/quest-import` on [kixel-ai/quest#1843](https://github.com/kixel-ai/quest/issues/1843) and review-round-1 decision on [kixel-ai/quest#1856](https://github.com/kixel-ai/quest/pull/1856)):
 
-- ✅ **Opt-in, strictly read-only `quest advisories` command**: surface draft and triage advisories directly to the maintainer through a standalone `quest advisories` command (and optionally `/quest-import` per [separate-quest-import-loop.md](/quest/m1/separate-quest-import-loop.md), never `/quest-run`), with zero disk caching, zero telemetry, zero public outputs, and no private-fork dispatch into the ordinary PR/review loop (rejected: closing `#1843`; full L-sized private-fork review/dispatch loop in `/quest-run`).
+- ✅ **Opt-in, strictly read-only `quest advisories` command**: surface draft and triage advisories directly to the maintainer through a standalone `quest advisories` command (and optionally `/quest-import`, never `/quest-run`), with zero disk caching, zero telemetry, zero public outputs, and no private-fork dispatch into the ordinary PR/review loop (rejected: closing `#1843`; full L-sized private-fork review/dispatch loop in `/quest-run`).
 - ✅ **Distinguish empty from unauthorized (verify `200 []` vs `403`/`404` during implementation)**: never conflate missing advisory read access with "0 advisories" and never probe beyond the caller's permissions; verify GitHub's `security-advisories` response for missing scope and insufficient repository role before settling the empty-result check and wording.
 
 Implementation guidance:
@@ -41,4 +41,3 @@ Implementation guidance:
 ## Related
 
 - [Stop attributing private-fork sessions to their public parent](/quest/m1/private-fork-isolation.md) - ensures working in an advisory's temporary private fork never sends or logs its slug, PR, or session under the public parent repository
-- [Turn /quest-import into its own orchestrated loop](/quest/m1/separate-quest-import-loop.md) - standalone triage boundary; advisories surface via `quest advisories` (or `/quest-import`), never `/quest-run`
