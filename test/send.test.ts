@@ -3299,7 +3299,7 @@ function store(env: NodeJS.ProcessEnv, sessions: Session[], stored: { id: number
 						line({
 							harness: record.harness,
 							session: record.session,
-							start: String(Date.parse(record.start)),
+							start_ms: String(Date.parse(record.start)),
 						}),
 					);
 			return new Response(rows.join(""));

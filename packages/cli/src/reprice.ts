@@ -38,8 +38,11 @@ interface Stored {
 	start: number;
 }
 
-/** How many sessions one raw-record read names, well under the query's length and result limits. */
-const BATCH = 200;
+/**
+ * How many sessions one raw-record read names, under the query's length limit, and its 64 MiB result limit even at the
+ * largest stored record's size (about 400 KiB).
+ */
+const BATCH = 50;
 
 const name = (harness: string, session: string) => `${harness}\0${session}`;
 
@@ -81,7 +84,7 @@ export async function repriceIncomplete(deps: SendDependencies, since: number | 
 	// The store's own completeness, as `v_priced_sessions.cost_complete` reads it.
 	const stored: Stored[] = rows(
 		await ask(
-			`SELECT harness, session, toString(toUnixTimestamp64Milli(start)) AS start FROM sessions
+			`SELECT harness, session, toString(toUnixTimestamp64Milli(start)) AS start_ms FROM sessions
 WHERE session != '' AND NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))${
 				since === null ? "" : ` AND start >= fromUnixTimestamp64Milli(toInt64(${since}))`
 			}`,
@@ -89,7 +92,7 @@ WHERE session != '' AND NOT (complete AND arrayAll(m -> tupleElement(m, 'complet
 	).map((row) => ({
 		harness: field(row, "harness"),
 		session: field(row, "session"),
-		start: Number(field(row, "start")),
+		start: Number(field(row, "start_ms")),
 	}));
 	const result: Repriced = { stored: stored.length, queued: 0, local: 0, sent: 0, exact: 0, unread: [] };
 	if (stored.length === 0) return result;
