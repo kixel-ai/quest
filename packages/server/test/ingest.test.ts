@@ -674,9 +674,36 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
-		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
+	expect(
+		await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id, disputes FROM decisions FINAL"),
+	).toEqual([
+		{
+			harness: "claude",
+			ordinal: 1,
+			answer: "agreed",
+			prompts: 2,
+			answer_ms: 5000,
+			dialog_id: null,
+			disputes: "[]",
+		},
 	]);
+	// A sender naming the prompt stores it; an unasked decision names none, and an empty one is refused.
+	expect(
+		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, index: 3, dialogId: "toolu_01" }] }),
+	).toEqual({ rows: { decisions: 1 } });
+	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([
+		{ dialog_id: "toolu_01" },
+	]);
+	expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, dialogId: "" }] })).status).toBe(400);
+	const unasked = {
+		...decision,
+		surfaced: false,
+		recommended: null,
+		picked: null,
+		answer: null,
+		load: { prompts: 2, waiting: 1, answerMs: null },
+	};
+	expect((await post(INGEST.decisions.path, { decisions: [{ ...unasked, dialogId: "toolu_01" }] })).status).toBe(400);
 	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
 	expect(
 		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),

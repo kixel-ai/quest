@@ -4,7 +4,7 @@
 
 Populate `DecisionRecord.dialogId` in `packages/cli` from each question dialog's harness call identifier (Claude `AskUserQuestion` `tool_use_id` and Codex `request_user_input` / `request_user_input_async` `call_id`) so batched questions share one dialog identity in ClickHouse and `ui_pr_lifecycle` stops multiplying elapsed answer time by batch size.
 
-Non-goals: changing server ingest or ClickHouse views (owned by [decision-dialog-id-server.md](/quest/m0/telemetry/decision-dialog-id-server.md)) or modifying question UX.
+Non-goals: changing server ingest or ClickHouse views (owned by [kixel-ai/quest#1956](https://github.com/kixel-ai/quest/pull/1956)) or modifying question UX.
 
 ## Plan
 
