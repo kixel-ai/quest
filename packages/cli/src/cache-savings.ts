@@ -1,6 +1,6 @@
 // The opted-in local log of what caching and path skipping saved: one line per `quest test`, under
 // `$XDG_STATE_HOME/quest/cache-savings/`, which each `quest records flush` drains (see host-logs.ts).
-import type { CacheSavingsSummary, SavingOutcome, TaskResult, UnitSaving } from "@kixel-ai/quest-core/core";
+import type { CacheSavingsSummary, TaskResult, UnitSaving } from "@kixel-ai/quest-core/core";
 import { appendLog, logDirectory } from "./waits";
 
 /** The directory of the cache-savings log, which opting out of host metrics removes. */
@@ -13,11 +13,21 @@ export function logCacheSavings(entry: CacheSavingsSummary, now: number, env: No
 
 type UnitName = Pick<UnitSaving, "unit" | "task" | "crate">;
 
-/** A unit's record with every measure null. */
-export function blankSaving(unit: UnitName, outcome: SavingOutcome): UnitSaving {
+type Lookup = { digest: string; lookedUpAt: string };
+type Result =
+	| { outcome: "skipped-diff" }
+	| ({ outcome: "hit-local" | "hit-remote" } & Lookup)
+	| { outcome: "ran"; digest: string | null; lookedUpAt: string | null; passed: boolean; finishedAt: string };
+
+/** A unit's record before adding resource measures. */
+export function blankSaving(unit: UnitName, result: Result): UnitSaving {
 	return {
 		...unit,
-		outcome,
+		outcome: result.outcome,
+		digest: result.outcome === "skipped-diff" ? null : result.digest,
+		lookedUpAt: result.outcome === "skipped-diff" ? null : result.lookedUpAt,
+		passed: result.outcome === "ran" ? result.passed : null,
+		finishedAt: result.outcome === "ran" ? result.finishedAt : null,
 		baselineProvenance: null,
 		seconds: null,
 		cpuMs: null,
@@ -31,15 +41,10 @@ export function blankSaving(unit: UnitName, outcome: SavingOutcome): UnitSaving 
 }
 
 /** A replayed pass's unit record: the producer's measures as savings only when it opted in and measured them. */
-export function hitSaving(
-	unit: UnitName,
-	outcome: "hit-local" | "hit-remote",
-	hit: TaskResult,
-	remoteLatencyMs: number | null,
-): UnitSaving {
+export function hitSaving(unit: UnitName, lookup: Lookup, hit: TaskResult, remoteLatencyMs: number | null): UnitSaving {
 	const baseline = hit.resources;
 	return {
-		...blankSaving(unit, outcome),
+		...blankSaving(unit, { ...lookup, outcome: remoteLatencyMs === null ? "hit-local" : "hit-remote" }),
 		baselineProvenance: baseline?.provenance ?? null,
 		savedSeconds: baseline === undefined ? null : hit.seconds,
 		savedCpuMs: baseline?.cpuMs ?? null,
