@@ -471,7 +471,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
