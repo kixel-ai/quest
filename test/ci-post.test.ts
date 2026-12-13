@@ -317,7 +317,9 @@ test("a run past one post's bytes splits across posts, each naming the run", () 
 		...read,
 	};
 	const limit = 64 * 1024 + 100_000;
-	const posts = batches(upload, limit);
+	const stages = [{ name: "build", status: "success", wallMs: 42 }] as const;
+	const posts = batches({ ...upload, stages: [...stages] }, limit);
+	expect(posts.flatMap((post) => post.stages ?? [])).toEqual([...stages]);
 	expect(posts.length).toBeGreaterThan(2);
 	for (const post of posts) {
 		expect(post.run).toEqual(upload.run);
@@ -327,4 +329,77 @@ test("a run past one post's bytes splits across posts, each naming the run", () 
 	expect(posts.flatMap((p) => p.tests)).toEqual(upload.tests);
 	expect(posts.flatMap((p) => p.benchmarks)).toEqual(upload.benchmarks);
 	expect(batches({ ...upload, tests: [], benchmarks: [] })).toEqual([{ ...upload, tests: [], benchmarks: [] }]);
+});
+
+test("stage tables contribute measured sums and the maximum peak without changing the job", async () => {
+	const fake = server();
+	const rows = [
+		{
+			name: "install",
+			status: "success",
+			wallMs: 10,
+			cpuMs: 0.25,
+			peakMemoryBytes: 22,
+			ioReadBytes: 4,
+			psiMemoryMs: 1.75,
+			nixBuiltPaths: 0,
+		},
+		{
+			name: "gate",
+			status: "failure",
+			wallMs: 20,
+			cpuMs: 2,
+			peakMemoryBytes: 13,
+			ioReadBytes: 5,
+			psiMemoryMs: 1,
+			nixBuiltPaths: 2,
+		},
+	];
+	const tsv = [Object.keys(rows[0]), ...rows.map(Object.values)].map((row) => row.join("\t")).join("\n");
+	for (const table of [tsv, JSON.stringify(rows), rows.map((row) => JSON.stringify(row)).join("\n")]) {
+		const dir = reports({ stages: table });
+		await ciPost(options({ stages: join(dir, "stages") }), {
+			env: { ...ACTIONS, QUEST_INGEST_TOKEN: "host" },
+			fetch: fake.fetch,
+			now: () => NOW,
+		});
+		const body = fake.posts.at(-1)!.body;
+		expect(body.run).toMatchObject({
+			job: "windows-X64",
+			cpuMs: 2.25,
+			peakMemoryBytes: 22,
+			ioReadBytes: 9,
+			psiMemoryMs: 2.75,
+			nixBuiltPaths: 2,
+		});
+		expect(body.stages).toEqual(rows.map(({ ioReadBytes: _, psiMemoryMs: __, ...stage }) => stage));
+		expect(parseCi(body)).toEqual(body);
+	}
+});
+
+test("an invalid artifact fails before requesting OIDC or sending any rows", async () => {
+	const fake = server();
+	const row = { name: "gate", status: "success", wallMs: 1 };
+	for (const bad of [
+		[row, row],
+		[{ ...row, job: "another" }],
+		[{ ...row, psiIoMs: -1 }],
+		[{ ...row, ioReadBytes: 1.5 }],
+		[],
+	]) {
+		const stages = join(reports({ table: JSON.stringify(bad) }), "table");
+		await expect(
+			ciPost(options({ stages }), {
+				env: {
+					...ACTIONS,
+					ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/",
+					ACTIONS_ID_TOKEN_REQUEST_TOKEN: "token",
+				},
+				fetch: fake.fetch,
+				now: () => NOW,
+			}),
+		).rejects.toThrow(/CI post/);
+	}
+	expect(fake.posts).toEqual([]);
+	expect(fake.tokenRequests).toEqual([]);
 });

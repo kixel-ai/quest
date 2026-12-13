@@ -97,3 +97,11 @@ test("a pass carries its producer's resources only as an exact, opted-in block",
 	])
 		expect(() => parseTaskResult({ ...pass, resources: bad }), JSON.stringify(bad)).toThrow(/resources/);
 });
+
+test("internal JSON keeps Nix build diagnostics", () => {
+	const line = nixLog([]).stream();
+	for (const type of [101, 107])
+		expect(line(`@nix ${JSON.stringify({ action: "result", id: 1, type, fields: ["compiler error"] })}`)).toBe(
+			"compiler error",
+		);
+});

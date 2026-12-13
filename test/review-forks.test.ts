@@ -228,7 +228,7 @@ fakes(
 			writes.forkMergeBase = undefined;
 
 			// A fetched base behind the fork's, even with the same merge base, fails before any reviewer runs, since the
-			// head would be classified against a risk file the fork may have changed.
+			// reviewers would read rules the fork may have changed.
 			writes.forkBaseTip = "f".repeat(40);
 			const calls = s.calls().length;
 			const behind = await quest("--root", s.repo, "review");
@@ -278,7 +278,6 @@ fakes(
 
 fakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
 	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--json", "--size", "S");
 	expect(first.code, first.stderr).toBe(0);
@@ -308,7 +307,6 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 
 	// A round with findings to settle runs on the same head, since a refutation needs no new commit.
 	stubEnv("FAKE_REPLY", undefined);
-	stubEnv("FAKE_RISK", undefined);
 	const t = setup();
 	expect((await quest("--root", t.repo, "review")).code).toBe(0);
 	write(t.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
@@ -564,26 +562,26 @@ fakes("the PR's Models record sizes the review", async () => {
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low is level XS (Astra low + Opus medium). Each run below reviews at a higher level, since a branch's level never lowers.
+		// Flags override the record: level XS runs Astra low + Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ low\n/);
 
-		// The writer's own model may review it: Astra reviews Astra's work (S low = level XS: Astra low).
+		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra medium).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.3-astra, high effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.3-astra low\n",
+			"reviewer codex gpt-6.3-astra medium\n",
 		);
-		// A latest implementer whose model is unknown avoids nothing (M low = level S: Astra medium).
+		// A latest implementer whose model is unknown avoids nothing (level M: Astra medium + Opus high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
 			"reviewer codex gpt-6.3-astra medium\n",
 		);
 
-		// L low (level M) runs Astra medium + Opus high, whoever wrote it.
+		// Level L runs Astra high + Opus high, whoever wrote it.
 		pull.body = body("- Size: L", fable);
 		const wrote = await quest("--root", s.repo, "review", "--new");
-		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra medium\n/);
+		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra high\n/);
 		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
@@ -608,7 +606,7 @@ fakes("the PR's Models record sizes the review", async () => {
 			],
 		);
 		expect(both.stdout).toMatch(
-			/^size S --size\n[\s\S]*\nlevel M held\n[\s\S]*\nreviewer claude claude-opus-5-5 high\n/,
+			/^size S --size\n[\s\S]*\nlevel L held\n[\s\S]*\nreviewer claude claude-opus-5-5 high\n/,
 		);
 		pull.body = body("- Size: S", "- Size: M");
 		expect((await quest("--root", s.repo, "review", "--new")).stderr).toContain("names 2 sizes");
@@ -837,8 +835,8 @@ fakes("accepting a head no round reviewed is a usage error, and runs no reviewer
 	try {
 		const result = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(result.code).toBe(2);
-		expect(result.stderr).toContain(`no round classified ${git(s.repo, "rev-parse", "HEAD")}`);
-		expect(s.calls().filter((call) => !call.argv.includes("claude-haiku-5-5"))).toEqual([]);
+		expect(result.stderr).toContain(`no round reviewed ${git(s.repo, "rev-parse", "HEAD")}`);
+		expect(s.calls()).toEqual([]);
 		expect(pull.body).toBe("");
 	} finally {
 		unstubAllGlobals();
@@ -879,9 +877,7 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 		const none = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(none.code).toBe(2);
 		expect(none.stderr).toContain("there is nothing to accept");
-		expect(writes.statuses.map((status) => status.description)).not.toContain(
-			"Risk medium, risk file none: findings accepted",
-		);
+		expect(writes.statuses.map((status) => status.description)).not.toContain("Review: findings accepted");
 	} finally {
 		unstubAllEnvs();
 		unstubAllGlobals();
@@ -892,9 +888,8 @@ fakes("--accept records the findings of a lone harness's level L round", async (
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const head = git(s.repo, "rev-parse", "HEAD");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		const lone = await quest("--root", s.repo, "review", "--harness", "codex", "--json");
+		const lone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--json");
 		expect(lone.code, lone.stderr).toBe(0);
 		const reviewed = JSON.parse(lone.stdout);
 		expect(reviewed.level).toBe("L");
@@ -917,17 +912,17 @@ fakes("a clean round repeated at a resized level counts toward --accept at that 
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-		const clean = await quest("--root", s.repo, "review");
+		const clean = await quest("--root", s.repo, "review", "--size", "S");
 		expect(clean.code, clean.stderr).toBe(0);
 		expect(clean.stdout).toContain("\nlevel S\n");
 		for (const { stdin } of reviewed(s.calls())) expect(stdin).not.toContain("cannot push to the base");
 		// Level M seats Sol at xhigh, which reviews anew, and Opus at medium as at S, whose clean round repeats.
 		stubEnv("FAKE_REPLY", undefined);
-		const resized = await quest("--root", s.repo, "review", "--size", "L");
+		const resized = await quest("--root", s.repo, "review", "--size", "M");
 		expect(resized.code, resized.stderr).toBe(0);
 		expect(resized.stdout).toContain("\nlevel M\n");
 		expect(resized.stdout).toContain("found nothing; no reviewer ran");
-		const accepted = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--size", "M", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
 	} finally {
@@ -947,11 +942,11 @@ fakes("--accept refuses a lower-level ladder round after a lone run raises the l
 		stubEnv("FAKE_REPLY", undefined);
 		const lone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "claude");
 		expect(lone.code, lone.stderr).toBe(0);
-		expect(lone.stdout).toContain("\nlevel L\n");
-		// The pick's S round never reviewed the head at L, though the lone run raised the level.
+		expect(lone.stdout).toContain("\nlevel XL\n");
+		// The pick's M round never reviewed the head at XL, though the lone run raised the level.
 		const refused = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(refused.code, refused.stderr).toBe(2);
-		expect(refused.stderr).toContain("a head at level L was last reviewed at level S");
+		expect(refused.stderr).toContain("a head at level XL was last reviewed at level M");
 		expect(writes.posts).toHaveLength(2);
 	} finally {
 		unstubAllGlobals();

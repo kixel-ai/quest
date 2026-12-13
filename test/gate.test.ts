@@ -26,6 +26,7 @@ import {
 	alive,
 	COLD_CPU,
 	COMMAND_MEMORY,
+	commandMemory,
 	coldCharge,
 	darwinMemory,
 	GROUP_TREE,
@@ -879,6 +880,36 @@ test("Linux memory counts reclaimable cache and bounds container headroom", () =
 	expect(linuxMemory({ proc, cgroups }).available).toBe(0);
 });
 
+test("a new background scope starts beside a build whose reservation would fill the caller's scope", async () => {
+	const proc = tempDir();
+	const cgroups = tempDir();
+	mkdirSync(join(proc, "self"));
+	writeFileSync(
+		join(proc, "meminfo"),
+		`MemTotal: ${(125 * GiB) / 1024} kB\nMemAvailable: ${(101 * GiB) / 1024} kB\n`,
+	);
+	writeFileSync(join(cgroups, "cgroup.controllers"), "memory\n");
+	const manager = "/user.slice/user-1000.slice/user@1000.service";
+	const caller = `${manager}/app.slice/agent.scope`;
+	writeFileSync(join(proc, "self/cgroup"), `0::${caller}\n`);
+	mkdirSync(join(cgroups, caller), { recursive: true });
+	writeFileSync(join(cgroups, caller, "memory.max"), String(16 * GiB));
+	writeFileSync(join(cgroups, caller, "memory.current"), String(GiB / 8));
+	const slice = join(cgroups, manager, "background.slice");
+	mkdirSync(slice);
+	writeFileSync(join(slice, "memory.high"), String(94 * GiB));
+	writeFileSync(join(slice, "memory.current"), String(16 * GiB));
+
+	const scoped = linuxMemory({ proc, cgroups, uid: 1000, show: noSlice });
+	const host = testHost(tempDir(), { now: 0, memory: scoped.available });
+	const limits = hostLimits(8, scoped.total);
+	expect(await atOnce(limits, host, { charge: { cpu: 1, memory: 15 * GiB } })).toBe("started");
+	expect(await atOnce(limits, host)).toBe("started");
+	expect(scoped).toEqual({ total: 94 * GiB, available: 78 * GiB });
+	// A process group stays in the caller's scope and shares its remaining budget.
+	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 16 * GiB, available: 16 * GiB - GiB / 8 });
+});
+
 test("Linux memory counts the background slice's headroom wherever the caller runs", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
@@ -922,6 +953,10 @@ test("Linux memory asks systemd for the background slice's cap while its cgroup 
 	writeFileSync(join(proc, "meminfo"), `MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`);
 	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/user-1000.slice/session-3.scope\n");
 	writeFileSync(join(cgroups, "cgroup.controllers"), "memory\n");
+	const caller = join(cgroups, "user.slice/user-1000.slice/session-3.scope");
+	mkdirSync(caller, { recursive: true });
+	writeFileSync(join(caller, "memory.max"), String(4 * GiB));
+	writeFileSync(join(caller, "memory.current"), String(GiB));
 	const manager = join(cgroups, "user.slice/user-1000.slice/user@1000.service");
 	mkdirSync(manager, { recursive: true });
 	const memory = (show: string) => linuxMemory({ proc, cgroups, uid: 1000, show: () => show });
@@ -939,8 +974,9 @@ test("Linux memory asks systemd for the background slice's cap while its cgroup 
 	writeFileSync(join(manager, "memory.current"), String(4 * GiB));
 	expect(memory(shown())).toEqual({ total: 16 * GiB, available: 12 * GiB });
 	expect(memory(shown("infinity", 10 * GiB))).toEqual({ total: 10 * GiB, available: 10 * GiB });
-	// A caller outside any user manager, or a command no scope runs, asks nothing.
-	expect(linuxMemory({ proc, cgroups, show: noSlice }).total).toBe(64 * GiB);
+	// Only a command that stays in the login session sizes its charge from that session.
+	expect(commandMemory(linuxMemory({ proc, cgroups, show: noSlice }).total)).toBe(GiB);
+	expect(commandMemory(memory(shown()).total)).toBe(COMMAND_MEMORY);
 	// Anything but a byte count or infinity, or a missing property, fails the gate.
 	for (const bad of [
 		"MemoryMax=infinity\n",
