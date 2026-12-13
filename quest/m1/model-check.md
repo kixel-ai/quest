@@ -10,7 +10,7 @@ Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December 
 
 Current ladders in `packages/cli/src/models.ts` (as of 2026-12-12, calibrated for $200/mo subscriptions):
 
-- **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med → Neon med; `S`: Opus 5.5 medium → Astra 6.3 med → Neon med; `M`: Opus 5.5 high → Astra 6.3 med → Neon high (75/25 `m-backup-writer` A/B: arm A Opus high first, arm B Astra med first); `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high.
+- **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med → Neon med; `S`: Opus 5.5 medium → Astra 6.3 med → Neon med; `M`: Opus 5.5 high → Astra 6.3 med → Neon high (25/75 `m-backup-writer` A/B: arm A Opus high first, arm B Astra med first); `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high.
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med; `S`: Astra 6.3 med + Opus med; `M`: Astra 6.3 med + Opus high; `L`: Astra 6.3 high + Opus high; `XL`: Astra 6.3 xhigh + Opus xhigh.
 - **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%. (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
 
