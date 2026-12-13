@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { ADVICE, CLASSIFIERS, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
+import { ADVICE, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -277,7 +277,6 @@ test("no role routes work to Sol or Fable", () => {
 		...COHORTS.flatMap(({ arms }) => Object.values(arms)),
 		...Object.values(REVIEWS).flatMap(({ models }) => models),
 		...Object.values(ADVICE).flatMap(({ models }) => models),
-		...CLASSIFIERS,
 	];
 	expect(entries.filter(({ model }) => /\b(sol|fable)\b/i.test(model))).toEqual([]);
 });
