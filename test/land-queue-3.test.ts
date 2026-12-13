@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { GitHub } from "../packages/core/src/github/client";
@@ -244,7 +245,12 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			expect(await pass()).toEqual(["building 1"]);
 			report(forge, conclusion);
 			expect(await pass()).toEqual(["removed 1"]);
-			expect(readRemoval(queue.state, 1)!.reason).toBe("failed_checks");
+			const removal = readRemoval(queue.state, 1)!;
+			expect(removal.reason).toBe("failed_checks");
+			// The author and the land fixer learn which check failed, though no job did.
+			const named = `test (${conclusion.toLowerCase()}, not success)`;
+			expect(readFileSync(removal.log!, "utf8")).toContain(named);
+			expect(pull.comments?.at(-1)?.body).toContain(named);
 			expect(forge.main()).toBe(base);
 			expect(pull.closed).toBeFalsy();
 		});

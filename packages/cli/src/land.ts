@@ -535,11 +535,14 @@ function checks(
 	for (const need of required.checks) {
 		let result: "passed" | "failing" | "pending" = "pending";
 		let reported = false;
+		// The conclusion that alone failed a check passing everywhere else, to name it in the reason.
 		let unsuccessful: string | undefined;
+		let failed = false;
 		for (const context of latest) {
 			const { check, outcome: classified } = classifyCheck(context);
 			let outcome = classified;
 			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
+			if (classified === "failing") failed = true;
 			if (strict && outcome === "passed" && context.__typename === "CheckRun") {
 				const conclusion = String(context.conclusion).toUpperCase();
 				if (conclusion !== "SUCCESS") {
@@ -552,7 +555,8 @@ function checks(
 			reported = true;
 		}
 		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
-		if (result === "failing") failing.push(unsuccessful ? `${name} (${unsuccessful}, not success)` : name);
+		if (result === "failing")
+			failing.push(unsuccessful && !failed ? `${name} (${unsuccessful}, not success)` : name);
 		else if (result === "pending") pending.push(name);
 	}
 	return { failing: failing.sort(), pending: pending.sort() };
