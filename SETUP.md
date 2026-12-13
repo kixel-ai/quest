@@ -36,6 +36,11 @@ Use the tool manager the repository already has:
 
 Confirm `quest --version` runs before continuing.
 
+For subsequent standalone or ZIP updates, run `quest upgrade --check`.
+With consent, run `quest upgrade` for the latest verified release or
+`quest upgrade --version <tag>` for a specific release. If the installed
+version predates this command, repeat the installation above once.
+
 ## Initialize
 
 ```sh

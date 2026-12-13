@@ -120,8 +120,13 @@ upgrading run `quest records uninstall` with that release, or delete the task wi
 SID.
 
 For mise, update or remove the Quest entry where you installed it, in the
-repository or in the global mise config. For an archive install, stop active
-Quest processes and replace `quest.exe` with a verified newer archive.
+repository or in the global mise config. For a ZIP install, run `quest upgrade --check`
+to see the latest release. Run `quest upgrade` to install it or
+`quest upgrade --version <tag>` to select a release. Quest verifies the ZIP
+against `SHA256SUMS`, extracts it with Windows’ `tar.exe`, and moves the
+running executable aside before installing the new one. If Quest reports a
+remaining `.old` file, delete it once all old Quest processes have exited.
+For older versions without this command, repeat the verified ZIP installation.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes

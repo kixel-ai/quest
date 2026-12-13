@@ -92,6 +92,13 @@ Releases from v0.3.0 on ship Windows ZIPs; v0.1.0 is macOS/Linux-only.
 Current macOS releases require Apple Silicon. Earlier [releases](https://github.com/kixel-ai/quest/releases)
 retain their Intel macOS (`x86_64-apple-darwin`) archives.
 
+For a standalone installer or archive build, run `quest upgrade --check`
+to see the latest release, then `quest upgrade` to install it. To select a
+specific release, use `quest upgrade --version <tag>` (for example, `v0.39.14`).
+Quest verifies the platform archive against the release’s `SHA256SUMS` before
+extracting it with `tar`. Use your package manager for Nix or mise installs
+and rebuild source checkouts.
+
 The [CSV export example](examples/export/quest/README.md) is a small, working
 quest tree. From this checkout:
 
