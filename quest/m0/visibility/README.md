@@ -4,7 +4,7 @@
 
 `kixel.quest` gives the maintainer a daily view of repository status, quest milestones, imports, PRs, queue progress, spend, model and review quality, escaped bugs, hosts and CI. The first-party dashboard in `packages/server` reads ClickHouse behind Cloudflare Access. GitHub remains authoritative for PRs and quests. T3 Code runs sessions, `quest land` runs the queue, and the stateless cache Worker serves the B2 caches.
 
-Non-goals: spawning or scheduling agents from `kixel.quest`, replacing T3Code's chat or prompt UI, replacing GitHub's PR UI or proxying general `gh` API traffic, running a strongly consistent GitHub mirror or periodic reconcile cron, transcript uploads a host did not opt in to, an incident/alert hub, or short-link redirects.
+Non-goals: spawning or scheduling agents from `kixel.quest`, replacing T3Code's chat or prompt UI, replacing GitHub's PR UI or proxying general `gh` API traffic, running a strongly consistent GitHub mirror or periodic reconcile cron, transcript uploads, an incident/alert hub, or short-link redirects.
 
 ## Plan
 
