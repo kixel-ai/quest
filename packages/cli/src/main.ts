@@ -97,7 +97,7 @@ import { requestRegate } from "./land-bump";
 import { tryGit } from "./land";
 import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
+import { type Report, fixHeadings, fixLinks, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
@@ -3275,23 +3275,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("mv")
-		.summary("Move a quest or epic and rewrite the links to it")
+		.summary("Move quests or epics and rewrite the links to them")
 		.description(
-			"Move a quest, or an epic directory and everything under it, with git mv, and rewrite every " +
-				"root-absolute link to it under quest/. The change is staged, except edits to untracked drafts.\n\n" +
-				"Refuses the root epic and milestones, which are permanent. Refuses outside a git work tree, when " +
-				"the destination exists, and while a moved quest has a claim branch or open PR on origin, or on " +
-				"the upstream that holds origin's claims (see quest start), since the old branch would no longer name it. A " +
-				"quest belongs to the epic whose directory holds it, so moving it into another directory moves it " +
-				"into that epic.\n\n" +
-				"Prints R for the move and M for each edited document. Mentions of the old path that are not links, " +
-				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
-				"exits 1 if it fails.",
+			"Move quests, or epic directories and everything under them, with git mv, and rewrite every " +
+				"root-absolute link to them under quest/ in one pass. As with git mv, the last path is the " +
+				"destination: with several sources it must be an existing directory they all move into; with one, " +
+				"an existing directory receives the source, and any other path is its new name. The change is " +
+				"staged, except edits to untracked drafts.\n\n" +
+				"Checks every move first and changes nothing if any is refused. Refuses the root epic and " +
+				"milestones, which are permanent. Refuses outside a git work tree, when a destination exists, when " +
+				"two moves overlap or one moves into another's source, and while a moved quest has a claim branch or " +
+				"open PR on origin, or on the upstream that holds origin's claims (see quest start), since the old " +
+				"branch would no longer name it. A quest belongs to the epic whose directory holds it, so moving it " +
+				"into another directory moves it into that epic.\n\n" +
+				"Prints R for each move and M for each edited document. Mentions of the old paths that are not links, " +
+				"or are outside quest/, are reported on stderr and left alone. Runs quest check once on the result " +
+				"and exits 1 if it fails.",
 		)
-		.argument("<from>", "Quest file or epic directory, as /quest/..., quest/..., or a filesystem path")
-		.argument("<to>", "Its new path, which must not exist")
-		.action((from: string, to: string) => {
-			pending = moveQuest(root(), from, to, claimDependencies()).then(report, (error: unknown) => {
+		.argument(
+			"<paths...>",
+			"Quest files or epic directories, then the destination, as /quest/..., quest/..., or filesystem paths",
+		)
+		.action((paths: string[]) => {
+			pending = moveQuests(root(), paths, claimDependencies()).then(report, (error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});

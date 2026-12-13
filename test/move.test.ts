@@ -48,7 +48,7 @@ describe("move", () => {
 		const text =
 			"# [S] A\n\n## Goal\n\nSee [b](/quest/b.md#plan) and [ref][b].\n\n" +
 			"## Related\n\n- [/quest/b.md](/quest/b.md)\n\n[b]: /quest/b.md\n";
-		const moved = move([{ path: "quest/a.md", text }], "quest/b.md", "quest/m1/new (name.md");
+		const moved = move([{ path: "quest/a.md", text }], [{ from: "quest/b.md", to: "quest/m1/new (name.md" }]);
 		expect(moved.missed).toEqual([]);
 		expect(moved.texts.get("quest/a.md")).toBe(
 			"# [S] A\n\n## Goal\n\nSee [b](/quest/m1/new%20%28name.md#plan) and [ref][b].\n\n" +
@@ -71,8 +71,7 @@ describe("move", () => {
 				},
 				{ path: "quest/m0/elsewhere.md", text: "# [S] X\n\n## Related\n\n- [E2](/quest/m0/e2.md)\n" },
 			],
-			"quest/m0/e",
-			"quest/m1/e",
+			[{ from: "quest/m0/e", to: "quest/m1/e" }],
 		);
 		expect([...moved.texts.keys()]).toEqual(["quest/m0/next.md", "quest/m1/e/b.md"]);
 		expect(moved.texts.get("quest/m0/next.md")).toContain("- [E](/quest/m1/e/README.md)\n");
@@ -81,9 +80,32 @@ describe("move", () => {
 
 	test("reports a link whose destination is not written as parsed", () => {
 		const text = "# [S] A\n\n## Goal\n\n[b](/quest/b&#46;md)\n";
-		const moved = move([{ path: "quest/a.md", text }], "quest/b.md", "quest/c.md");
+		const moved = move([{ path: "quest/a.md", text }], [{ from: "quest/b.md", to: "quest/c.md" }]);
 		expect(moved.texts.size).toBe(0);
 		expect(moved.missed).toEqual([{ path: "quest/a.md", line: 5, target: "/quest/b.md" }]);
+	});
+
+	test("rewrites a batch in one pass, across moved documents that link each other", () => {
+		const moved = move(
+			[
+				{ path: "quest/m0/a.md", text: "# [S] A\n\n## Related\n\n- [B](/quest/m0/b.md#goal)\n- [E](/quest/m0/e/x.md)\n" },
+				{ path: "quest/m0/b.md", text: "# [S] B\n\n## Related\n\n- [A](/quest/m0/a.md)\n\n[x](/quest/m0/a&#46;md)\n" },
+				{ path: "quest/m0/e/x.md", text: "# [S] X\n\n## Related\n\n- [B](/quest/m0/b.md)\n" },
+				{ path: "quest/m0/stay.md", text: "# [S] S\n\n## Related\n\n- [A](/quest/m0/a.md)\n" },
+			],
+			[
+				{ from: "quest/m0/a.md", to: "quest/m1/a.md" },
+				{ from: "quest/m0/b.md", to: "quest/m1/b.md" },
+				{ from: "quest/m0/e", to: "quest/m1/e" },
+			],
+		);
+		expect([...moved.texts.keys()]).toEqual(["quest/m1/a.md", "quest/m1/b.md", "quest/m1/e/x.md", "quest/m0/stay.md"]);
+		expect(moved.texts.get("quest/m1/a.md")).toContain("- [B](/quest/m1/b.md#goal)\n- [E](/quest/m1/e/x.md)\n");
+		expect(moved.texts.get("quest/m1/b.md")).toContain("- [A](/quest/m1/a.md)\n");
+		expect(moved.texts.get("quest/m1/e/x.md")).toContain("- [B](/quest/m1/b.md)\n");
+		expect(moved.texts.get("quest/m0/stay.md")).toContain("- [A](/quest/m1/a.md)\n");
+		// A missed link names its document where the move puts it.
+		expect(moved.missed).toEqual([{ path: "quest/m1/b.md", line: 7, target: "/quest/m0/a.md" }]);
 	});
 });
 
@@ -306,6 +328,107 @@ describe("quest mv", () => {
 		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
 		expect(existsSync(join(tree.path, "quest/m0/epic/two.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
+	});
+
+	test("moves several quests and an epic into a directory in one batch", async () => {
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
+				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [B](/quest/m0/b.md#goal)\n")
+				.write("quest/m0/b.md", "# [S] B\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n")
+				.write("quest/m0/stay.md", "# [S] Stay\n\n## Goal\n\nG.\n\n## Related\n\n- [A](/quest/m0/a.md)\n")
+				.write("notes.md", "See quest/m0/a.md and quest/m0/epic.\n"),
+		);
+		const out = await quest(tree, "mv", "quest/m0/a.md", "/quest/m0/b.md", "quest/m0/epic", "quest/m1");
+		expect(out.code).toBe(0);
+		expect(out.stdout).toBe(
+			"R quest/m0/a.md -> quest/m1/a.md\nR quest/m0/b.md -> quest/m1/b.md\nR quest/m0/epic -> quest/m1/epic\n" +
+				"M quest/m0/stay.md\nM quest/m1/a.md\nM quest/m1/b.md\nM quest/m1/epic/two.md\n",
+		);
+		expect(out.stderr).toBe(
+			"quest: no origin remote, so claims were not checked\n" +
+				"quest: notes.md:1: mentions quest/m0/a.md; update it by hand\n" +
+				"quest: notes.md:1: mentions quest/m0/epic; update it by hand\n",
+		);
+		expect(tree.read("quest/m1/a.md")).toContain("- [B](/quest/m1/b.md#goal)");
+		expect(tree.read("quest/m1/b.md")).toContain("- [One](/quest/m1/epic/one.md)");
+		expect(tree.read("quest/m0/stay.md")).toContain("- [A](/quest/m1/a.md)");
+		expect(staged(tree)).toContain("M  quest/m0/stay.md");
+		expect(staged(tree)).toContain("R  quest/m0/epic/README.md -> quest/m1/epic/README.md");
+		tree.accepts();
+	});
+
+	test("moves a single source into an existing directory, and renames it otherwise", async () => {
+		const tree = committed(Tree.baseline().write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n"));
+		const into = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/epic");
+		expect(into.stdout).toBe("R quest/m0/a.md -> quest/m0/epic/a.md\n");
+		const renamed = await quest(tree, "mv", "quest/m0/epic/a.md", "quest/m0/epic/b.md");
+		expect(renamed.stdout).toBe("R quest/m0/epic/a.md -> quest/m0/epic/b.md\n");
+		tree.accepts();
+	});
+
+	test("drops Required links a batch puts inside the requiring epic", async () => {
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n")
+				.write("quest/m0/b.md", "# [S] B\n\n## Goal\n\nG.\n\n## Required\n\n- [A](/quest/m0/a.md)\n")
+				.write(
+					"quest/m0/epic/README.md",
+					`${EPIC_README.trimEnd()}\n\n## Required\n\n- [A](/quest/m0/a.md)\n- [B](/quest/m0/b.md)\n`,
+				),
+		);
+		const out = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/b.md", "quest/m0/epic");
+		expect(out.code).toBe(0);
+		expect(tree.read("quest/m0/epic/README.md")).not.toContain("## Required");
+		expect(tree.read("quest/m0/epic/b.md")).toContain("- [A](/quest/m0/epic/a.md)");
+		tree.accepts();
+	});
+
+	test("looks up the claims of every moved quest at once", async () => {
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n")
+				.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n"),
+		);
+		const remote = initRepository(undefined, { bare: true });
+		git(tree.path, "remote", "add", "origin", remote);
+		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/m0/epic/two");
+		const out = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/epic", "quest/m1");
+		expect(out.code).toBe(1);
+		expect(out.stderr.split("only its branches were checked").length).toBe(2);
+		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
+		// The claimed descendant comes last, yet the earlier quest stays put too.
+		expect(existsSync(join(tree.path, "quest/m0/a.md"))).toBe(true);
+		expect(staged(tree)).toEqual([]);
+	});
+
+	test("refuses the whole batch over its last entry, changing nothing", async () => {
+		const cases: [string[], string][] = [
+			[["quest/m0/a.md", "quest/m0/missing.md", "quest/m1"], "quest/m0/missing.md does not exist"],
+			[["quest/m0/a.md", "quest/m0/taken.md", "quest/m1"], "quest/m1/taken.md already exists"],
+			[["quest/m0/epic", "quest/m0/epic/one.md", "quest/m1"], "quest/m0/epic and quest/m0/epic/one.md overlap"],
+			[["quest/m0/a.md", "quest/m2/a.md", "quest/m1"], "would both move to quest/m1/a.md"],
+			[["quest/m0/a.md", "quest/m0/taken.md", "quest/m0/b.md"], "quest/m0/b.md must be an existing directory"],
+			[["quest/m0/a.md", "quest/m0/epic", "quest/m0/epic"], "cannot move quest/m0/epic inside itself"],
+			[["quest/m0/a.md", "quest/m0/taken.md/x.md"], "quest/m0/taken.md/x.md cannot be created: quest/m0/taken.md is a file"],
+		];
+		for (const [args, message] of cases) {
+			const tree = committed(
+				Tree.baseline()
+					.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
+					.write("quest/m1/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
+					.write("quest/m0/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
+					.write("quest/m2/README.md", "# M2\n\n## Goal\n\nNext.\n")
+					.write("quest/m2/a.md", "# [S] A2\n\n## Goal\n\nG.\n")
+					.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n"),
+			);
+			const before = tree.read("quest/m0/a.md");
+			const out = await quest(tree, "mv", ...args);
+			expect(out.code).toBe(1);
+			expect(out.stderr).toContain(message);
+			expect(staged(tree)).toEqual([]);
+			expect(tree.read("quest/m0/a.md")).toBe(before);
+		}
 	});
 
 	test("fails outside a git work tree", async () => {
