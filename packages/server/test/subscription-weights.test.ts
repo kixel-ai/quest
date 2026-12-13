@@ -301,14 +301,17 @@ describe("the hourly query through /api/query", () => {
 			times.map((at, i) => reading(at, i * 0.1)),
 		);
 		await insert(db, "sessions", [
-			// It runs from 0:30 to 1:30 but waits from 0:45 on, so all its spend lands in hour 0.
+			// It runs from 0:30 to 1:30 but waits from 0:45 on (overlapping waits count once), so all its spend lands in hour 0.
 			session({
 				session: "w-opus",
 				cost: 2,
 				models: [part("claude-opus-5-5", 2, 1000)],
 				start: iso(H0 + 30 * MINUTE),
 				end: iso(H0 + 90 * MINUTE),
-				waits: [{ kind: "pull", start: iso(H0 + 45 * MINUTE), end: iso(H0 + 90 * MINUTE), until: null }],
+				waits: [
+					{ kind: "pull", start: iso(H0 + 45 * MINUTE), end: iso(H0 + 90 * MINUTE), until: null },
+					{ kind: "person", start: iso(H0 + 50 * MINUTE), end: iso(H0 + 80 * MINUTE), until: null },
+				],
 			}),
 			session({
 				session: "w-sonnet",

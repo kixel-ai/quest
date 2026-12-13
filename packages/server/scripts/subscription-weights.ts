@@ -55,13 +55,20 @@ export function hourlySql(days: number): string {
 	-- down to it, as v_subscription_cost does; a session whose named parts leave cost unattributed is incompletely
 	-- priced, and keeps a zero-spend row in each pool it may bill even with no named part.
 	sessions AS (
-		SELECT harness, start, end, waits,
+		SELECT harness, start, end,
+			-- Waits may overlap or nest (as core's sessionTiming unions them), so merge them into disjoint intervals
+			-- clipped to the session before subtracting.
+			arrayFold((acc, w) -> if(notEmpty(acc) AND tupleElement(acc[-1], 2) >= tupleElement(w, 1),
+					arrayPushBack(arrayPopBack(acc), (tupleElement(acc[-1], 1), greatest(tupleElement(acc[-1], 2), tupleElement(w, 2)))),
+					arrayPushBack(acc, w)),
+				arraySort(w -> tupleElement(w, 1), arrayFilter(w -> tupleElement(w, 1) < tupleElement(w, 2),
+					arrayMap(w -> (greatest(start, tupleElement(w, 'start')), least(end, tupleElement(w, 'end'))), waits))),
+				CAST([], 'Array(Tuple(DateTime64(3, \\'UTC\\'), DateTime64(3, \\'UTC\\')))')) AS waited,
 			arrayFilter(m -> tupleElement(m, 'model') IS NOT NULL, models) AS named,
 			arraySum(m -> tupleElement(m, 'cost'), named) AS recorded,
 			cost_complete AND cost <= recorded + 1e-9 AS complete, if(recorded > cost, cost / recorded, 1) AS scale,
 			dateDiff('millisecond', start, end) AS span,
-			span - arraySum(w -> greatest(0, dateDiff('millisecond', greatest(start, tupleElement(w, 'start')),
-				least(end, tupleElement(w, 'end')))), waits) AS active
+			span - arraySum(w -> dateDiff('millisecond', tupleElement(w, 1), tupleElement(w, 2)), waited) AS active
 		FROM v_priced_sessions
 		WHERE harness IN ('codex', 'claude', 'agy') AND end >= ${since} AND start < ${until}
 	),
@@ -75,7 +82,7 @@ export function hourlySql(days: number): string {
 					range(toUInt32(dateDiff('hour', toStartOfHour(start), toStartOfHour(end)) + 1)))) AS hour,
 				greatest(start, hour) AS lo, least(end, hour + INTERVAL 1 HOUR) AS hi,
 				dateDiff('millisecond', lo, hi) - arraySum(w -> greatest(0, dateDiff('millisecond',
-					greatest(lo, tupleElement(w, 'start')), least(hi, tupleElement(w, 'end')))), waits) AS here,
+					greatest(lo, tupleElement(w, 1)), least(hi, tupleElement(w, 2)))), waited) AS here,
 				-- A session with no active time (zero length, or all waits) spreads over its whole span.
 				multiIf(active > 0, here / active, span > 0, dateDiff('millisecond', lo, hi) / span, 1) AS share,
 				tupleElement(part, 2) * scale * share AS api_usd, tupleElement(part, 3) * share AS tokens
