@@ -103,7 +103,7 @@ export interface TurnUsage {
 	output: number;
 }
 
-/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and a records flush. */
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for a records flush. */
 export interface SavedAgySession {
 	session: string;
 	cwd: string;
@@ -786,24 +786,6 @@ function recordAgySession(
 	};
 	save(path, kept);
 	return kept;
-}
-
-/** The `agy` agent sessions saved in the clone at `root` that ended since `since`, epoch ms. */
-export function savedAgySessions(root: string, since: number): SavedAgySession[] {
-	const dir = agySessionsDir(root);
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	const found: SavedAgySession[] = [];
-	for (const name of names) {
-		const kept = load<SavedAgySession>(join(dir, name));
-		if (kept && kept.untracked.end >= since) found.push(kept);
-	}
-	return found;
 }
 
 /**

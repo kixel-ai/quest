@@ -117,5 +117,7 @@ describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
 		expect(await run(true)).toBeString();
 		pass.generated.command = ["sh", "-c", "exit 3"];
 		await expect(run(true)).rejects.toThrow("[land.generated] exited 3");
+		pass.generated.command = ["sh", "-c", "kill -TERM $$"];
+		await expect(run(true)).rejects.toThrow("[land.generated] exited SIGTERM");
 	});
 });

@@ -9,9 +9,9 @@ import { tokenDigests, ingestTokens } from "../src/auth";
 import { clickhouseSink } from "../src/backfill";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, migrate } from "../src/migrate";
+import { DATABASE } from "../src/migrate";
 import { PATHS } from "../src/wire";
-import { startClickHouse, type TestServer } from "./clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 import { pull, repositoryId, sha } from "./seed";
 import { CANONICAL, NOW } from "./wire";
 
@@ -20,14 +20,24 @@ const CACHE = "cache-token";
 const SECRET = "webhook-secret";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-let clickhouse: TestServer;
+let admin: Omit<Connection, "database">;
 let db: Connection;
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(async () => {
-	clickhouse = await startClickHouse();
-	db = { ...clickhouse.admin, database: DATABASE };
-	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
+	({ admin } = await sharedClickHouse());
+	// Copy the migrated definitions so dropping columns cannot change another file's schema.
+	await exec(admin, "CREATE DATABASE strict");
+	db = { ...admin, database: "strict" };
+	for (const table of [
+		"pulls",
+		"decisions",
+		"task_cache_events",
+		"repository_names",
+		"pull_events",
+		"quota_requests",
+	])
+		await exec(db, `CREATE TABLE ${table} AS ${DATABASE}.${table}`);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -59,7 +69,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await server?.stop(true);
-	await clickhouse?.stop();
+	if (admin) await exec(admin, "DROP DATABASE IF EXISTS strict");
 });
 
 const count = async (table: string) =>
@@ -141,6 +151,7 @@ test("a webhook delivery fails so GitHub redelivers it when a column its rows ca
 		},
 	});
 	expect(response.status).toBe(500);
+	expect(await count("repository_names")).toBe(1);
 	expect(await count("pull_events")).toBe(0);
 });
 

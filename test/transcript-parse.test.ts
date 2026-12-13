@@ -5,18 +5,15 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "bun:test";
 
 import {
-	type Entry,
 	claudeSkill,
 	claudeText,
-	messageLines,
 	messages,
 	readClaudeMessages,
 	readCodexMessages,
 	readT3Messages,
 	repositories,
-} from "../packages/cli/src/messages";
-import { configure, initRepository, run, tempDir } from "./fixture";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+} from "../packages/cli/src/transcript-parse";
+import { configure, initRepository, tempDir } from "./fixture";
 
 const SESSION = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -30,7 +27,7 @@ const checkout = (dir: string, url: string, settings: Record<string, string> = {
 };
 
 const lines = (...records: unknown[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
-/** Names a directory as itself and an origin URL as `quest messages` does. */
+/** Names a directory as itself and an origin URL as the walker does. */
 const plain = { ...repositories(), name: (dir: string) => dir };
 
 /** A Claude Code user turn. */
@@ -712,7 +709,6 @@ describe("messages", () => {
 				text: "and test",
 			},
 		]);
-		expect(messageLines(found.slice(2))).toEqual([`2026-11-06T11:00:00.000Z codex /gone ${THREAD}`, "  and test"]);
 		expect(messages({ since: "2026-11-01", repository: "Acme/Proj" }, { env: {}, home })).toEqual(
 			found.slice(0, 2),
 		);
@@ -886,78 +882,6 @@ describe("messages", () => {
 		const two = checkout(join(home, "two"), "https://github.com/acme/first.git");
 		configure(two, { "remote.origin.url": "https://github.com/acme/second.git" });
 		expect(scope.name(two)).toBe("acme/second");
-	});
-
-	test("the command prints only its checkout's repository, every one with --all, and needs a named origin", () => {
-		const home = tempDir();
-		const proj = checkout(join(home, "acme", "proj"), "https://github.com/acme/proj.git");
-		mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
-		writeFileSync(
-			join(home, ".claude", "projects", "p", `${SESSION}.jsonl`),
-			lines(
-				turn("2026-11-06T09:00:00Z", "ours", { cwd: proj }),
-				turn("2026-11-06T09:01:00Z", "theirs", { cwd: "/other" }),
-			),
-		);
-		stubEnv("HOME", home);
-		stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
-		stubEnv("CODEX_HOME", join(home, ".codex"));
-		stubEnv("T3CODE_HOME", join(home, ".t3"));
-		const cwd = process.cwd();
-		try {
-			const texts = (root: string, ...args: string[]) =>
-				(
-					JSON.parse(
-						run("--root", root, "messages", "--since", "2026-11-01", "--json", ...args).stdout,
-					) as Entry[]
-				).map((m) => m.kind === "message" && m.text);
-			expect(texts(proj)).toEqual(["ours"]);
-			expect(texts(proj, "--all")).toEqual(["ours", "theirs"]);
-			// A relative root spelled like its origin's name is still that checkout, not an unnamed directory.
-			process.chdir(home);
-			expect(texts("acme/proj")).toEqual(["ours"]);
-			process.chdir(cwd);
-			const outside = run("--root", home, "messages", "--since", "2026-11-01");
-			expect(outside.code).toBe(2);
-			expect(outside.stderr).toMatch(/pass --all/);
-			// A stale root under a live checkout's worktrees is no checkout, not the one holding it.
-			const stale = run("--root", join(proj, ".worktrees", "gone"), "messages", "--since", "2026-11-01");
-			expect(stale.code).toBe(2);
-			expect(stale.stderr).toMatch(/is not a directory/);
-			// Nor is a root under a regular file.
-			writeFileSync(join(proj, "README.md"), "");
-			const file = run("--root", join(proj, "README.md", "sub"), "messages", "--since", "2026-11-01");
-			expect(file.code).toBe(2);
-			expect(file.stderr).toMatch(/is not a directory/);
-		} finally {
-			process.chdir(cwd);
-			unstubAllEnvs();
-		}
-	});
-
-	test("prints an answer with its skill, question, recommendation, and pick", () => {
-		expect(
-			messageLines([
-				{
-					kind: "answer",
-					time: "2026-11-06T09:01:00.000Z",
-					harness: "claude",
-					repository: "acme/proj",
-					session: SESSION,
-					skill: "quest-plan",
-					header: "Color",
-					question: "Which color?",
-					options: ["Red (Recommended)", "Blue"],
-					recommended: ["Red (Recommended)"],
-					picked: ["Blue"],
-				},
-			]),
-		).toEqual([
-			`2026-11-06T09:01:00.000Z claude acme/proj ${SESSION} answer quest-plan`,
-			"  [Color] Which color?",
-			"  recommended: Red (Recommended)",
-			"  picked: Blue",
-		]);
 	});
 
 	test("fails when T3 Code is installed but its state is elsewhere", () => {

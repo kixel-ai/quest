@@ -36,6 +36,11 @@ Use the tool manager the repository already has:
 
 Confirm `quest --version` runs before continuing.
 
+For subsequent standalone or ZIP updates, run `quest upgrade --check`.
+With consent, run `quest upgrade` for the latest verified release or
+`quest upgrade --version <tag>` for a specific release. If the installed
+version predates this command, repeat the installation above once.
+
 ## Initialize
 
 ```sh
@@ -106,7 +111,7 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest usage`, `quest implementer`, and `quest records flush` also need `token-max` on the `PATH`;
+`quest implementer` and `quest records flush` also need `token-max` on the `PATH`;
 `cargo install --locked token-max` installs it, globally, so ask first.
 
 ## Opt into worktree hooks

@@ -11,7 +11,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -23,7 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -79,7 +78,7 @@ import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
-import type { KeptSession, Untracked } from "./advise";
+import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
@@ -3517,64 +3516,6 @@ function load(path: string): unknown {
 	}
 }
 
-/**
- * Where a branch's cross-check and tiebreaker sessions are kept beside its state at `statePath`: appended one JSON line
- * per session as each turn ends, so no run's rewrite of the state, abort, or outage loses one, and only `quest usage`
- * reads them.
- */
-const spentFile = (statePath: string) => join(dirname(statePath), "spent", `${basename(statePath, ".json")}.jsonl`);
-
-/** The cross-check and tiebreaker sessions kept in the clone whose common Git directory is `common`, for `quest usage`. */
-export function savedTiebreaks(common: string): KeptSession[] {
-	const dir = join(common, "quest", "review", "spent");
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	return names.flatMap((name) => {
-		const path = join(dir, name);
-		return readFileSync(path, "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map((line, index) => {
-				let kept: unknown;
-				try {
-					kept = JSON.parse(line);
-				} catch {
-					// A line cut short, as by a full disk.
-				}
-				if (!isKept(kept))
-					throw new ReviewInputError(
-						`${path}:${index + 1} is not a kept session; delete the file to drop its spend`,
-					);
-				return kept;
-			});
-	});
-}
-
-/** Whether `value` is a kept session as `spentFile` holds it. */
-function isKept(value: unknown): value is KeptSession {
-	const kept = value as Partial<KeptSession> | null | undefined;
-	return (
-		typeof kept?.harness === "string" &&
-		typeof kept.session === "string" &&
-		typeof kept.model === "string" &&
-		typeof kept.effort === "string" &&
-		typeof kept.branch === "string" &&
-		(kept.role === "reviewing" || kept.role === "advising") &&
-		(kept.pull === null || typeof kept.pull === "string") &&
-		(kept.usage === null ||
-			(["input", "cached", "output"] as const).every((field) => Number.isFinite(kept.usage?.[field]))) &&
-		typeof kept.start === "string" &&
-		!Number.isNaN(Date.parse(kept.start)) &&
-		typeof kept.end === "string" &&
-		!Number.isNaN(Date.parse(kept.end))
-	);
-}
-
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
 export type SeatId = { reviewer: HarnessName; seat?: ExtraSeat };
 const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.seat ? ` ${seat.seat}` : ""}`;
@@ -3964,8 +3905,6 @@ async function reviewHead(
 	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
-	// As `quest usage` matches a kept session to its PR.
-	const pullUrl = pull === undefined ? null : `https://github.com/${pull.repository}/pull/${pull.number}`;
 	// Read once, before any reviewer spends a round.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
@@ -4375,11 +4314,6 @@ async function reviewHead(
 					...shared,
 					level,
 					signal: options.signal,
-					keep: (session) => {
-						const path = spentFile(statePath);
-						mkdirSync(dirname(path), { recursive: true });
-						appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
-					},
 				},
 				seats,
 				ran,
@@ -4594,8 +4528,6 @@ async function crossCheck(
 	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
-		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
-		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
 	},
 	seats: Seat[],
 	rounds: Round[],
@@ -4637,7 +4569,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -4658,16 +4590,6 @@ async function crossCheck(
 						end,
 					},
 				}),
-			});
-			shared.keep({
-				harness: entry.harness,
-				model: entry.model,
-				effort: entry.effort,
-				session,
-				usage,
-				role,
-				start: new Date(start).toISOString(),
-				end: new Date(end).toISOString(),
 			});
 		}
 	};

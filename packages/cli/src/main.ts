@@ -85,7 +85,9 @@ import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { BACKLOG, gate } from "./gate";
+import { tmpfsSize } from "./gate-tmpfs";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
+import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
@@ -153,7 +155,6 @@ import {
 } from "./hooks";
 import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
-import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
 import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
@@ -172,8 +173,9 @@ import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
-import { type Fork, TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
+import { type Fork, runTokenMax } from "./sessions";
 import { waitForActivity, WaitTimeout } from "./wait";
+import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
 import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
@@ -236,7 +238,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		fetch: globalThis.fetch,
 		now: Date.now,
 		sleep,
-		github: () => gitHubDependencies(warn, quota),
+		github: () => ({
+			...gitHubDependencies(warn, quota),
+			localHistory: localHistory(root()),
+		}),
 		warn: (line) => {
 			if (forgeWarned.has(line)) return;
 			forgeWarned.add(line);
@@ -267,7 +272,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
+		writes: new GitHubWrites(
+			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
+			landingCheck(root()),
+		),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
@@ -333,6 +341,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"For SSH, gate the remote command on its own connection without a pty. Use " +
 				"`ssh -S none host 'cd <dir> && exec quest gate <command>'` in a POSIX shell, " +
 				"or run `quest gate <command>` as the last command in cmd.exe or PowerShell.\n\n" +
+				"On Linux, --tmpfs <size> runs the command on a private tmpfs of that cap, mounted in a user and mount " +
+				"namespace of its own that keeps the caller's UID and GID (other users and groups, including supplementary " +
+				"groups, which still grant access, show as nobody), at a " +
+				"per-run directory exported in QUEST_GATE_TMPFS; point TMPDIR or build output there to keep scratch writes " +
+				"off disk. The mount and its memory go when the command's last process exits. The cap adds to the " +
+				"command's memory charge, and each running command's unfilled cap stays claimed against later commands' " +
+				"available memory. It fails on other platforms, where unprivileged user namespaces or util-linux " +
+				"2.38+ unshare are missing, for a cap that leaves less than one command's memory, and in a nested gate, " +
+				"whose cap no admission would charge.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, an outermost gate logs " +
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",
@@ -343,14 +360,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
 			gateTimeout,
 		)
+		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
-			pending = gate([command, ...args], options).catch((error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
-		});
+		.action(
+			(command: string, args: string[], options: { metricsOut?: string; timeout?: number; tmpfs?: number }) => {
+				pending = gate([command, ...args], options).catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+			},
+		);
 
 	program
 		.command("test")
@@ -818,6 +838,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 	};
+
+	// Let upgrade own --version <tag> without changing global option parsing for other commands.
+	if (argv[skipRoot(argv, 0)] === "upgrade") program.enablePositionalOptions();
+	program
+		.command("upgrade")
+		.description("Update a standalone Quest installation from verified GitHub Releases")
+		.option("--version <tag>", "Select a release tag (default: latest)")
+		.option("--check", "Report the available version without installing it")
+		.action((options: { version?: string; check?: boolean }) => {
+			settle(upgrade(options, installation(out.entry ?? [process.argv[1], process.execPath])), print);
+		});
 
 	program
 		.command("unblocked")
@@ -2051,7 +2082,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
 				env: process.env,
 				home: homedir(),
-				sessions: (since) => runTokenMax(since, []),
+				sessions: runTokenMax,
 			});
 			print(implementerLine(writer));
 		});
@@ -2094,70 +2125,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
-		.command("usage")
-		.summary("Report which models worked on each PR, at what token cost, and how its reviews went")
-		.description(
-			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
-				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
-				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
-				"flush would send for it. A reviewer session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
-				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
-				"hook keeps it on the session's host), else one " +
-				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
-				"this one; a session " +
-				"on no such branch belongs to its parent's PRs unless its own repository is known to be another, else, as a coordinator, to every PR its sub-agents worked on, " +
-				"its cost counting equally toward each. Its role is reviewing when a PR's posted review runs, else its ## Review record, name it " +
-				"as a reviewer or Codex marks it a review, else the one the first quest skill it ran gives (planning, implementing, iterating, " +
-				"reviewing, merging, or coordinating), else its parent's unless that is coordinating, else coordinating for a session on its sub-agents' " +
-				"PRs only, planning on a quest-plan, quest-recurring, or quest-import branch, implementing when its " +
-				"first request since --since came before the PR opened, and iterating otherwise. Each PR sums its sessions' " +
-				"waits by kind: queued in and running a quest gate, waiting in quest wait for PR activity or the merge queue, " +
-				"each as the tool logged it for its session, and on a person's answer to a blocking question, as its " +
-				"transcript times it; a session on an --ssh host has no waits read. Skills and questions are read from " +
-				"this host's transcripts, no prompt or reply text read out. A session found on several hosts counts once, at its " +
-				"costliest copy, and the report says how many copies it folded from which hosts; a session with a request " +
-				"token-max could not price or a line it could not read is listed, its cost a lower bound. A host that fails fails the report. " +
-				"Each PR also shows its ## Models size, its implementers, and as unread each Implementer line and ## Review record it cannot read, " +
-				"each reviewer seat, with its latest round and score and its tally of findings across every round and in its first, marked when it is the shadow, second, or third. " +
-				"The seats and reviewer sessions come from the runs and finding outcomes quest review posted to Kixel Quest, read with quest query's token, without which the report fails; " +
-				"a posted tally leaves out findings a later round superseded, settles those the maintainer accepted, and keeps open those with no recorded outcome; it holds only its own PR's rounds, so each PR counts, where branch records count once per branch. " +
-				"A PR reviewed before runs were posted reads its ## Review record instead, " +
-				"where a merged PR whose last round left only low findings open counts them settled, since the author fixes or refutes those before merge, " +
-				"the later merged PRs whose ## Caused by bullets open with its reference, and each online reviewer's record from GitHub: whether it " +
-				"reviewed the last head, and its findings accepted, declined, unclassified, or unanswered. An online reviewer " +
-				"is a bot whose review has a body or opens a thread, or a review whose body opens with Automated review by <name>; a finding is a " +
-				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
-				"declines it. Rollups follow: spend by size, role, harness, model, and " +
-				"effort, accuracy by size and implementer, summing each branch's tallies (each posted PR's) but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by the review level each posted run names (none for older runs and ## Review records), harness, model, and effort that ran each round, whatever seated it, and seat, with their " +
-				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: the breakage's severity, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
-				"--json prints the same report as one object.\n\n" +
-				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token, and QUEST_QUERY_TOKEN or query.json as quest query does. Exits 0 when done, 2 for invalid arguments, and 1 for " +
-				"other failures.",
-		)
-		.option("--since <date>", "First local date to report, as YYYY-MM-DD (default: 7 days ago)", date)
-		.option("--quest <path>", "Report only the PRs of this quest's branch")
-		.option("--pr <number>", "Report only this PR", positiveInteger("--pr"))
-		.option(
-			"--ssh <host>",
-			"Also attribute this SSH destination's sessions, read by the token-max installed there (repeatable)",
-			(host: string, hosts: string[] = []) => [...hosts, host],
-		)
-		.option("--json", "Print one JSON object")
-		.action((options: { since?: string; quest?: string; pr?: number; ssh?: string[]; json?: boolean }) => {
-			const github = claimDependencies();
-			const since = options.since ?? daysBefore(new Date(), 7);
+		.command("host-metrics <config>")
+		.description("Publish live host snapshots over MoQ until interrupted, using a host JSON config")
+		.action((config: string) => {
 			settle(
-				usage(
-					root(),
-					{ since, quest: options.quest, pr: options.pr, ssh: options.ssh },
-					usageDependencies(github),
-				),
-				(report) => {
-					if (!report.priced) warn(TOKEN_MAX_MISSING);
-					if (options.json) print(JSON.stringify(report));
-					else for (const line of usageLines(report)) print(line);
-				},
+				import("./host/publish").then(({ publish }) => publish(config)),
+				() => {},
 			);
 		});
 
@@ -2369,8 +2342,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
 				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
-				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
-				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
+				"Each pass runs token-max at most once per queued destination. A record is built " +
+				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
 				"upload with skipped lines or token-max deferred bytes (a line it had not yet read when it scanned) keeps the stop for one more pass. A repository Kixel " +
@@ -2392,8 +2365,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
-				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
-				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
+				"Run quest host-metrics separately for live snapshots.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.action(() => {
 			background();
@@ -2403,7 +2376,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						github: () => gitHubDependencies(warn),
-						sessions: (since) => runTokenMax(since, []),
+						sessions: runTokenMax,
 						waits: (since) => readWaits(since),
 						fetch: globalThis.fetch,
 						now: Date.now,
@@ -2486,63 +2459,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						`reported ${breakage.incident} ${breakage.culprit ? `against #${breakage.culprit.number}` : "open, its culprit unknown"}`,
 					),
 			);
-		});
-
-	program
-		.command("messages")
-		.summary("Print the messages a person typed to agents on this host, and their answers to agents' questions")
-		.description(
-			"Print each message a person typed to a Claude Code or Codex session on this host since --since, oldest " +
-				"first, with its time, harness, repository, and session, and no agent reply, tool call or output, " +
-				"harness reminder, or prompt an agent or scheduler wrote, except the questions answers reply to. Sessions T3 Code drives are read from " +
-				"its state ($T3CODE_HOME, or ~/.t3), which records whether a person or an agent sent each message. " +
-				"Other Claude Code sessions, from $CLAUDE_CONFIG_DIR (or ~/.config/claude and ~/.claude), count a turn " +
-				"Claude Code marks as a human's; other Codex sessions, from $CODEX_HOME (or ~/.codex), count the " +
-				"content Codex marks as the user's (before 0.162, which marks none, the parts but its environment, shell commands, and " +
-				"AGENTS.md instructions), outside headless and sub-agent sessions. The repository is the " +
-				"checkout's configured origin, as owner/name on GitHub, else the directory; a removed worktree under a checkout's .worktrees/ " +
-				"or .claude/worktrees/ is named by that checkout, and one T3 Code removed by its project. A Codex session in a directory " +
-				"no GitHub origin names takes the GitHub repository of the origin Codex recorded, if any. It prints only the repository of the checkout it runs in, " +
-				"comparing names without case: it reads every repository's sessions as --all does, which prints them all, " +
-				"and drops the other repositories' entries. Output goes to stdout only, except notes on stderr " +
-				"naming each Claude Code session whose malformed lines, such as a partial record a crashed write left, " +
-				"were skipped and how many, and counting the other repositories whose entries a scoped read dropped, and how many of them are directories no origin names; nothing is stored or posted. Each answer a person gave an agent's blocking question (Claude Code's AskUserQuestion, " +
-				"Codex's request_user_input) prints too, from the harness's own log in every session, T3 Code's " +
-				"included, with the skill the session last ran, the question, the options the agent marked " +
-				"(Recommended), and the ones picked or the words typed instead. --json prints a JSON array of " +
-				'{kind: "message", time, harness, repository, session, text} and {kind: "answer", time, harness, ' +
-				"repository, session, skill, header, question, options, recommended, picked}.\n\n" +
-				"Exits 0 when done, 2 for invalid arguments or, without --all, a checkout whose origin is not on GitHub, " +
-				"and 1 for other failures, such as a log or T3 Code record in any repository in a shape quest does not know.",
-		)
-		.option("--since <date>", "First local date to print, as YYYY-MM-DD (default: 7 days ago)", date)
-		.option("--all", "Print every repository's, not only this checkout's")
-		.option("--json", "Print a JSON array")
-		.action((options: { since?: string; all?: boolean; json?: boolean }) => {
-			let repository: string | null = null;
-			if (!options.all) {
-				const dir = resolve(root());
-				try {
-					repository = checkoutRepository(dir);
-				} catch (error) {
-					// A root under a regular file, ENOTDIR, names no directory either.
-					const code = (error as NodeJS.ErrnoException).code;
-					if (code === "ENOENT" || code === "ENOTDIR") throw new UsageError(`${dir} is not a directory`);
-					throw error;
-				}
-				if (repository === null)
-					throw new UsageError(
-						"this checkout's origin names no repository on GitHub; pass --all for every repository's",
-					);
-			}
-			const query = { since: options.since ?? daysBefore(new Date(), 7), repository };
-			const found = messages(query, {
-				env: process.env,
-				home: homedir(),
-				warn,
-			});
-			if (options.json) print(JSON.stringify(found));
-			else for (const line of messageLines(found)) print(line);
 		});
 
 	const reviewers = SIZES.map((level) => `${level}: ${seatSummary(level)}`).join("; ");
@@ -3111,7 +3027,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with its level, the models it passed over, and each session it started and, for agy, the tokens it reported, which " +
 				"count, priced at the model's API list rate or marked incomplete where no rate is known, only where token-max " +
 				"lists no transcript for the session. Each " +
-				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
+				"session is queued for Kixel Quest with role advising.\n\n" +
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
 		)
@@ -3665,7 +3581,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
+		if (
+			action.parent !== program ||
+			!["init", "uninstall", "setup", "hook", "host-metrics", "upgrade"].includes(action.name())
+		)
+			heal(root());
 	});
 
 	try {
@@ -3714,14 +3634,6 @@ function withinRoot(root: string, path: string): string | null {
 	}
 }
 
-/** A local calendar date, as YYYY-MM-DD. */
-function date(value: string): string {
-	const day = new Date(`${value}T00:00:00`);
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(day.getTime()) || daysBefore(day, 0) !== value)
-		throw new InvalidArgumentError("a date must be YYYY-MM-DD");
-	return value;
-}
-
 /** A deadline must be finite, positive, and safe for the platform's timer. */
 function positiveSeconds(value: string): number {
 	const seconds = Number(value);
@@ -3731,19 +3643,20 @@ function positiveSeconds(value: string): number {
 	return seconds;
 }
 
+function skipRoot(argv: string[], index: number) {
+	for (;;) {
+		if (argv[index] === "--root") index += 2;
+		else if (argv[index]?.startsWith("--root=")) index += 1;
+		else return index;
+	}
+}
+
 /**
  * Stop option parsing before a gated executable, or the formatter's arguments after `fmt`, keeping their own flags
  * intact. Quest's global options still apply on either side of `gate`, and before `fmt`.
  */
 export function argumentBoundary(argv: string[]): string[] {
-	const skip = (index: number) => {
-		for (;;) {
-			if (argv[index] === "--root") index += 2;
-			else if (argv[index]?.startsWith("--root=")) index += 1;
-			else return index;
-		}
-	};
-	const index = skip(0);
+	const index = skipRoot(argv, 0);
 	// Every argument after fmt is the formatter's, a --root included; Quest's own goes before fmt.
 	if (argv[index] === "fmt")
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
@@ -3751,6 +3664,14 @@ export function argumentBoundary(argv: string[]): string[] {
 	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
+}
+
+function gateTmpfs(value: string): number {
+	try {
+		return tmpfsSize(value);
+	} catch (error) {
+		throw new InvalidArgumentError((error as Error).message);
+	}
 }
 
 function gateTimeout(value: string): number {
