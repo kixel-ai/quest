@@ -4,6 +4,8 @@
 // check can load a merge base's copy beside this one. Beside them, one variant per value of each enum field varies that
 // field alone, so a value one tree emits and the other's parser refuses fails the check too.
 
+import type { SubscriptionSeat } from "@kixel-ai/quest-core/core";
+
 import type { Body, Endpoint } from "../src/wire";
 
 /**
@@ -126,7 +128,7 @@ const quotaSample = {
 	share_of_weekly: null,
 	grant_claim: null,
 } satisfies QuotaSample;
-const quota = (seat: Pick<QuotaSample, "provider" | "pool">): Body<"subscription-quota"> => ({
+const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
 	samples: [{ ...quotaSample, ...seat }],
 });
 const claude = quota({ provider: "claude", pool: "claude" });
