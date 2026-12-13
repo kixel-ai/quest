@@ -1,24 +1,20 @@
-# [S] Split freshness and coverage views per ClickHouse-owned stream
+# [XS] Per-source staleness windows for host gate runs and cache savings
 
 ## Goal
 
-Report freshness and coverage separately for each ClickHouse-owned stream in `ui_ingestion_health`, `ui_host_coverage`, and `/api/health`—covering `queue_snapshots` (with separate observation and arrival times), `ci_stages`, `ci_runs` resource coverage, `host_gate_runs`, and `cache_savings`, while retiring dead `host_metrics` immediately—so fresh-empty polls, quiet event-driven repositories, never-seen streams, stale sources, and backfills stay distinguishable without changing the exporter checks. The separate MoQ subscriber owns freshness for its host snapshots.
-
-Non-goals: tracking Prometheus-owned host OS (`node_exporter`, `cAdvisor`) or cache-server (`Harmonia`, `mbx-cache`) scrapes in ClickHouse (owned by `kixel-ai/dotfiles#965` and its target-down alerts), polling hosts from the server to infer CI stage upload success (preserving the isolated CI post job), or contracting the `POST /ingest/host-metrics` wire before `/quest/m1/slim-quest/slim-host-metrics-and-sender.md`.
+Settle how `host_gate_runs` and `cache_savings` freshness is judged, the one part of the stream freshness plan [kixel-ai/quest#1969](https://github.com/kixel-ai/quest/pull/1969) left open. The plan asked for per-source staleness windows in `packages/server/src/health.ts` that match flush-on-stop/hourly hosts. #1969 instead reports a silent host stream as `quiet`, because hosts flush only while gates run, and it leaves per-host liveness to heartbeats in `ui_host_coverage`.
 
 ## Plan
 
-Decided 2026-12-12 (maintainer, `/quest-import` of `#1916`): ✅ narrow freshness views strictly to ClickHouse-owned streams (`queue_snapshots`, `ci_stages`, `ci_runs`, `host_gate_runs`, `cache_savings`), pulling forward the `host_metrics` -> `host_gate_runs` + `cache_savings` cutover from `slim-host-metrics-and-sender.md` now that `#1824` stopped emitting `host_metrics` rollups, and leaving host OS / cache-server freshness to `kixel-ai/dotfiles#965` (rejected: waiting until `2027-01-11`).
+- If windows are picked: add them to `classify` in `packages/server/src/health.ts`, which already applies the queue stall window, so `/api/health`'s `streams` check, Overview's gaps, and Sources agree. Test a stream that goes silent past its window while its host still sends heartbeats.
+- If quiet is kept: delete this quest and close the issue.
 
-Implementation (`packages/server/migrations/`, `packages/server/src/health.ts`, `packages/server/dashboards/`, `packages/server/test/`):
-1. **Separate observation time from arrival time:**
-   - Add an `ingested_at` column via a forward migration to `queue_snapshots` (and confirm `ci_stages`, `ci_runs`, `host_gate_runs`, and `cache_savings` retain distinct source observation and server ingest timestamps) so replayed or backfilled rows never revive live freshness.
-2. **Per-stream reporting contracts (`ui_ingestion_health`, `ui_host_coverage`, `/api/health`):**
-   - Add `queue_snapshots` and `ci_stages` to `ui_ingestion_health`, separate queue snapshot membership from queue transitions and CI stage/resource metrics from job results, and repoint host freshness from dead `host_metrics` to `host_gate_runs` and `cache_savings` with per-source staleness windows in `packages/server/src/health.ts` matching flush-on-stop/hourly hosts rather than one global timeout.
-   - Distinguish `fresh (empty)` (a recent periodic queue snapshot with zero entries), `quiet` (an event-driven repository with no recent transitions), `never-seen` (fix `/api/health` so empty `queue_snapshots` never reports `queue.ok = true`), `stale`, and `disabled`/unsupported.
-3. **Dashboard & verification (`packages/server/dashboards/`, `packages/server/test/`):**
-   - Show observation time, last successful arrival, expected coverage and a reason for missing data in Sources. Link actionable gaps from Overview to their affected panels. Distinguish partial coverage from fresh zeroes, especially for CI resources and empty queues. Keep unaffected data readable on a single-source failure.
-   - Test a fresh-empty periodic poll, a quiet event-driven repo, a never-seen stream, a stale source, an explicitly disabled source, and a delayed/backfilled upload that must not clear staleness. Verify `just check`, `just test`, and `server-skew` pass.
+## Waiting
+
+- Maintainer: should `host_gate_runs` and `cache_savings` go stale after a per-source window, or stay `quiet` when silent?
+  - Keep quiet (Recommended) - hosts flush only while gates run, so any window marks idle nights stale; heartbeats already flag a dead host
+  - Add windows (about 2 hours) - catches a sender that dies while its host keeps running gates, at the cost of stale items on Overview whenever hosts sit idle
+  - Stale only while the host is active - flags a silent stream only when the same host's heartbeats or sessions show work, which needs a per-host join in the view
 
 ## Closes
 
@@ -27,4 +23,3 @@ Implementation (`packages/server/migrations/`, `packages/server/src/health.ts`, 
 ## Related
 
 - [Contract the host-metrics wire to gate runs and cache savings once every sender has upgraded](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - wire/table contraction scheduled for `2027-01-11`
-- [Live host metrics](/quest/m1/live-hosts/README.md) - keep the separate MoQ observation age distinct from sender heartbeats and exporter health

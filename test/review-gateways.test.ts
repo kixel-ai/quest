@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
-import { tempDir } from "./fixture";
+import { pipeReceipt, tempDir } from "./fixture";
 import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -22,7 +22,7 @@ fakes.each([
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.length).toBeGreaterThan(1);
+	expect(calls).toHaveLength(1);
 	for (const call of calls) {
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
@@ -52,11 +52,13 @@ fakes.each([
 	write(home, "config.toml", config);
 	stubEnv("CODEX_HOME", home);
 	stubEnv(credential, "gateway-credential");
+	stubEnv("FAKE_REPLY", "Malformed");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
+	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec --json", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
 		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
@@ -168,7 +170,7 @@ fakes(
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
 		const turns = calls.filter((call) => call.argv[0] === "exec");
-		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+		expect(turns).toHaveLength(1);
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
 			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
@@ -359,16 +361,27 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 
 fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const s = setup();
-	const pid = join(s.bin, "..", "codex.pid");
-	stubEnv("FAKE_HANG", pid);
+	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
+	const ready = join(s.bin, "..", "codex-ready");
+	stubEnv("FAKE_HANG_READY", ready);
 	const controller = new AbortController();
 	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
-	while (!existsSync(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
+	const pid = Number(await pipeReceipt(ready, round));
 	controller.abort();
 	await expect(round).rejects.toThrow(/abort/i);
 	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
-	expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow();
+	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
 	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+});
+
+fakes("a reviewer that fails before it is ready fails the abort test's wait with its error", async () => {
+	const s = setup();
+	// The PID file's directory is missing, so the hanging Codex turn throws before it signals.
+	stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "codex.pid"));
+	const ready = join(s.bin, "..", "codex-ready");
+	stubEnv("FAKE_HANG_READY", ready);
+	const round = review({ root: s.repo }, { env: process.env, queue: () => {} });
+	await expect(pipeReceipt(ready, round)).rejects.toThrow(/codex failed/);
 });
 
 fakes("a stored login wins over an environment credential, so a shell's key never changes the billing", async () => {

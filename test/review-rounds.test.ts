@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -12,6 +12,137 @@ import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./revie
 
 afterEach(() => {
 	unstubAllEnvs();
+});
+
+fakes("an unread seat cannot complete a review or save a round", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const run = () => quest("--root", s.repo, "review", "--harness", "claude");
+	try {
+		for (const [result, diagnostic] of [
+			[{ api_error_status: 403, result: "Permission denied" }, "403"],
+			[{ result: "API Error: 403 permission_denied" }, "403"],
+			[{ result: "Content policy violation" }, "provider refused"],
+			[{ result: "Unknown slash command: /code-review" }, "slash command"],
+			[{ result: "  " }, "no review output"],
+		] as const) {
+			stubEnv("FAKE_REVIEW_RESULT", JSON.stringify(result));
+			const failed = await run();
+			expect(failed.code, failed.stderr).toBe(1);
+			expect(failed.stderr).toContain(diagnostic);
+		}
+		for (const [api_error_status, result] of [
+			[403, "Failed to authenticate. API Error: 403 OAuth token has been revoked"],
+			[429, "All credentials for model opus are cooling down"],
+		] as const) {
+			stubEnv("FAKE_REVIEW_RESULT", JSON.stringify({ api_error_status, result }));
+			const outage = await run();
+			expect(outage.code, outage.stderr).toBe(3);
+			expect(outage.stderr).toContain(api_error_status === 403 ? "claude auth login" : "usage limit");
+		}
+		expect(s.calls().some(({ argv }) => argv.includes("--resume"))).toBe(false);
+		stubEnv("FAKE_REVIEW_RESULT", undefined);
+		for (const [verdict, reason] of [
+			[{ reviewed: false, score: 9 }, "reviewed=false"],
+			[{ reviewed: true, score: 0 }, "score=0 with no findings"],
+		] as const) {
+			stubEnv("FAKE_REPLY", JSON.stringify({ ...verdict, rationale: "Unread.", findings: [] }));
+			const failed = await run();
+			expect(failed.code, failed.stderr).toBe(1);
+			expect(failed.stderr).toContain("claude claude-opus-5-5 findings turn");
+			expect(failed.stderr).toContain(reason);
+			expect(failed.stdout).not.toContain("next done");
+		}
+		expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+		expect(writes.statuses).toEqual([]);
+		expect(writes.posts).toEqual([]);
+		stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 0, rationale: "Broken.", findings: [FINDING] }));
+		const broken = await run();
+		expect(broken.code, broken.stderr).toBe(0);
+		expect(broken.stdout).toContain("next respond");
+		expect(writes.posts[0]?.runs[0]?.rounds[0]).toMatchObject({ score: 0, findings: [{ title: FINDING.title }] });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("Codex attests in the turn that sees the diff and an unread replacement cannot overwrite a pass", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const run = () => quest("--root", s.repo, "review", "--new");
+	const clean = { score: 9, rationale: "Ready.", recommendation: null, findings: [] };
+	stubEnv("FAKE_REPLY", JSON.stringify(clean));
+	try {
+		const passed = await run();
+		expect(passed.code, passed.stderr).toBe(0);
+		const head = git(s.repo, "rev-parse", "HEAD");
+		const turns = s.calls().filter(({ argv }) => argv[0] === "exec");
+		expect(turns).toHaveLength(1);
+		expect(turns[0]!.argv).toContain("--output-schema");
+		expect(turns[0]!.stdin).toContain(`..${head}`);
+		expect(turns[0]!.stdin).toContain("change.patch");
+		expect(turns[0]!.stdin).toContain("Set `reviewed` to true only if");
+		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
+		const file = sessionFile(join(s.repo, ".git"), "feature");
+		const saved = readFileSync(file, "utf8");
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "new head");
+		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...clean, reviewed: false, rationale: "Private reply." }));
+		const failed = await run();
+		expect(failed.code).toBe(1);
+		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
+		expect(failed.stderr).toContain("reviewed=false");
+		expect(failed.stderr + failed.stdout).not.toContain("Private reply.");
+		expect(readFileSync(file, "utf8")).toBe(saved);
+		expect(writes.posts).toHaveLength(1);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+		expect(s.calls().some(({ argv }) => argv[1] === "resume")).toBe(false);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("Codex distinguishes missing and invalid confirmation and an empty zero without repairing them", async () => {
+	const s = setup();
+	stubEnv("FAKE_REPLY", "   ");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	const empty = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(empty.code).toBe(1);
+	expect(empty.stderr).toContain("codex gpt-6.3-astra findings turn: no review output");
+	for (const [fields, reason] of [
+		[{}, "missing reviewed"],
+		[{ reviewed: "false", findings: null }, "invalid reviewed"],
+		[{ reviewed: true, score: 0 }, "score=0 with no findings"],
+	] as const) {
+		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale: "Private reply.", findings: [], ...fields }));
+		const failed = await quest("--root", s.repo, "review", "--harness", "codex");
+		expect(failed.code).toBe(1);
+		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
+		expect(failed.stderr).toContain(reason);
+		expect(failed.stderr).not.toContain("Private reply.");
+	}
+	expect(s.calls().some(({ argv }) => argv[1] === "resume")).toBe(false);
+});
+
+fakes("a clean lone seat cannot certify a contributor's head", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "Fix.", author: { login: "stranger", association: "NONE" } }]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Looks good.", findings: [] }));
+		const lone = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
+		expect(lone.code, lone.stderr).toBe(0);
+		expect(writes.statuses).toEqual([]);
+		expect(writes.posts).toEqual([]);
+		expect(lone.stdout).toContain("without --harness");
+		const full = await quest("--root", repo, "review", "--size", "M");
+		expect(full.code, full.stderr).toBe(0);
+		const retry = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
+		expect(retry.code, retry.stderr).toBe(0);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+		expect(writes.statuses.at(-1)?.description).toContain("security clear");
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {
@@ -47,7 +178,7 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 	}
 });
 
-fakes("--new supersedes both posted seats even when only the pick runs again", async () => {
+fakes("--new with a lone clean seat defers superseding both posted seats until a full review", async () => {
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
 	try {
@@ -56,6 +187,9 @@ fakes("--new supersedes both posted seats even when only the pick runs again", a
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const fresh = await quest("--root", repo, "review", "--new", "--harness", "claude", "--json");
 		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(posts).toHaveLength(1);
+		const full = await quest("--root", repo, "review", "--size", "M");
+		expect(full.code, full.stderr).toBe(0);
 		expect(posts.map(({ runs }) => runs)).toMatchObject([
 			[
 				{
@@ -66,9 +200,17 @@ fakes("--new supersedes both posted seats even when only the pick runs again", a
 					],
 				},
 			],
-			[{ number: 7, rounds: [{ harness: "claude", seat: "pick", round: 1, findings: [] }] }],
+			[
+				{
+					number: 7,
+					rounds: [
+						{ seat: "pick", findings: [] },
+						{ seat: "second", findings: [] },
+					],
+				},
+			],
 		]);
-		expect(posts[1]!.runs[0]!.rounds).toHaveLength(1);
+
 		expect(posts[1]!.outcomes).toMatchObject(
 			posts[0]!.runs[0]!.rounds.map(({ harness, session, round }) => ({
 				harness,
@@ -110,16 +252,16 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
 	// The cross-check's turn comes after the seat's own.
-	const [review, followUp] = s
+	const review = s
 		.calls()
 		.filter((call) => call.argv[0] === "exec" && !call.stdin.includes("<peer-findings>"))
-		.slice(-2);
-	expect(review.argv[1]).toBe("review");
+		.at(-1)!;
+	expect(review.argv).toContain("--output-schema");
 	expect(review.argv.find((arg) => arg.startsWith("developer_instructions="))).toContain("BASE-SRC new rule");
 	expect(review.stdin).toContain("Refuted: see src/lib.ts:1.");
 	// The new session is told the findings the responses answer, and settles them in its report.
 	expect(review.stdin).toContain("1. high src/lib.ts:2 Off by one");
-	expect(followUp.stdin).toContain("1. high src/lib.ts:2 Off by one");
+	expect(review.stdin).toContain("Settle each in `earlier`");
 });
 
 fakes(
@@ -653,7 +795,7 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 		"error: too few level XL reviewers could run: gpt-6.3-astra xhigh (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
-	// --harness runs one reviewer alone, which a person may pass while too few can run.
+	// --harness runs one reviewer alone, which cannot certify the head.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(0);

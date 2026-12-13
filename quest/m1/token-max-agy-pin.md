@@ -11,10 +11,6 @@ Verify a real native and a real delegated Antigravity (`agy`) session's spend re
 - Once a live run confirms token-max lists a `quest review`, a `quest advise`, and a `quest agent --harness agy` agy session, delete the sender's and `quest usage`'s pricing of agy sessions from their reported tokens (the reported-token fields and the API list-price table across `packages/cli/src/advise.ts`, `agent.ts`, `review.ts`, `send.ts`, and `usage.ts`, with the README, `quest advise --help`, and test text that describe it), so token-max is the only source of agy spend; the `quest agent` session counts only while [slim-quest/delete-worktree-and-agent.md](/quest/m1/slim-quest/delete-worktree-and-agent.md) has not deleted `quest agent`; keep it if any required session is missing from token-max, and file the gap on `kixel-ai/token-max`. The deletion also drops spend from saved sessions token-max lists none of (`keptSessions` advise and tiebreak turns, which `quest usage` includes, and `savedAgySessions` agent runs), so keep the pricing until token-max lists every saved agy session in `quest usage`'s window, or the maintainer accepts that spend as lost. Decided 2026-12-11 (maintainer, `/quest-run`).
 - Verification: `just check` and `just test` pass, and the live sessions reconcile.
 
-## Required
-
-- [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - makes a delegated session's spend reachable on its PR
-
 ## Closes
 
 - [#1655](https://github.com/kixel-ai/quest/issues/1655)

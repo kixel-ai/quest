@@ -227,11 +227,14 @@ export const passed = ({
 	tallies,
 	accepted,
 	tiebreak,
-}: Pick<Reviewed, "rounds" | "tallies" | "accepted" | "tiebreak">) =>
-	accepted !== undefined ||
-	(tiebreak?.decide !== true &&
-		rounds.every((round) => openFindings(round).length === 0) &&
-		tallies.every((tally) => counted(tally).open === 0));
+	partial,
+}: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
+	!partial &&
+	rounds.length > 0 &&
+	(accepted !== undefined ||
+		(tiebreak?.decide !== true &&
+			rounds.every((round) => openFindings(round).length === 0) &&
+			tallies.every((tally) => counted(tally).open === 0)));
 
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
@@ -685,6 +688,9 @@ export async function recordRounds(
 	reviewed: Reviewed,
 	deps: ReviewSource & Omit<ForgeDependencies, "warn">,
 ): Promise<Recorded> {
+	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
+	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
+		return { skipped: "complete the review without --harness to record it" };
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
@@ -952,12 +958,17 @@ export async function recordCarry(
  * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
  * acceptance never clears one: it must be fixed and reviewed again.
  */
-export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
+export async function securityOf(
+	reviewed: Pick<Reviewed, "partial" | "body" | "rounds">,
+): Promise<Security | undefined> {
 	if (reviewed.body === undefined) return undefined;
 	const failed = reviewed.rounds.some((round) =>
 		openFindings(round).some((finding) => securityFinding(finding.title)),
 	);
-	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
+	return {
+		body: await bodyDigest(reviewed.body),
+		pass: !reviewed.partial && reviewed.rounds.length > 0 && !failed ? "clear" : "failed",
+	};
 }
 
 /** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */

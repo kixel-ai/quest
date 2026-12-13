@@ -71,7 +71,7 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?|findings open)$/;
+	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
@@ -490,6 +490,8 @@ async function pathProtected(
 export interface Attested {
 	outcome: Outcome;
 	unrecorded: boolean;
+	/** The passing status ends in `, decisions`: the run flagged decisions no one has settled. Nothing writes it yet. */
+	decisions?: true;
 	security?: Security;
 }
 
@@ -567,6 +569,7 @@ async function boundStatus(
 	return {
 		outcome: (attested[3] ?? "findings open") as Outcome,
 		unrecorded: attested[4] !== undefined,
+		...(attested[5] !== undefined && { decisions: true as const }),
 		...(attested[1] !== undefined && {
 			security: { body: attested[1], pass: attested[2] as Security["pass"] },
 		}),
