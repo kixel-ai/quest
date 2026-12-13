@@ -2096,7 +2096,8 @@ without Nix has no digest, so a task after one is not cached.
 List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
-shell before reusing its derivation in this checkout. If the check fails,
+shell before reusing its derivation in every worktree of the same clone;
+other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
 Without a tracked lockfile, or with local path inputs or custom existence
 probes, Quest can keep evaluation live.

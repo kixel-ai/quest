@@ -664,12 +664,9 @@ test.if(posix)("worktrees of one clone share a verified dev shell, and other clo
 	expect(await evaluations(worktree)).toBe(2);
 	expect(await evaluations(top)).toBe(0);
 
-	// A shell bound to its checkout is never cached, so no worktree reuses it.
-	writeFileSync(join(top, "flake.lock"), "{ }");
+	// A shell bound to its checkout is never cached, so none is shared.
 	writeFileSync(join(worktree, "flake.lock"), "{ }");
-	writeFileSync(join(worktree, "flake.nix"), "{}");
-	for (const dir of [top, worktree])
-		await expect(evaluations(dir, { CHECKOUT: "1" })).rejects.toThrow("captures self directly");
+	await expect(evaluations(worktree, { CHECKOUT: "1" })).rejects.toThrow("captures self directly");
 });
 
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {

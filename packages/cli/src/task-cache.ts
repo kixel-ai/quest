@@ -459,17 +459,11 @@ export async function cachedDevShell(
 	if (!inputs) return devShell(options);
 	const { files, present } = inputs;
 	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
-	// give the derivation. Distinct clones and subdirectory flakes still keep their own.
-	const [common, prefix = ""] = git(top, [
-		"rev-parse",
-		"--path-format=absolute",
-		"--git-common-dir",
-		"--show-prefix",
-	]).split("\n");
+	// give the derivation. Distinct clones still keep their own.
+	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
 		version: 2,
-		repository: canonicalPath(common!),
-		prefix,
+		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
 		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
 		nixPath: env.NIX_PATH ?? null,
