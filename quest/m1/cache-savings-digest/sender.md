@@ -15,7 +15,3 @@ The wire shape and its rules are the [epic's](/quest/m1/cache-savings-digest/REA
 - Update `README.md`'s host-metrics section if it lists what a cache-savings entry holds.
 
 Tests: `quest test` against a fixture repository logs the digest and `passed: true` for a passing unit, `passed: false` with the digest for a failing and for a cancelled one, the looked-up digest for a local hit, null fields for a diff-skipped unit, and a null digest under `--no-cache`, for a `cache = false` task, for a pass with a malformed report, and for a pass whose input was edited while it ran; the logged digest equals the key the pass was cached under, including for each crate of a ran Cargo selection, whose logged digests differ from one another and each equal the digest a later hit on that crate logs; a unit that waits on a prerequisite logs a `lookedUpAt` from before that prerequisite ran, and every unit of a batch logs the batch's `finishedAt`; a logged entry round-trips through `parseHostLogEntry`.
-
-## Required
-
-- [Verify the server takes task digests before the CLI sends them](/quest/m1/cache-savings-digest/rollout.md) - a deployed server that refuses the fields would refuse the whole upload
