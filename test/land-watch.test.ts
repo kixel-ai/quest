@@ -57,7 +57,7 @@ import {
 	saveFlaky,
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
-import { parseRedQuest, readRed, redQuest, redSuites } from "../packages/cli/src/land-watch-red";
+import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../packages/cli/src/land-watch-red";
 import { parseQuestManifest } from "../packages/core/src/core/manifest";
 import { check as checkDocs, parse as parseDoc } from "../packages/core/src/core";
 import { committedSources } from "../packages/cli/src/tree";
@@ -4249,6 +4249,10 @@ const RED_MANIFEST = `[tests.unit]
 tier = "gate"
 run = "true"
 
+[tests.lint]
+tier = "gate"
+run = "true"
+
 [tests.bench]
 tier = "nightly"
 release_gate = false
@@ -4263,15 +4267,17 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 	const parsed = parseQuestManifest(RED_MANIFEST);
 	if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
 	const log = [
-		"quest: unit:packages/core started",
-		"unit:packages/core | (fail) queue > drops a stale head [3.00ms]",
-		"unit:packages/cli | (fail) passes elsewhere [1ms]",
+		"quest: unit (packages/core, packages/cli) started",
+		// A workspace task's batch prefixes its output with the task's name.
+		"unit | (fail) queue > drops a stale head [3.00ms]",
+		"bench | (fail) a signal-only benchmark [1ms]",
 		'quest: unit:packages/core failed: junit.xml records failed testcases: "queue > keeps \\"order\\""',
 		"quest: unit:packages/cli passed",
 		"quest: bench failed",
 		"quest: soak failed",
 		"quest: gone failed",
 		"quest: ran unit:packages/web (miss, failed)",
+		"quest: 1 failed",
 	].join("\n");
 	expect(redSuites(log, parsed.manifest)).toEqual({
 		suites: new Map([
@@ -4280,11 +4286,18 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 		units: 5,
 		unknown: ["gone"],
 	});
-	// A quest lists them back as it wrote them.
+	// A quest lists them back as it wrote them, and an update changes nothing else a coordinator wrote.
 	const seen = ["- [Nightly run 1 attempt 1](https://github.com/o/r/actions/runs/1) at `abc`"];
 	const text = redQuest("unit", "main", ["a `b`", "c"], seen);
 	expect(parseRedQuest(text)).toEqual({ failures: ["a b", "c"], seen });
 	expect(text).toStartWith("# [S] Make the release-gating suite unit pass on main\n\n## Goal\n");
+	const edited = text.replace("# [S]", "# [L]").replace("## Plan\n", "## Plan\n\nBisected to the queue rewrite.\n");
+	const more = [...seen, "- [Nightly run 2 attempt 1](https://github.com/o/r/actions/runs/2) at `def`"];
+	const updated = updateRedQuest(edited, ["a b", "c", "d"], more);
+	expect(parseRedQuest(updated)).toEqual({ failures: ["a b", "c", "d"], seen: more });
+	expect(updated).toBe(edited.replace("- `c`\n", "- `c`\n- `d`\n").replace(`${seen[0]}\n`, `${more.join("\n")}\n`));
+	// A quest rewritten out of that form lists nothing to update.
+	expect(parseRedQuest("# [S] Unit\n\n## Goal\n\nFix it.\n")).toBeNull();
 });
 
 describe.skipIf(process.platform === "win32")("the watcher's red suites", () => {
@@ -4336,9 +4349,7 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		})),
 	});
 	const red = (...tests: string[]) =>
-		[...tests.map((test) => `unit:packages/core | (fail) ${test} [1ms]`), "quest: unit:packages/core failed"].join(
-			"\n",
-		);
+		[...tests.map((test) => `unit | (fail) ${test} [1ms]`), "quest: unit:packages/core failed"].join("\n");
 
 	test("a red release-gating suite is filed once in the first milestone, and updated only by a new failure", async () => {
 		const { repo, state, context, github } = setup();
@@ -4413,16 +4424,23 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(git(repo.origin, "cat-file", "-t", "refs/heads/main:quest/m0/red/unit.md")).toBe("blob");
 
+		// A coordinator resizes the landed quest and notes what they found, which an update keeps.
+		const resized = git(repo.origin, "show", `${filed}:quest/m0/red/unit.md`)
+			.replace("# [S]", "# [L]")
+			.replace("## Plan\n", "## Plan\n\nBisected to the queue rewrite.\n");
+		land(repo.pull(15, { "quest/m0/red/unit.md": `${resized}\n` }));
+		const edited = repo.main();
 		// A new failing test on the landed quest opens one filing that updates it.
-		github.runs.push(scheduled(12, filed, { test: red("resize") }));
+		github.runs.push(scheduled(12, edited, { test: red("resize") }));
 		const update = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const second = github.pulls.find((item) => item.number === 3)!;
 		const head = git(repo.origin, "rev-parse", `refs/heads/${second.branch}`);
 		expect(update).toEqual([`red update unit ${head}: resize`, "red filed unit 3"]);
-		expect(git(repo.origin, "diff", "--name-only", filed, head)).toBe("quest/m0/red/unit.md");
-		expect(git(repo.origin, "show", `${head}:quest/m0/red/unit.md`)).toContain(
-			"- `render`\n- `resize`\n- `unit:packages/core`",
-		);
+		expect(git(repo.origin, "diff", "--name-only", edited, head)).toBe("quest/m0/red/unit.md");
+		const updated = git(repo.origin, "show", `${head}:quest/m0/red/unit.md`);
+		expect(updated).toContain("- `render`\n- `resize`\n- `unit:packages/core`");
+		expect(updated).toStartWith("# [L] ");
+		expect(updated).toContain("## Plan\n\nBisected to the queue rewrite.\n");
 		// A maintainer closes it and deletes the quest; a rescan of the handled attempt files nothing.
 		second.state = "CLOSED";
 		second.queued = undefined;
@@ -4430,7 +4448,7 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(readRed(state).filings).toEqual([]);
 		// A rerun's failed attempt files it anew.
-		github.runs[github.runs.length - 1] = scheduled(12, filed, { test: red("resize") }, 2);
+		github.runs[github.runs.length - 1] = scheduled(12, edited, { test: red("resize") }, 2);
 		const refiled = await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(refiled).toEqual([
 			expect.stringMatching(/^red file unit [0-9a-f]{40}: resize, unit:packages\/core$/),
@@ -4454,14 +4472,27 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 			"red unattributed https://github.com/upstream/project/actions/runs/10: the job setup",
 		]);
 		expect(github.pulls).toHaveLength(1);
-		github.runs.push(scheduled(11, base, { test: red("render") }));
+		// Two suites failing in one run each cite only the job that failed them.
+		github.runs.push(scheduled(11, base, { test: red("render"), lint: "quest: lint failed" }));
 		const filed = await watchPass(REPOSITORY, { state }, deps(github), context);
-		expect(filed).toEqual([expect.stringMatching(/^red file unit /), "red filed unit 2"]);
+		expect(filed).toEqual([
+			expect.stringMatching(/^red file unit /),
+			expect.stringMatching(/^red file lint /),
+			"red filed unit 2",
+			"red filed lint 3",
+		]);
 		const head = git(repo.origin, "rev-parse", `refs/heads/${github.pulls[1]!.branch}`);
 		expect(git(repo.origin, "diff", "--name-only", base, head).split("\n")).toEqual([
 			"quest/0.22.x/red/README.md",
 			"quest/0.22.x/red/unit.md",
 		]);
+		expect(git(repo.origin, "show", `${head}:quest/0.22.x/red/unit.md`)).toEndWith(
+			"at `" + base + "`: [test](https://github.com/upstream/project/actions/runs/11/job/110)",
+		);
+		const lint = git(repo.origin, "rev-parse", `refs/heads/${github.pulls[2]!.branch}`);
+		expect(git(repo.origin, "show", `${lint}:quest/0.22.x/red/lint.md`)).toEndWith(
+			"at `" + base + "`: [lint](https://github.com/upstream/project/actions/runs/11/job/111)",
+		);
 	});
 
 	test("unreadable run history or membership fails loud and files nothing", async () => {

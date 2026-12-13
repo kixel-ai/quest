@@ -17,10 +17,7 @@ export interface RedFiling {
 	suite: string;
 	/** `quest/<milestone>/red/<suite>.md`. */
 	quest: string;
-	/** The failing units and tests the quest lists, sorted. */
-	failures: string[];
-	/** The quest's evidence lines, one per failed run attempt, oldest first. */
-	seen: string[];
+	/** The commit adding or updating the quest, whose text lists the failures it files. */
 	head: string;
 	/** The base the commit was made on. */
 	base: { ref: string; sha: string };
@@ -68,7 +65,7 @@ class Unfiled extends Error {}
 /**
  * The release-gating suites `log`, one failed job's, shows failing, each with its failing units and tests, sorted:
  * the units `quest test` reports failed (`quest: <unit> failed`), and the tests their junit reports or output lines
- * (`<unit> | ...`) name. A test that does not gate a release, such as a `weekly` one or one setting
+ * name. An output line's prefix is its unit, or for a workspace task its task, whose units run in one batch. A test that does not gate a release, such as a `weekly` one or one setting
  * `release_gate = false`, is left out. `units` counts the failed units, and `unknown` lists those `manifest` has no
  * test for.
  */
@@ -78,7 +75,9 @@ export function redSuites(
 ): { suites: Map<string, string[]>; units: number; unknown: string[] } {
 	const taskOf = (unit: string) =>
 		manifest.tasks.find((task) => task.name === unit) ??
-		manifest.tasks.find((task) => task.name === unit.slice(0, unit.indexOf(":")));
+		(unit.includes(":")
+			? manifest.tasks.find((task) => task.name === unit.slice(0, unit.indexOf(":")))
+			: undefined);
 	const failed = new Map<string, Set<string>>();
 	const tests = new Map<string, Set<string>>();
 	const add = (map: Map<string, Set<string>>, unit: string, item: string) => {
@@ -88,7 +87,8 @@ export function redSuites(
 	for (const raw of log.split("\n")) {
 		const line = raw.trimEnd();
 		const quest = /^quest:\s+(?:ran\s+)?([a-zA-Z0-9._:@/-]+)\s+(?:failed\b|\([^)]*,\s*failed\)$)(.*)$/.exec(line);
-		if (quest) {
+		// `quest: 2 failed, 1 passed` is the run's summary, not a unit.
+		if (quest && !/^\d+$/.test(quest[1]!)) {
 			const unit = quest[1]!;
 			add(failed, unit, unit);
 			const junit = /records failed testcases:\s*(.+)$/.exec(quest[2]!);
@@ -112,7 +112,7 @@ export function redSuites(
 		const set = suites.get(task.name) ?? new Set<string>();
 		suites.set(task.name, set);
 		set.add(unit);
-		for (const test of tests.get(unit) ?? []) if (test) set.add(test);
+		for (const test of [...(tests.get(unit) ?? []), ...(tests.get(task.name) ?? [])]) if (test) set.add(test);
 	}
 	return { suites: sorted(suites), units: failed.size, unknown };
 }
@@ -145,7 +145,7 @@ filed it from a red scheduled run and adds each new failing unit or test here; a
 
 ${FAILING}
 
-${failures.map((failure) => `- \`${failure.replace(/`/g, "")}\``).join("\n")}
+${failures.map(failureItem).join("\n")}
 
 ${SEEN_IN}
 
@@ -153,24 +153,46 @@ ${seen.join("\n")}
 `;
 }
 
-/** The failures and evidence lines a red suite's quest lists, as {@link redQuest} writes them. */
-export function parseRedQuest(text: string): { failures: string[]; seen: string[] } {
-	const list = (heading: string) => {
-		const lines = text.split("\n");
-		const start = lines.indexOf(heading);
-		if (start < 0) return [];
-		const items: string[] = [];
-		for (const line of lines.slice(start + 1)) {
-			if (line.startsWith("- ")) items.push(line);
-			else if (line.trim() !== "") break;
-		}
-		return items;
-	};
+/** Where `heading`'s list of `- ` items sits in `lines`, as the item lines' start and end, or null without the heading. */
+function listSpan(lines: string[], heading: string): { start: number; end: number } | null {
+	const at = lines.indexOf(heading);
+	if (at < 0) return null;
+	let start = at + 1;
+	while (start < lines.length && lines[start]!.trim() === "") start++;
+	let end = start;
+	while (end < lines.length && lines[end]!.startsWith("- ")) end++;
+	return { start, end };
+}
+
+/** The failures and evidence lines a red suite's quest lists, as {@link redQuest} writes them, or null when it does not. */
+export function parseRedQuest(text: string): { failures: string[]; seen: string[] } | null {
+	const lines = text.split("\n");
+	const failing = listSpan(lines, FAILING);
+	const seen = listSpan(lines, SEEN_IN);
+	if (failing === null || seen === null) return null;
 	return {
-		failures: list(FAILING).map((line) => signature(line.slice(2))),
-		seen: list(SEEN_IN),
+		failures: lines.slice(failing.start, failing.end).map((line) => signature(line.slice(2))),
+		seen: lines.slice(seen.start, seen.end),
 	};
 }
+
+/**
+ * `text`, a red suite's quest, listing `failures` and `seen` in place of what it lists, keeping everything else a
+ * coordinator wrote, such as its size or notes.
+ */
+export function updateRedQuest(text: string, failures: string[], seen: string[]): string {
+	const lines = text.split("\n");
+	for (const [heading, items] of [
+		[SEEN_IN, seen],
+		[FAILING, failures.map(failureItem)],
+	] as const) {
+		const span = listSpan(lines, heading)!;
+		lines.splice(span.start, span.end - span.start, ...items);
+	}
+	return lines.join("\n");
+}
+
+const failureItem = (failure: string) => `- \`${failure.replace(/`/g, "")}\``;
 
 /** The red epic's README, written when the base keeps none. */
 export const RED_EPIC = `# Make red release-gating suites pass
@@ -239,9 +261,14 @@ export async function scanRed(
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
 			if (milestone === null && failing.suites.size > 0)
 				throw new Unfiled("the base keeps no milestone under quest/");
-			for (const [suite, failures] of failing.suites) {
-				const line = await fileSuite(red, base, context.root, milestone!, suite, failures, failing.seen, open);
-				if (line) output.push(line);
+			for (const [suite, { failures, seen }] of failing.suites) {
+				try {
+					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open);
+					if (line) output.push(line);
+				} catch (error) {
+					if (!(error instanceof Unfiled)) throw error;
+					output.push(`red unfiled ${url}: ${error.message}`);
+				}
 			}
 		} catch (error) {
 			if (!(error instanceof Unfiled)) {
@@ -271,14 +298,15 @@ async function fetched(context: RedContext, repository: string, sha: string): Pr
 
 /**
  * The release-gating suites `run`'s latest attempt failed, by its failed jobs' logs and the `quest.toml` of the
- * revision it ran, with the run's evidence line and the failed units no test of that manifest names.
+ * revision it ran, each with its failures and its evidence line naming the run and the jobs that failed it, and what
+ * failed that no suite names: units no test of that manifest names, and jobs with no unit or log.
  */
 async function failingSuites(
 	github: GitHub,
 	repository: string,
 	context: RedContext,
 	run: ObjectValue,
-): Promise<{ suites: Map<string, string[]>; seen: string; unknown: string[] }> {
+): Promise<{ suites: Map<string, { failures: string[]; seen: string }>; unknown: string[] }> {
 	const sha = string(run.head_sha);
 	await fetched(context, repository, sha);
 	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
@@ -297,37 +325,48 @@ async function failingSuites(
 	}
 	const failed = jobs.filter((job) => typeof job.conclusion === "string" && FAILED.includes(job.conclusion));
 	if (failed.length === 0) throw new Unfiled("no job failed, so no suite can be named");
-	const suites = new Map<string, Set<string>>();
+	const suites = new Map<string, { failures: Set<string>; links: string[] }>();
 	const unknown: string[] = [];
-	const links: string[] = [];
 	for (const job of failed) {
+		const jobName = string(job.name).replace(/[[\]]/g, "");
 		const response = await github.request(`/repos/${repository}/actions/jobs/${Number(job.id)}/logs`, {
 			allow: [404, 410],
 		});
-		if (!response.ok) throw new Unfiled(`GitHub keeps no log of ${string(job.name)} (HTTP ${response.status})`);
+		if (!response.ok) {
+			unknown.push(`the job ${jobName}, whose log GitHub no longer keeps (HTTP ${response.status})`);
+			continue;
+		}
 		const found = redSuites(cleanLog(await response.text()), parsed.manifest);
-		const jobName = string(job.name).replace(/[[\]]/g, "");
 		// A job that failed before `quest test` reported any unit, such as in its setup, names no suite.
 		if (found.units === 0) unknown.push(`the job ${jobName}`);
 		unknown.push(...found.unknown);
 		const jobUrl = string(job.html_url);
-		if (found.suites.size > 0 && GITHUB_URL.test(jobUrl)) links.push(`[${jobName}](${jobUrl})`);
 		for (const [suite, failures] of found.suites) {
-			const set = suites.get(suite) ?? new Set<string>();
-			suites.set(suite, set);
-			for (const failure of failures) set.add(failure);
+			const entry = suites.get(suite) ?? { failures: new Set<string>(), links: [] };
+			suites.set(suite, entry);
+			for (const failure of failures) entry.failures.add(failure);
+			if (GITHUB_URL.test(jobUrl)) entry.links.push(`[${jobName}](${jobUrl})`);
 		}
 	}
 	const runUrl = string(run.html_url);
 	const title = `${string(run.name).replace(/[[\]]/g, "")} run ${Number(run.id)} attempt ${Number(run.run_attempt ?? 1)}`;
-	const seen = `- ${GITHUB_URL.test(runUrl) ? `[${title}](${runUrl})` : title} at \`${sha}\`${links.length ? `: ${links.join(", ")}` : ""}`;
-	return { suites: sorted(suites), seen, unknown };
+	const evidence = `- ${GITHUB_URL.test(runUrl) ? `[${title}](${runUrl})` : title} at \`${sha}\``;
+	return {
+		suites: new Map(
+			[...suites].map(([suite, { failures, links }]) => [
+				suite,
+				{ failures: [...failures].sort(), seen: `${evidence}${links.length ? `: ${links.join(", ")}` : ""}` },
+			]),
+		),
+		unknown,
+	};
 }
 
 /**
  * File `suite`'s `failures` from one run attempt, seen as `seen`: nothing when its pending filing, or else its quest on
- * the base, already lists them all; otherwise a commit on the base adding the merged list, which replaces the pending
- * filing's head or starts a new filing. `open` says whether a filing's pull request is still open.
+ * the base, already lists them all; otherwise a commit on the base listing them too, which replaces the pending
+ * filing's head or starts a new filing. An existing quest keeps all else a coordinator wrote in it; one that no longer
+ * lists its failures as {@link redQuest} does is left alone. `open` says whether a filing's pull request is open.
  */
 async function fileSuite(
 	red: RedState,
@@ -346,34 +385,31 @@ async function fileSuite(
 		filing = undefined;
 	}
 	const quest = filing?.quest ?? `${milestone}/red/${name}.md`;
-	const landed = tryGit(root, ["show", `${base.sha}:${quest}`]);
-	const listed =
-		filing !== undefined
-			? { failures: filing.failures, seen: filing.seen }
-			: landed.status === 0
-				? parseRedQuest(landed.stdout)
-				: { failures: [], seen: [] };
+	const shown = tryGit(root, ["show", `${filing?.head ?? base.sha}:${quest}`]);
+	const text = shown.status === 0 ? shown.stdout : null;
+	const listed = text === null ? { failures: [], seen: [] } : parseRedQuest(text);
+	if (listed === null)
+		throw new Unfiled(`${quest} no longer lists its failures and runs as quest land watch writes them`);
 	const added = failures.filter((failure) => !listed.failures.includes(failure));
 	if (added.length === 0) return undefined;
 	const merged = [...new Set([...listed.failures, ...failures])].sort();
 	const lines = [...listed.seen.filter((line) => line !== seen), seen].slice(-SEEN);
-	const head = redCommit(root, base.sha, quest, redQuest(suite, base.ref, merged, lines));
+	const updated = text === null ? redQuest(suite, base.ref, merged, lines) : updateRedQuest(text, merged, lines);
+	const head = redCommit(root, base.sha, quest, updated);
 	if (filing === undefined) {
 		red.filings.push({
 			suite,
 			quest,
-			failures: merged,
-			seen: lines,
 			head,
 			base,
 			branch: `quest-land/red-${name}-${head.slice(0, 12)}`,
 			lease: "",
 		});
-		return `red ${landed.status === 0 ? "update" : "file"} ${name} ${head}: ${added.join(", ")}`;
+		return `red ${text === null ? "file" : "update"} ${name} ${head}: ${added.join(", ")}`;
 	}
 	// A filing not yet pushed keeps its lease; a pushed one is replaced from the head it pushed.
 	filing.lease ??= filing.head;
-	Object.assign(filing, { failures: merged, seen: lines, head, base, done: undefined });
+	Object.assign(filing, { head, base, done: undefined });
 	return `red update ${name} ${head}: ${added.join(", ")}`;
 }
 

@@ -1136,16 +1136,19 @@ suites, keeping its state in `red.json`. Each pass reads the newest completed
 each failed attempt it has not read before: the `quest: <unit> failed` lines
 in its failed jobs' logs, mapped to the `quest.toml` tests of the revision it
 ran, name the failing suites, with the tests their output or junit reports
-name. Only a test that gates a release counts, so a `weekly` test, one setting
+name, a workspace task's output naming its task. Only a test that gates a
+release counts, so a `weekly` test, one setting
 `release_gate = false`, a manual run, and another branch's file nothing. For
 each suite it commits `quest/<milestone>/red/<suite>.md` in the base's first
 milestone in path order from a fixed template, listing the failing units and
-tests, the run, its jobs, and the commit it ran, creates the `red` epic's
+tests, the run, the jobs that failed that suite, and the commit it ran, creates the `red` epic's
 README when the base has none, and opens it on `quest-land/red-<suite>-<sha>`
 and enqueues it like a disable. A later failure that lists nothing new files
 nothing, as does another matrix leg of it; a new failing unit or test
 rebuilds the open filing's commit in place, or opens one filing updating the
-quest already on the base. A green run deletes nothing: a fix or a maintainer
+quest already on the base, rewriting only its two lists so a coordinator's
+size, notes, and links stay; a quest no longer listing them in that form is
+said and left alone. A green run deletes nothing: a fix or a maintainer
 deletes the quest. Each run attempt is read once, so a restart, or a rescan
 after a maintainer deleted the quest, files nothing again, while a rerun's
 failed attempt or a later failed run does. A run listing GitHub refuses fails
