@@ -176,6 +176,7 @@ async function runIn(
 	/** Where the run makes its scratch directories, as `TMPDIR` names it, for the run alone. */
 	scratch?: string,
 	remoteFetch?: typeof globalThis.fetch,
+	cpuFeatures?: () => string[],
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
@@ -208,6 +209,7 @@ async function runIn(
 			now: () => 0,
 			entry,
 			fetch: remoteFetch,
+			cpuFeatures,
 		},
 	).finally(() => {
 		if (saved === undefined) delete process.env.TMPDIR;
@@ -1025,6 +1027,30 @@ test.if(posix)("a task keys both the working bytes and whether Git tracks them",
 	expect((await go()).stderr).toContain("cached (hit) read");
 	execFileSync("git", ["-C", dir, "rm", "--cached", "src/a"]);
 	expect((await go()).stdout).toBe("read | three\n");
+});
+
+test.if(posix)("a task setting cpu_features replays a pass only on hosts with the same CPU features", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml":
+			'[tests.keyed]\ntier = "pr"\nrun = "echo keyed"\ncpu_features = true\n' +
+			'[tests.plain]\ntier = "pr"\nrun = "echo plain"\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	let features = ["avx2", "sse4_2"];
+	const go = async () => {
+		const out = await runIn(dir, { all: true, cache: true }, env, undefined, undefined, undefined, () => features);
+		expect(out.code, out.stderr).toBe(0);
+		return ran(out);
+	};
+	expect(await go()).toEqual(["keyed | keyed", "plain | plain"]);
+	expect(await go()).toEqual([]);
+	// A host lacking one feature runs the opted-in task again, and still replays the other.
+	features = ["sse4_2"];
+	expect(await go()).toEqual(["keyed | keyed"]);
+	expect(await go()).toEqual([]);
+	features = ["avx2", "sse4_2"];
+	expect(await go()).toEqual([]);
 });
 
 test.if(posix)("a pass is not recorded if Git starts or stops tracking an input while the task runs", async () => {
