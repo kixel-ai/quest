@@ -34,8 +34,8 @@ function installed(): { env: NodeJS.ProcessEnv; target: Target } {
 	writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [{ hooks: [user] }] } }));
 	const target: Target = { kind: "codex", name: "Codex", path, hooks: CODEX_HOOKS };
 	setup(target);
-	const user = tempDir();
-	return { env: { HOME: user, USERPROFILE: user, CODEX_HOME: home }, target };
+	const profile = tempDir();
+	return { env: { HOME: profile, USERPROFILE: profile, CODEX_HOME: home }, target };
 }
 
 /** Codex's `hooks/list` for `path` as installed: the user's hook first, then Quest's, each trusted. */
