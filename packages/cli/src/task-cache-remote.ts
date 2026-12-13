@@ -121,8 +121,16 @@ function actionsToken(value: string): ActionsToken {
 type Operation = "OIDC request" | "lookup" | "download" | "upload";
 type Send = (label: string, operation: Operation, url: string | URL, init: RequestInit) => Promise<Response>;
 
+/**
+ * A cache endpoint that did not answer (transport error, timeout, or HTTP 5xx): the run warns, stops asking it, and
+ * misses (or falls back) instead of failing. Auth, configuration, and storage-URL errors stay plain `Error`s.
+ */
+class Unavailable extends Error {}
+
 function unreachable(label: string, operation: Operation): Error {
-	return new Error(`${label} ${operation} did not complete; use --no-remote-cache to run with disk only`);
+	const message = `${label} ${operation} did not complete; use --no-remote-cache to run with disk only`;
+	// GitHub's OIDC endpoint is not a cache endpoint, so its failures stay loud.
+	return operation === "OIDC request" ? new Error(message) : new Unavailable(message);
 }
 
 async function receive(label: string, operation: Operation, response: Response, limit: number): Promise<string | null> {
@@ -250,7 +258,8 @@ export interface RemoteTaskCache {
 const discard = (response: Response) => response.body?.cancel().catch(() => {});
 
 function refused(label: string, operation: string, status: number): Error {
-	return new Error(`${label} ${operation} failed (HTTP ${status}); use --no-remote-cache to run with disk only`);
+	const message = `${label} ${operation} failed (HTTP ${status}); use --no-remote-cache to run with disk only`;
+	return status >= 500 ? new Unavailable(message) : new Error(message);
 }
 
 /**
@@ -329,10 +338,20 @@ async function server(
 
 	// Whether Kixel Quest serves this repository, until a public lookup learns its owner is not allowlisted (e.g. a
 	// fork): HTTP 404 JSON to an anonymous or org-token caller, 403 JSON to an Actions OIDC token. The run then misses
-	// remotely and publishes nothing, rather than failing. Any other server's refusal fails the run.
+	// remotely and publishes nothing, rather than failing. Any other server's refusal fails the run. An unavailable
+	// server is likewise skipped for the rest of the run, so later lookups and uploads do not each wait out a timeout.
 	let served = true;
+	const degrade = (error: unknown) => {
+		if (!(error instanceof Unavailable)) throw error;
+		if (served) io.stderr(`quest: skipping the ${at.label} for the rest of this run: ${error.message}\n`);
+		served = false;
+	};
 	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
 		const all: (RemoteHit | null)[] = [];
+		await batches(units, all).catch(degrade);
+		return [...all, ...units.slice(all.length).map(() => null)];
+	};
+	const batches = async (units: TaskUnit[], all: (RemoteHit | null)[]) => {
 		for (let i = 0; i < units.length && served; i += TASK_LOOKUP_LIMIT) {
 			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
 			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
@@ -363,7 +382,6 @@ async function server(
 				);
 			}
 		}
-		return [...all, ...units.slice(all.length).map(() => null)];
 	};
 
 	const writer = (auth?.kind === "oidc" || auth?.kind === "host") && auth.write ? auth : undefined;
@@ -386,9 +404,11 @@ async function server(
 						);
 						return;
 					}
-					const response = await post("upload", body);
-					const text = await receive(at.label, "upload", response, CONTROL_LIMIT);
-					if (!response.ok) throw refused(at.label, "upload", response.status);
+					const response = await post("upload", body).catch(degrade);
+					if (response === undefined) return;
+					const text = await receive(at.label, "upload", response, CONTROL_LIMIT).catch(degrade);
+					if (text === undefined) return;
+					if (!response.ok) return degrade(refused(at.label, "upload", response.status));
 					const answer = JSON.parse(text ?? "null") as { stored?: unknown } | null;
 					if (answer?.stored !== true) throw new Error(`${at.label} did not confirm storing the pass`);
 				};

@@ -3573,7 +3573,7 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 });
 
 test.if(posix)(
-	"corrupt remote passes rerun, failed uploads stay uncached on disk, and remote errors fail loud without leaking signed URLs",
+	"corrupt remote passes rerun, refused uploads stay uncached on disk, and an unavailable cache warns once without leaking signed URLs",
 	async () => {
 		const { dir, producer, reader, calls, fetch, passes, setLookupStatus, setUploadStatus } =
 			remoteFixture("private");
@@ -3596,39 +3596,54 @@ test.if(posix)(
 		expect(rerun.stdout).toContain("ran");
 		expect(calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup", "download"]);
 
-		// Failed upload aborts and leaves local disk empty so a retry can publish.
+		// A refused upload aborts and leaves local disk empty so a retry can publish.
+		setUploadStatus(401);
+		const refusedHost = { ...host(), ...producer };
+		await expect(runIn(dir, { all: true, cache: true }, refusedHost, undefined, undefined, fetch)).rejects.toThrow(
+			"upload failed (HTTP 401)",
+		);
+		expect(cachedPasses(refusedHost)).toEqual([]);
+
+		// An unavailable upload warns once and still writes the pass to local disk.
+		const warning = "quest: skipping the Kixel Quest task cache for the rest of this run";
 		setUploadStatus(503);
 		const failedHost = { ...host(), ...producer };
-		await expect(runIn(dir, { all: true, cache: true }, failedHost, undefined, undefined, fetch)).rejects.toThrow(
-			"upload failed (HTTP 503)",
-		);
-		expect(cachedPasses(failedHost)).toEqual([]);
+		const failed = await runIn(dir, { all: true, cache: true }, failedHost, undefined, undefined, fetch);
+		expect(failed.code, failed.stderr).toBe(0);
+		expect(failed.stderr.split(warning)).toHaveLength(2);
+		expect(failed.stderr).toContain("upload failed (HTTP 503)");
+		expect(cachedPasses(failedHost)).toHaveLength(1);
 
-		// Failed active lookup aborts with --no-remote-cache hint.
+		// An unavailable lookup runs the task locally, and the writer then skips uploading to it.
 		setUploadStatus(null);
 		setLookupStatus(503);
-		await expect(
-			runIn(dir, { all: true, cache: true }, { ...host(), ...reader }, undefined, undefined, fetch),
-		).rejects.toThrow("lookup failed (HTTP 503)");
+		const lookupBefore = calls.length;
+		const downHost = { ...host(), ...producer };
+		const down = await runIn(dir, { all: true, cache: true }, downHost, undefined, undefined, fetch);
+		expect(down.code, down.stderr).toBe(0);
+		expect(down.stdout).toContain("ran");
+		expect(down.stderr.split(warning)).toHaveLength(2);
+		expect(calls.slice(lookupBefore).map((c) => c.op)).toEqual(["lookup"]);
+		expect(cachedPasses(downHost)).toHaveLength(1);
 
-		// Transport failure on download hides the signed URL while pointing to --no-remote-cache.
+		// A download transport failure misses, and its warning hides the signed URL.
 		setLookupStatus(null);
 		const broken = (async (input: string | URL, init?: RequestInit) => {
 			if (String(input).startsWith(TASK_STORAGE)) throw new Error(`${input}&X-Amz-Signature=secret timed out`);
 			return fetch(input, init);
 		}) as typeof globalThis.fetch;
-		const error = await runIn(
+		const missed = await runIn(
 			dir,
 			{ all: true, cache: true },
 			{ ...host(), ...reader },
 			undefined,
 			undefined,
 			broken,
-		).catch((err: Error) => err);
-		expect(error).toBeInstanceOf(Error);
-		expect(String(error)).toContain("download");
-		expect(String(error)).toContain("--no-remote-cache");
-		expect(String(error)).not.toContain("X-Amz-Signature=secret");
+		);
+		expect(missed.code, missed.stderr).toBe(0);
+		expect(missed.stdout).toContain("ran");
+		expect(missed.stderr).toContain(`${warning}: Kixel Quest task cache download did not complete`);
+		expect(missed.stderr).not.toContain("X-Amz-Signature=secret");
 	},
 );
 
@@ -3830,6 +3845,16 @@ test.if(posix)(
 			{ op: "download", auth: null },
 		]);
 
+		// An unavailable host server falls back to Kixel Quest's hit with one warning.
+		server.setStatus(503);
+		const fellBack = await run(fallback);
+		expect(fellBack.code, fellBack.stderr).toBe(0);
+		expect(fellBack.stderr).toContain("quest: cached (hit) check\n");
+		expect(fellBack.stderr).toContain(
+			"quest: skipping the task cache at http://[fd7a:115c:a1e0::7]/cache for the rest of this run",
+		);
+		server.setStatus(null);
+
 		// Kixel Quest's hits must be its presigned storage objects, never its own origin.
 		const ownUrls = (async (input: string | URL, init?: RequestInit) => {
 			const response = await server.fetch(input, init);
@@ -3882,70 +3907,109 @@ test.if(posix)(
 	},
 );
 
-test.if(posix)("cache server URLs refuse plain public HTTP, and configured servers fail loud", async () => {
-	const { dir, fetch: inner } = remoteFixture("public");
-	const server = hostCache(inner, "https://cache.example");
-	const run = (env: NodeJS.ProcessEnv) =>
-		runIn(
-			dir,
-			{ all: true, cache: true },
-			{ XDG_CACHE_HOME: tempDir(), ...env },
-			undefined,
-			undefined,
-			server.fetch,
-		);
-	for (const url of ["http://cache.example", "http://100.128.0.1", "http://[fd7a:115c:a1e1::1]", "http://localhost"])
-		await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
-			"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
-		);
-	await expect(
-		run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
-	).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
+test.if(posix)(
+	"cache server URLs refuse plain public HTTP, refusals fail loud, and unavailable servers degrade",
+	async () => {
+		const { dir, fetch: inner } = remoteFixture("public");
+		const server = hostCache(inner, "https://cache.example");
+		const run = (env: NodeJS.ProcessEnv) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...env },
+				undefined,
+				undefined,
+				server.fetch,
+			);
+		for (const url of [
+			"http://cache.example",
+			"http://100.128.0.1",
+			"http://[fd7a:115c:a1e1::1]",
+			"http://localhost",
+		])
+			await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
+				"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
+			);
+		await expect(
+			run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
+		).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
 
-	// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
-	expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
-	expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
-	for (const status of [401, 403, 404, 503]) {
-		server.setStatus(status);
-		await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
-			`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
-		);
-	}
-	// A hit outside the server's base path is refused, before its token is sent there.
-	server.setStatus(null);
-	const based = hostCache(inner, "https://cache.example/cache");
-	const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
-	const call = (fetch: typeof globalThis.fetch) =>
-		runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
-	expect((await call(based.fetch)).code).toBe(0);
-	const escaping = (async (input: string | URL, init?: RequestInit) => {
-		const response = await based.fetch(input, init);
-		if (!String(input).endsWith("/tasks/lookup")) return response;
-		return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
-	}) as typeof globalThis.fetch;
-	await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
-	expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
+		// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
+		expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
+		expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
+		for (const status of [401, 403, 404]) {
+			server.setStatus(status);
+			await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
+				`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
+			);
+		}
+		// An unavailable one warns and runs the task locally.
+		for (const status of [502, 503]) {
+			server.setStatus(status);
+			const down = await run({ QUEST_TASK_CACHE_URL: "https://cache.example" });
+			expect(down.code, down.stderr).toBe(0);
+			expect(down.stdout).toContain("ran");
+			expect(down.stderr).toContain(
+				`quest: skipping the task cache at https://cache.example for the rest of this run: task cache at https://cache.example lookup failed (HTTP ${status})`,
+			);
+		}
+		// A hit outside the server's base path is refused, before its token is sent there.
+		server.setStatus(null);
+		const based = hostCache(inner, "https://cache.example/cache");
+		const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
+		const call = (fetch: typeof globalThis.fetch) =>
+			runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
+		expect((await call(based.fetch)).code).toBe(0);
+		const escaping = (async (input: string | URL, init?: RequestInit) => {
+			const response = await based.fetch(input, init);
+			if (!String(input).endsWith("/tasks/lookup")) return response;
+			return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
+		}) as typeof globalThis.fetch;
+		await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
+		expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
 
-	// So does a fallback's.
-	const failing = (async (input: string | URL, init?: RequestInit) =>
-		new URL(String(input)).origin === "https://kixel.quest"
-			? Response.json({ error: "down" }, { status: 503 })
-			: server.fetch(input, init)) as typeof globalThis.fetch;
-	await expect(
-		runIn(
-			dir,
-			{ all: true, cache: true },
-			{
-				XDG_CACHE_HOME: tempDir(),
-				QUEST_TASK_CACHE_URL: "https://cache.example",
-				QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
-			},
-			undefined,
-			undefined,
-			failing,
-		),
-	).rejects.toThrow("Kixel Quest task cache lookup failed (HTTP 503)");
-});
+		// A fallback's refusal stops the run too.
+		server.setStatus(null);
+		const withFallback = {
+			QUEST_TASK_CACHE_URL: "https://cache.example",
+			QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+		};
+		const answering = (status: number | null, primaryDown: boolean) =>
+			(async (input: string | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				if (url.origin === "https://cache.example" && primaryDown) throw new Error("connection refused");
+				if (url.origin === "https://kixel.quest" && status !== null)
+					return Response.json({ error: "down" }, { status });
+				return server.fetch(input, init);
+			}) as typeof globalThis.fetch;
+		const fallbackRun = (fetch: typeof globalThis.fetch) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...withFallback },
+				undefined,
+				undefined,
+				fetch,
+			);
+		await expect(fallbackRun(answering(403, false))).rejects.toThrow(
+			"Kixel Quest task cache lookup failed (HTTP 403)",
+		);
+
+		// An unavailable primary falls back, and with every server unavailable the run warns once per server and runs
+		// locally.
+		const primaryWarning = "quest: skipping the task cache at https://cache.example for the rest of this run";
+		const fallbackWarning = "quest: skipping the Kixel Quest task cache for the rest of this run";
+		const fellBack = await fallbackRun(answering(null, true));
+		expect(fellBack.code, fellBack.stderr).toBe(0);
+		expect(fellBack.stderr.split(primaryWarning)).toHaveLength(2);
+		expect(fellBack.stderr).not.toContain(fallbackWarning);
+		const allDown = await fallbackRun(answering(503, true));
+		expect(allDown.code, allDown.stderr).toBe(0);
+		expect(allDown.stdout).toContain("ran");
+		expect(allDown.stderr.split(primaryWarning)).toHaveLength(2);
+		expect(allDown.stderr.split(fallbackWarning)).toHaveLength(2);
+	},
+);
 
 test.if(posix)(
 	"dev-shell env cache hits across rotating secrets and sessions, merges live credentials and mbx shim, invalidates on drvPath, recovers from corruption, and honors opt-outs",
