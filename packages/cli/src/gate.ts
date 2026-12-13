@@ -727,8 +727,8 @@ function wake(
 	ms: number,
 	signal: AbortSignal,
 ): Promise<void> {
-	signal.throwIfAborted();
 	return new Promise((resolve, reject) => {
+		if (signal.aborted) return reject(signal.reason);
 		let watcher: FSWatcher | undefined;
 		const done = (error?: unknown) => {
 			clearTimeout(timer);
@@ -978,7 +978,8 @@ export async function admit(
 			return true;
 		}
 		waiting?.(reason);
-		await host.sleep(POLL_MS, signal, ledger.version);
+		// Only a publish can make room in the queue; a memory waiter would spend a reading, a spawn on macOS, per publish.
+		await host.sleep(POLL_MS, signal, reason === "queue" ? ledger.version : undefined);
 		// A clock stepped backward measures no wait.
 		waited[reason] += Math.max(0, host.now() - now);
 		return false;

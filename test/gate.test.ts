@@ -600,9 +600,17 @@ test("a waiting caller wakes as soon as another publishes, rather than after its
 	const { version } = host.ledger();
 	// An hour-long poll, which the test's timeout would fail, so only a publish can end these.
 	const hour = 60 * 60_000;
-	const waiters = Array.from({ length: 5 }, () => host.sleep(hour, signal, version));
-	expect(other.publish(other.ledger(), [])).toBe(true);
-	await Promise.all(waiters);
+	let woke = false;
+	const waiters = Promise.all(Array.from({ length: 5 }, () => host.sleep(hour, signal, version))).then(() => {
+		woke = true;
+	});
+	// Bun can miss directory events while starting a watcher, where the poll would wake the caller, so publish until
+	// the watch reports one.
+	while (!woke) {
+		expect(other.publish(other.ledger(), [])).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	await waiters;
 	// A publish before the wait began, as between a caller's read and its sleep, wakes it at once.
 	await host.sleep(hour, signal, version);
 });

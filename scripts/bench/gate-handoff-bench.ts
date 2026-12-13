@@ -49,20 +49,20 @@ if ((mode !== "watch" && mode !== "poll") || !(waiters > 0) || !(publishes > 0))
 }
 
 const directory = mkdtempSync(join(tmpdir(), "quest-gate-handoff."));
+const host = fileHost(directory);
+host.publish(host.ledger(), []);
+const children = Array.from({ length: waiters }, () => {
+	const child = spawn(
+		process.execPath,
+		[fileURLToPath(import.meta.url), "waiter", directory, mode, String(publishes)],
+		{
+			stdio: ["ignore", "pipe", "inherit"],
+		},
+	);
+	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	return { child, lines };
+});
 try {
-	const host = fileHost(directory);
-	host.publish(host.ledger(), []);
-	const children = Array.from({ length: waiters }, () => {
-		const child = spawn(
-			process.execPath,
-			[fileURLToPath(import.meta.url), "waiter", directory, mode, String(publishes)],
-			{
-				stdio: ["ignore", "pipe", "inherit"],
-			},
-		);
-		const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-		return { child, lines };
-	});
 	for (const { lines } of children) await lines.next();
 
 	const published = new Map<number, number>();
@@ -97,5 +97,6 @@ try {
 			`waiter CPU ${(cpu / publishes).toFixed(1)} ms per publish (${cpu.toFixed(0)} ms total)`,
 	);
 } finally {
+	for (const { child } of children) child.kill();
 	rmSync(directory, { recursive: true, force: true });
 }
