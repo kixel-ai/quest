@@ -2625,16 +2625,24 @@ function failure(
 	return new Error(message);
 }
 
+/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+export class UnreviewedError extends Error {
+	constructor() {
+		super("the reviewer did not review the head; no completed verdict");
+	}
+}
+
 /**
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
  * and settling each of the last round's `earlier` findings, numbered from `first`, exactly once.
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
+	// Checked before any other field, so no reply saying it did not review reaches a repair turn.
+	if (fields?.reviewed === false) throw new UnreviewedError();
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0))
-		throw new Error("the reviewer did not review the head; no completed verdict");
+	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0)) throw new UnreviewedError();
 	const score = fields!.score;
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
@@ -3041,6 +3049,24 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 			"Read no files and run no commands: the review above already holds every finding, its severity, and the score.",
 		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in `earlier`, as your review did,")] : []),
 		REPORT,
+	].join("\n\n");
+}
+
+/** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
+export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
+	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
+	return [
+		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
+		"Read no files, run no commands, and do not review again: report the review you already completed as JSON " +
+			"matching exactly this schema, with its field names as given:\n\n" +
+			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
+		...(earlier > 0
+			? [
+					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
+						"with a `disposition` and a `reason`, and for each one left `open`, report a finding above low whose " +
+						"`carries` is that number.",
+				]
+			: []),
 	].join("\n\n");
 }
 
@@ -4873,6 +4899,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		return done;
 	};
 	let reply: Reply;
+	let checked: Verdict;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
@@ -4916,6 +4943,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = reply.session;
 		}
+		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
+		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
+		// review the head fails closed, since a reformat would only invent a verdict.
+		try {
+			checked = verdict(reply, earlier.length, first);
+		} catch (error) {
+			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
+			const prompt = repairPrompt(error.message, replySchema, earlier.length, first);
+			reply = await step(reviewer.resume(context, session, prompt), "findings");
+			try {
+				checked = verdict(reply, earlier.length, first);
+			} catch (repaired) {
+				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+			}
+		}
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
@@ -4934,7 +4977,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	}
 	// Either turn that failed threw, so a session is open here.
 	const sessionId = session!;
-	const { score, rationale, recommendation, findings: all, earlier: answers } = verdict(reply, earlier.length, first);
+	const { score, rationale, recommendation, findings: all, earlier: answers } = checked;
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");

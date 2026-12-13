@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -119,6 +119,94 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 	const unscored = await quest("--root", s.repo, "review");
 	expect(unscored.code).toBe(1);
 	expect(unscored.stderr).toContain("no score from 0 to 10");
+	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+});
+
+fakes("a malformed reply gets one schema-only repair turn in the same session", async () => {
+	const s = setup();
+	const repairs = () => s.calls().filter(({ stdin }) => stdin.includes("<validation-error>"));
+	const state = join(s.repo, ".git");
+	stubEnv("FAKE_REPLY", "Looks good to me.");
+	stubEnv(
+		"FAKE_REPAIR",
+		JSON.stringify({ score: 8, rationale: "Fix it.", recommendation: null, findings: [FINDING] }),
+	);
+	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	expect(repairs()).toHaveLength(1);
+	for (const { stdin } of repairs()) {
+		expect(stdin).toContain("is not JSON");
+		expect(stdin).toContain('"required"');
+		expect(stdin).not.toContain("by its `finding` number");
+	}
+	const rounds = JSON.parse(first.stdout).rounds as Round[];
+	expect(rounds).toMatchObject([{ reviewer: "claude", findings: [{ title: FINDING.title }] }]);
+	// The report turn and its repair both count under the session's findings.
+	expect(rounds[0]!.usage.filter(({ turn }) => turn === "findings")).toHaveLength(2);
+	expect(repairs()[0]!.argv).toContain(rounds[0]!.session);
+
+	// A later round's reply that names its fields its own way is repaired too.
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	const renamed = { number: 1, status: "fixed", reason: "Fixed." };
+	const settled = (finding: number, disposition: string) => ({ finding, disposition, reason: "Checked." });
+	const kept = { ...FINDING, carries: null };
+	const reply = (earlier: unknown[], findings: unknown[] = [kept]) =>
+		JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings, earlier });
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	stubEnv("FAKE_REPAIR", reply([settled(1, "fixed")]));
+	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses, "--json");
+	expect(later.code, later.stderr).toBe(0);
+	expect(repairs()).toHaveLength(2);
+	expect(repairs()[1]!.stdin).toContain("earlier entry 1 does not match the schema");
+	expect(repairs()[1]!.stdin).toContain("findings 1 exactly once");
+	expect((JSON.parse(later.stdout).rounds as Round[]).map(({ round }) => round)).toEqual([2]);
+
+	// A repair that is JSON but still misnumbers the earlier findings, or keeps one open uncarried, fails without
+	// saving the round.
+	write(s.repo, "src/lib.ts", "export const x = 5;\n");
+	git(s.repo, "commit", "-qam", "again");
+	const saved = readFileSync(sessionFile(state, "feature"), "utf8");
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	for (const [repair, error] of [
+		[reply([settled(7, "fixed")]), "does not settle each of the last round's 1 finding(s) once"],
+		[reply([settled(1, "open")]), "keeps earlier finding(s) 1 open but its findings above low carry none"],
+	] as const) {
+		stubEnv("FAKE_REPAIR", repair);
+		const broken = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+		expect(broken.code).toBe(1);
+		expect(broken.stderr).toContain(error);
+		expect(readFileSync(sessionFile(state, "feature"), "utf8")).toBe(saved);
+	}
+	expect(repairs()).toHaveLength(4);
+
+	// A reviewer that says it did not review the head fails closed, with no repair turn to invent a verdict.
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, score: 9, rationale: "Unread.", findings: [] }));
+	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(unread.code).toBe(1);
+	expect(unread.stderr).toContain("did not review");
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Could not read the change." }));
+	const bare = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(bare.code).toBe(1);
+	expect(bare.stderr).toContain("did not review");
+	expect(repairs()).toHaveLength(4);
+	// A repair that still fails names both replies' errors.
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	stubEnv("FAKE_REPAIR", "Still prose.");
+	const twice = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(twice.code).toBe(1);
+	expect(twice.stderr).toContain("is not JSON after a repair turn (first reply: the reviewer's earlier entry 1");
+	expect(repairs()).toHaveLength(5);
+
+	// Codex resumes its session for the repair too.
+	const other = setup();
+	stubEnv("FAKE_REPLY", "Looks good to me.");
+	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
+	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
+	expect(codex.code, codex.stderr).toBe(0);
+	expect(other.calls().filter(({ stdin }) => stdin.includes("<validation-error>"))[0]!.argv).toContain("resume");
 });
 
 test("the verdict is checked field by field, settling each earlier finding once", () => {
