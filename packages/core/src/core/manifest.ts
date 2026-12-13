@@ -4,7 +4,7 @@
 import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
-import { matches, patternError } from "./risk";
+import { matches, patternError } from "./paths";
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
@@ -130,6 +130,8 @@ export interface ManifestRepo {
 	 * Set false when a custom `shellHook` reads mutable untracked files outside the derivation.
 	 */
 	shellEnvCache: boolean;
+	/** Whether a task gets `CI` unless its own `ci` says otherwise; true unless set. */
+	ci: boolean;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -139,13 +141,15 @@ const FLAKE_FILES = ["flake.nix", "flake.lock"];
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
  * prerequisite that runs only when a selected test needs to execute after it, or `--only` names it.
  */
-export interface ManifestTask {
+export type ManifestTask = {
 	name: string;
 	kind: "test" | "setup";
 	/** A test's tier; null for a setup step, which runs in whatever tier pulls it in. */
 	tier: TaskTier | null;
 	/** A test's phase, `main` unless set; null for a setup step, which runs in the phase of the tests after it. */
 	phase: TaskPhase | null;
+	/** The labels `quest test --tag` selects a test by, such as `check`; none for a setup step. */
+	tags: string[];
 	/** The Bash script the task runs from the repository root. */
 	run: string;
 	/** The tasks that must pass first, which a run of this one also runs. */
@@ -162,8 +166,6 @@ export interface ManifestTask {
 	os: Host[];
 	/** What a runner's host needs beyond the OS, such as `kvm`, for a dispatcher to route on. */
 	capabilities: string[];
-	/** Whether the task runs in the repository's Nix dev shell. */
-	nix: boolean;
 	/**
 	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
 	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
@@ -174,6 +176,8 @@ export interface ManifestTask {
 	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
 	excludeUnits: string[];
+	/** Extra input patterns by workspace member, also read by its dependents. */
+	unitInputs: Record<string, string[]>;
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
@@ -193,11 +197,16 @@ export interface ManifestTask {
 	 * locate or authorize rather than change a result; every other task gets the caller's whole environment.
 	 */
 	pass: string[];
+	/**
+	 * Whether the task gets the caller's or dev shell's `CI`, which its digest then records: true unless it or
+	 * `[repo] ci` sets false, which lets hosts and CI runners share its passes.
+	 */
+	ci: boolean;
 	/** The JUnit XML report the task writes, from the repository root, or null. */
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
 	metrics: string | null;
-}
+} & ({ nix: true; devShell: string } | { nix: false; devShell: null });
 
 /** A manifest, or every reason it cannot be read. */
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
@@ -210,7 +219,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache"];
+const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache", "ci"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -220,14 +229,17 @@ const SETUP_KEYS = [
 	"os",
 	"capabilities",
 	"nix",
+	"dev_shell",
 	"workspace",
 	"exclude_units",
+	"unit_inputs",
 	"environment",
 	"pass",
+	"ci",
 	"junit",
 	"metrics",
 ];
-const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "paths", "cache", "release_gate"];
+const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
 /** Each kind's table in quest.toml. */
@@ -333,7 +345,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 			continue;
 		}
 		for (const [name, table] of Object.entries(tables)) {
-			const task = readTask(read, kind, name, table);
+			const task = readTask(read, kind, name, table, repo.ci);
 			if (task === null) continue;
 			// One name space, so an `after` entry names one task.
 			if (tasks.some((other) => other.name === name))
@@ -371,6 +383,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		invalidateAll: [],
 		shell: [],
 		shellEnvCache: true,
+		ci: true,
 	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
@@ -390,6 +403,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);
 	if (table.shell_env_cache !== undefined)
 		repo.shellEnvCache = read.boolean("[repo] shell_env_cache", table.shell_env_cache) ?? repo.shellEnvCache;
+	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
 	return repo;
 }
 
@@ -488,7 +502,14 @@ function readFmt(read: Reader, table: unknown): ManifestFmt | null {
 	return readCommand(read, "[fmt]", table, []);
 }
 
-function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table: unknown): ManifestTask | null {
+function readTask(
+	read: Reader,
+	kind: ManifestTask["kind"],
+	name: string,
+	table: unknown,
+	/** `[repo] ci`, which a task's own `ci` overrides. */
+	ci: boolean,
+): ManifestTask | null {
 	const where = header({ kind, name });
 	if (!NAME.test(name)) read.problem(where, "a task name holds only letters, digits, `_`, and `-`");
 	if (!isTable(table)) {
@@ -511,6 +532,13 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		else read.problem(field("phase"), `expected one of ${TASK_PHASES.join(", ")}`);
 	}
 	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
+	let devShell = "default";
+	if (table.dev_shell !== undefined) {
+		if (!nix) read.problem(field("dev_shell"), "cannot select a dev shell with `nix = false`");
+		else if (typeof table.dev_shell !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(table.dev_shell))
+			read.problem(field("dev_shell"), "expected a single Nix attribute name, such as `rust`");
+		else devShell = table.dev_shell;
+	}
 
 	const list = (key: string, parse: (where: string, value: unknown) => string[]) =>
 		table[key] === undefined ? [] : parse(field(key), table[key]);
@@ -519,6 +547,11 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		kind,
 		tier: kind === "setup" ? null : (tier ?? "pr"),
 		phase: kind === "setup" ? null : phase,
+		tags: list("tags", (where, value) => {
+			const tags = read.labels(where, value);
+			if (Array.isArray(value) && value.length === 0) read.problem(where, "expected at least one tag");
+			return tags;
+		}),
 		run,
 		after: list("after", (where, value) => read.list(where, value, () => null)),
 		// A setup step's own inputs select only its consumers, through `after`.
@@ -528,9 +561,10 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		caches: list("caches", (where, value) => read.labels(where, value)),
 		os,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
-		nix,
+		...(nix ? { nix, devShell } : { nix, devShell: null }),
 		workspace: null,
 		excludeUnits: [],
+		unitInputs: Object.create(null),
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
 		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
 		// reused pass would skip each. A deterministic nightly test may still opt in, so a `main` nightly's passes serve
@@ -552,9 +586,21 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 						: null,
 			),
 		),
+		ci: table.ci === undefined ? ci : (read.boolean(field("ci"), table.ci) ?? ci),
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
+	// A task that strips `CI` cannot also ask for it.
+	if (!task.ci) {
+		const from =
+			table.ci === undefined
+				? "`[repo] ci = false` strips; set `ci = true` here to keep it"
+				: "`ci = false` strips";
+		if (task.pass.some((name) => name.toUpperCase() === "CI"))
+			read.problem(field("pass"), `names \`CI\`, which ${from}`);
+		if (Object.keys(task.environment).some((name) => name.toUpperCase() === "CI"))
+			read.problem(field("environment"), `sets \`CI\`, which ${from}`);
+	}
 	if (kind === "test" && table.release_gate !== undefined) {
 		const gate = read.boolean(field("release_gate"), table.release_gate);
 		if (tier !== "nightly")
@@ -574,6 +620,16 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			UNIT_PATTERN.test(item) ? null : "expected a unit name, with `*` and `?` wildcards",
 		);
 		if (task.workspace === null) read.problem(field("exclude_units"), "applies only to a task with `workspace`");
+	}
+	if (table.unit_inputs !== undefined) {
+		const at = field("unit_inputs");
+		if (task.workspace === null) read.problem(at, "applies only to a task with `workspace`");
+		if (!isTable(table.unit_inputs)) read.problem(at, "expected a table of input patterns by unit name");
+		else
+			for (const [name, patterns] of Object.entries(table.unit_inputs)) {
+				if (read.string(at, name) !== undefined)
+					task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+			}
 	}
 	if (task.workspace !== null) {
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
@@ -723,6 +779,8 @@ export interface TaskPick {
 	tier: TaskTier;
 	/** The tests and setup steps to run whatever their tier or the change, or null to pick tests by tier. */
 	only: readonly string[] | null;
+	/** Keep only the picked tasks carrying any of these tags, before adding what they run after, or null for all. */
+	tags: readonly string[] | null;
 	/** The paths the change touched, both sides of a rename included, or null to pick every task of the tier. */
 	changed: readonly string[] | null;
 	/** The operating systems to run on; a task runs where it lists one of them. */
@@ -734,12 +792,14 @@ export interface TaskPick {
  * also reads the workspace's root files, whose effect on each unit its digest tells.
  */
 function touches(task: ManifestTask, path: string): boolean {
-	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+	const hit = (patterns: string[]) => patterns.some((pattern) => matches(pattern, path));
 	return (
-		(scope === null ||
-			scope.some((pattern) => matches(pattern, path)) ||
+		(task.paths === null ||
+			hit(task.paths) ||
+			hit(task.inputs) ||
+			Object.values(task.unitInputs).some(hit) ||
 			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
-		!task.exclude.some((pattern) => matches(pattern, path))
+		!hit(task.exclude)
 	);
 }
 
@@ -805,7 +865,7 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell:
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
  * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
  * `[repo] shell` path picks every Nix task.
- * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
+ * Throws when `only` names a missing or unsupported task or a requested tag matches no test in the manifest.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
@@ -833,6 +893,13 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
 			tested,
 		);
+	}
+	const tags = pick.tags;
+	if (tags !== null) {
+		// A misspelt tag would otherwise read as no affected test.
+		const unknown = tags.filter((tag) => !manifest.tasks.some((task) => task.tags.includes(tag)));
+		if (unknown.length > 0) throw new Error(`${MANIFEST_FILE}: no test is tagged ${unknown.join(", ")}`);
+		chosen = chosen.filter((task) => task.tags.some((tag) => tags.includes(tag)));
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();

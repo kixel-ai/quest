@@ -48,6 +48,9 @@ beforeAll(async () => {
 				seed: async () => {},
 				resolve: async () => null,
 				culprits: () => {},
+				tagCommit: async () => {
+					throw new Error("unexpected release");
+				},
 				onRef: async () => {},
 			},
 		}),

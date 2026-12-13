@@ -19,14 +19,6 @@ Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI rede
 
 Tests: real measured GitHub-hosted nightly runs on consecutive `main` commits in `moq-dev/moq` or `kixel-ai/rind` showing warm Nix, `mbx`, and remote task-cache hits on unchanged crates/tasks.
 
-## Required
-
-- [Serve the loopback and tailnet HTTP task cache via quest cache serve](/quest/m0/ci/task-cache-serve.md) - prioritized ahead of hosted-nightly rollout to unblock `moq-dev/moq.pro` and `moq-dev/moq` onboarding
-- [Export per-language dev shells from mkFlake and add optional dev_shell key to quest.toml](/quest/m0/ci/per-task-shells.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq.pro` and `moq-dev/moq` onboarding
-- [Pre-key dev-shell derivation lookup in quest test](/quest/m0/ci/dev-shell-eval-prekey.md) - prioritized ahead of hosted-nightly rollout to unblock `moq-dev/moq.pro` per-route `quest test` calls
-- [Distinguish tracked from untracked files in task digests and drift checks](/quest/m0/ci/task-digest-tracked-state.md) - prioritized ahead of hosted-nightly rollout to unblock `moq-dev/moq.pro` Nix route caching and `[tests.package]` caching
-- [Eliminate per-package JS workspace discovery and input-digest overhead in quest test](/quest/m0/ci/js-workspace-cache-overhead.md) - prioritized ahead of hosted-nightly rollout for `moq-dev/moq` warm JS check/test reruns
-
 ## Related
 
 - [Nightly batch](/quest/m0/ci/nightly-batch.md) - rolls out the validated warm hosted nightly pattern

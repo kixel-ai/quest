@@ -4,7 +4,7 @@
 # scripts/setup-mbx.test.ts can exercise both modes offline.
 set -euo pipefail
 
-# packages/cache/src/index.ts mints a key scoped to the shared public bucket for a job its OIDC token names.
+# packages/cache/src/mbx.ts mints a key scoped to the shared public bucket for a job its OIDC token names.
 url=https://kixel.quest/mbx/credentials
 
 # Windows runners' native jq.exe ends lines in CRLF, and $(...) strips only the LF; jq 1.6 has no --binary to stop it.
@@ -21,14 +21,14 @@ fail() {
 if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
     fail "setup-mbx is for GitHub-hosted runners; a self-hosted runner keeps its own cache"
 fi
-case "$WRITE" in true | false) ;; *) fail "mbx-write must be true or false, not '$WRITE'" ;; esac
+case "$WRITE" in "" | true | false) ;; *) fail "mbx-write must be true or false, not '$WRITE'" ;; esac
 
 case "$AUTH" in
     oidc)
-        # Kixel Quest picks the bucket and whether the job writes from the token's claims, so the job names neither.
-        if [ -n "$REMOTE$ENDPOINT$REGION$KEY_ID$SECRET" ] || [ "$WRITE" = true ]; then
-            fail "auth: oidc takes no mbx-remote, mbx-endpoint, mbx-region, keys, or mbx-write; Kixel Quest picks them from the job's token"
+        if [ -n "$REMOTE$ENDPOINT$REGION$KEY_ID$SECRET" ]; then
+            fail "auth: oidc takes no mbx-remote, mbx-endpoint, mbx-region, or keys"
         fi
+        [ "$WRITE" != true ] || fail "auth: oidc refuses mbx-write: true; Kixel Quest decides who can write"
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
             fail "auth: oidc needs the job to grant id-token: write"
         fi
@@ -37,7 +37,11 @@ case "$AUTH" in
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kixel.quest" | jq -er .value | tr -d '\r') ||
             fail "GitHub minted no OIDC token for kixel.quest"
         echo "::add-mask::$token"
-        creds=$(curl -sS --fail-with-body -X POST \
+        post=(-X POST)
+        if [ "$WRITE" = false ]; then
+            post+=(-H 'Content-Type: application/json' --data '{"mode":"read-only"}')
+        fi
+        creds=$(curl -sS --fail-with-body "${post[@]}" \
             -H "Authorization: Bearer $token" "$url") ||
             fail "$url refused the job: $creds"
         # Masked before anything else can print it.
@@ -49,7 +53,10 @@ case "$AUTH" in
         REGION=$(field .region) || fail "$url answered no region"
         mode=$(field .mode) || fail "$url answered no mode"
         case "$mode" in
-            read-write) WRITE=true ;;
+            read-write)
+                [ "$WRITE" != false ] || fail "$url returned a write key when a read-only key was requested"
+                WRITE=true
+                ;;
             read-only) WRITE=false ;;
             *) fail "$url answered an unknown mode '$mode'" ;;
         esac
@@ -63,6 +70,13 @@ case "$AUTH" in
         ;;
     *) fail "auth must be oidc or static, not '$AUTH'" ;;
 esac
+
+# mbx seeds a new manifest from earlier Cargo.lock revisions only before the first writer publishes it.
+if [ "$WRITE" = true ]; then
+    if [ -z "$CHECKOUT_PATH" ] || ! shallow=$(git -C "$CHECKOUT_PATH" rev-parse --is-shallow-repository) || [ "$shallow" != false ]; then
+        fail "mbx writers need full Git history at '$CHECKOUT_PATH'; use actions/checkout with fetch-depth: 0"
+    fi
+fi
 
 {
     echo "AWS_ACCESS_KEY_ID=$KEY_ID"

@@ -131,17 +131,22 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages = with pkgs; [
-            # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
-            # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
-            nodejs_24
-            # Exports and prices `quest usage`'s sessions.
-            token-max.packages.${system}.default
-            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-            time
-            # The visibility server's database, which packages/server's tests start a throwaway copy of.
-            clickhouse
-          ];
+          shell.packages =
+            with pkgs;
+            [
+              # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
+              # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
+              nodejs_24
+              # Exports and prices `quest usage`'s sessions.
+              token-max.packages.${system}.default
+              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+              time
+              # The visibility server's database, which packages/server's tests start a throwaway copy of.
+              clickhouse
+            ]
+            # The node_modules hook's lock, which `lib.mkFlake`'s util-linux provides on Linux.
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ flock ];
+          shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
           # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
@@ -212,6 +217,10 @@
                   }
                 );
                 rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
+                mixed = extra: (fixtureOf rustSrc ({ ts = true; } // extra)).devShells.${system};
+                languages = mixed { };
+                otherRust = mixed { rust.profile = "default"; };
+                otherCli = mixed { overlays = [ (_: _: { gh = pkgs.hello; }) ]; };
                 tsBiomeFixture = fixtureOf tsBiomeSrc {
                   fmt = {
                     settings.formatter.biome.excludes = [ "gen/**" ];
@@ -232,6 +241,18 @@
               assert fixture.checks.${system} ? quest;
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
+              # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.
+              assert languages.js.drvPath == otherRust.js.drvPath;
+              assert languages.rust.drvPath != otherRust.rust.drvPath;
+              assert languages.js.drvPath == otherCli.js.drvPath;
+              assert languages.default.drvPath != otherCli.default.drvPath;
+              assert builtins.elem (pkgs.lib.getName pkgs.shellcheck) (
+                map pkgs.lib.getName languages.lint.nativeBuildInputs
+              );
+              assert builtins.elem "uv" (
+                map pkgs.lib.getName (fixtureOf pySrc { }).devShells.${system}.py.nativeBuildInputs
+              );
+              assert !((fixtureOf rustSrc { rust = false; }).devShells.${system} ? rust);
               # Auto-detection wires language tools and respects explicit overrides.
               assert builtins.elem "rust-minimal" rustNames;
               assert builtins.elem "rust-default" rustDefaultNames;

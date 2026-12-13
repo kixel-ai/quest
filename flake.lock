@@ -53,11 +53,11 @@
     "quest-pinned": {
       "flake": false,
       "locked": {
-        "lastModified": 1796579777,
-        "narHash": "sha256-seVcHRQjcc5Y8LRrHTi1Hbb1vnLfU8Aq0uteCMhEP2w=",
+        "lastModified": 1797120663,
+        "narHash": "sha256-7Wv4Ybjtzfzkh5kcEvlxjk0Zq9B5EDuFbHDHFJIddOE=",
         "owner": "kixel-ai",
         "repo": "quest",
-        "rev": "6e32bb223e495f9cd05d8be9c283f1487ef049f6",
+        "rev": "ddcf38a8353252d4a5964534d878ba83e4b784e3",
         "type": "github"
       },
       "original": {
@@ -123,11 +123,11 @@
         "quest": []
       },
       "locked": {
-        "lastModified": 1796360095,
-        "narHash": "sha256-dKy7YctZQRfIkUmGoCvUd/7FxN85SVdzADq+8d2LcOg=",
+        "lastModified": 1797136178,
+        "narHash": "sha256-JBJ9qjRpeQelMp2lTleOJenwdBHqq6ypaVTP4GZYu0s=",
         "owner": "kixel-ai",
         "repo": "token-max",
-        "rev": "480ad9b5b29471173d152f1095df0a3fa8dd23cb",
+        "rev": "c7bb5b3cb8116a11f3c8c4e53fe225cc65bcf067",
         "type": "github"
       },
       "original": {

@@ -8,32 +8,36 @@ import {
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core/core";
 
-import { type QueryId, queries } from "../dashboards/queries";
+import { type QueryId, parameters, queries } from "../dashboards/queries";
+import { pages } from "../dashboards/pages";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
-/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
+/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
+ * streams by name, then the admitted repositories. */
 const STREAMS = [
 	"breakage_reports",
+	"cache_savings",
 	"ci_runs",
+	"ci_stages",
 	"decisions",
-	"host_metrics",
+	"host_gate_runs",
 	"pulls",
 	"quest_trees",
 	"queue_events",
+	"queue_snapshots",
 	"review_runs",
 	"sessions",
 	"app_repositories",
 ];
 
 let db: Connection;
-let grafana: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let eventAt: number | undefined;
 const cacheToken = "cache-test-token";
@@ -46,27 +50,12 @@ const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVE
 		body: JSON.stringify(body),
 	});
 
-/**
- * A panel's rows as Grafana's user reads them, with the variables `query` sets in URL form and the dashboards' defaults
- * for the rest (All, a 7-day window, spend by repository, authenticated lookups). The query cache would serve a read
- * from before a test's writes, so it is bypassed here; schema.test.ts covers it.
- */
+/** Run the same filters and defaults the dashboard binds. */
 async function data(id: QueryId, query = "") {
-	const variables: Record<string, Value> = {
-		days: "7",
-		dimension: "repository",
-		lookups: "authenticated",
-		repo: ALL,
-		host: ALL,
-		milestone: ALL,
-		state: ALL,
-		...Object.fromEntries(new URLSearchParams(query)),
-	};
-	const response = await send(grafana, interpolate(queries[id].sql, variables), {
+	const response = await send(reader, queries[id].sql, {
+		...parameters(new URLSearchParams(query)),
 		default_format: "JSONCompact",
 		wait_end_of_query: "1",
-		use_query_cache: "0",
-		max_execution_time: "10",
 	});
 	const text = await response.text();
 	expect(response.status, `${id}: ${text}`).toBe(200);
@@ -83,7 +72,7 @@ beforeAll(async () => {
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -122,16 +111,19 @@ test("every panel's query handles an empty store", async () => {
 		expect(result.rows.length, id).toBe(expected);
 	});
 	// Only the admitted repositories have arrived, so every other stream reads as empty rather than missing.
-	const streams = (await data("ingestion")).rows.map(({ stream, events, latest_at }) => [
+	const streams = (await data("ingestion")).rows.map(({ stream, status, events, latest_at }) => [
 		stream,
+		status,
 		events,
 		latest_at !== null,
 	]);
 	expect(streams).toEqual(
-		STREAMS.map((stream) => (stream === "app_repositories" ? [stream, 10, true] : [stream, 0, false])),
+		STREAMS.map((stream) =>
+			stream === "app_repositories" ? [stream, "fresh", 10, true] : [stream, "never-seen", 0, false],
+		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, empty_streams: STREAMS.length - 1 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
 	]);
 });
 
@@ -489,7 +481,27 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		expect.objectContaining({ culprit_url: "https://github.com/kixel-ai/quest/pull/1" }),
 	]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
-		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
+		expect.objectContaining({ landed: 1, dropped: 1 }),
+	]);
+	// The first observed transition was into testing, so its duration has no known previous state.
+	expect((await data("queueWait", filter)).rows).toEqual([]);
+	await insert(db, "queue_events", [
+		{ repository, base: "main", number: 1, candidate: sha(0), state: "queued", at: iso(Date.parse(at) - 3000) },
+		{
+			repository,
+			base: "main",
+			number: 1,
+			candidate: sha(0),
+			state: "landed",
+			at: iso(Date.parse(at) + 5000),
+			duration_ms: 5000,
+		},
+	]);
+	expect((await data("queueWait", filter)).rows).toEqual([
+		expect.objectContaining({ p50_wait_ms: 3000, p95_wait_ms: 3000, max_wait_ms: 3000 }),
+	]);
+	expect((await data("queueBuild", filter)).rows).toEqual([
+		expect.objectContaining({ p50_build_ms: 5000, p95_build_ms: 5000, max_build_ms: 5000 }),
 	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
@@ -742,6 +754,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		session({
 			session: "split",
 			repository,
+			pulls: [1],
 			start: at,
 			cost: 5,
 			complete: false,
@@ -757,6 +770,9 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		}),
 	]);
 	const filter = "?repo=example%2Frules&days=1";
+	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages.overview.quality);
+	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
+	expect(await rows(reader, pages.cost.costs)).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 5 }));
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 6,
@@ -808,7 +824,7 @@ test("the monthly benchmark range rolls up by day while shorter windows keep per
 		const runs = await data("benchmarks", filter + days);
 		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
-		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
+		// Runs sharing a time chart as their mean, giving one point per series and time.
 		const points = await data("benchmarkTrend", filter + days);
 		const keys = points.rows.map((row) => JSON.stringify([row.at, row.benchmark]));
 		expect(new Set(keys).size).toBe(keys.length);
@@ -926,6 +942,7 @@ test("host uploads, late events and record retries reach the distilled operation
 	const start = iso(hour + 1000);
 	const end = iso(hour + 2000);
 	const repository = "example/host-metrics";
+	await admit(db, repository);
 	const sessionId = crypto.randomUUID();
 	const post = async (kind: string, body: unknown, token = HOST_TOKEN) => {
 		const response = await fetch(new URL(`/ingest/${kind}`, server.url), {
@@ -1052,11 +1069,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		cost: 1,
 		complete: true,
 	};
-	const measured = { command: "git status", start, end, exit: 3 };
-	const identified = { groupId: "a".repeat(64), calls: [measured], cpu: 130, shared: true };
-	const historical = { calls: [{ command: "git diff", start, end }], cpu: 200, shared: true };
-	const older = { ...historical, calls: [{ command: "git diff", start: iso(hour + 1100), end }], cpu: 300 };
-	const record = (session: string, parent: string | null, shell: unknown[], models: unknown[] = []) => ({
+	const record = (session: string, parent: string | null, models: unknown[] = []) => ({
 		harness: "codex",
 		session,
 		parent,
@@ -1072,23 +1085,19 @@ test("host uploads, late events and record retries reach the distilled operation
 		end,
 		waits: [],
 		gated: [],
-		shell,
+		shell: null,
 		split: null,
 		routing: null,
 		rulesVersion: "dev",
 	});
 	const records = {
-		repositoryId: 1,
+		repositoryId: repositoryId(repository),
 		records: [
-			record(sessionId, null, [identified, historical], [model]),
-			record("middle", sessionId, []),
-			record("child", "middle", [
-				{ ...identified, calls: [{ ...measured, start: iso(hour + 1200), exit: null }] },
-				historical,
-				older,
-			]),
-			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
-			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
+			record(sessionId, null, [model]),
+			record("middle", sessionId),
+			record("child", "middle"),
+			record("unrelated", null, [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
 		],
 		breakages: [],
 	};
@@ -1278,26 +1287,6 @@ test("host uploads, late events and record retries reach the distilled operation
 			}),
 		]),
 	);
-	expect((await data("shellCpu", filter)).rows).toEqual([
-		expect.objectContaining({
-			attribution: "deduplicated",
-			groups: 2,
-			recorded_copies: 4,
-			cpu_hours: 330 / 3_600_000,
-		}),
-		expect.objectContaining({
-			attribution: "historical shared (ambiguous)",
-			groups: 2,
-			recorded_copies: 2,
-			cpu_hours: 500 / 3_600_000,
-		}),
-	]);
-	expect((await data("shellExits", filter)).rows[0]).toMatchObject({
-		command: "git status",
-		calls: 2,
-		measured_exits: 1,
-		nonzero_exits: 1,
-	});
 	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
@@ -1419,7 +1408,19 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 	]);
 	await insert(db, "review_runs", [reviewRun({ repository: "health/attrib", number: 5, host: "cover-active" })]);
-	await insert(db, "host_metrics", [{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cores: 2 }]);
+	await insert(db, "host_gate_runs", [
+		{
+			person: "dev",
+			host: "cover-active",
+			event_id: "cover",
+			start: minutes(6),
+			end: minutes(5),
+			context: "manual",
+		},
+	]);
+	await insert(db, "cache_savings", [
+		{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cache: "tasks", event_id: "cover", hits: 1 },
+	]);
 	await insert(db, "quota_samples", [
 		{
 			host: "cover-active",
@@ -1465,7 +1466,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 1,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1475,7 +1477,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1485,7 +1488,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 0,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1495,7 +1499,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 1,
 			decisions: 1,
-			host_metrics: 1,
+			gate_runs: 1,
+			cache_savings: 1,
 			quota_samples: 1,
 		},
 		{
@@ -1505,18 +1510,16 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 	]);
 	// The latest heartbeat holds in every window; the windows count only their own.
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([
 		{ days: 1, heartbeats: 1, host_status: "stale" },
@@ -1525,11 +1528,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	]);
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([{ n: 0 }]);
 
@@ -1547,7 +1547,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		sessions: 4,
 		review_runs: 1,
 		decisions: 2,
-		host_metrics: 1,
+		host_gate_runs: 1,
+		cache_savings: 1,
 	});
 	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
 	const latest = (result: typeof before) =>
@@ -1558,9 +1559,15 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
-	const empty = after.rows.filter(({ events }) => events === 0).length;
+	const count = (...statuses: string[]) =>
+		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
 	expect((await data("health", "days=1")).rows).toEqual([
-		{ active_hosts: active, quiet_hosts: quiet, empty_streams: empty },
+		{
+			active_hosts: active,
+			quiet_hosts: quiet,
+			missing_streams: count("never-seen"),
+			partial_streams: count("partial"),
+		},
 	]);
 
 	// Sessions start a day back, so the 7-day window holds them.
@@ -1634,6 +1641,7 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 			session: "t",
 			verdict: "dismiss",
 			irreversible: false,
+			closed: true,
 			reason: "The lock serializes them.",
 		},
 	};
@@ -1652,7 +1660,7 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 				reviewed,
 				spend_per_pr_usd,
 			}));
-	expect(await deltas(ALL)).toEqual([
+	expect(await deltas("")).toEqual([
 		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
 	]);
 	expect(await deltas(b)).toEqual([
@@ -1697,6 +1705,9 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 		"post-review",
 		"merge queue",
 		"total",
+		"review active",
+		"review sessions",
+		"review gap",
 		"iterating",
 		"decision wait",
 		"person wait",
@@ -1709,7 +1720,18 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 	]);
 	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
 	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
-		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+		{
+			pr: "#1",
+			title: "A PR",
+			claim_ms: DAY,
+			implement_ms: null,
+			review_ms: null,
+			review_active_ms: null,
+			review_session_ms: null,
+			review_gap_ms: null,
+			post_review_ms: null,
+			queue_ms: null,
+		},
 	]);
 });
 
@@ -1965,4 +1987,145 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 		[9, "h1", false],
 	]);
 	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
+});
+
+test("subscription-effective cost views apply $200/mo multipliers and leave unlisted models null", async () => {
+	const repo = "sub/cost";
+	await admit(db, repo);
+	const now = Date.now();
+	const when = iso(now - DAY);
+	await insert(db, "sessions", [
+		session({
+			repository: repo,
+			harness: "claude",
+			session: "sub-opus",
+			role: "implementing",
+			size: "M",
+			model: "claude-opus-5-5",
+			effort: "high",
+			pulls: [1],
+			cost: 66.07,
+			models: [
+				{
+					model: "claude-opus-5-5",
+					effort: "high",
+					input: 1000,
+					cache_write: 0,
+					cache_read: 1_000_000,
+					output: 100,
+					cost: 66.07,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+		session({
+			repository: repo,
+			harness: "codex",
+			session: "sub-astra",
+			role: "reviewing",
+			size: "M",
+			model: "gpt-6.3-astra",
+			effort: "medium",
+			pulls: [1],
+			cost: 45.94,
+			models: [
+				{
+					model: "gpt-6.3-astra",
+					effort: "medium",
+					input: 1000,
+					cache_write: 0,
+					cache_read: 1_000_000,
+					output: 100,
+					cost: 45.94,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+		session({
+			repository: repo,
+			harness: "codex",
+			session: "sub-unlisted",
+			role: "reviewing",
+			size: "M",
+			model: "unlisted-model",
+			effort: "low",
+			pulls: [1],
+			cost: 3,
+			models: [
+				{
+					model: "unlisted-model",
+					effort: "low",
+					input: 100,
+					cache_write: 0,
+					cache_read: 0,
+					output: 10,
+					cost: 3,
+					complete: true,
+				},
+			],
+			start: when,
+			end: when,
+		}),
+	]);
+	await insert(db, "review_rounds", [
+		round({
+			repository: repo,
+			number: 1,
+			harness: "codex",
+			session: "sub-astra",
+			model: "gpt-6.3-astra",
+			effort: "medium",
+			findings: 2,
+		}),
+		round({
+			repository: repo,
+			number: 1,
+			harness: "codex",
+			session: "sub-unlisted",
+			model: "unlisted-model",
+			effort: "low",
+			findings: 1,
+		}),
+	]);
+	await insert(db, "finding_outcomes", [
+		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 1, outcome: "fixed" },
+		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
+	]);
+
+	// ui_spend and pulse: $66.07 / 66.07 ($1) + $45.94 / 45.94 ($1) = $2; unlisted-model ($3 API) stays out of sub_spend_usd.
+	const pulse = (await data("pulse", `repo=${encodeURIComponent(repo)}&days=7`)).rows[0]!;
+	expect(pulse.spend_usd).toBeCloseTo(115.01, 2);
+	expect(pulse.sub_spend_usd).toBeCloseTo(2, 2);
+
+	// ui_models: Astra and Opus divide by their $200 multipliers; unlisted yields null and sorts after mapped models.
+	const modelRows = (await data("models")).rows;
+	const astraModel = modelRows.find((r) => r.role === "reviewing" && r.model === "gpt-6.3-astra" && r.size === "M")!;
+	expect(astraModel.sub_spend_usd).toBeCloseTo(1, 2);
+	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
+	expect(unlistedModel.sub_spend_usd).toBeNull();
+
+	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
+	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
+	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
+	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);
+	expect(astraRev.sub_spend_usd).toBeCloseTo(1, 2);
+	expect(astraRev.sub_per_pr_usd).toBeCloseTo(1, 2);
+	expect(astraRev.sub_per_fix_usd).toBeCloseTo(0.5, 2);
+	const unlistedRev = revRows.find((r) => r.model === "unlisted-model")!;
+	expect(unlistedRev.sub_spend_usd).toBeNull();
+	expect(unlistedRev.sub_per_pr_usd).toBeNull();
+
+	// ui_prompt_cache prices gpt-6.3-astra cache reads at $7.6/1M.
+	const cache = await rows<{ model: string; estimated_savings_usd: number; unpriced_cache_read_tokens: string }>(
+		db,
+		`SELECT model, estimated_savings_usd, unpriced_cache_read_tokens FROM ui_prompt_cache
+		 WHERE days = 7 AND repository = '${repo}' AND model = 'gpt-6.3-astra'`,
+	);
+	expect(cache).toHaveLength(1);
+	expect(cache[0]!.estimated_savings_usd).toBeCloseTo(7.6, 2);
+	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
 });

@@ -20,10 +20,10 @@ export class ClickHouseError extends Error {
 	}
 }
 
-/** Send `sql` with optional URL parameters, returning the raw response, which the caller must consume. */
+/** Send SQL or a multipart query with external tables. The caller must consume the response. */
 export async function send(
 	connection: Connection,
-	sql: string,
+	sql: string | FormData,
 	params: Record<string, string> = {},
 	signal?: AbortSignal,
 ): Promise<Response> {
@@ -39,7 +39,11 @@ export async function send(
 }
 
 /** Run one statement, failing on a refusal; returns the response body. */
-export async function exec(connection: Connection, sql: string, params: Record<string, string> = {}): Promise<string> {
+export async function exec(
+	connection: Connection,
+	sql: string | FormData,
+	params: Record<string, string> = {},
+): Promise<string> {
 	// Without `wait_end_of_query`, an error after the first block arrives under HTTP 200.
 	const response = await send(connection, sql, { wait_end_of_query: "1", ...params });
 	const body = await response.text();
@@ -50,7 +54,7 @@ export async function exec(connection: Connection, sql: string, params: Record<s
 /** Run a query, parsing its `JSONEachRow` output. */
 export async function rows<T = Record<string, unknown>>(
 	connection: Connection,
-	sql: string,
+	sql: string | FormData,
 	params: Record<string, string> = {},
 ): Promise<T[]> {
 	const body = await exec(connection, sql, { default_format: "JSONEachRow", ...params });

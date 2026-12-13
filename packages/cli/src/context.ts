@@ -54,14 +54,14 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{
 		name: "rust",
-		description: "Rust crate conventions, async polls, semver, and testing",
+		description: "Rust crate conventions, kio, kla/proofs, semver, and testing",
 		body: rust,
 		manifests: ["Cargo.toml"],
 	},
 	{ name: "shell", description: "Bash/POSIX shell scripting, shfmt, and shellcheck", body: shell },
 	{
 		name: "ts",
-		description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification",
+		description: "TypeScript/Bun boundaries, teardown, packaging, model checks, and browser verification",
 		body: ts,
 		manifests: ["package.json", "tsconfig.json"],
 	},

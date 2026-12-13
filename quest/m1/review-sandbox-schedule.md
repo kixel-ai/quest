@@ -26,4 +26,3 @@ Tests: unit tests (using fake CLIs) for version extraction and non-interactive f
 ## Related
 
 - [Model check](/quest/m1/model-check.md) - previously the only place running `just review-sandbox`
-- [Isolate agy's own state from confined macOS turns](/quest/m1/agy-macos-state-isolation.md) - follow-up hardening of macOS `agy` sandbox coverage

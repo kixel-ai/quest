@@ -4,7 +4,7 @@
 
 Measure the residual per-run CPU and wall-clock overhead of `quest gate` and `quest test` after `gate-overhead`, `test-engine-overhead`, and `gate-slot-pool` land, and record an evidence-backed go/no-go decision on whether a persistent compiled-Bun `quest daemon` (and optional warm DB/browser service pools) earns its architectural complexity.
 
-Non-goals: implementing `quest daemon` or warm service pools in this quest, or hosting the loopback/tailnet HTTP task cache inside a daemon (already decoupled into standalone [Serve the loopback and tailnet HTTP task cache via quest cache serve](/quest/m0/ci/task-cache-serve.md) in `m0`).
+Non-goals: implementing `quest daemon` or warm service pools in this quest, or hosting the loopback/tailnet HTTP task cache inside a daemon. `quest cache serve` runs independently.
 
 ## Plan
 
@@ -14,4 +14,3 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker rulings
 - **Go/no-go bar:** run rerunnable benchmarks across `kixel-ai/quest` and one large Rust+JS downstream (`moq-dev/moq` or `moq-dev/moq.pro`) measuring 10 consecutive warm `quest test --tier gate` runs and 20 concurrent `quest gate` invocations:
   - If residual `quest` wrapper/scan/admission overhead stays material (>250 ms median warm `quest test` overhead, >5% host CPU in `quest` wrapper/scan overhead, or >50 ms median slot handoff), open a `/quest-plan` PR for a compiled-Bun `quest daemon` sharing the authoritative file ledger across pinned `quest` versions (plus optional service pools if integration-test startup dominates).
   - Otherwise, record the measurements in the PR and close this quest with no daemon follow-up.
-

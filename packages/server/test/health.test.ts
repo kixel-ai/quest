@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { tokenDigests } from "../src/auth";
-import { type Health, type HealthConfig, MIN_LOOKUPS } from "../src/health";
+import { type Health, type HealthConfig, handleHealth, MIN_LOOKUPS } from "../src/health";
 import { routes } from "../src/main";
 import { recovery } from "../src/redelivery";
 import { type Connection, exec, insert } from "../src/shared/clickhouse";
@@ -27,6 +27,10 @@ beforeAll(async () => {
 		{ host: "laptop", at: ago(5 * HOUR), ended: [] },
 		{ host: "gone", at: ago(10 * 24 * HOUR), ended: [] },
 	]);
+	// A live, empty queue, so only the tests that mean to degrade the queue check do.
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 2, repository: "org/idle", base: "main", at: ago(0), entries: [] },
+	]);
 });
 
 const unconfigured = () => ({ status: "unconfigured" }) as const;
@@ -47,10 +51,7 @@ const get = async (handler: ReturnType<typeof routes>, path: string, token: stri
 	const request = new Request(`http://server${path}`, {
 		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
 	});
-	// Only proxied WebSocket upgrades use the server, and these routes are the server's own.
-	const response = await handler.fetch(request, undefined as never);
-	if (!response) throw new Error(`${path} answered nothing`);
-	return response;
+	return handler.fetch(request);
 };
 
 test("/healthz answers ok without authentication, and unavailable with no details when ClickHouse is down", async () => {
@@ -223,6 +224,31 @@ test("a failed heartbeat read degrades only when hosts are expected", async () =
 	};
 	expect((await body([])).checks.heartbeats).toMatchObject({ ok: true, error: expect.any(String) });
 	expect((await body(["always"])).checks.heartbeats).toMatchObject({ ok: false, error: expect.any(String) });
+	expect((await body([])).checks.queue).toMatchObject({ ok: false, error: expect.any(String) });
+});
+
+test("the queue threshold applies to time in state, independently of the heartbeat override", async () => {
+	const now = Date.now();
+	await insert(db, "queue_snapshots", [
+		{
+			repository_id: 1,
+			repository: "org/repo",
+			base: "main",
+			at: new Date(now).toISOString(),
+			entries: [{ number: 7, enqueued_at: new Date(now - 15 * 60_000).toISOString(), testing_since: null }],
+		},
+	]);
+	const check = (at: number) =>
+		handleHealth(
+			new Request("http://server/api/health?stale=120", {
+				headers: { Authorization: `Bearer ${TOKEN}` },
+			}),
+			{ readonly, tokens },
+			{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured },
+			() => at,
+		);
+	expect((await check(now)).status).toBe(200);
+	expect((await check(now + 1)).status).toBe(503);
 });
 
 test("a sharp cache hit-rate drop degrades only above the minimum lookup floor", async () => {

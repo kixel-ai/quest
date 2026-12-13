@@ -29,7 +29,7 @@ import {
 	string,
 	workflowRuns,
 } from "@kixel-ai/quest-core/github/client";
-import { highReason, RISK_FILE, type Repository } from "@kixel-ai/quest-core/core";
+import { protectedReason, type Repository } from "@kixel-ai/quest-core/core";
 import { land } from "./hold";
 import { parseSums, questInput, questInputs, rewritePin, workflowPins } from "./quest-pins";
 import { BOT, commandEnvironment, contexts, git, type RemoteRead, tryGit } from "./land";
@@ -63,8 +63,8 @@ interface Bump {
 	/**
 	 * `done`: the target pins `sha`, or its PR is in the target's queue and the target's own gate and fixer
 	 * take it from here. `waiting`: findings `quest check --fix` cannot resolve or pins the bump cannot rewrite,
-	 * or a branch carrying someone else's commits, left for a maintainer. `review`: the bump changes a path the
-	 * target holds high, so it waits for a maintainer's `quest review` and pick rather than landing unreviewed.
+	 * or a branch carrying someone else's commits, left for a maintainer. `review`: the bump changes a protected
+	 * path, so it waits for a maintainer's `quest review` and pick rather than landing unreviewed.
 	 * `checking`: no check is required on the target's base, so the bump waits for every check on its
 	 * head, and the gate where there is one, to pass before landing. `failed`: such a check or the gate
 	 * failed, or nothing gates the bump, left for a maintainer.
@@ -255,7 +255,7 @@ export function contained(checkout: string): void {
 	}
 }
 
-/** The bump PR's body, with a `## Waiting` item for findings and one for a high diff. */
+/** The bump PR's body, with a `## Waiting` item for findings and one for a diff touching a protected path. */
 export function bumpBody(options: {
 	source: Repository;
 	input: string;
@@ -267,8 +267,8 @@ export function bumpBody(options: {
 	pins: string[];
 	changed: string[];
 	findings?: string;
-	/** Why the diff is high on the target's base, which then needs a `quest review` before it lands. */
-	high?: string;
+	/** Why the diff touches a protected path, which then needs a `quest review` before it lands. */
+	guarded?: string;
 }): string {
 	const { source, input, from, to, tag } = options;
 	const code = (paths: string[]) => paths.map((path) => `\`${path}\``).join(", ");
@@ -293,7 +293,7 @@ export function bumpBody(options: {
 			? "`quest init` and `quest check --fix` with the new quest changed nothing else."
 			: `\`quest init\` and \`quest check --fix\` with the new quest changed ${code(extra)}.`,
 	);
-	if (options.findings !== undefined || options.high !== undefined) lines.push("", "## Waiting");
+	if (options.findings !== undefined || options.guarded !== undefined) lines.push("", "## Waiting");
 	if (options.findings !== undefined)
 		lines.push(
 			"",
@@ -301,16 +301,16 @@ export function bumpBody(options: {
 			"",
 			`<pre>${excerpt(options.findings.trimEnd())}</pre>`,
 		);
-	if (options.high !== undefined)
+	if (options.guarded !== undefined)
 		lines.push(
 			"",
-			`- Maintainer (action): this bump is high, since ${options.high}, so it lands only after a recorded \`quest review\` round and a maintainer's pick; the watcher does not land it.`,
+			`- Maintainer (action): this bump needs a review, since ${options.guarded}, so it lands only after a recorded \`quest review\` round and a maintainer's pick; the watcher does not land it.`,
 		);
 	lines.push(
 		"",
-		...(options.high === undefined
+		...(options.guarded === undefined
 			? [
-					"The watcher lands it with no review once the repository's gate passes, its CI or, where the base requires no check, its landed pre-push hook, since it changes no path the repository holds high; a maintainer's fix on this branch needs a `quest review` round.",
+					"The watcher lands it with no review once the repository's gate passes, its CI or, where the base requires no check, its landed pre-push hook, since it changes no protected path; a maintainer's fix on this branch needs a `quest review` round.",
 					"",
 				]
 			: []),
@@ -597,12 +597,8 @@ async function bump(
 		const changed = git(checkout, ["diff", "--cached", "--name-only", "--no-renames", baseSha])
 			.split("\n")
 			.filter(Boolean);
-		// The base's risk file, as the land gate reads it, so a bump never claims a tier the gate then refuses.
-		const risk =
-			tryGit(checkout, ["cat-file", "-e", `${baseSha}:${RISK_FILE}`]).status === 0
-				? git(checkout, ["show", `${baseSha}:${RISK_FILE}`])
-				: null;
-		const high = highReason(risk, changed) ?? undefined;
+		// As the land gate judges it, so a bump never lands where the gate then refuses it.
+		const guarded = protectedReason(changed) ?? undefined;
 		const title = `chore: bump quest to ${tag}`;
 		// A newer bump merges the open PR's head with the base, with the fresh bump as its tree, so the
 		// branch only moves forward and the squash lands just the bump.
@@ -645,10 +641,10 @@ async function bump(
 			pins: pins.moved,
 			changed,
 			findings,
-			high,
+			guarded,
 		});
-		const status = findings !== undefined ? "waiting" : high !== undefined ? "review" : "checking";
-		// A high bump opens ready with its `## Waiting` item, since GitHub Free's private repositories have no drafts.
+		const status = findings !== undefined ? "waiting" : guarded !== undefined ? "review" : "checking";
+		// A bump needing review opens ready with its `## Waiting` item, since GitHub Free's private repositories have no drafts.
 		const draft = status === "waiting";
 		let number: number;
 		if (open) {

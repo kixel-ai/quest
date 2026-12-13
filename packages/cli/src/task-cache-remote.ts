@@ -121,8 +121,18 @@ function actionsToken(value: string): ActionsToken {
 type Operation = "OIDC request" | "lookup" | "download" | "upload";
 type Send = (label: string, operation: Operation, url: string | URL, init: RequestInit) => Promise<Response>;
 
+/**
+ * A cache endpoint that did not answer (transport error, timeout, or HTTP 5xx): the run warns, stops asking it, and
+ * misses (or falls back) instead of failing. Auth, configuration, and storage-URL errors stay plain `Error`s.
+ */
+class Unavailable extends Error {}
+
+const HINT = "; use --no-remote-cache to run with disk only";
+
 function unreachable(label: string, operation: Operation): Error {
-	return new Error(`${label} ${operation} did not complete; use --no-remote-cache to run with disk only`);
+	const message = `${label} ${operation} did not complete`;
+	// GitHub's OIDC endpoint is not a cache endpoint, so its failures stay loud.
+	return operation === "OIDC request" ? new Error(message + HINT) : new Unavailable(message);
 }
 
 async function receive(label: string, operation: Operation, response: Response, limit: number): Promise<string | null> {
@@ -184,7 +194,8 @@ type Credential = {
 	visibility: TaskVisibility;
 } & ({ kind: "org" } | { kind: "oidc"; write: boolean } | { kind: "host"; write: boolean });
 
-function bearerToken(name: string, value: string): string {
+/** The base64url token a host reads from its file or a client from its environment. */
+export function bearerToken(name: string, value: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error(`${name} must be a base64url bearer token`);
 	return value;
 }
@@ -249,7 +260,8 @@ export interface RemoteTaskCache {
 const discard = (response: Response) => response.body?.cancel().catch(() => {});
 
 function refused(label: string, operation: string, status: number): Error {
-	return new Error(`${label} ${operation} failed (HTTP ${status}); use --no-remote-cache to run with disk only`);
+	const message = `${label} ${operation} failed (HTTP ${status})`;
+	return status >= 500 ? new Unavailable(message) : new Error(message + HINT);
 }
 
 /**
@@ -328,10 +340,24 @@ async function server(
 
 	// Whether Kixel Quest serves this repository, until a public lookup learns its owner is not allowlisted (e.g. a
 	// fork): HTTP 404 JSON to an anonymous or org-token caller, 403 JSON to an Actions OIDC token. The run then misses
-	// remotely and publishes nothing, rather than failing. Any other server's refusal fails the run.
+	// remotely and publishes nothing, rather than failing. Any other server's refusal fails the run. An unavailable
+	// server is likewise skipped for the rest of the run, so later lookups and uploads do not each wait out a timeout.
 	let served = true;
+	const degrade = (error: unknown) => {
+		if (!(error instanceof Unavailable)) throw error;
+		if (served) io.stderr(`quest: skipping the ${at.label} for the rest of this run: ${error.message}\n`);
+		served = false;
+	};
 	const lookup = async (units: TaskUnit[]): Promise<(RemoteHit | null)[]> => {
 		const all: (RemoteHit | null)[] = [];
+		try {
+			await batches(units, all);
+		} catch (error) {
+			degrade(error);
+		}
+		return [...all, ...units.slice(all.length).map(() => null)];
+	};
+	const batches = async (units: TaskUnit[], all: (RemoteHit | null)[]) => {
 		for (let i = 0; i < units.length && served; i += TASK_LOOKUP_LIMIT) {
 			const batch = units.slice(i, i + TASK_LOOKUP_LIMIT);
 			const body: TaskLookup = parseTaskLookup({ ...scope, visibility, units: batch });
@@ -350,19 +376,22 @@ async function server(
 			const { results } = parseTaskLookupAnswer(JSON.parse(text ?? "null"), batch);
 			for (let j = 0; j < results.length; j += DOWNLOADS) {
 				const group = results.slice(j, j + DOWNLOADS);
-				all.push(
-					...(await Promise.all(
-						group.map(async (hit, index) => {
-							if (hit === null) return null;
-							const key = { ...scope, ...batch[j + index]! };
-							const result = await download(send, at, auth, hit, key, visibility);
-							return result === null ? null : { result, latencyMs: Math.max(0, io.now() - start) };
-						}),
-					)),
+				// Settle the whole group, so a refusal is never masked by a sibling's outage and its hits are kept.
+				const settled = await Promise.allSettled(
+					group.map(async (hit, index) => {
+						if (hit === null) return null;
+						const key = { ...scope, ...batch[j + index]! };
+						const result = await download(send, at, auth, hit, key, visibility);
+						return result === null ? null : { result, latencyMs: Math.max(0, io.now() - start) };
+					}),
 				);
+				const failures = settled.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
+				const loud = failures.find((error) => !(error instanceof Unavailable));
+				if (loud !== undefined) throw loud;
+				all.push(...settled.map((outcome) => (outcome.status === "fulfilled" ? outcome.value : null)));
+				if (failures.length > 0) throw failures[0];
 			}
 		}
-		return [...all, ...units.slice(all.length).map(() => null)];
 	};
 
 	const writer = (auth?.kind === "oidc" || auth?.kind === "host") && auth.write ? auth : undefined;
@@ -385,9 +414,14 @@ async function server(
 						);
 						return;
 					}
-					const response = await post("upload", body);
-					const text = await receive(at.label, "upload", response, CONTROL_LIMIT);
-					if (!response.ok) throw refused(at.label, "upload", response.status);
+					let text: string | null;
+					try {
+						const response = await post("upload", body);
+						text = await receive(at.label, "upload", response, CONTROL_LIMIT);
+						if (!response.ok) throw refused(at.label, "upload", response.status);
+					} catch (error) {
+						return degrade(error);
+					}
 					const answer = JSON.parse(text ?? "null") as { stored?: unknown } | null;
 					if (answer?.stored !== true) throw new Error(`${at.label} did not confirm storing the pass`);
 				};
@@ -415,16 +449,23 @@ export async function remoteTaskCache(
 	const second = fallbackUrl ? endpoint(FALLBACK_URL, fallbackUrl) : null;
 	if (second?.base === first.base) throw new Error(`${FALLBACK_URL} names the same server as ${PRIMARY_URL}`);
 	const send: Send = async (label, operation, url, init) => {
+		let response: Response;
 		try {
-			return await (io.fetch ?? fetch)(url, {
+			response = await (io.fetch ?? fetch)(url, {
 				...init,
-				redirect: "error",
+				redirect: "manual",
 				signal: AbortSignal.timeout(RESPONSE_TIMEOUT),
 			});
 		} catch {
 			// A transport error can include the signed storage URL.
 			throw unreachable(label, operation);
 		}
+		// A redirect is a misconfigured URL rather than an outage, so it fails the run.
+		if (response.status >= 300 && response.status < 400) {
+			await discard(response);
+			throw new Error(`${label} ${operation} answered a redirect (HTTP ${response.status})${HINT}`);
+		}
+		return response;
 	};
 	const main = await server(top, first, true, scope, visibility, io, send, readOnly);
 	const fallback = second === null ? null : await server(top, second, false, scope, visibility, io, send, true);

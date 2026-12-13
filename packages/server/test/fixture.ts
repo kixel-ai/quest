@@ -19,6 +19,8 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 	const taskDays = Math.min(31, days);
 	const taskHoursPerDay = Math.max(1, Math.round(24 * scale));
 	const quotaPerHour = Math.max(1, Math.round(12 * scale));
+	const quotaTicksPerDay = Math.max(24, Math.round(288 * scale));
+	const quotaTicks = quotaTicksPerDay * days;
 	const pick = (list: string, n: string) => `${list}[(${n}) % length(${list}) + 1]`;
 	// One instant for every statement, so rows that must match across tables (a tree and its quests) do.
 	const now = Date.now();
@@ -27,6 +29,12 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 	const sessions = 200 * days * scale;
 	const pulls = 40 * days * scale;
 	const statements = [
+		`INSERT INTO releases (repository, repository_id, tag, target_commitish, commit_sha, prerelease, published_at)
+ VALUES ('kixel-ai/quest', ${repositoryId("kixel-ai/quest")}, 'v1', 'main', repeat('a',40), false, now() - INTERVAL 1 DAY)`,
+		`INSERT INTO repo_pins (repository, repository_id, commit_sha, pushed_at, input_name, upstream_repository, locked_rev, locked_ref)
+ SELECT ${pick(repos, "number+1")}, ${pick(ids, "number+1")}, repeat('c',40), now(), 'quest', 'kixel-ai/quest', repeat(if(number=0,'a','b'),40), 'main' FROM numbers(2)`,
+		`INSERT INTO repo_pin_snapshots (repository, repository_id, commit_sha, pushed_at, pins)
+ SELECT repository, repository_id, commit_sha, pushed_at, 1 FROM repo_pins`,
 		// Main pushes per repository, each a full tree of quests in three milestones.
 		`INSERT INTO quest_trees (repository, repository_id, commit, pushed_at, quests)
 		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${Math.floor(day / treesPerRepoDay)} + 1000`)}, ${questsPerTree}
@@ -74,7 +82,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 					'"title":"Races","body":"Two writers race.","writer":null,',
 					'"peer":{"harness":"claude","model":"claude-opus-5-5","effort":"high","session":"peer","refutation":"A lock holds."},',
 					'"ruling":{"harness":"claude","model":"claude-fable-5-2","effort":"high","session":"tiebreak","verdict":"dismiss",',
-					'"irreversible":false,"reason":"The lock serializes them."}}]'),
+					'"irreversible":false,"closed":true,"reason":"The lock serializes them."}}]'),
 				'[]'),
 			'workstation'
 		FROM numbers(${2 * pulls})`,
@@ -93,10 +101,22 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if(number % 4 = 1, 'shadow', NULL), ${ago(`number * 37 * ${Math.floor((days * day) / pulls)} - ${day}`)}
 		FROM numbers(${Math.floor(pulls / 37)})`,
 		`INSERT INTO queue_events (repository, repository_id, base, number, candidate, state, at, duration_ms, reason, host)
-		SELECT ${pick(repos, "intDiv(number, 3)")}, ${pick(ids, "intDiv(number, 3)")}, 'main', intDiv(number, 3) + 1, leftPad(toString(number), 40, '0'),
-			${pick("['testing', 'landed', 'dropped']", "number")}, ${ago(`intDiv(number, 3) * ${Math.floor((days * day) / pulls)}`)},
-			if(number % 3 = 0, 60000, NULL), if(number % 3 = 2, 'failed', NULL), 'build'
-		FROM numbers(${3 * pulls})`,
+		SELECT ${pick(repos, "pr")}, ${pick(ids, "pr")}, 'main', pr + 1, leftPad(toString(pr), 40, '0'),
+			multiIf(step = 0, 'queued', step = 1, 'testing', pr % 5 = 0, 'dropped', 'landed'),
+			${ago(`pr * ${Math.floor((days * day) / pulls)} + (2 - step) * 60000`)},
+			if(step = 0, NULL, 60000), if(step = 2 AND pr % 5 = 0, 'failed', NULL), 'build'
+		FROM (SELECT intDiv(number, 3) AS pr, number % 3 AS step FROM numbers(${3 * pulls}))`,
+		`INSERT INTO queue_snapshots (repository, repository_id, base, at, entries)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, 'main', ${ago("0")}, [(1, ${ago("120000")}, NULL), (2, ${ago("900000")}, ${ago("600000")})]
+		FROM numbers(4)`,
+		`INSERT INTO ci_runs (repository, run_id, attempt, workflow, job, status, started_at, ended_at, cpu_ms, peak_memory_bytes,
+			nix_built_paths, nix_substituted_paths)
+		SELECT ${pick(repos, "number")}, number, 1, 'queue', 'build', 'success',
+			${ago(`number * ${Math.floor((days * day) / pulls)} + 60000`)}, ${ago(`number * ${Math.floor((days * day) / pulls)}`)},
+			120000, 2000000000, if(number % 11 = 0, 8, 0), 40
+		FROM numbers(${pulls})`,
+		`INSERT INTO ci_stages (repository, run_id, attempt, workflow, job, started_at, stage, status, wall_ms, cpu_ms)
+		SELECT repository, run_id, attempt, workflow, job, started_at, 'test', status, 30000, 45000 FROM ci_runs`,
 		`INSERT INTO junit_results (repository, run_id, attempt, started_at, branch, commit, task, suite, test, status)
 		SELECT ${pick(repos, `intDiv(number, ${junitPerRun})`)}, intDiv(number, ${junitPerRun}), 1, ${ago(`intDiv(number, ${junitPerRun}) * ${Math.floor((days * day) / (20 * days * scale))}`)},
 			'main', leftPad('0', 40, '0'), 'ci', 'unit', concat('test', toString(number % ${junitPerRun})),
@@ -142,6 +162,19 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
 			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(intDiv(number, 8) * 60, ${quotaPerHour})), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
 		FROM numbers(${8 * quotaPerHour * 24 * days})`,
+		// Four seats' five-hour and seven-day windows, each rising steadily and resetting on schedule.
+		`INSERT INTO subscription_quota_samples (person, host, provider, pool, account, window, at, used_percent, resets_at, monthly_usd, share_of_weekly)
+		SELECT 'dev', ${pick(hosts, "k")}, tupleElement(seat, 1), tupleElement(seat, 2), tupleElement(seat, 3), w, at,
+			100 * (elapsed % len) / len, at + toIntervalMinute(len - elapsed % len), if(k < 2, NULL, 200.), NULL
+		FROM (
+			SELECT number % 8 AS k, intDiv(number, 8) AS t,
+				[('codex', 'codex', 'a'), ('claude', 'claude', 'a'), ('antigravity', 'gemini', 'w'),
+					('antigravity', 'antigravity_claude_gpt', 'w')][intDiv(k, 2) + 1] AS seat,
+				if(k % 2 = 0, 'five_hour', 'seven_day') AS w, if(w = 'five_hour', 300, 10080) AS len,
+				(${quotaTicks} - t) * ${Math.round(1440 / quotaTicksPerDay)} AS elapsed,
+				${ago(`t * ${Math.floor(day / quotaTicksPerDay)}`)} AS at
+			FROM numbers(${8 * quotaTicks})
+		)`,
 	];
 	for (const sql of statements) await exec(db, sql);
 	await admit(db, ...names);

@@ -28,4 +28,3 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 
 ## Related
 
-- [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - touches the same token-max harness list

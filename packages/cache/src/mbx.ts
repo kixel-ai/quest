@@ -3,8 +3,9 @@
 // of requests and some uploads pass the Worker's body cap. A job trades its Actions OIDC token (src/oidc.ts) here for a
 // B2 application key minted for it alone, scoped to the bucket and expiring on its own, so no repository holds a key.
 
+import { job, type Owners } from "./auth";
 import { ENDPOINT, REGION } from "./b2";
-import type * as oidc from "./oidc";
+import { json, parseJson } from "./response";
 
 /** The bucket every public repository's mbx shares, with its namespace split per runner platform, not per repository. */
 const BUCKET = "mbx-public";
@@ -69,10 +70,32 @@ async function authorize(env: Env, now: number): Promise<NonNullable<typeof sess
 }
 
 /** Mints a short-lived key for an admitted public repository's job. */
-export async function mint(env: Env, claims: oidc.Claims, now: number): Promise<Credentials> {
+export async function mint(
+	env: Env & Owners,
+	authorization: string | undefined,
+	text: string,
+	now: number,
+): Promise<Response> {
+	const who = await job(env, authorization);
+	if (who instanceof Response) return who;
+	const { claims } = who;
+	if (claims.visibility !== "public")
+		return json({ error: "Only public repositories read the shared mbx cache." }, 403);
+
+	// A bodyless POST leaves the decision to policy. Never treat a malformed restriction as permission to write.
+	const mode = parseJson(text || "{}", (value) => {
+		if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+			const keys = Object.keys(value);
+			if (keys.length === 0) return "policy";
+			if (keys.length === 1 && "mode" in value && value.mode === "read-only") return "read-only";
+		}
+		throw new Error('Expected {} or {"mode":"read-only"}.');
+	});
+	if (mode instanceof Response) return mode;
 	// A protection rule on main means only reviewed code, or an admin, put the run there. Tags are left out, since mbx
 	// turns its remote off for tag builds.
-	const write = claims.ref === "refs/heads/main" && claims.protected && WRITERS.has(claims.event);
+	const write =
+		mode === "policy" && claims.ref === "refs/heads/main" && claims.protected && WRITERS.has(claims.event);
 	const b2 = await authorize(env, now);
 	const res = await fetch(`${b2.apiUrl}/b2api/v4/b2_create_key`, {
 		method: "POST",
@@ -93,7 +116,7 @@ export async function mint(env: Env, claims: oidc.Claims, now: number): Promise<
 		throw new Error(`b2_create_key answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
 	}
 	const key = (await res.json()) as { applicationKeyId: string; applicationKey: string; expirationTimestamp: number };
-	return {
+	return json({
 		bucket: BUCKET,
 		endpoint: ENDPOINT,
 		region: REGION,
@@ -101,5 +124,5 @@ export async function mint(env: Env, claims: oidc.Claims, now: number): Promise<
 		accessKeyId: key.applicationKeyId,
 		secretAccessKey: key.applicationKey,
 		expires: new Date(key.expirationTimestamp).toISOString(),
-	};
+	} satisfies Credentials);
 }

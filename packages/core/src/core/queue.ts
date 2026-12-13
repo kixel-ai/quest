@@ -1,6 +1,6 @@
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
-// A merge-queue post, `POST /ingest/queue`: the candidate state changes the `quest land` daemon saw since its last post.
+// A merge-queue post, `POST /ingest/queue`: the transitions and current queue the `quest land` daemon saw.
 
 /** A candidate's state: waiting its turn, under test, merged into its base, or dropped from the queue. */
 export const QUEUE_STATES = ["queued", "testing", "landed", "dropped"] as const;
@@ -30,10 +30,22 @@ export interface QueueEvent {
 	reason: string | null;
 }
 
-/** What the daemon posts at once: events in the one repository whose GitHub ID it carries. */
+/** A complete poll of eligible candidates on one base, excluding PRs awaiting approval. */
+export interface QueueSnapshot {
+	repository: string;
+	base: string;
+	/** Observation time, ISO 8601 UTC, including when the queue is empty. */
+	at: string;
+	entries: ({ number: number; enqueuedAt: string } & (
+		{ state: "queued" } | { state: "testing"; testingSince: string }
+	))[];
+}
+
+/** One repository's transitions and, independently, a refresh of one base's live queue. */
 export interface QueueUpload {
 	repositoryId: number;
 	events: QueueEvent[];
+	snapshot?: QueueSnapshot;
 }
 
 const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository, sha, whole } = parser("queue post");
@@ -56,19 +68,48 @@ function event(value: unknown): QueueEvent {
 	};
 }
 
-/**
- * A queue post's body, failing whole on any malformed event, more than {@link QUEUE_EVENT_LIMIT}, or events naming more
- * than one repository.
- */
+function snapshot(value: unknown): QueueSnapshot {
+	if (!isObject(value)) return fail("the snapshot");
+	exact(value, ["repository", "base", "at", "entries"], "the snapshot");
+	const at = instant(value.at, "the snapshot's time");
+	if (!Array.isArray(value.entries)) return fail("the snapshot's entries");
+	const entries = value.entries.map((entry: unknown): QueueSnapshot["entries"][number] => {
+		if (!isObject(entry)) return fail("a queue entry");
+		const state = oneOf(entry.state, ["queued", "testing"] as const, "a queue entry's state");
+		const fields = ["number", "state", "enqueuedAt"];
+		if (state === "testing") fields.push("testingSince");
+		exact(entry, fields, "a queue entry");
+		const number = pull(entry.number, "a queue entry's number");
+		const enqueuedAt = instant(entry.enqueuedAt, "a queue entry's enqueue time");
+		if (Date.parse(enqueuedAt) > Date.parse(at)) fail("an entry was queued after the snapshot");
+		if (state === "queued") return { number, state, enqueuedAt };
+		const testingSince = instant(entry.testingSince, "a queue entry's test start");
+		if (Date.parse(testingSince) < Date.parse(enqueuedAt) || Date.parse(testingSince) > Date.parse(at))
+			fail("an entry's test start is outside its time in the queue");
+		return { number, state, enqueuedAt, testingSince };
+	});
+	if (new Set(entries.map((e) => e.number)).size !== entries.length) fail("the snapshot holds a PR twice");
+	return {
+		repository: repository(value.repository, "the snapshot's repository"),
+		base: text(value.base, "the snapshot's base"),
+		at,
+		entries,
+	};
+}
+
+/** A queue post's body, failing whole on malformed fields or multiple repositories. */
 export function parseQueue(value: unknown): QueueUpload {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repositoryId", "events"], "the post");
+	exact(value, ["repositoryId", "events", "snapshot"], "the post");
 	const repositoryId = pull(value.repositoryId, "the post's repository ID");
 	if (!Array.isArray(value.events)) return fail("the post has no event list");
 	if (value.events.length > QUEUE_EVENT_LIMIT) fail(`the post holds more than ${QUEUE_EVENT_LIMIT} events`);
 	const events = value.events.map(event);
 	const key = (e: QueueEvent) => JSON.stringify([e.repository, e.base, e.number, e.at, e.candidate, e.state]);
 	if (new Set(events.map(key)).size !== events.length) fail("the post holds an event twice");
-	if (new Set(events.map((e) => e.repository)).size > 1) fail("the post names more than one repository");
-	return { repositoryId, events };
+	const upload: QueueUpload = { repositoryId, events };
+	if ("snapshot" in value) upload.snapshot = snapshot(value.snapshot);
+	const repo = upload.snapshot?.repository ?? events[0]?.repository;
+	if (events.some((e) => e.repository !== repo)) fail("the post names more than one repository");
+	return upload;
 }

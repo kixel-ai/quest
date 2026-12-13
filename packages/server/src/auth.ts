@@ -33,6 +33,15 @@ const entries = (list: string): string[] =>
 		.map((entry) => entry.trim())
 		.filter((entry) => entry !== "");
 
+/** Parse the land daemons trusted to report queue snapshots and confirm landings. */
+export function queueSenders(list: string): ReadonlySet<string> {
+	const senders = new Set(entries(list));
+	for (const sender of senders)
+		if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}@[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(sender))
+			throw new Error("QUEST_QUEUE_SENDER expects comma-separated person@host entries");
+	return senders;
+}
+
 /** Parse a comma-separated list of hex SHA-256 digests for one setting. */
 export function tokenDigests(list: string, setting = "QUEST_QUERY_TOKEN_SHA256"): Buffer[] {
 	const digests = entries(list).map((hex) => digestOf(hex, setting));

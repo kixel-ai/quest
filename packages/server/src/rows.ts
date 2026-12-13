@@ -14,6 +14,7 @@ import type {
 	TranscriptUpload,
 	WorkerReviewUpload,
 	SessionRecord,
+	SubscriptionQuotaUpload,
 } from "@kixel-ai/quest-core/core";
 import { sessionTiming } from "@kixel-ai/quest-core/core";
 
@@ -214,7 +215,7 @@ export function reviews(
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
-		const classifier = r.risk.classifier;
+		const classifier = r.risk?.classifier ?? null;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
 		rows.review_runs!.push({
@@ -226,10 +227,11 @@ export function reviews(
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
 			level: reviewed?.level ?? null,
-			tier: r.risk.tier,
-			classified: r.risk.classified,
-			risk_reason: r.risk.reason,
-			risk_file: r.risk.riskFile,
+			// A run with no tier leaves these empty, which the views read as null.
+			tier: r.risk?.tier ?? "",
+			classified: r.risk?.classified ?? "",
+			risk_reason: r.risk?.reason ?? "",
+			risk_file: r.risk?.riskFile ?? null,
 			classifier_harness: classifier?.harness ?? null,
 			classifier_model: classifier?.model ?? null,
 			classifier_effort: classifier?.effort ?? null,
@@ -341,6 +343,7 @@ export function decisions(upload: DecisionUpload): Rows {
 				prompts: u32(d.load.prompts, "the load's prompts"),
 				waiting: u32(d.load.waiting, "the load's waiting items"),
 				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+				dialog_id: d.dialogId ?? null,
 				rules_version: d.rulesVersion,
 			};
 		}),
@@ -348,6 +351,28 @@ export function decisions(upload: DecisionUpload): Rows {
 }
 
 const HOUR = 60 * 60;
+
+/** A subscription quota post's samples, each under the sampling host, which never names the seat. */
+export function subscriptionQuota({ samples }: SubscriptionQuotaUpload, { person, host }: Sender): Rows {
+	return {
+		subscription_quota_samples: samples.map((s) => ({
+			person,
+			host,
+			provider: s.provider,
+			pool: s.pool,
+			account: s.account,
+			window: s.window,
+			at: s.at,
+			used_percent: s.used_percent,
+			resets_at: s.resets_at === null ? null : instant(s.resets_at, "a sample's resets_at"),
+			monthly_usd: s.monthly_usd,
+			share_of_weekly: s.share_of_weekly,
+			grant: s.grant_claim?.grant ?? null,
+			grant_result: s.grant_claim?.result ?? null,
+			grant_at: s.grant_claim === null ? null : instant(s.grant_claim.at, "a grant claim's at"),
+		})),
+	};
+}
 
 /** A quota post's samples, and its request count for the clock hour before its `at`. */
 export function quota(upload: QuotaUpload, sender: Sender): Rows {
@@ -390,23 +415,50 @@ export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
 	};
 }
 
-/** A queue post's events, in the repository its ID names. */
-export function queue(upload: QueueUpload, sender: Sender): Rows {
+/** A queue post's events and, for a land daemon, landing evidence and the latest poll. */
+export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Rows {
 	const repositoryId = u64(upload.repositoryId, "the repository ID");
-	return {
-		queue_events: upload.events.map((e) => ({
-			repository: e.repository,
-			repository_id: repositoryId,
-			base: e.base,
-			number: u32(e.number, "an event's number"),
-			candidate: e.candidate,
-			state: e.state,
-			at: instant(e.at, "an event's time"),
-			duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
-			reason: e.reason,
-			host: sender.host,
-		})),
-	};
+	const events = upload.events.map((e) => ({
+		repository: e.repository,
+		repository_id: repositoryId,
+		base: e.base,
+		number: u32(e.number, "an event's number"),
+		candidate: e.candidate,
+		state: e.state,
+		at: instant(e.at, "an event's time"),
+		duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
+		reason: e.reason,
+		host: sender.host,
+	}));
+	const rows: Rows = { queue_events: events };
+	if (!trusted) return rows;
+	rows.queue_landings = events
+		.filter((e) => e.state === "landed")
+		.map(({ repository, repository_id, base, number, candidate, at }) => ({
+			repository,
+			repository_id,
+			base,
+			number,
+			candidate,
+			at,
+		}));
+	const { snapshot } = upload;
+	if (snapshot)
+		rows.queue_snapshots = [
+			{
+				repository_id: repositoryId,
+				repository: snapshot.repository,
+				base: snapshot.base,
+				at: instant(snapshot.at, "the snapshot's time"),
+				entries: snapshot.entries.map((entry) => ({
+					number: u32(entry.number, "a queue entry's number"),
+					enqueued_at: instant(entry.enqueuedAt, "a queue entry's enqueue time"),
+					testing_since:
+						entry.state === "testing" ? instant(entry.testingSince, "a queue entry's test start") : null,
+				})),
+			},
+		];
+	return rows;
 }
 
 /** A transcript chunk's lines, one row each, keyed by the line's byte offset so a resent line replaces its row. */
@@ -435,7 +487,7 @@ export function transcripts(upload: TranscriptUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's job, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, stages, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
@@ -445,7 +497,7 @@ export function ci(upload: CiUpload, host: string): Rows {
 		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
-	return {
+	const result: Rows = {
 		ci_runs: [
 			{
 				...key,
@@ -457,6 +509,16 @@ export function ci(upload: CiUpload, host: string): Rows {
 				status: run.status,
 				started_at: startedAt,
 				ended_at: instant(run.endedAt, "the run's end"),
+				cpu_ms: run.cpuMs ?? null,
+				peak_memory_bytes: run.peakMemoryBytes ?? null,
+				io_read_bytes: run.ioReadBytes ?? null,
+				io_write_bytes: run.ioWriteBytes ?? null,
+				psi_cpu_ms: run.psiCpuMs ?? null,
+				psi_memory_ms: run.psiMemoryMs ?? null,
+				psi_io_ms: run.psiIoMs ?? null,
+				nix_built_paths: run.nixBuiltPaths ?? null,
+				nix_substituted_paths: run.nixSubstitutedPaths ?? null,
+				nix_downloaded_bytes: run.nixDownloadedBytes ?? null,
 				host,
 			},
 		],
@@ -486,4 +548,17 @@ export function ci(upload: CiUpload, host: string): Rows {
 			upper: b.upper,
 		})),
 	};
+	if (upload.stages)
+		result.ci_stages = upload.stages.map((s) => ({
+			...key,
+			workflow: run.workflow,
+			started_at: startedAt,
+			stage: s.name,
+			status: s.status,
+			wall_ms: s.wallMs,
+			cpu_ms: s.cpuMs ?? null,
+			peak_memory_bytes: s.peakMemoryBytes ?? null,
+			nix_built_paths: s.nixBuiltPaths ?? null,
+		}));
+	return result;
 }
