@@ -19,8 +19,9 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
+// `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
-	records: "breakerVerdict";
+	records: "breakerVerdict" | "planAdvice";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes" | "dialogId";
 	"host-metrics": "waited";
