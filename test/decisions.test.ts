@@ -91,6 +91,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 		cost: 1,
 		complete: true,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files,
 		...extra,
 	};
