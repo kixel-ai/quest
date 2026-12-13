@@ -259,8 +259,16 @@ export function parseSessions(text: string): Session[] {
  * `client`, its failure too, so the lookup fails fast for every caller. A name GitHub no longer serves at all stays as recorded, since a deleted checkout's sessions have no other
  * repository to name.
  */
-export function currentNamer(client: GitHubReader): (name: string) => Promise<string> {
+export function currentNamer(
+	client: GitHubReader,
+	resolved: Iterable<{ repository: Repository }>,
+): (name: string) => Promise<string> {
 	const asked = new Map<string, Promise<string>>();
+	// Upload destinations already have a canonical name and ID, including forks resolved by ID.
+	for (const { repository } of resolved) {
+		const name = key(repository);
+		asked.set(name, Promise.resolve(name));
+	}
 	return (name) => {
 		let now = asked.get(name);
 		if (now === undefined) {

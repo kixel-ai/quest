@@ -7,6 +7,7 @@ import {
 	type GitHubDependencies,
 	GitHub,
 	METADATA_TTL,
+	RENAME_TTL,
 	object,
 	repositoryPath,
 	string,
@@ -166,14 +167,20 @@ async function base(client: GitHub, self: Info, prefix: string, ttl: number | un
 /**
  * The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it,
  * with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself whatever its
- * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. It reads fresh, since a sender
- * drops records for a name Kixel Quest does not serve.
+ * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. Only reuse a fixed destination Kixel Quest still
+ * serves. Read fresh before dropping records or following a fork's parent.
  */
 export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
+	served?: Repository,
 ): Promise<{ repository: Repository; id: number; fixed: boolean }> {
+	if (served) {
+		const cached = await repositoryInfo(client, repository, RENAME_TTL);
+		if (cached.parent === null && same(cached.repository, served))
+			return { repository: cached.repository, id: cached.id, fixed: true };
+	}
 	const self = await repositoryInfo(client, repository, undefined);
 	const up = await base(client, self, prefix, undefined);
 	return { repository: up.repository, id: up.id, fixed: self.parent === null };

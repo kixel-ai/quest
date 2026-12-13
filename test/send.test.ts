@@ -26,6 +26,7 @@ import {
 	parseUpload,
 	parseWorkerUpload,
 } from "../packages/core/src/core";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
 import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
@@ -664,6 +665,40 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 		),
 	);
 	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
+});
+
+test.each([true, false])("flush reuses resolved destinations with disk cache %p", async (disk) => {
+	const env = home();
+	const root = checkout();
+	const served = ["acme/proj"];
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
+	const github = deps.github();
+	const cache = diskResponseCache(tempDir());
+	let clock = 0;
+	let reads = 0;
+	deps.github = () => ({
+		...github,
+		...(disk ? { cache } : {}),
+		now: () => clock,
+		fetch: (async (input, init) => {
+			const response = await github.fetch(input, init);
+			if (new URL(String(input)).pathname === "/repos/acme/proj") response.headers.set("etag", `"${++reads}"`);
+			return response;
+		}) as typeof fetch,
+	});
+	for (clock of [0, 23 * 60 * 60_000]) {
+		queue(stopped(root), env);
+		await sendPass(deps);
+	}
+	expect(uploads).toHaveLength(2);
+	// Without disk caching the destination is resolved once per pass, never again for session naming.
+	expect(reads).toBe(disk ? 1 : 2);
+	// Check fresh before dropping a stop, even inside the rename window.
+	served.length = 0;
+	queue(stopped(root), env);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(reads).toBe(disk ? 2 : 3);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a session that recorded a transferred repository's former name is sent on the PR its branch heads now", async () => {

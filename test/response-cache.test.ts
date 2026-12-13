@@ -220,26 +220,50 @@ describe("ETag revalidation", () => {
 });
 
 describe("TTL", () => {
+	test("rename reads ignore push ETag changes across clients until 24 hours, then follow a transfer", async () => {
+		const cache = diskResponseCache(directory());
+		let clock = 0;
+		const repository = { owner: "example", repo: "project" };
+		const first = client(cache, [json({ owner: { login: "Example" }, name: "Project" }, { etag: '"a"' })]);
+		expect(await first.github.currentName(repository)).toBe("example/project");
+		const { github, sent } = client(
+			cache,
+			[json({ owner: { login: "New" }, name: "Project" }, { etag: '"b"' }), notModified()],
+			"token",
+			() => clock,
+		);
+		const day = 24 * 60 * 60_000;
+		for (clock of [METADATA_TTL, day - 1]) expect(await github.currentName(repository)).toBe("example/project");
+		expect(sent).toEqual([]);
+		clock = day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day - 1;
+		expect(await github.currentName(repository)).toBe("new/project");
+		expect(sent).toEqual(['"a"', '"b"']);
+	});
+
 	test("repository metadata serves unasked within the TTL, then revalidates, and a 304 restarts it", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 1_000;
 		const { github, sent } = client(
 			cache,
-			[json({ owner: { login: "Example" }, name: "Project" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
+			[json({ default_branch: "main" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
 			"token",
 			() => clock,
 		);
-		const name = () => github.currentName({ owner: "example", repo: "project" });
-		expect(await name()).toBe("example/project");
+		const metadata = async () => (await github.request(repo, { ttl: METADATA_TTL })).json();
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null]);
 		clock += 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 		// The 304 confirmed it, so the window starts again from there.
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 	});
 
