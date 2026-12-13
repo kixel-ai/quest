@@ -344,7 +344,14 @@ const STREAM_PANELS = {
 	host_gate_runs: "perf:CPU & waits",
 	cache_savings: "perf:Caches",
 };
-const STREAM_TONES = { stale: "red", "never-seen": "gold", partial: "gold", quiet: "muted", "fresh (empty)": "blue" };
+const STREAM_TONES = {
+	stale: "red",
+	"never-seen": "gold",
+	partial: "gold",
+	quiet: "muted",
+	"fresh (empty)": "blue",
+	disabled: "muted",
+};
 function streamStatus(x) {
 	return pill(e(x.st === "fresh" ? "Fresh" : x.st[0].toUpperCase() + x.st.slice(1)), STREAM_TONES[x.st] || "green");
 }
@@ -356,6 +363,7 @@ function attention() {
 		dropped = droppedPRs().length;
 	const silent = quietHosts();
 	const missing = allOpen.filter((v) => !v.seeded).length;
+	// Null when stream health could not be read; the rest of Overview still loads.
 	const gaps = D.gaps || [],
 		unseen = gaps.filter((x) => x.st === "never-seen");
 	const items = [
@@ -389,6 +397,8 @@ function attention() {
 					STREAM_PANELS[x.s] || "page:data",
 				),
 			),
+		D.gaps === null &&
+			action("data", "gold", "Stream health unavailable", "Check Sources and the server log", "page:data"),
 		unseen.length &&
 			action(
 				"data",

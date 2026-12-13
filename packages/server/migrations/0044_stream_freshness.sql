@@ -14,32 +14,30 @@ ALTER TABLE host_gate_runs MATERIALIZE COLUMN ingested_at SETTINGS mutations_syn
 
 -- Each stream's latest live arrival and observation, its arrivals per window, and a status with its reason:
 -- - `never-seen`: no live arrival ever.
--- - `stale`: a periodic source (queue snapshots, polled every few minutes) observed nothing within its window, which
---   matches QUEUE_STALL_MINUTES in src/health.ts.
--- - `quiet`: an event-driven source observed nothing in the reporting window, which an idle repository or host explains.
--- - `partial`: CI jobs whose results arrived without stage resources (`covered` of `expected` non-skipped jobs).
+-- - `quiet`: nothing observed in the reporting window, which an idle repository or host explains.
+-- - `partial`: CI jobs whose results arrived without stage resources (`covered` of `expected`). Only non-skipped jobs
+--   of a (repository, workflow, job) that has sent stages count, since most workflows never send them.
 -- - `fresh (empty)`: every poll that arrived in the window found nothing queued.
+-- Queue staleness and disabled streams depend on server configuration, so src/health.ts applies them on top.
+-- Observation is the source's own time; review runs carry none, so they leave it NULL and use arrival.
 -- App repositories report the repositories the App admits now instead. A placeholder row per stream keeps one that
 -- never received anything as a zero-count row. The R2 backfill stamps its rows before 2000 (IMPORTED in
 -- src/backfill.ts), so they never count as a live arrival or observation.
 CREATE OR REPLACE VIEW ui_ingestion_health AS
 WITH (SELECT uniqExactIf(repository_id, admitted) FROM app_repositories FINAL) AS admitted,
 	toDateTime64('2000-01-01', 3, 'UTC') AS live
-SELECT days, stream, if(stream = 'queue_snapshots', 'periodic', 'event') AS cadence,
-	if(stream = 'queue_snapshots', 60, NULL) AS stale_minutes,
+SELECT days, stream,
 	maxIf(at, at >= live) AS latest_at, maxIf(observed, at >= live) AS observed_at,
 	if(stream = 'app_repositories', admitted, countIf(recent)) AS events,
 	if(stream = 'queue_snapshots', countIf(recent AND empty), NULL) AS empty_events,
 	if(stream = 'ci_runs', countIf(recent AND staged), NULL) AS covered,
 	if(stream = 'ci_runs', countIf(recent AND isNotNull(staged)), NULL) AS expected,
 	multiIf(latest_at IS NULL, 'never-seen',
-		observed_at < now64(3) - toIntervalMinute(ifNull(stale_minutes, 0)) AND stale_minutes IS NOT NULL, 'stale',
-		stream != 'app_repositories' AND ifNull(observed_at < now64(3) - toIntervalDay(days), true), 'quiet',
+		stream != 'app_repositories' AND coalesce(observed_at, latest_at) < now64(3) - toIntervalDay(days), 'quiet',
 		ifNull(covered < expected, false), 'partial',
 		ifNull(empty_events > 0 AND empty_events = events, false), 'fresh (empty)',
 		'fresh') AS status,
 	multiIf(status = 'never-seen', 'Nothing has arrived since the stream began',
-		status = 'stale', concat('No observation in the last ', toString(stale_minutes), ' minutes'),
 		status = 'quiet', 'Nothing observed in the window, as when no work ran',
 		status = 'partial', concat(toString(expected - covered), ' of ', toString(expected), ' CI jobs sent no stage resources'),
 		status = 'fresh (empty)', 'Recent polls found nothing queued',
@@ -51,21 +49,23 @@ FROM (
 			'queue_events', 'queue_snapshots', 'host_gate_runs', 'cache_savings', 'breakage_reports', 'app_repositories'])
 			AS stream, CAST(NULL, 'Nullable(DateTime64(3, \'UTC\'))') AS at, at AS observed,
 			CAST(NULL, 'Nullable(Bool)') AS empty, empty AS staged
-		UNION ALL SELECT 'sessions', ingested_at, ingested_at, NULL, NULL FROM sessions FINAL
-		UNION ALL SELECT 'review_runs', ingested_at, ingested_at, NULL, NULL FROM review_runs FINAL
-		UNION ALL SELECT 'decisions', ingested_at, ingested_at, NULL, NULL FROM decisions FINAL
-		UNION ALL SELECT 'pulls', ingested_at, ingested_at, NULL, NULL FROM pulls FINAL
-		UNION ALL SELECT 'quest_trees', ingested_at, ingested_at, NULL, NULL FROM quest_trees FINAL
-		UNION ALL SELECT 'ci_runs', r.ingested_at, r.ended_at, NULL, if(r.status = 'skipped', NULL, s.staged)
+		UNION ALL SELECT 'sessions', ingested_at, end, NULL, NULL FROM sessions FINAL
+		UNION ALL SELECT 'review_runs', ingested_at, NULL, NULL, NULL FROM review_runs FINAL
+		UNION ALL SELECT 'decisions', ingested_at, at, NULL, NULL FROM decisions FINAL
+		UNION ALL SELECT 'pulls', ingested_at, updated_at, NULL, NULL FROM pulls FINAL
+		UNION ALL SELECT 'quest_trees', ingested_at, pushed_at, NULL, NULL FROM quest_trees FINAL
+		UNION ALL SELECT 'ci_runs', r.ingested_at, r.ended_at, NULL, if(r.status = 'skipped' OR NOT k.sends, NULL, s.staged)
 		FROM ci_runs AS r FINAL
 		LEFT JOIN (SELECT DISTINCT repository, run_id, attempt, job, true AS staged FROM ci_stages) AS s
 			ON s.repository = r.repository AND s.run_id = r.run_id AND s.attempt = r.attempt AND s.job = r.job
+		LEFT JOIN (SELECT DISTINCT repository, workflow, job, true AS sends FROM ci_stages) AS k
+			ON k.repository = r.repository AND k.workflow = r.workflow AND k.job = r.job
 		UNION ALL SELECT 'ci_stages', ingested_at, started_at, NULL, NULL FROM ci_stages FINAL
 		UNION ALL SELECT 'queue_events', ingested_at, at, NULL, NULL FROM queue_events FINAL
 		UNION ALL SELECT 'queue_snapshots', ingested_at, at, empty(entries), NULL FROM queue_snapshots FINAL
 		UNION ALL SELECT 'host_gate_runs', ingested_at, end, NULL, NULL FROM host_gate_runs FINAL
 		UNION ALL SELECT 'cache_savings', ingested_at, ifNull(at, toDateTime64(hour, 3, 'UTC')), NULL, NULL FROM cache_savings FINAL
-		UNION ALL SELECT 'breakage_reports', ingested_at, ingested_at, NULL, NULL FROM breakage_reports FINAL
+		UNION ALL SELECT 'breakage_reports', ingested_at, at, NULL, NULL FROM breakage_reports FINAL
 		UNION ALL SELECT 'app_repositories', at, at, NULL, NULL FROM app_repositories FINAL
 	) ARRAY JOIN [1, 7, 30] AS days
 )

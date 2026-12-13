@@ -63,11 +63,11 @@ export const queries = {
 	health: {
 		title: "Ingestion health",
 		description:
-			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, streams stale or never seen, and streams with partial coverage. Quiet event-driven streams and empty polls are not gaps.",
+			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, streams never seen, and streams with partial coverage. Quiet streams and empty polls are not gaps; queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them.",
 		sql: `SELECT active_hosts, quiet_hosts, missing_streams, partial_streams
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
-				(SELECT countIf(status IN ('stale', 'never-seen')) AS missing_streams, countIf(status = 'partial') AS partial_streams
+				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
 					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
 	attribution: {
@@ -81,11 +81,11 @@ export const queries = {
 	ingestion: {
 		title: "Stream freshness",
 		description:
-			"Each stream's status, latest observation and arrival, and arrivals in the window, gaps first. A delayed upload of old data arrives late but never freshens the observation. CI runs cover the window's non-skipped jobs that sent stage resources. App repositories count those admitted now.",
+			"Each stream's status, latest observation and arrival, and arrivals in the window, gaps first. A delayed upload of old data arrives late but never freshens the observation. CI runs cover the window's non-skipped jobs of a workflow job that sends stage resources. Queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them. App repositories count those admitted now.",
 		sql: `SELECT stream, status, reason, observed_at, dateDiff('second', observed_at, now64(3)) / 3600 AS age_hours,
 			latest_at, events, covered, expected
 			FROM ui_ingestion_health WHERE ${WINDOW}
-			ORDER BY indexOf(['stale', 'never-seen', 'partial', 'quiet', 'fresh (empty)', 'fresh'], status), stream`,
+			ORDER BY indexOf(['never-seen', 'partial', 'quiet', 'fresh (empty)', 'fresh'], status), stream`,
 	},
 	coverage: {
 		title: "Host coverage",

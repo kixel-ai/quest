@@ -1,6 +1,8 @@
 // Fixed read sets. Only the current tab needs its detail queries, and the
 // browser never supplies SQL. Common projections use r for repository,
 // n for number or count, x for time, t for title and s for state.
+import { STREAMS } from "../src/health";
+
 export const pages = {
 	overview: {
 		releases: `SELECT upstream_repository, tag, repository, input_name, current, lag_seconds
@@ -20,9 +22,9 @@ export const pages = {
     FROM v_quests WHERE kind='quest' OR path = concat('quest/',milestone,'/README.md') ORDER BY repository, milestone, path`,
 		prs: `SELECT repository r, number n, title t, draft d, waiting w, waits, quest q, review_outcome o, updated_at u, base, head_sha
     FROM v_open_prs ORDER BY updated_at DESC`,
-		gaps: `SELECT stream s,status st,reason why
+		gaps: `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
-    WHERE days=1 AND status IN ('stale','never-seen','partial')
+    WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`,
 		polls: `SELECT if(r.shown='',q.repository,r.shown) r, base,at x,entries.number members, arrayMap(i -> isNotNull(i.testing_since),entries) testing
     FROM ui_queue_backlog q LEFT JOIN v_repositories r USING(repository_id)`,
@@ -176,7 +178,7 @@ export const pages = {
 		events: `SELECT stream s,status st,reason why,observed_at o,latest_at t,events n,covered c,expected z
     FROM ui_ingestion_health
     WHERE days=7
-    ORDER BY indexOf(['stale','never-seen','partial','quiet','fresh (empty)','fresh'],status),observed_at DESC`,
+    ORDER BY observed_at DESC`,
 		counts: `SELECT 'transcripts' k,count() n,maxOrNull(ingested_at) x
     FROM transcripts
     UNION ALL SELECT 'otel_spans',count(),maxOrNull(ingested_at)

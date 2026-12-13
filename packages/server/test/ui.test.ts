@@ -1565,7 +1565,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		{
 			active_hosts: active,
 			quiet_hosts: quiet,
-			missing_streams: count("stale", "never-seen"),
+			missing_streams: count("never-seen"),
 			partial_streams: count("partial"),
 		},
 	]);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
-import { type HealthConfig, QUEUE_STALL_MINUTES } from "../src/health";
+import { GAPS, type HealthConfig, QUEUE_STALL_MINUTES, STREAM_STATUSES, classify, streamPolicy } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
 import { json, text } from "../src/shared/http";
 import { defaults, parameters, queries, type QueryId } from "./queries";
@@ -55,14 +55,37 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 	async function load(page: Page, at: number) {
 		const entries = Object.entries(pages[page]);
 		const data: Record<string, unknown> = {};
-		// Bound parallel queries on a cold overview. Never cache an incomplete result.
+		// Bound parallel queries on a cold overview. Never cache an incomplete result, except that Overview stays
+		// readable without stream health, whose view scans every stream's table.
 		for (let i = 0; i < entries.length; i += 3) {
 			await Promise.all(
 				entries.slice(i, i + 3).map(async ([key, sql]) => {
-					data[key] = await read(db, sql);
+					data[key] = await read(db, sql).catch((error: unknown) => {
+						if (page !== "overview" || key !== "gaps") throw error;
+						console.error("Dashboard stream health read failed", error);
+						return null;
+					});
 				}),
 			);
 		}
+		const policy = streamPolicy(health, at);
+		const classified = (rows: Record<string, unknown>[]) =>
+			rows.map((row) => {
+				const o = row.o as string | null;
+				const view = {
+					status: row.st as Parameters<typeof classify>[1]["status"],
+					reason: row.why as string,
+					observedAt: o === null ? null : Date.parse(o.replace(" ", "T") + "Z"),
+				};
+				const { status, reason } = classify(row.s as string, view, policy);
+				return { ...row, st: status, why: reason };
+			});
+		if (page === "overview" && data.gaps)
+			data.gaps = classified(data.gaps as Record<string, unknown>[]).filter((row) => GAPS.includes(row.st));
+		if (page === "data")
+			data.events = classified(data.events as Record<string, unknown>[]).sort(
+				(a, b) => STREAM_STATUSES.indexOf(a.st) - STREAM_STATUSES.indexOf(b.st),
+			);
 		if (page === "data") Object.assign(data, { reports, defaults });
 		if (page === "overview")
 			Object.assign(data, {
