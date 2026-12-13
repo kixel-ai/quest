@@ -19,9 +19,7 @@ Implementation notes:
 
 Tests: unit and round-trip tests in `test/review-record.test.ts` and `test/review-tiebreak.test.ts` verifying `PostedDispute` entries (peer refutations, tiebreaker rulings/models with `closed: true` vs `closed: false`, writer responses), finding `body`, and round `notes` are emitted on `/reviews`, accepted by `packages/server`, and read back via `posted-reviews.ts`.
 
-## Waiting
-
-- Maintainer (action): deploy `packages/server` after [the closure flag PR](https://github.com/kixel-ai/quest/pull/1853) merges so live `/reviews` ingest accepts `PostedRuling.closed` before the CLI starts emitting disputes (verify the deployed server's pinned quest revision includes that schema change, or run `QUEST_BASE=<deployed-sha> bun run packages/server/scripts/check-skew.ts` from this sender branch after removing `"closed"` from `Unsent.reviews`).
+Verified 2026-12-13 (maintainer, /quest-run): the live server runs packages/server with [the closure flag PR](https://github.com/kixel-ai/quest/pull/1853). Its ClickHouse `schema_migrations` reaches 37 (`0037_subscription_cost.sql`, from [kixel-ai/quest#1908](https://github.com/kixel-ai/quest/pull/1908)), which contains #1853's `0035_tiebreaker_closures.sql`, and `check-skew.ts` against that base reports no `closed` problem.
 
 ## Related
 

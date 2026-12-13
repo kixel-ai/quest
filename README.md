@@ -1885,6 +1885,7 @@ capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 ci = false                        # never gets CI, so hosts and CI runners share its passes
+cpu_features = true               # key passes on this host's CPU instruction-set features too
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
@@ -2123,6 +2124,14 @@ terminal JUnit failure or error is a cache miss.
 - a test declaring `metrics`, which describe the run that wrote them
 
 A setup step is never cached.
+
+A pass names the host's CPU architecture and OS. A task whose code picks
+paths at runtime by CPU feature, such as SIMD dispatch, sets `cpu_features =
+true` so its digest also names the host's instruction-set features: from
+`/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
+macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
+taking the same paths. Its pass then replays only on such hosts, and `quest
+test` fails when it cannot read them. A task without Nix cannot set it.
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
