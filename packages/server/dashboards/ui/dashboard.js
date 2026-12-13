@@ -1278,7 +1278,11 @@ function showReport(id) {
 							: e(typeof x === "object" ? JSON.stringify(x) : x);
 			return table(
 				cols.map((k) => e(k.replaceAll("_", " "))),
-				rows.map((row) => cols.map((k) => cell(k, row[k]))),
+				rows.map((row) =>
+					cols.map((k) =>
+						k === "number" && row.repository ? linkPR(row.repository, row.number) : cell(k, row[k]),
+					),
+				),
 			);
 		},
 	);

@@ -123,13 +123,19 @@ rounds AS (
 		tupleElement(k, 3) AS number, 'session' AS kind, start AS at, greatest(start, end) AS end_at, duration_ms,
 		concat(harness, ' ', ifNull(model, ''), ' ', ifNull(effort, '')) AS actor, role AS status,
 		concat(session, ' · ', if(complete, '', '≥'), '$', toString(round(cost, 4)),
-			' · person ', toString(person_wait_ms), ' ms · queue ', toString(merge_queue_wait_ms),
-			' ms · gate ', toString(gate_queue_ms), ' ms ', summaries[indexOf(reviewed_keys, k)]) AS detail
+			' · waits ', if(tupleElement(timing, 'wait_ms') IS NULL, 'unknown',
+				concat(toString(assumeNotNull(tupleElement(timing, 'wait_ms'))), ' ms ',
+					arrayStringConcat(arrayMap(kind -> concat(kind, ' ', toString(by_kind[kind]), ' ms'),
+						arraySort(mapKeys(by_kind))), ', '))),
+			' ', summaries[indexOf(reviewed_keys, k)]) AS detail
 	FROM (
-		SELECT s.*, s.repository AS posted, r.reviewed_keys AS reviewed_keys, r.summaries AS summaries,
+		SELECT s.harness AS harness, s.session AS session, s.start AS start, s.end AS end, s.duration_ms AS duration_ms,
+			s.model AS model, s.effort AS effort, s.role AS role, s.complete AS complete, s.cost AS cost, s.timing AS timing,
+			tupleElement(s.timing, 'waits_by_kind_ms') AS by_kind, s.repository AS posted,
+			r.reviewed_keys AS reviewed_keys, r.summaries AS summaries,
 			if(s.repository_id != 0, s.repository_id, resolve(s.repository, s.named_at)) AS own,
 			arrayDistinct(arrayConcat(arrayMap(n -> (own, if(own = 0, s.repository, ''), n), s.pulls), r.reviewed_keys)) AS keys
-		FROM v_sessions AS s LEFT JOIN reviewed AS r ON s.harness = r.harness AND s.session = r.session
+		FROM sessions AS s FINAL LEFT JOIN reviewed AS r ON s.harness = r.harness AND s.session = r.session
 	) ARRAY JOIN keys AS k
 	UNION ALL
 	SELECT if(s.repository_id != 0, s.repository_id, resolve(s.repository, s.named_at)), s.repository, n,
