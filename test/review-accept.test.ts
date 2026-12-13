@@ -204,11 +204,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	// Codex resumes its session for the repair too.
 	const other = setup();
 	stubEnv("FAKE_REPLY", "I could not open the diff.");
-	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Private reply." }));
+	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Could not\n  open the diff." }));
 	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(unreadRepair.code).toBe(1);
-	expect(unreadRepair.stderr).toContain("codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false)");
-	expect(unreadRepair.stderr).not.toContain("Private reply.");
+	expect(unreadRepair.stderr).toContain(
+		"codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false): Could not open the diff.",
+	);
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
@@ -246,6 +247,16 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
+	// An unreviewed reply's rationale is quoted on one line, cut so model output cannot flood the error.
+	expect(() => verdict({ structured: { reviewed: false, rationale: "No\n\tdiff." } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): No diff\.$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: " " } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\)$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: "x".repeat(10_000) } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): x{499}…$/,
+	);
 	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
