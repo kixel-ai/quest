@@ -1100,8 +1100,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				ioWriteBytes: measured?.ioWriteBytes ?? null,
 			},
 		};
-		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry. Resources
-		// go only while the consent lock is held, so withdrawing consent mid-upload cannot send them.
+		// Upload before writing locally so a refused publication leaves the pass uncached on disk for a retry (an
+		// unavailable server only warns, so the pass still lands on disk). Resources go only while the consent lock is
+		// held, so withdrawing consent mid-upload cannot send them.
 		const upload = remoteCache?.upload;
 		if (upload !== undefined) {
 			let uploading = false;

@@ -2364,10 +2364,13 @@ loopback only on hosts whose accounts you trust. Keep the cache host in
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
 `stable` publish valid new passes for their checked-out commit when the
 repository opts in with `[repo] task_cache` and the caller grants
-`id-token: write`. An active remote request that fails stops the run, except
-that a public repository whose owner Kixel Quest does not serve (as on a fork)
-logs one skip line, misses remotely for the rest of the run, and uploads
-nothing. Use
+`id-token: write`. A cache server that refuses a request (HTTP `4xx` other
+than a miss) or names a download outside its storage stops the run. One that
+does not answer (transport error, timeout, or HTTP `5xx`) logs one skip line
+and is skipped for the rest of the run: lookups fall back to
+`QUEST_TASK_CACHE_FALLBACK_URL` or miss, and passes still land on disk. A
+public repository whose owner Kixel Quest does not serve (as on a fork)
+likewise logs one skip line, misses remotely, and uploads nothing. Use
 `--no-remote-cache` offline to keep disk caching, or `--no-cache` to bypass
 all caches. A host's merge queue keeps its passes under its runner's own user,
 and runs `--no-local-cache` (remote reads only) or `--no-cache` when that user
