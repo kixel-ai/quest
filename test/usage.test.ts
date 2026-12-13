@@ -79,6 +79,7 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 	costUsd: cost,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files: [],
 	...extra,
 });
@@ -126,6 +127,7 @@ describe("parseSessions", () => {
 			cost: 0.5,
 			complete: true,
 			skippedLines: 0,
+			deferredBytes: 0,
 			files: [],
 		});
 		// A session token-max could not resolve a repository, model, or ID for keeps the gap as null.
@@ -155,6 +157,8 @@ describe("parseSessions", () => {
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
 		const { skippedLines: _, ...missing } = exported(THREAD, "gpt-6.2-sol", "high", 1);
 		expect(() => parse(missing)).toThrow(/skipped line count/);
+		const { deferredBytes: __, ...older } = exported(THREAD, "gpt-6.2-sol", "high", 1);
+		expect(() => parse(older)).toThrow(/deferred byte count/);
 		expect(() => parse(exported(THREAD, "gpt-6.2-sol", "high", 1, { start: "soon" }))).toThrow(/a start/);
 		expect(() => parseSessions('{"host"\n')).toThrow();
 	});

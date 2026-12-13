@@ -15,7 +15,9 @@ import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import { UNREFUSED } from "../../cli/src/hold";
 import { committedSources } from "../../cli/src/tree";
-import { contains, enqueue, type RemoteRead } from "../../cli/src/land";
+import { push, remoteHead } from "./land-head";
+import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
+import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
 import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
 import { regeneratedFrom } from "./land-regenerate";
@@ -361,6 +363,7 @@ export async function advanceRemovals(
 			);
 		}
 	}
+	lines.push(...(await advanceRed(github, repository, current, state, context, deps, queue)));
 	return lines;
 
 	async function recover(removal: Removal, failure: NonNullable<Removal["failure"]>, path: string) {
@@ -472,7 +475,7 @@ export async function advanceRemovals(
 
 async function requeue(
 	github: GitHub,
-	entry: Entry,
+	entry: Pick<Entry, "number" | "id">,
 	head: string,
 	base: string,
 	dropped: string,
@@ -557,4 +560,98 @@ async function requeue(
 		}
 	}
 	return how(pull);
+}
+
+/**
+ * File the release-gating suites the merge branch's scheduled runs found red ({@link scanRed}), then open and enqueue
+ * each filing's pull request, and forget each filing that ended: its quest landed as filed, or its pull request closed.
+ * Run history or membership that cannot be read is said, and files nothing.
+ */
+async function advanceRed(
+	github: GitHub,
+	repository: string,
+	base: { ref: string; sha: string },
+	state: string,
+	context: Recovery,
+	deps: GitHubDependencies,
+	queue: QueueMode,
+): Promise<string[]> {
+	const isOpen = async (filing: RedFiling) => (await readPull(github, filing.id!)).state === "OPEN";
+	let output: string[];
+	try {
+		output = await scanRed(github, repository, base, state, context, deps.now(), isOpen);
+	} catch (error) {
+		output = [`red unread: ${String(error)}`];
+	}
+	const red = readRed(state);
+	const ended = new Set<RedFiling>();
+	for (const filing of red.filings) {
+		try {
+			if (filing.done !== undefined) {
+				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
+				const filed = tryGit(context.root, ["show", `${filing.head}:${filing.quest}`]);
+				if ((landed.status === 0 && landed.stdout === filed.stdout) || !(await isOpen(filing)))
+					ended.add(filing);
+				continue;
+			}
+			const name = suiteName(filing.suite);
+			const { branch, head } = filing;
+			const remote = `https://github.com/${repository}.git`;
+			const ref = `refs/heads/${branch}`;
+			if (filing.lease !== undefined) {
+				if ((await remoteHead(context.root, remote, ref, context.read)) !== head) {
+					const pushed = await push(github, context.root, {
+						remote,
+						from: filing.base.sha,
+						to: head,
+						ref,
+						lease: filing.lease,
+						token: context.token,
+					});
+					if (pushed.status !== 0) throw new Error(`push failed: ${pushed.stderr.trim()}`);
+				}
+				delete filing.lease;
+				saveRed(state, red);
+			}
+			if (filing.id === undefined) {
+				const source = `${repository.split("/")[0]}:${branch}`;
+				const [open] = await github.all(
+					`/repos/${repository}/pulls?head=${encodeURIComponent(source)}&state=open`,
+				);
+				const pull =
+					open ??
+					object(
+						await (
+							await github.request(`/repos/${repository}/pulls`, {
+								body: {
+									head: source,
+									base: filing.base.ref,
+									title: `quest land: file the red suite ${name}`,
+									body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
+								},
+							})
+						).json(),
+					);
+				filing.number = Number(pull.number);
+				filing.id = string(pull.node_id);
+				saveRed(state, red);
+			}
+			const entry = { id: filing.id, number: filing.number!, enabledAt: head };
+			try {
+				filing.done = await requeue(github, entry, head, filing.base.ref, "", queue, state, context.root);
+				output.push(`red filed ${name} ${entry.number}`);
+			} catch (error) {
+				if (!(error instanceof Handback)) throw error;
+				const held = error instanceof HeldRefusal;
+				await post(github, { repository }, entry, error.message, held ? "held" : "refused", "quest-land");
+				filing.done = held ? "held" : error.message;
+				output.push(`red ${held ? "held" : "refused"} ${name} ${entry.number}`);
+			}
+			saveRed(state, red);
+		} catch (error) {
+			deps.warn(`quest-land: red filing of ${filing.quest} pending: ${String(error)}`);
+		}
+	}
+	if (ended.size) saveRed(state, { ...red, filings: red.filings.filter((filing) => !ended.has(filing)) });
+	return output;
 }

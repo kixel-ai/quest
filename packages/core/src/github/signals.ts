@@ -356,6 +356,11 @@ export async function pullAuthor(
 	const data = object(
 		await (await client.request(`/repos/${repository.owner}/${repository.repo}/pulls/${number}`)).json(),
 	);
+	return authorOf(client, repository, data);
+}
+
+/** Resolve author permissions against the same REST snapshot that supplied a review's head and body. */
+export async function authorOf(client: GitHubReader, repository: Repository, data: ObjectValue) {
 	const user = data.user == null ? {} : object(data.user);
 	const name = typeof user.login === "string" ? user.login : "ghost";
 	const bot = user.type === "Bot";

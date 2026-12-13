@@ -4,7 +4,7 @@
 
 Pass targeted `--session` and pre-scan `--harness` filters to `token-max sessions` in `quest implementer`, `quest records flush`, and `quest usage` once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) ships, eliminating full-corpus transcript scans and multi-day CPU/RSS spikes on agent hosts while preserving session attribution and lineage completeness.
 
-Non-goals: deduplicating multi-URL sender passes (handled independently in [Deduplicate token-max runs across mixed URL buckets in quest records flush](/quest/m0/telemetry/sender-dedup-token-max.md)) or modifying `token-max` itself.
+Non-goals: deduplicating multi-URL sender passes (handled independently in Deduplicate token-max runs across mixed URL buckets in quest records flush) or modifying `token-max` itself.
 
 ## Plan
 
@@ -25,7 +25,3 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 ## Closes
 
 - [#1713](https://github.com/kixel-ai/quest/issues/1713)
-
-## Related
-
-- [Deduplicate token-max runs across mixed URL buckets in quest records flush](/quest/m0/telemetry/sender-dedup-token-max.md) - independent sender-pass optimization

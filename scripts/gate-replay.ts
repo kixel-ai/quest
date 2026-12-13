@@ -50,6 +50,8 @@ interface Run {
 	 */
 	key: string;
 	priority: boolean;
+	/** Whether it succeeded uncancelled. */
+	ok: boolean;
 	/** Whether the gate would record it: a success, or a run of at least LIGHT_MS. */
 	teaches: boolean;
 }
@@ -94,6 +96,7 @@ for (const day of logDays(directory))
 			use: entry.cpuMs === null || memory === null || ms <= 0 ? undefined : { cpu: entry.cpuMs / ms, memory },
 			key: JSON.stringify([entry.repository, entry.command, entry.recipe, entry.task, entry.crate]),
 			priority: entry.context === "land",
+			ok: entry.exit === 0 && !entry.cancelled,
 			teaches: (entry.exit === 0 && !entry.cancelled) || ms >= LIGHT_MS,
 		});
 	}
@@ -183,7 +186,9 @@ function replay() {
 			if (run.teaches && run.use !== undefined)
 				history.set(
 					run.key,
-					[...(history.get(run.key) ?? []), { at: end, ms: run.ms, ...run.use }].slice(-RECENT_RUNS),
+					[...(history.get(run.key) ?? []), { at: end, ms: run.ms, ok: run.ok, ...run.use }].slice(
+						-RECENT_RUNS,
+					),
 				);
 			drain(end);
 			continue;

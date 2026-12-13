@@ -36,6 +36,7 @@ const session = (harness: string, id: string, files: string[], extra: Partial<Se
 	cost: 1,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files,
 	...extra,
 });

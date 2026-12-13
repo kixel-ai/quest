@@ -127,7 +127,7 @@ const logged = (call) => {
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
  * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
+ * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
  * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
@@ -250,6 +250,15 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const effort = argv.find((arg) => arg.startsWith("model_reasoning_effort="))?.split("=")[1]?.replace(/^"|"$/g, "");
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
+// FAKE_HANG_STATUS names a FIFO that a descendant holds open, sharing the status check's pipes, while the check hangs.
+if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
+	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO before opening it, so the PID
+	// is there once the FIFO's reader sees it open.
+	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
+	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
+	setInterval(() => {}, 1000);
+	return;
+}
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
 // Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
@@ -394,7 +403,14 @@ if (argv[0] === "models") {
 	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
 	process.exit(0);
 }
-const conversation = "conversation-ask";
+const schemaPath = argv.includes("--json-schema") ? argv[argv.indexOf("--json-schema") + 1] : undefined;
+const findingsTurn = schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings");
+const resumeAt = argv.indexOf("--resume");
+const conversation = resumeAt >= 0
+	? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1]
+	: findingsTurn
+		? "conversation-1"
+		: "conversation-ask";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	for (const [index, step] of steps.entries())
@@ -422,8 +438,14 @@ if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-const reply = ${ASK_REPLY};
-result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+if (findingsTurn) {
+	${REPLY}
+	const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
+	result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+} else {
+	const reply = ${ASK_REPLY};
+	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+}
 `,
 };
 

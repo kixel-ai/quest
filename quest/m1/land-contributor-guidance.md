@@ -2,7 +2,7 @@
 
 ## Goal
 
-Update `CONTRIBUTING.md` for deterministic merges and regeneration, one unchanged retry on recognized runner faults or expired checks, and author handback. In Contributors in `assets/AGENTS.md`, name `quest-land` alongside `quest merge --land` and remove the retired fixer. Preserve contributor clearance. Verify the rendered guide against the skills.
+Update `CONTRIBUTING.md` for deterministic merges and regeneration, one unchanged retry on recognized runner faults or timeouts before any job starts, the 30-minute pause after setup faults on two different PRs on one runner within 30 minutes, and author handback. In Contributors in `assets/AGENTS.md`, name `quest-land` alongside `quest merge --land` and remove the retired fixer. Preserve contributor clearance. Verify the rendered guide against the skills.
 
 ## Plan
 

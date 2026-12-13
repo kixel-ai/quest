@@ -103,6 +103,8 @@ export interface Session {
 	complete: boolean;
 	/** Transcript lines token-max could not read, which its cost leaves out. */
 	skippedLines: number;
+	/** Bytes of unfinished trailing lines its snapshot left out, which a writer may finish before quest looks. */
+	deferredBytes: number;
 	/** Its transcript files, on its host. */
 	files: string[];
 }
@@ -519,6 +521,7 @@ export function parseSessions(text: string): Session[] {
 					cost: count(row.costUsd, "a cost"),
 					complete,
 					skippedLines: count(row.skippedLines, "a skipped line count"),
+					deferredBytes: count(row.deferredBytes, "a deferred byte count"),
 					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
 						word(f, "a file"),
 					),

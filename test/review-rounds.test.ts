@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -472,14 +472,15 @@ fakes(
 	},
 );
 
-fakes("a level L seat that cannot run, with no fallback, is an outage that stops the other seat", async () => {
+fakes("a level L seat that cannot run, without the backup, is an outage that stops the other seat", async () => {
 	const s = setup();
+	without(s, "agy");
 	try {
 		stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 		stubEnv("FAKE_LIMITED", "reset");
 		const astra = await quest("--root", s.repo, "review", "--size", "L");
-		expect(astra.stderr).toBe(
-			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})\n`,
+		expect(astra.stderr).toContain(
+			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})`,
 		);
 		expect(astra.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
@@ -787,7 +788,8 @@ fakes(
 
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
-	// Without Codex, Opus alone cannot fill two seats.
+	without(s, "agy");
+	// Without Codex or Neon, Opus alone cannot fill two seats.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
