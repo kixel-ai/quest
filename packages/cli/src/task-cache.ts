@@ -221,24 +221,13 @@ export function stamp(top: string, path: string): string | null {
  * before Git compares or hashes it, so an edit after its id was read changes its stamp.
  */
 export function treeFiles(top: string): Tree {
-	return workingTree(top);
-}
-
-function workingTree(top: string, trackedPath?: string): Tree {
-	const scope = trackedPath && trackedPath !== "." ? ["--", `:(literal)${trackedPath}`] : [];
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
 	const untracked: string[] = [];
 	const stamps = new Map<string, string | null>();
 	// One index snapshot. With -t only untracked entries start with "? " and lack stage data.
-	for (const line of list([
-		"ls-files",
-		"-t",
-		"-z",
-		"--stage",
-		...(trackedPath ? scope : ["--others", "--exclude-standard"]),
-	])) {
+	for (const line of list(["ls-files", "-t", "-z", "--stage", "--others", "--exclude-standard"])) {
 		if (line.startsWith("? ")) {
 			const path = line.slice(2);
 			stamps.set(path, stamp(top, path));
@@ -249,7 +238,7 @@ function workingTree(top: string, trackedPath?: string): Tree {
 		const tab = line.indexOf("\t");
 		const [mode, oid, stage] = line.slice(2, tab).split(" ");
 		const path = line.slice(tab + 1);
-		if (!trackedPath) stamps.set(path, stamp(top, path));
+		stamps.set(path, stamp(top, path));
 		// A conflicted path holds its sides in stages 1 to 3; its working-tree file is what a task reads.
 		if (stage === "0") files.set(path, { path, mode: mode!, oid: oid! });
 		else dirty.add(path);
@@ -261,7 +250,7 @@ function workingTree(top: string, trackedPath?: string): Tree {
 	))
 		dirty.add(path);
 	// A submodule with edits inside it is listed too, rather than passing as its gitlink.
-	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z", ...scope])) dirty.add(path);
+	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z"])) dirty.add(path);
 
 	const regular: TreeFile[] = [];
 	for (const path of dirty) {
@@ -436,23 +425,30 @@ function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 			return null;
 		const submodule = gitlinks.has(dir);
 		if (submodule && !existsSync(join(full, ".git"))) return null;
-		const entries = submodule ? workingTree(full, ".").files : workingTree(top, dir).files;
+		// Git decides membership; the working tree supplies each file's bytes and mode.
+		const entries = submodule
+			? git(full, ["ls-files", "-z"])
+					.split("\0")
+					.filter(Boolean)
+					.map((path) => `${dir}/${path}`)
+			: git(top, ["ls-files", "-z", "--", `:(literal)${dir}`])
+					.split("\0")
+					.filter(Boolean);
 		if (submodule) gitlinks.set(dir, false);
 		if (!entries.length) return null;
-		for (const file of entries) {
-			if (file.mode === "160000") return null;
-			const name = submodule ? `${dir}/${file.path}` : file.path;
-			const full = join(top, name);
-			const info = lstatSync(full, { throwIfNoEntry: false });
-			if (!info) return null;
-			const bytes =
-				file.mode === "120000"
-					? Buffer.from(readlinkSync(full, "utf8"))
-					: info.isFile()
-						? readFileSync(full)
-						: null;
-			if (bytes === null) return null;
-			paths.set(name, { path: name, mode: file.mode, bytes });
+		for (const name of entries) {
+			const file = join(top, name);
+			// A deleted file or nested gitlink (a directory) can't be snapshotted.
+			const info = lstatSync(file, { throwIfNoEntry: false });
+			if (info?.isSymbolicLink())
+				paths.set(name, { path: name, mode: "120000", bytes: Buffer.from(readlinkSync(file, "utf8")) });
+			else if (info?.isFile())
+				paths.set(name, {
+					path: name,
+					mode: info.mode & 0o100 ? "100755" : "100644",
+					bytes: readFileSync(file),
+				});
+			else return null;
 		}
 	}
 	return paths;
