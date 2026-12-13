@@ -3,19 +3,7 @@
 // keeping what failed for the next flush, and queues a sent session again once a PR opens on a branch its record could
 // not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -1011,7 +999,7 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 	const incomplete = new Map<Session, Session>();
 	for (const session of emit) {
 		if (incomplete.has(session)) continue;
-		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
+		if (session.skippedLines === 0 && session.deferredBytes === 0) continue;
 		for (
 			let s: Session | undefined = session;
 			s && emit.has(s) && !incomplete.has(s);
@@ -1020,24 +1008,6 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 			incomplete.set(s, session);
 	}
 	return incomplete;
-}
-
-/** token-max omits an unterminated last line from skippedLines. */
-function unfinished(path: string): boolean {
-	try {
-		const fd = openSync(path, "r");
-		try {
-			const { size } = fstatSync(fd);
-			if (size === 0) return false;
-			const last = Buffer.alloc(1);
-			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-		} finally {
-			closeSync(fd);
-		}
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
 }
 
 function failureText(failures: Pass["failures"], now: number): string {
