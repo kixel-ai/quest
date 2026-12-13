@@ -2294,6 +2294,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("host-metrics <config>")
+		.description("Publish live host snapshots over MoQ until interrupted, using a host JSON config")
+		.action((config: string) => {
+			settle(
+				import("./host/publish").then(({ publish }) => publish(config)),
+				() => {},
+			);
+		});
+
+	program
 		.command("sync-tree <repository>")
 		.description(
 			"Seed ClickHouse with the latest release, flake pins, open issues, the quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its ClickHouse environment and GitHub App with Issues read access.",
@@ -3725,7 +3735,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
+		if (
+			action.parent !== program ||
+			!["init", "uninstall", "setup", "hook", "host-metrics"].includes(action.name())
+		)
+			heal(root());
 	});
 
 	try {
