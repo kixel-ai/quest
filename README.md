@@ -75,8 +75,12 @@ opened from the quest's branch, including from a fork, claims the work;
 
 ## Try it
 
-Build from source with [Bun](https://bun.sh) (or enter the pinned shell with
-`nix develop`), then link the `quest` command:
+Install once per host with `nix profile add github:kixel-ai/quest` or
+`mise use -g github:kixel-ai/quest@latest`. For a standalone install, use
+[the shell installer](SETUP.md#install-once-per-host) or the [verified Windows ZIP](docs/windows.md).
+Check `quest --version` from inside your repository.
+
+To build from source with [Bun](https://bun.sh), run
 
 ```sh
 git clone https://github.com/kixel-ai/quest.git
@@ -373,11 +377,11 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs with what its binary
-ships, reporting missing, outdated, or retired stubs, so an upgrade that
-changes a skill asks for `quest init`. A job that checks a PR with a binary
+`quest check` reports missing, invalid, or retired skill stubs. Valid stubs
+from other versions pass. Run `quest init` to refresh their descriptions.
+A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
-reject a PR that changes a stub, and its manifest parser a `quest.toml` in a
+reject a PR that adds or removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below.
@@ -764,7 +768,7 @@ Its read API lives under `/forge`, with the token as a bearer token:
 and the lowercase `owner/repo` of each repository served to them, and
 `POST /forge/<read>` takes one of `status`, `pulls`, `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
-webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
+webhook behind it. Kixel Quest and a host's `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
 reads a field added since v0.22.0 that an answer lacks as the value permitting
 the least, such as no review record counting from a server too old to say
@@ -2652,7 +2656,7 @@ jobs:
     steps:
       - uses: actions/checkout@<sha>
       - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
-      - run: nix develop --command quest cache push
+      - run: nix run github:kixel-ai/quest/<sha> -- cache push
 ```
 
 Kixel Quest picks the cache from the token, and refuses every other run:
@@ -2912,7 +2916,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `overlays`:
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
-  (each replacing the preset of the same name) ahead of `quest`,
+  (each replacing the preset of the same name) ahead of
   the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
@@ -2951,9 +2955,14 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
-- `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
-  included, on the flake's source; a `checks` entry of the same name replaces
-  it.
+- `checks.quest`, which runs `quest check` on the flake source with its own
+  sandboxed CLI. Override the binary with `perSystem`'s `quest` or replace
+  the check with `checks.quest`.
+
+Keep the flake input for the library and shared nixpkgs. Update it on your
+normal dependency schedule. The shells leave `quest` on the host PATH, so
+remove explicit Quest packages from existing shells and local mise configs.
+Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
@@ -4176,9 +4185,7 @@ quest records route --size M --harness claude --model claude-opus-5-5 --effort h
 
 The command records routing for the child session identified by the harness.
 Claude Code and Codex need `quest setup` and a Quest with `records route` on the
-harness's hook `PATH`. A dev shell can put an older pin first. Launch the
-harness with the routing-capable Quest first on its `PATH` (see
-[Claude Code checkouts](#claude-code-checkouts)).
+harness's hook `PATH`.
 
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
@@ -4489,14 +4496,7 @@ pick up new events; `--no-worktrees` or `--remove` takes them out.
 
 Only one hook can manage Claude's worktrees, so remove any other
 `WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with. Start Claude with `nix develop --command claude`
-if the dev shell provides the Quest version its hooks need. When an older pin
-comes first, prepend the directory with the current Quest after entering the
-dev shell. For example, if the current Quest is in `~/.local/bin`:
-
-```sh
-nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
-```
+Claude Code runs hooks with. Check `quest --version` before launching Claude.
 
 For `claude --bg` and agent view, that is the
 environment of the shell that started the session. The hook then creates every worktree Claude makes
@@ -4556,7 +4556,7 @@ then `claude rm` again.
 ## Work with your agents
 
 Open this repository in Claude Code or Codex. The binary carries the skills;
-a repository installs only a stub per skill, so the version you pin decides
+a repository installs only a stub per skill, so the installed version decides
 what your agents follow. Claude Code's stub inlines `quest skill <name>` when
 the skill is invoked; Codex's asks the agent to run it. Either way the skill
 arrives with the guide sections and other skills it builds on, in one call:
@@ -4707,14 +4707,7 @@ subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument. The hook cannot see the `PATH` Bash will use,
-so a bare `quest` call also gets a `quest hook --pin` prefix, which the hook's own
-Quest runs inside Bash. If the Nix pin Bash resolves lacks the argument for that
-command, the call fails and names the pin: run the current Quest by full path,
-such as `~/.nix-profile/bin/quest review`, or update the pin with
-`nix flake update quest` and reload the dev shell. The prefix means a Bash
-permission rule such as `Bash(quest review *)` needs fresh approval for a bare
-`quest`, while a full-path call keeps matching.
+hidden `--claude-session` argument.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
@@ -4744,8 +4737,8 @@ keeps the telemetry preferences.
 
 The first release should let you paste one line into your agent to set Quest up,
 bring in existing GitHub issues, work through quests, and leave again without
-losing your plans. The binary carries the skills, your tool manager (mise or nix)
-pins its version, and your repository's instructions stay yours. Quest supports
+losing your plans. The binary carries the skills, one host install serves all
+your repositories, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
 [`m0`](quest/m0/) holds the most urgent work, and [the quest tree](quest/README.md) the rest of the roadmap.

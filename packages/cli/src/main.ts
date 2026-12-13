@@ -151,10 +151,8 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
-	checkPin,
 	hook as handleHook,
 	hookState,
-	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
@@ -707,8 +705,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs with what " +
-				"this binary ships, reporting missing, outdated, or retired stubs. " +
+				"A repository's own check also reports missing, invalid, or retired skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
@@ -736,7 +733,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option("--no-stubs", "Skip the comparison of skill stubs with this binary's, and skip the quest.toml check")
+		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
 		.option(
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
@@ -3691,7 +3688,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
-				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3711,18 +3707,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
 		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.addOption(
-			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
-				.choices(PIN_COMMANDS)
-				.hideHelp(),
-		)
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
-			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
-			if (options.pin) {
-				checkPin(options.pin, { env: process.env, entry: out.entry });
-				return;
-			}
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
+			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, and --packs name different hooks");
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
@@ -3730,7 +3717,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			out.stdout(
 				handleHook(JSON.parse(readFileSync(0, "utf8")), {
 					env: process.env,
-					entry: out.entry,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,

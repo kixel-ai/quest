@@ -444,7 +444,7 @@ test("init and uninstall leave Claude Code's project settings alone", () => {
 	expect(read(dir, ".claude/settings.json")).toBe(text);
 });
 
-test("stub check flags missing, outdated, and edited stubs, and the session hooks follow it", () => {
+test("stub check allows older stubs and flags missing and edited stubs, and the session hooks follow it", () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
@@ -452,7 +452,7 @@ test("stub check flags missing, outdated, and edited stubs, and the session hook
 		["SessionStart", "SubagentStart"].map(
 			(event) => JSON.parse(hook({ hook_event_name: event, cwd: dir })).hookSpecificOutput.additionalContext,
 		);
-	const flagged = (text: string) => text.includes("run `quest init` with the repository's pinned quest");
+	const flagged = (text: string) => text.includes("run `quest init`");
 
 	// No stubs.
 	expect(stubFindings(dir).some((line) => line.includes("is missing"))).toBe(true);
@@ -465,10 +465,8 @@ test("stub check flags missing, outdated, and edited stubs, and the session hook
 
 	// An older version's stub.
 	write(dir, ".claude/skills/quest-import/SKILL.md", OLD_IMPORT_STUB);
-	expect(stubFindings(dir)).toEqual([
-		".claude/skills/quest-import/SKILL.md: is outdated; run the repository's pinned `quest init` and commit the result",
-	]);
-	expect(context().every(flagged)).toBe(true);
+	expect(stubFindings(dir)).toEqual([]);
+	expect(context().some(flagged)).toBe(false);
 
 	// An edited stub init refuses to rewrite.
 	write(dir, ".claude/skills/quest-import/SKILL.md", "my own skill\n");

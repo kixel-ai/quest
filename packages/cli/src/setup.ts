@@ -222,20 +222,9 @@ function removeLine(root: string, path: string, marker: string): boolean {
 	return true;
 }
 
-/**
- * What `quest init` would change in `root`'s stubs, one line each: a missing,
- * outdated, or retired skill stub, or a file in the way that init refuses to touch. Reusing init's plans keeps this from
- * drifting from what init writes.
- */
+/** Missing, invalid, or retired skill stubs. Only an explicit init refreshes valid stubs. */
 export function stubFindings(root: string): string[] {
 	const repo = checkout(root);
-	return skillFindings(repo);
-}
-
-const FIX = "run the repository's pinned `quest init` and commit the result";
-
-/** The skill stubs `quest init` would write or remove. */
-function skillFindings(repo: Checkout): string[] {
 	let changes: ReturnType<typeof planInit>;
 	try {
 		changes = planInit(repo, SKILLS);
@@ -247,15 +236,17 @@ function skillFindings(repo: Checkout): string[] {
 				: [];
 		throw error;
 	}
-	return changes
-		.filter(({ path }) => SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)))
-		.map(({ path, content }) => {
-			const why =
-				content === null
-					? "is a retired skill's stub"
-					: repo.stat(path) !== null
-						? "is outdated"
-						: "is missing";
-			return `${path}: ${why}; ${FIX}`;
-		});
+	return (
+		changes
+			// planInit already checked each existing stub with isStub.
+			.filter(
+				({ path, content }) =>
+					SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)) &&
+					(content === null || repo.stat(path) === null),
+			)
+			.map(({ path, content }) => {
+				const why = content === null ? "is a retired skill's stub" : "is missing";
+				return `${path}: ${why}; run \`quest init\` and commit the result`;
+			})
+	);
 }
