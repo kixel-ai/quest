@@ -453,11 +453,11 @@ describe("the watcher's own queue", () => {
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		expect(await pass(4)).toEqual([]);
-		// External CI reports a pending status with no Actions run: the build times out as usual.
+		// A pending external status confirms the push but gives no evidence of a job waiting for a runner.
 		forge.repo.commitRuns![queued(forge)!] = [
 			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
 		];
-		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1", "requeued 1"]);
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
