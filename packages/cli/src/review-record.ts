@@ -704,7 +704,7 @@ export async function pullBody(
 				body: await pull.body(),
 				repository: pull.repository,
 				number: pull.number,
-				...(pull.location === "fork" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
+				...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 			};
 }
 
@@ -843,9 +843,10 @@ export async function recordRounds(
 			};
 	}
 	const at = { repository: pull.repository, number: pull.number };
+	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.
 	const on = {
 		url: pull.url,
-		...(pull.location === "fork" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
+		...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 	};
 	// With nothing to post, a non-writer skips recording altogether and a fork's status is set once, as it ends.
 	if (token === null || unservedTarget) {
