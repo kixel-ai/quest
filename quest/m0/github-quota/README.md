@@ -1,0 +1,18 @@
+# GitHub API rate-limit resilience
+
+## Goal
+
+Keep `quest` CLI operational across multi-host fleets without hitting GitHub's 5,000/hr core REST limit—by caching read-only GitHub API calls on `kixel.quest`, isolating `quest`'s direct GitHub traffic on its own GitHub App user-to-server token, moving high-volume `quest` REST reads and writes onto GraphQL and permanent immutable-SHA caches, and blocking per-job `gh` log scrapes in `quest hook`—while keeping `kixel.quest` strictly read-only (no write proxy) and delegating host-side `gh` reserve guards and `bin/runner-waits` migration to [kixel-ai/dotfiles#1105](https://github.com/kixel-ai/dotfiles/issues/1105).
+
+## Plan
+
+On 2026-12-13 (`20:11–20:20 UTC`), a single agent session looped `gh run view --repo moq-dev/moq --job <id> --log` across 15 nightly runs (~1,414 jobs, ~4,600 REST calls in ~5 minutes), draining the shared `gh` OAuth (`gho_`) bucket to `0/5,000` across all 9 fleet hosts and blocking `quest review` and `quest merge`. A 7-day fleet audit of `.routes` logs showed `quest` itself averages ~542 charged `core` req/hr (~91.1k/week across 9 hosts, with 54% free `304` hits) while GraphQL stays at 78.7–97% headroom.
+
+Settled decisions (2026-12-13, maintainer `/quest-plan`):
+- ✅ **Dedicated public GitHub App for `quest` CLI (`quest auth login` device flow, `ghu_`)** — isolates all `quest` reads and writes in their own 5,000/hr bucket separate from `gh`'s `gho_` while keeping `kixel.quest`'s server App read-only, with transparent fallback to `GH_TOKEN`/`GITHUB_TOKEN`/`gh auth token` on repositories where the App is not installed (rejected: widening the existing `kixel.quest` server App with write permissions; read/write split leaving `POST /statuses/:sha` exposed when `gh` hits 0).
+- ✅ **Shared read-through GET cache on `kixel.quest` (`GET /github/*`) for `quest` CLI** — serves admitted repositories on the server's GitHub App installation token (5,000–15,000/hr independent of any user) with shared ETag/TTL caching and single-flight deduplication across all hosts, keeping `kixel.quest` strictly read-only with direct GitHub fallback for external repositories (rejected: proxying host `gh` CLI traffic through `kixel.quest`; caching only `kixel.quest`'s internal server calls).
+- ✅ **Move `hold.ts` labels, `writes.ts` PR/comment edits, `collaborators/*/permission`, and `review` preflight reads from REST `core` to GraphQL** — shifts ~36k+ charged `core`/week onto the 80–95% free GraphQL bucket and keeps mutations working even if user REST `core` is spent (rejected: keeping `hold.ts`/`writes.ts` on REST).
+- ✅ **Cache immutable Git objects and SHA-to-SHA compares permanently (`ttl: Infinity`) and raise `currentName` rename TTL to 24h** — eliminates ~25k charged `core`/week of redundant `/git/trees`, `/git/blobs`, `/compare`, and `records sender` `GET /repos/:o/:r` misses.
+- ✅ **Block `gh run view ... --job ... --log` in `quest hook` (`PreToolUse`)** — directs agents to single-call `GET /repos/:o/:r/actions/runs/:id/logs` zip (~300× fewer calls) with `QUEST_USER_ASKED=1` escape hatch, leaving general `gh` reserve enforcement (`core.remaining < 500`) and moving `bin/runner-waits` to ClickHouse in [kixel-ai/dotfiles#1105](https://github.com/kixel-ai/dotfiles/issues/1105) (rejected: also blocking `gh api --paginate` in loops; leaving `quest hook` untouched).
+
+Overlaps: coordinate `packages/cli/src/review-record.ts` and `packages/cli/src/response-cache.ts` edits with [kixel-ai/quest#1890](https://github.com/kixel-ai/quest/pull/1890) so private-of-public forks and `/security-advisories` keep bypassing both local and server caches.
