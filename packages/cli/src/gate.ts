@@ -1158,21 +1158,22 @@ export const inside: Owner = plain(true);
  * `enclosing`, so the enclosing scope keeps its own weight for the session's other work, its
  * owner's kill stops the gate's scope too, and the gate forwards that owner's signals to it.
  */
-function background(unit: string, enclosing: string | null): Measuring {
+function background(unit: string, enclosing: string | null, tmpfs: number | undefined): Measuring {
 	let used: number | null = null;
 	let peak: number | null = null;
 	const run: Owner = async (command, env, cancel, report) => {
 		peak = null;
 		let sampler: ReturnType<typeof setInterval> | undefined;
 		let failed = false;
-		// A private tmpfs is charged by its cap on top of the recorded peak, so its pages are left out of the peak.
-		const tmpfs = env[TMPFS_ENV] !== undefined;
 		const sample = (group: string) => {
 			if (failed) return;
 			try {
 				const held = workingSet(group);
-				if (held !== undefined)
-					peak = Math.max(peak ?? 0, tmpfs ? Math.max(0, held - cgroupStat(group, "shmem")) : held);
+				if (held === undefined) return;
+				// The cap charges a private tmpfs on top of the recorded peak, so its pages, read as `shmem`, are left out.
+				// `shmem` also counts other shared memory, such as memfds and `/dev/shm`, so no more than the cap is.
+				const tmpfsPages = tmpfs === undefined ? 0 : Math.min(cgroupStat(group, "shmem"), tmpfs);
+				peak = Math.max(peak ?? 0, held - tmpfsPages);
 			} catch (error) {
 				// The reading only charges later runs, so it never changes how this one ends: leave it unmeasured.
 				failed = true;
@@ -1228,11 +1229,14 @@ export function workingSet(group: string): number | undefined {
  */
 export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
 
-/** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
-export const scope = (unit: string): Measuring => background(unit, null);
+/**
+ * Run the command in background scope `unit`, a new name, outside any Quest scope, on a private tmpfs of cap `tmpfs`
+ * if given (see `background`).
+ */
+export const scope = (unit: string, tmpfs?: number): Measuring => background(unit, null, tmpfs);
 
 /** Run the command in background scope `unit`, a new name, bound to the Quest scope `enclosing` (see `background`). */
-export const bound = (unit: string, enclosing: string): Measuring => background(unit, enclosing);
+export const bound = (unit: string, enclosing: string, tmpfs?: number): Measuring => background(unit, enclosing, tmpfs);
 
 /**
  * On Windows, run the command under a stub in a kill-on-close Job Object that forbids breakaway
@@ -1383,12 +1387,13 @@ const TOKEN = 3;
 /**
  * Pick the host's process owner, attaching it to any enclosing gate. Linux normally uses a
  * background scope, which also accounts for CPU and memory. macOS and Linux without a systemd
- * user manager use process groups. Windows uses nested Job Objects.
+ * user manager use process groups. Windows uses nested Job Objects. A background scope leaves the pages of a private
+ * tmpfs of cap `tmpfs` out of the peak it measures.
  */
 export function owner(
 	env = process.env,
 	cgroup = "/proc/self/cgroup",
-	explicit = false,
+	{ explicit = false, tmpfs }: { explicit?: boolean; tmpfs?: number } = {},
 ): { run: Owner | Measuring; unit?: string } {
 	// A Quest scope around this process holds the command too, since it shares the cgroup or an ancestor.
 	const enclosing = process.platform === "linux" ? questScope(cgroup) : undefined;
@@ -1411,12 +1416,12 @@ export function owner(
 		};
 	}
 	const unit = `${name}.scope`;
-	if (enclosing) return { run: bound(unit, enclosing.unit), unit };
+	if (enclosing) return { run: bound(unit, enclosing.unit, tmpfs), unit };
 	if (env[ADMITTED] === "1") return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
 	if (process.platform !== "linux") return { run: group };
 	try {
 		systemdScopes.check();
-		return { run: scope(unit), unit };
+		return { run: scope(unit, tmpfs), unit };
 	} catch {
 		return { run: group };
 	}
@@ -1486,6 +1491,9 @@ interface Observed {
 /** Run from the CLI. A cancelled command reports its cancellation. */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
+	// A nested gate runs inside an already admitted command, so nothing would charge or check its cap.
+	if (options.tmpfs !== undefined && !outermost)
+		throw new Error("--tmpfs needs an outermost gate, whose admission charges its cap; this one is nested");
 	const started = Date.now();
 	const output = process.platform === "win32" ? undefined : options.metricsOut;
 	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
@@ -1606,7 +1614,10 @@ async function gated(
 	startDeadline: (timeout: number | undefined) => void,
 	tmpfs: Tmpfs | undefined,
 ): Promise<number> {
-	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
+	const { run, unit } = owner(process.env, undefined, {
+		explicit: options.timeout !== undefined,
+		tmpfs: tmpfs?.size,
+	});
 	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };

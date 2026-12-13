@@ -343,7 +343,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"off disk. The mount and its memory go when the command's last process exits. The cap adds to the " +
 				"command's memory charge, and each running command's unfilled cap stays claimed against later commands' " +
 				"available memory. It fails on other platforms, where unprivileged user namespaces or util-linux " +
-				"2.38+ unshare are missing, and for a cap that leaves less than one command's memory.\n\n" +
+				"2.38+ unshare are missing, for a cap that leaves less than one command's memory, and in a nested gate, " +
+				"whose cap no admission would charge.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, an outermost gate logs " +
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",

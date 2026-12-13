@@ -1,6 +1,7 @@
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readlinkSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -121,17 +122,23 @@ test("a tmpfs cap that leaves less than one command's memory fails before admiss
 const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
 
 /**
- * An outermost gate, admitted against a ledger of its own under `state`, which also holds its run cache, running
- * `script` in `sh`, optionally on a tmpfs.
+ * An outermost gate, or a nested one if `nested`, admitted against a ledger of its own under `state`, which also holds
+ * its run cache, running `script` in `sh`, optionally on a tmpfs.
  */
-function gated(script: string, tmpfs?: string, state = tempDir()): ChildProcessByStdio<Writable, Readable, Readable> {
+function gated(
+	script: string,
+	tmpfs?: string,
+	state = tempDir(),
+	nested = false,
+): ChildProcessByStdio<Writable, Readable, Readable> {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		XDG_STATE_HOME: state,
 		XDG_CACHE_HOME: state,
 	};
 	delete env.QUEST_UNITS;
-	delete env.QUEST_GATE_ADMITTED;
+	if (nested) env.QUEST_GATE_ADMITTED = "1";
+	else delete env.QUEST_GATE_ADMITTED;
 	delete env.QUEST_GATE_PRIORITY;
 	delete env.QUEST_GATE_TMPFS;
 	const options = tmpfs === undefined ? [] : ["--tmpfs", tmpfs];
@@ -169,14 +176,7 @@ test.if(linux)("a gated command runs on its own tmpfs of the cap as the caller",
 	const { code, stdout, stderr } = await finished(gated(script, "1M"));
 	expect(code, stderr).toBe(0);
 	const lines = stdout.trim().split("\n");
-	expect(lines.slice(0, -1)).toEqual([
-		`${uid}`,
-		`${gid}`,
-		"tmpfs",
-		`${uid} ${gid} 700`,
-		`${uid} ${gid}`,
-		`${MiB}`,
-	]);
+	expect(lines.slice(0, -1)).toEqual([`${uid}`, `${gid}`, "tmpfs", `${uid} ${gid} 700`, `${uid} ${gid}`, `${MiB}`]);
 	// The directory the tmpfs was mounted over is gone with it.
 	expect(existsSync(lines.at(-1)!)).toBe(false);
 });
@@ -198,7 +198,7 @@ test.if(linux)("a command filling its tmpfs gets ENOSPC without touching another
 	expect(full.stderr).toContain("No space left on device");
 	expect(full.stdout.trim()).toBe("a");
 	// Opening the FIFO blocks until the other command reads it, which it already waits to do.
-	await Bun.write(fifo, "\n");
+	await writeFile(fifo, "\n");
 	const { code, stdout, stderr } = await otherDone;
 	expect(code, stderr).toBe(0);
 	expect(stdout.trim().split("\n").slice(-2)).toEqual(["b", `${MiB / 2}`]);
@@ -254,4 +254,27 @@ test.if(linux)("a run on a tmpfs records its peak without the tmpfs pages its ca
 	});
 	expect(run).toBeDefined();
 	expect(run!.memory).toBeLessThan(32 * MiB);
+});
+
+test("a nested gate refuses --tmpfs before mounting, since no admission charges its cap", async () => {
+	const { code, stdout, stderr } = await finished(gated("echo ran", "1M", tempDir(), true));
+	expect(code).toBe(1);
+	expect(stdout).toBe("");
+	expect(stderr).toContain("--tmpfs needs an outermost gate");
+});
+
+test.if(linux)("a run on a tmpfs leaves out no more shared memory than its cap", async () => {
+	// `shmem` also counts `/dev/shm`, which is not the tmpfs and which the cap does not charge.
+	const shm = `/dev/shm/quest-gate-test-${process.pid}-${Date.now()}`;
+	const script = `head -c ${48 * MiB} /dev/zero >"${shm}" && sleep 1; e=$?; rm -f "${shm}"; exit $e`;
+	const state = tempDir();
+	const { code, stderr } = await finished(gated(script, "1M", state));
+	expect(code, stderr).toBe(0);
+	const [run] = fileRuns(runsDirectory({ XDG_CACHE_HOME: state })).read({
+		command: ["/bin/sh", "-c", script],
+		cwd: process.cwd(),
+		units: undefined,
+	});
+	expect(run).toBeDefined();
+	expect(run!.memory).toBeGreaterThan(40 * MiB);
 });

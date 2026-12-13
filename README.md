@@ -1656,11 +1656,15 @@ ensures once the command ends or is cancelled. A command that fills it gets
 part of its cap it has not filled stays claimed against every later gated
 command's available memory, so later gated commands cannot start into the
 room a tmpfs run may still fill. Its recorded working set leaves out the
-tmpfs, which the cap already charges.
+tmpfs, which the cap already charges, read as its scope's shared memory up to
+the cap.
 Keep caches and failure artifacts that must outlive the run on disk. The gate
 fails, before admission, on other platforms, where unprivileged user
 namespaces are disabled, without util-linux 2.38's `unshare --map-user`, or
-for a cap that leaves less than one command's memory of usable memory.
+for a cap that leaves less than one command's memory of usable memory. A
+nested gate, such as one in a `quest test` task, refuses `--tmpfs` before
+mounting anything, since it runs inside an admitted command and no admission
+would charge its cap; pass it to the outermost gate instead.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
