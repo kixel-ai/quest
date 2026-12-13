@@ -27,28 +27,43 @@ WHERE (host, started_at, incarnation, sample) IN (
 )
 COMMENT 'Newest producer state per host. Check status and observed_at before using retained values';
 
--- An error can be the first delivery of an observation, or the hundredth.
+-- An error can be the first delivery of an observation, or the hundredth. Keep the
+-- first sample carrying it and its first receipt, even when inserts arrive out of order.
+CREATE MATERIALIZED VIEW IF NOT EXISTS host_observations
+ENGINE = ReplacingMergeTree(first_delivery)
+PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(observed_at, 'UTC'))
+ORDER BY (host, observed_at, incarnation, kind, id)
+AS SELECT * EXCEPT(observed_at), assumeNotNull(observed_at) AS observed_at,
+	bitNot(bitShiftLeft(toUInt128(sample), 64) + toUInt128(received_at)) AS first_delivery
+FROM host_snapshots WHERE observed_at IS NOT NULL;
+
 CREATE OR REPLACE VIEW v_host_observations AS
-SELECT * FROM host_snapshots FINAL
-WHERE observed_at IS NOT NULL
-QUALIFY row_number() OVER (
-	PARTITION BY host, incarnation, kind, id, observed_at ORDER BY started_at, sample
-) = 1
+SELECT * EXCEPT(first_delivery) FROM host_observations FINAL
 COMMENT 'One actual measurement per source and observation instant, including service and mount states';
 
--- Compare adjacent observations in producer order, never arrival order. Require an uninterrupted
--- epoch as an old epoch label can return after a device replacement and publisher restart.
+-- Sort only the requested half-open range. Reduce older points to one predecessor
+-- per series so a gap of any length can still be recovered at the left edge.
 CREATE OR REPLACE VIEW v_host_history AS
 WITH points AS (
-	SELECT * EXCEPT(metrics), metric.name AS name, metric.unit AS unit,
-		metric.counter AS counter, metric.value AS value
+	SELECT host, kind, id, metric.name AS name, started_at, incarnation, sample, captured_at,
+		received_at, cadence_ms, status, observed_at, epoch, state,
+		metric.unit AS unit, metric.counter AS counter, metric.value AS value
 	FROM v_host_observations ARRAY JOIN metrics AS metric
+), bounded AS (
+	SELECT * FROM points WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
+	UNION ALL
+	SELECT host, kind, id, name, untuple(argMax(
+		tuple(started_at, incarnation, sample, captured_at, received_at, cadence_ms, status, observed_at,
+			epoch, state, unit, counter, value),
+		tuple(started_at, incarnation, sample)))
+	FROM points WHERE observed_at < {from_ms:Int64}
+	GROUP BY host, kind, id, name
 ), intervals AS (
 	SELECT *,
-		lagInFrame(observed_at) OVER series AS previous_at,
+		lagInFrame(toNullable(observed_at)) OVER series AS previous_at,
 		lagInFrame(epoch) OVER series AS previous_epoch,
 		lagInFrame(value) OVER series AS previous_value
-	FROM points
+	FROM bounded
 	WINDOW series AS (PARTITION BY host, kind, id, name ORDER BY started_at, incarnation, sample
 		ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
 )
@@ -59,5 +74,5 @@ SELECT * EXCEPT(previous_epoch, previous_value),
 		elapsed_ms <= 0, 'nonpositive', counter AND value < previous_value, 'decrease', 'ok') AS boundary,
 	if(counter AND boundary = 'ok', value - previous_value, NULL) AS delta,
 	delta / (elapsed_ms / 1000) AS rate_per_second
-FROM intervals
-COMMENT 'Observed gauges and cumulative counters. Gap means over three recording ticks. Deltas cover the entire interval';
+FROM intervals WHERE observed_at >= {from_ms:Int64}
+COMMENT 'Observed gauges and cumulative counters in [from_ms, until_ms). Gap means over three recording ticks. Deltas cover the entire interval';

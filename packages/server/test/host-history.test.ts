@@ -94,13 +94,19 @@ test("the restricted reader sees actual intervals, not retries or carried-forwar
 	expect(
 		await rows(
 			reader,
-			"SELECT value,boundary,delta,rate_per_second AS rate,gap FROM v_host_history WHERE name='cpuSeconds' ORDER BY started_at,sample",
+			"SELECT value,boundary,delta,rate_per_second AS rate,gap FROM v_host_history(from_ms=0, until_ms=720000) WHERE name='cpuSeconds' ORDER BY started_at,sample",
 		),
 	).toEqual(expected);
 	expect(
 		await rows(
 			reader,
-			"SELECT value,unit,delta,gap FROM v_host_history WHERE name='memoryBytes' ORDER BY started_at,sample",
+			"SELECT value,boundary,delta,rate_per_second AS rate,gap FROM v_host_history(from_ms=420000, until_ms=480000) WHERE name='cpuSeconds'",
+		),
+	).toEqual([expected[2]]);
+	expect(
+		await rows(
+			reader,
+			"SELECT value,unit,delta,gap FROM v_host_history(from_ms=0, until_ms=720000) WHERE name='memoryBytes' ORDER BY started_at,sample",
 		),
 	).toEqual(expected.map(({ gap }) => ({ value: 42, unit: "bytes", delta: null, gap })));
 });
