@@ -411,9 +411,13 @@ interface PathFile {
 function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 	const paths = new Map<string, PathFile>();
 	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
-	const { nodes } = JSON.parse(lock) as {
-		nodes?: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }>;
-	};
+	let nodes: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }> | undefined;
+	try {
+		({ nodes } = JSON.parse(lock));
+	} catch {
+		// Leave a broken lock for the live evaluation to report.
+		return null;
+	}
 	if (!nodes) return null;
 	for (const node of Object.values(nodes)) {
 		if (node.locked?.type !== "path") continue;
@@ -520,6 +524,9 @@ export async function cachedDevShell(
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
 	const { files, present, paths } = inputs;
+	// A probe inside a path input sees files no key covers, so the shell can never be reused.
+	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
+		return devShell(options);
 	const key = digest({
 		version: 1,
 		top,
@@ -590,10 +597,7 @@ export async function cachedDevShell(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	const probed =
-		[...files].some(([path, { bytes }]) => customProbe(path, bytes)) ||
-		[...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes));
-	if (!probed) await cache.set(key, drv);
+	if (![...files].some(([path, { bytes }]) => customProbe(path, bytes))) await cache.set(key, drv);
 	return drv;
 }
 
