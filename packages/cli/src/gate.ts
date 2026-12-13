@@ -1581,7 +1581,7 @@ async function gated(
 	}
 	if (options.timeout === undefined && learned !== undefined && learned > DEFAULT_TIMEOUT)
 		process.stderr.write(
-			`quest gate: deadline ${Math.ceil(learned / 60_000)} minutes, twice this command's longest recent success\n`,
+			`quest gate: deadline ${Math.ceil(learned / 60_000)} minutes, learned from this command's recent successes\n`,
 		);
 	startDeadline(options.timeout ?? (outermost ? (learned ?? DEFAULT_TIMEOUT) : undefined));
 	if (cancel.signal.aborted) {

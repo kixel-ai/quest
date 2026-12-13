@@ -343,7 +343,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.option(
 			"--timeout <duration>",
-			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
 			gateTimeout,
 		)
 		.argument("<command>", "Executable to run")
