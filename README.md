@@ -4179,7 +4179,7 @@ coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-5/high=logged-out
+quest records route --size M --harness claude --model claude-opus-5-5 --effort high --passed codex/gpt-6.3-astra/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
