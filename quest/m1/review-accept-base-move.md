@@ -4,7 +4,7 @@
 
 Persist a maintainer's `quest review --accept` ruling against the locked round, head, and finding identity so it survives base-branch movement and carries into the next review on the moved base, without publishing a passing review status for an unreviewed base.
 
-Non-goals: certifying a moved base directly when the head SHA is unchanged, re-introducing `RISK.md` classification checks removed by [#1823](https://github.com/kixel-ai/quest/pull/1823), or fixing Claude session-hook attribution (tracked in `/quest/m0/claude-delegated-session-hook.md`).
+Non-goals: certifying a moved base directly when the head SHA is unchanged, or re-introducing `RISK.md` classification checks removed by [#1823](https://github.com/kixel-ai/quest/pull/1823).
 
 ## Plan
 
@@ -22,10 +22,6 @@ Implementation (`packages/cli/src/review.ts`, `test/review-accept.test.ts`):
 3. **Verification (`test/review-accept.test.ts`):**
    - Unrelated base move after a locked round: `--accept` persists cleanly without publishing a passing status for the unreviewed base, and the subsequent review carries the accepted finding.
    - Base move changing relevant review instructions/context: prior acceptance is shown as context and does not silently auto-certify the moved base.
-
-## Required
-
-- [Fix intermittent Claude session-hook attribution failures in delegated T3 sessions](/quest/m0/claude-delegated-session-hook.md) - other half of `#1872`
 
 ## Closes
 

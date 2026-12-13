@@ -1,0 +1,224 @@
+import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect } from "bun:test";
+import { bodyDigest } from "../packages/core/src/github/review-trust";
+import { type Started, review, savedReview } from "../packages/cli/src/review";
+import { asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { type FakePull, onGitHub } from "./review-shared";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+
+afterEach(() => {
+	unstubAllGlobals();
+	unstubAllEnvs();
+});
+
+const url = "https://github.com/upstream/widget/pull/7";
+
+function fixture() {
+	const s = setup();
+	const { repo } = s;
+	write(repo, "flake.nix", "PR flake\r\n");
+	write(repo, ".envrc", "exit 1\n");
+	write(repo, ".gitattributes", "flake.nix filter=fixture text eol=crlf\n");
+	write(repo, "AGENTS.md", "UNTRUSTED rule\n");
+	symlinkSync("flake.nix", join(repo, "link"));
+	git(repo, "add", ".");
+	git(repo, "commit", "-qm", "head");
+	const head = git(repo, "rev-parse", "HEAD");
+	git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+	git(repo, "checkout", "-q", "main");
+	const pull: FakePull = {
+		number: 7,
+		body: "PR body for security review",
+		head: "stranger/widget",
+		branch: "main",
+		sha: head,
+		author: { login: "stranger", association: "NONE" },
+	};
+	const upstream = git(repo, "remote", "get-url", "origin");
+	const fork = join(repo, "..", "fork.git");
+	git(repo, "init", "-q", "--bare", "-b", "main", fork);
+	git(repo, "remote", "set-url", "origin", fork);
+	const writes = onGitHub(repo, [pull], true);
+	git(repo, "remote", "add", "upstream", "https://github.com/upstream/widget.git");
+	git(repo, "config", `url.${upstream}.insteadOf`, "https://github.com/upstream/widget.git");
+
+	const args = ["--root", repo, "review"];
+	return { ...s, pull, writes, head, args };
+}
+
+fakes("--pr reviews a fork's main in isolation, using the exact upstream head and body", async () => {
+	const { repo, bin, args, writes, head, pull, calls } = fixture();
+	write(repo, "src/lib.ts", "dirty\n");
+	git(repo, "add", "src/lib.ts");
+	write(repo, "src/lib.ts", "unstaged\n");
+	const before = () => [
+		git(repo, "worktree", "list", "--porcelain"),
+		git(repo, "rev-parse", "HEAD"),
+		readFileSync(join(repo, ".git", "index")),
+		git(repo, "diff"),
+	];
+	const initial = before();
+	const marker = join(bin, "ran");
+	const hook = join(bin, "post-checkout");
+	write(bin, "post-checkout", `#!/bin/sh\necho ran >> "${marker}"\n`);
+	chmodSync(hook, 0o755);
+	git(repo, "config", "core.hooksPath", bin);
+	git(repo, "config", "filter.fixture.smudge", hook);
+	git(repo, "config", "filter.fixture.required", "true");
+	write(repo, ".git/info/attributes", "flake.nix filter=fixture\n");
+	symlinkSync(hook, join(bin, "reference-transaction"));
+	for (const name of ["BASH_ENV", "ENV", "ZDOTDIR", "DIRENV_DIR"]) stubEnv(name, hook);
+	const fake = readFileSync(join(bin, "codex"), "utf8");
+	write(
+		bin,
+		"codex",
+		fake.replace(
+			"const argv =",
+			`
+		for (const name of ["BASH_ENV","ENV","ZDOTDIR","DIRENV_DIR"]) if (process.env[name]) throw Error(name);
+		if (fs.readFileSync("flake.nix","utf8") !== "PR flake\\n" || fs.lstatSync("link").isSymbolicLink()) throw Error("wrong tree");
+		const argv =`,
+		),
+	);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Good.", findings: [] }));
+	const result = await quest(...args, "--pr", "7");
+	expect(result.code, result.stderr).toBe(0);
+	expect(writes.upstreamLists).toBe(0);
+	expect(git(repo, "for-each-ref", "refs/quest/fetch")).toBe("");
+	expect(writes.posts[0]?.runs[0]).toMatchObject({
+		repository: "upstream/widget",
+		number: 7,
+		head,
+		base: { ref: "main" },
+	});
+	expect(writes.statuses.at(-1)).toMatchObject({
+		sha: head,
+		state: "success",
+		description: `Review, body ${await bodyDigest(pull.body!)}, security clear: passed`,
+	});
+	expect(writes.attestedIn).toEqual(["upstream/widget", "upstream/widget"]);
+	const prompt = calls()
+		.map((c) => [c.stdin, c.instructions, ...c.argv].join("\n"))
+		.join("\n");
+	for (const line of ["BASE-ROOT rule", "BASE-REVIEW rule", pull.body!]) expect(prompt).toContain(line);
+	expect(git(repo, "rev-parse", "refs/quest/pr/7")).toBe(head);
+	expect(before()).toEqual(initial);
+	expect(existsSync(marker)).toBe(false);
+	stubEnv("FAKE_REPLY", "invalid");
+	const failed = await quest(...args, "--pr", url, "--new");
+	expect(failed.code).toBe(1);
+	expect(failed.stderr).toContain("not JSON");
+	expect(before()).toEqual(initial);
+	expect(calls().every((c) => c.cwd !== repo && !existsSync(c.cwd))).toBe(true);
+	expect(existsSync(marker)).toBe(false);
+});
+
+fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull refs before review", async () => {
+	const { repo, args, pull, writes, calls } = fixture();
+	for (const flag of ["--branch", "--carry"]) expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
+	expect((await quest(...args, "--pr", "8")).stderr).toContain("not open");
+	for (const base of ["origin/main", "upstream/other"])
+		expect((await quest(...args, "--pr", url, "--base", base)).stderr).toContain("--base");
+	git(repo, "update-ref", "refs/quest/pr/7", "main");
+	pull.sha = "a".repeat(40);
+	const result = await quest(...args, "--pr", "7");
+	expect(result.stderr).toContain(pull.sha);
+	expect(git(repo, "rev-parse", "refs/quest/pr/7")).toBe(git(repo, "rev-parse", "main"));
+	expect(calls()).toEqual([]);
+	expect(writes.statuses).toEqual([]);
+});
+
+fakes("--pr rounds and refutations follow the PR through takeover without locking local main", async () => {
+	const { repo, args, head, writes } = fixture();
+	const run = [...args, "--pr", "7", "--harness", "codex"];
+	const first = await quest(...run);
+	expect(first.code, first.stderr).toBe(0);
+	write(repo, ".tmp/response", "1. Refuted with tests.\n");
+	const responses = ["--responses", join(repo, ".tmp/response")];
+	stubEnv("FAKE_DISPOSITION", "refuted");
+	const second = await quest(...run, ...responses);
+	expect(second.code, second.stderr).toBe(0);
+	const at = { repository: "upstream/widget", number: 7 };
+	const base = git(repo, "rev-parse", "main");
+	const saved = await savedReview(repo, join(repo, ".git"), "main", head, base, at, undefined);
+	expect(saved.rounds).toContain("refuted: Checked against the head.");
+	expect((await savedReview(repo, join(repo, ".git"), "main", head, base, undefined, undefined)).rounds).toBeNull();
+	git(repo, "checkout", "-q", "--detach", head);
+	const checkout = [...args, "--branch", "main", "--base", "upstream/main", "--harness", "codex"];
+	const third = await quest(...checkout, ...responses);
+	expect(third.code, third.stderr).toBe(0);
+	expect(third.stdout).toContain("next decide");
+	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
+	for (const cmd of [checkout, run]) expect((await quest(...cmd, "--new")).stderr).toContain("locked at its Round 3");
+});
+
+fakes("--pr checks the selected PR on a post retry and accepts without a worktree", async () => {
+	const { repo, args, pull, writes, calls } = fixture();
+	const run = [...args, "--pr", url];
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname === "/reviews") {
+			pull.body = "edited";
+			return new Response("busy", { status: 429, headers: { "retry-after": "0" } });
+		}
+		return github(input, init);
+	});
+	const first = await quest(...run);
+	expect(first.stderr).toContain("body changed");
+	expect(writes.upstreamLists).toBe(0);
+	stubGlobal("fetch", github);
+	expect((await asked(...run, "--accept", "Fine.")).stderr).toContain("body changed");
+	pull.body = "PR body for security review";
+	const count = calls().length;
+	stubEnv("XDG_RUNTIME_DIR", join(repo, ".tmp"));
+	const accepted = await asked(...run, "--accept", "Fine.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(calls()).toHaveLength(count);
+	expect(writes.posts[0]?.runs[0]?.outcome).toBe("findings accepted");
+});
+
+fakes("--pr never records from a build containing the head in another checkout", async () => {
+	const { repo, args, writes, head } = fixture();
+	const other = join(repo, "..", "other");
+	git(repo, "worktree", "add", "-q", "--detach", other, head);
+	const result = await questFrom([join(other, "flake.nix")], ...args, "--pr", "7");
+	expect(result.code, result.stderr).toBe(0);
+	expect(result.stdout).toContain("record skipped: this quest runs from the source");
+	expect(writes.statuses).toEqual([]);
+});
+
+fakes("--pr keeps seat and cross-check records in the caller's checkout", async () => {
+	const { repo, head } = fixture();
+	const sessions: Started[] = [];
+	await review(
+		{ root: repo, selected: { ref: "upstream/main", branch: "main", head, number: 7 } },
+		{
+			env: process.env,
+			identify: async () => ({ repository: "upstream/widget", repositoryId: 3002, number: 7 }),
+			queue: (session) => sessions.push(session),
+		},
+	);
+	expect(sessions.length).toBeGreaterThan(2);
+	for (const session of sessions) expect(session).toMatchObject({ cwd: repo, branch: "main" });
+});
+
+fakes("a checkout round between PRs survives a reopening and a replacement", async () => {
+	const { repo } = setup();
+	const pulls = [{ number: 7, body: "" }];
+	onGitHub(repo, pulls);
+	const args = ["--root", repo, "review", "--harness", "codex"];
+	const first = await quest(...args);
+	expect(first.code, first.stderr).toBe(0);
+	write(repo, ".tmp/response", "1. Checked against the head.\n");
+	const responses = ["--responses", join(repo, ".tmp/response")];
+	pulls.length = 0;
+	const second = await quest(...args, ...responses);
+	expect(second.code, second.stderr).toBe(0);
+	pulls.push({ number: 7, body: "" });
+	const third = await quest(...args, ...responses);
+	expect(third.code, third.stderr).toBe(0);
+	expect(third.stdout).toContain("next decide");
+	pulls[0]!.number = 8;
+	expect((await quest(...args, "--new")).stderr).toContain("locked at its Round 3");
+});
