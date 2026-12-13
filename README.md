@@ -1617,8 +1617,10 @@ formatters out of the gate: the first two wait rather than compute, a server
 would hold its admission for its lifetime, and a quick tool would
 only wait for room it barely uses.
 
-The default deadline is 55 minutes from admission. Time spent queued for
-resources is outside that budget. Pass `--timeout` to override it. A nested
+The default deadline is 55 minutes from admission, or twice the command's
+longest successful run among its last 8 within a week, up to 4 hours, when
+that is longer; failed, cancelled, and expired runs never lengthen it. Time
+spent queued for resources is outside that budget. Pass `--timeout` to override it. A nested
 gate runs immediately and has a deadline only when given `--timeout`.
 Gate exits 124 if the deadline expires and also passes through 124 if the
 command returns it. At expiry or when the gate's parent exits, gate asks the

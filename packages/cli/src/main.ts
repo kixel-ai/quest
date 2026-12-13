@@ -324,7 +324,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
 				"that lands PRs should set, the command starts past the queue and the CPU budget, waiting only for available memory " +
 				"of its working set, at most min(4 GiB, RAM/4), and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
-				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
+				"A command has 55 minutes from admission by default, or twice its longest successful run of the last 8 " +
+				"within a week, up to 4 hours, when that is longer. At the deadline or when the gate's parent exits, " +
 				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
 				"signal kills them all at once. Linux with a systemd 254+ user manager owns every descendant through " +
@@ -343,7 +344,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.option(
 			"--timeout <duration>",
-			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
 			gateTimeout,
 		)
 		.argument("<command>", "Executable to run")
