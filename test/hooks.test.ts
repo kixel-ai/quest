@@ -598,6 +598,8 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		["sh -c 'quest records route --size S'", "records route"],
 		["bun run --silent quest records route --size S | cat", "records route"],
 		["quest review -- --help | cat", "review"],
+		["~/.nix-profile/bin/quest review 2>&1 | tail -5", "review"],
+		['"$HOME/.nix-profile/bin/quest" implementer | cat', "implementer"],
 	] as const) {
 		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
 		expect(permissionDecision).toBe("deny");
