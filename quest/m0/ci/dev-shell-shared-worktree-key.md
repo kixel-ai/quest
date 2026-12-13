@@ -17,7 +17,7 @@ Implementation:
    - Retain every existing guard: `shellInputs()` still hashes working bytes/exec bits of declared shell files and `SHELL_PROBES` on each worktree, `customProbe()` and unsupported `path:`/symlink/submodule cases stay live, and `filtered === drv` still validates every cache write.
 2. **Verification (`test/test.test.ts` + fresh-worktree benchmark):**
    - Update `test/test.test.ts:1484-1499` to cover: same-repository worktree hit (single evaluation), declared input change invalidation, cross-repository isolation, and a checkout-dependent or undeclared-input negative control that still refuses reuse.
-   - Measure fresh-worktree wall/CPU time before and after (`scripts/bench/test-bench.sh fresh 10` or equivalent), separately from task-result misses in `/quest/m0/ci/cargo-config-portable-flags.md`.
+   - Measure fresh-worktree wall/CPU time before and after (`scripts/bench/test-bench.sh fresh 10` or equivalent), separately from task-result misses (fixed in https://github.com/kixel-ai/quest/pull/1933).
 
 ## Closes
 
@@ -26,5 +26,4 @@ Implementation:
 ## Related
 
 - [Reuse dev-shell lookups with in-tree submodule flake inputs](/quest/m0/ci/dev-shell-path-input.md) - also modifies `cachedDevShell` in `packages/cli/src/task-cache.ts`
-- [Keep task-cache Cargo config digests portable across worktrees](/quest/m0/ci/cargo-config-portable-flags.md) - addresses task-result misses across fresh worktrees
 - [Measure residual quest overhead to decide whether quest daemon earns its cost](/quest/m1/daemon.md) - `#1885` reported fresh-worktree dev-shell overhead while benchmarking this quest

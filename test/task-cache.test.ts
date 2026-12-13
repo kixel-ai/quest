@@ -52,10 +52,7 @@ import {
 } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
-const cargoUnit = (
-	crate: CargoCrate,
-	workspace: Pick<CargoWorkspace, "dirs">,
-): WorkspaceUnit => ({
+const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({
 	kind: "cargo",
 	member: crate,
 	dirs: workspace.dirs,
@@ -98,10 +95,7 @@ test("plain HTTP is allowed only to loopback and Tailscale addresses, and lookup
 test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {
 	const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" };
 	const digest = "a".repeat(64);
-	const lookup = (crate: string | null) => ({
-		...scope,
-		units: [{ task: "check", crate, digest }],
-	});
+	const lookup = (crate: string | null) => ({ ...scope, units: [{ task: "check", crate, digest }] });
 	const upload = (crate: string | null) => ({
 		...scope,
 		visibility: "public",
@@ -156,72 +150,46 @@ function files(): string {
 	return dir;
 }
 
-test.if(posix)(
-	"only untracked files get a tag alongside their working-tree blob in task digests",
-	() => {
-		const untracked = files();
-		const committed = files();
-		execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
-		execFileSync("git", ["-C", committed, "commit", "-q", "-m", "files"], {
-			stdio: "ignore",
-		});
-		const clean = treeFiles(committed).files;
-		expect(clean.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
-			"100644 .gitignore",
-			"120000 link",
-			"100755 run.sh",
-			"100644 src/a.rs",
-		]);
-		expect(clean.map(fileKey)).toEqual(
-			clean.map(({ path, mode, oid }) => [path, mode, oid]),
-		);
-		expect(treeFiles(untracked).files.map(fileKey)).toEqual(
-			clean.map(({ path, mode, oid }) => [path, mode, oid, "untracked"]),
-		);
+test.if(posix)("only untracked files get a tag alongside their working-tree blob in task digests", () => {
+	const untracked = files();
+	const committed = files();
+	execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
+	execFileSync("git", ["-C", committed, "commit", "-q", "-m", "files"], { stdio: "ignore" });
+	const clean = treeFiles(committed).files;
+	expect(clean.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
+		"100644 .gitignore",
+		"120000 link",
+		"100755 run.sh",
+		"100644 src/a.rs",
+	]);
+	expect(clean.map(fileKey)).toEqual(clean.map(({ path, mode, oid }) => [path, mode, oid]));
+	expect(treeFiles(untracked).files.map(fileKey)).toEqual(
+		clean.map(({ path, mode, oid }) => [path, mode, oid, "untracked"]),
+	);
 
-		// A modification counts as it is, and a deleted file is gone.
-		writeFileSync(join(committed, "src", "a.rs"), "fn b() {}\n");
-		rmSync(join(committed, "run.sh"));
-		writeFileSync(join(untracked, "src", "a.rs"), "fn b() {}\n");
-		rmSync(join(untracked, "run.sh"));
-		const modified = treeFiles(committed).files;
-		expect(modified.map(({ path }) => path)).toEqual([
-			".gitignore",
-			"link",
-			"src/a.rs",
-		]);
-		expect(modified.find(({ path }) => path === "src/a.rs")!.oid).not.toBe(
-			clean.find(({ path }) => path === "src/a.rs")!.oid,
-		);
-		expect(treeFiles(untracked).files).toEqual(
-			modified.map((file) => ({ ...file, untracked: true })),
-		);
-	},
-);
+	// A modification counts as it is, and a deleted file is gone.
+	writeFileSync(join(committed, "src", "a.rs"), "fn b() {}\n");
+	rmSync(join(committed, "run.sh"));
+	writeFileSync(join(untracked, "src", "a.rs"), "fn b() {}\n");
+	rmSync(join(untracked, "run.sh"));
+	const modified = treeFiles(committed).files;
+	expect(modified.map(({ path }) => path)).toEqual([".gitignore", "link", "src/a.rs"]);
+	expect(modified.find(({ path }) => path === "src/a.rs")!.oid).not.toBe(
+		clean.find(({ path }) => path === "src/a.rs")!.oid,
+	);
+	expect(treeFiles(untracked).files).toEqual(modified.map((file) => ({ ...file, untracked: true })));
+});
 
 test("a crate's closure takes every kind of its own dependencies, and only what its dependencies build with", () => {
 	const top = "/repo";
 	const id = (name: string) => `path+file:///repo/${name}#${name}@0.1.0`;
-	const serde =
-		"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0";
+	const serde = "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0";
 	const output = JSON.stringify({
 		workspace_root: top,
 		workspace_members: [id("app"), id("lib"), id("fixtures")],
 		packages: [
-			{
-				id: id("app"),
-				name: "app",
-				version: "0.1.0",
-				source: null,
-				manifest_path: "/repo/app/Cargo.toml",
-			},
-			{
-				id: id("lib"),
-				name: "lib",
-				version: "0.1.0",
-				source: null,
-				manifest_path: "/repo/lib/Cargo.toml",
-			},
+			{ id: id("app"), name: "app", version: "0.1.0", source: null, manifest_path: "/repo/app/Cargo.toml" },
+			{ id: id("lib"), name: "lib", version: "0.1.0", source: null, manifest_path: "/repo/lib/Cargo.toml" },
 			{
 				id: id("fixtures"),
 				name: "fixtures",
@@ -239,11 +207,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 		],
 		resolve: {
 			nodes: [
-				{
-					id: id("app"),
-					features: [],
-					deps: [{ pkg: id("lib"), dep_kinds: [{ kind: null }] }],
-				},
+				{ id: id("app"), features: [], deps: [{ pkg: id("lib"), dep_kinds: [{ kind: null }] }] },
 				{
 					id: id("lib"),
 					features: [],
@@ -258,12 +222,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 		},
 	});
 	const workspace = cargoWorkspace(output, top);
-	expect(workspace.manifests).toEqual([
-		"Cargo.toml",
-		"app/Cargo.toml",
-		"lib/Cargo.toml",
-		"lib/fixtures/Cargo.toml",
-	]);
+	expect(workspace.manifests).toEqual(["Cargo.toml", "app/Cargo.toml", "lib/Cargo.toml", "lib/fixtures/Cargo.toml"]);
 	expect(workspace.dirs).toEqual([
 		"app",
 		"app/benches",
@@ -280,9 +239,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			units: ["app", "lib"],
 			dirs: ["app", "lib"],
 			local: ["app/benches"],
-			packages: [
-				"serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]",
-			],
+			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			reads: [],
 			unlisted: [],
 		},
@@ -302,9 +259,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			units: ["lib", "fixtures"],
 			dirs: ["lib", "lib/fixtures"],
 			local: ["lib/benches"],
-			packages: [
-				"serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]",
-			],
+			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			reads: [],
 			unlisted: [],
 		},
@@ -313,13 +268,8 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 	expect(() => cargoWorkspace(output, "/elsewhere")).toThrow(
 		'workspace = "cargo" needs the Cargo workspace at the repository root',
 	);
-	const outside = output.replace(
-		"/repo/lib/fixtures/Cargo.toml",
-		"/vendor/fixtures/Cargo.toml",
-	);
-	expect(() => cargoWorkspace(outside, top)).toThrow(
-		"crate fixtures is a path dependency outside the repository",
-	);
+	const outside = output.replace("/repo/lib/fixtures/Cargo.toml", "/vendor/fixtures/Cargo.toml");
+	expect(() => cargoWorkspace(outside, top)).toThrow("crate fixtures is a path dependency outside the repository");
 });
 
 test("a declared path dependency the resolve graph has no edge to still joins the closure", () => {
@@ -346,25 +296,14 @@ test("a declared path dependency the resolve graph has no edge to still joins th
 		],
 		resolve: {
 			nodes: [
-				{
-					id: id("a"),
-					features: [],
-					deps: [{ pkg: id("b"), dep_kinds: [{ kind: null }] }],
-				},
+				{ id: id("a"), features: [], deps: [{ pkg: id("b"), dep_kinds: [{ kind: null }] }] },
 				{ id: id("b"), features: [], deps: [] },
 				{ id: id("c"), features: [], deps: [] },
-				{
-					id: id("d"),
-					features: [],
-					deps: [{ pkg: id("c"), dep_kinds: [{ kind: null }] }],
-				},
+				{ id: id("d"), features: [], deps: [{ pkg: id("c"), dep_kinds: [{ kind: null }] }] },
 			],
 		},
 	});
-	expect(cargoWorkspace(output, top).crates[0]).toMatchObject({
-		dirs: ["a", "b", "c"],
-		unlisted: [],
-	});
+	expect(cargoWorkspace(output, top).crates[0]).toMatchObject({ dirs: ["a", "b", "c"], unlisted: [] });
 
 	// With nothing else needing c, Cargo lists it nowhere, as it does b's dev-dependency e, which b builds only for
 	// its own tests.
@@ -380,37 +319,17 @@ test("a declared path dependency the resolve graph has no edge to still joins th
 		],
 		resolve: {
 			nodes: [
-				{
-					id: id("a"),
-					features: [],
-					deps: [{ pkg: id("b"), dep_kinds: [{ kind: null }] }],
-				},
+				{ id: id("a"), features: [], deps: [{ pkg: id("b"), dep_kinds: [{ kind: null }] }] },
 				{ id: id("b"), features: [], deps: [] },
 			],
 		},
 	});
 	const workspace = cargoWorkspace(alone, top);
-	expect(workspace.crates[0]).toMatchObject({
-		dirs: ["a", "b"],
-		unlisted: ["c"],
-	});
+	expect(workspace.crates[0]).toMatchObject({ dirs: ["a", "b"], unlisted: ["c"] });
 	// An edit to the unlisted crate still selects the crate that may build it.
-	const task = {
-		paths: null,
-		inputs: [],
-		unitInputs: {},
-		exclude: ["c/README.md"],
-	} as unknown as ManifestTask;
-	expect(
-		unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), [
-			"c/src/lib.rs",
-		]),
-	).toBe(true);
-	expect(
-		unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), [
-			"c/README.md",
-		]),
-	).toBe(false);
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: ["c/README.md"] } as unknown as ManifestTask;
+	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/src/lib.rs"])).toBe(true);
+	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/README.md"])).toBe(false);
 });
 
 /** A crate of a hand-written workspace, as `cargoWorkspace` would read it. */
@@ -428,10 +347,7 @@ const crateOf = (name: string, dirs: string[], local: string[] = []) => ({
 test("a target outside its crate's directory belongs to it, and only the crate's own tests read its benches or examples", () => {
 	const top = "/repo";
 	const id = (name: string) => `path+file:///repo/${name}#0.1.0`;
-	const crate = (
-		name: string,
-		targets: { kind: string[]; name: string; src_path: string }[],
-	) => ({
+	const crate = (name: string, targets: { kind: string[]; name: string; src_path: string }[]) => ({
 		id: id(name),
 		name,
 		version: "0.1.0",
@@ -445,55 +361,30 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 		packages: [
 			crate("base", [
 				{ kind: ["lib"], name: "base", src_path: "/repo/shared/base/lib.rs" },
-				{
-					kind: ["example"],
-					name: "interop",
-					src_path: "/repo/test/interop/clients/rust/main.rs",
-				},
-				{
-					kind: ["bench"],
-					name: "speed",
-					src_path: "/repo/rs/base/benches/speed.rs",
-				},
+				{ kind: ["example"], name: "interop", src_path: "/repo/test/interop/clients/rust/main.rs" },
+				{ kind: ["bench"], name: "speed", src_path: "/repo/rs/base/benches/speed.rs" },
 			]),
-			crate("app", [
-				{ kind: ["lib"], name: "app", src_path: "/repo/rs/app/src/lib.rs" },
-			]),
+			crate("app", [{ kind: ["lib"], name: "app", src_path: "/repo/rs/app/src/lib.rs" }]),
 		],
 		resolve: {
 			nodes: [
-				{
-					id: id("app"),
-					features: [],
-					deps: [{ pkg: id("base"), dep_kinds: [{ kind: null }] }],
-				},
+				{ id: id("app"), features: [], deps: [{ pkg: id("base"), dep_kinds: [{ kind: null }] }] },
 				{ id: id("base"), features: [], deps: [] },
 			],
 		},
 	});
 	const workspace = cargoWorkspace(output, top);
 	const [app, base] = workspace.crates;
-	expect(app).toMatchObject({
-		name: "app",
-		dirs: ["rs/app", "rs/base", "shared/base"],
-		local: ["rs/app/benches"],
-	});
+	expect(app).toMatchObject({ name: "app", dirs: ["rs/app", "rs/base", "shared/base"], local: ["rs/app/benches"] });
 	expect(base).toMatchObject({
 		name: "base",
 		dirs: ["rs/base", "shared/base"],
 		local: ["rs/base/benches", "test/interop/clients/rust"],
 	});
-	const task = {
-		paths: null,
-		inputs: [],
-		unitInputs: {},
-		exclude: [],
-	} as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
 		workspace.crates
-			.filter((crate) =>
-				unitSelected(task, [], cargoUnit(crate, workspace), [path]),
-			)
+			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
 			.map(({ name }) => name);
 	// A leaf crate's edit selects it alone; a base crate's, its reverse dependencies too.
 	expect(selects("rs/app/src/lib.rs")).toEqual(["app"]);
@@ -506,20 +397,14 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 	expect(selects("Cargo.lock")).toEqual(["app", "base"]);
 	expect(selects("docs/readme.md")).toEqual([]);
 	// The digest reads what selection does.
-	const files = [
-		"rs/base/benches/speed.rs",
-		"rs/base/src/x.rs",
-		"test/interop/clients/rust/main.rs",
-	].map((path) => ({
+	const files = ["rs/base/benches/speed.rs", "rs/base/src/x.rs", "test/interop/clients/rust/main.rs"].map((path) => ({
 		path,
 		mode: "100644",
 		oid: path,
 	}));
-	expect(
-		inputFiles(task, files, [], cargoUnit(app!, workspace)).map(
-			({ path }) => path,
-		),
-	).toEqual(["rs/base/src/x.rs"]);
+	expect(inputFiles(task, files, [], cargoUnit(app!, workspace)).map(({ path }) => path)).toEqual([
+		"rs/base/src/x.rs",
+	]);
 
 	const outside = output.replace("/repo/test/interop", "/elsewhere/interop");
 	expect(() => cargoWorkspace(outside, top)).toThrow(
@@ -541,39 +426,21 @@ test("a target inside another crate's directory leaves that crate its own files"
 		JSON.stringify({
 			workspace_root: "/repo",
 			workspace_members: [id("base"), id("wasm")],
-			packages: [
-				crate("base", "base/src/lib.rs"),
-				crate("wasm", "base/src/lib.rs"),
-			],
-			resolve: {
-				nodes: [id("base"), id("wasm")].map((each) => ({
-					id: each,
-					features: [],
-					deps: [],
-				})),
-			},
+			packages: [crate("base", "base/src/lib.rs"), crate("wasm", "base/src/lib.rs")],
+			resolve: { nodes: [id("base"), id("wasm")].map((each) => ({ id: each, features: [], deps: [] })) },
 		}),
 		"/repo",
 	);
-	const task = {
-		paths: null,
-		inputs: [],
-		unitInputs: {},
-		exclude: [],
-	} as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
 		workspace.crates
-			.filter((crate) =>
-				unitSelected(task, [], cargoUnit(crate, workspace), [path]),
-			)
+			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
 			.map(({ name }) => name);
 	expect(selects("rs/base/src/lib.rs")).toEqual(["base", "wasm"]);
 	expect(selects("rs/base/Cargo.toml")).toEqual(["base"]);
 	const [base] = workspace.crates;
 	const files = [{ path: "rs/base/src/lib.rs", mode: "100644", oid: "1" }];
-	expect(inputFiles(task, files, [], cargoUnit(base!, workspace))).toEqual(
-		files,
-	);
+	expect(inputFiles(task, files, [], cargoUnit(base!, workspace))).toEqual(files);
 });
 
 test("a batch's JUnit report splits into each crate's testsuites", () => {
@@ -585,14 +452,9 @@ test("a batch's JUnit report splits into each crate's testsuites", () => {
 </testsuites>`;
 	const groups = splitJunit(report, (suite) => suite.split("::")[0]!);
 	expect([...groups.keys()]).toEqual(["a", "b"]);
-	expect(
-		readJunit(groups.get("a")!, "", "").tests.map(({ test }) => test),
-	).toEqual(["t"]);
+	expect(readJunit(groups.get("a")!, "", "").tests.map(({ test }) => test)).toEqual(["t"]);
 	const b = readJunit(groups.get("b")!, "", "");
-	expect(b.tests.map(({ suite, test }) => `${suite} ${test}`)).toEqual([
-		"b::it u & v",
-		"b w",
-	]);
+	expect(b.tests.map(({ suite, test }) => `${suite} ${test}`)).toEqual(["b::it u & v", "b w"]);
 	expect(b.failures.map(({ name }) => name)).toEqual(["w"]);
 	expect(groups.get("b")).toContain("&lt;out&gt;");
 	expect(() => splitJunit("<testsuites><testsuite>", () => "")).toThrow();
@@ -601,29 +463,19 @@ test("a batch's JUnit report splits into each crate's testsuites", () => {
 test("a crate inside a submodule reads the submodule's commit", () => {
 	const crate = crateOf("a", ["a", "vendor/lib"]);
 	const workspace = { dirs: ["a", "vendor/lib"] };
-	const task = {
-		paths: null,
-		inputs: [],
-		unitInputs: {},
-		exclude: [],
-	} as unknown as ManifestTask;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
 	const files = [
 		{ path: "a/src/lib.rs", mode: "100644", oid: "1" },
 		{ path: "other", mode: "160000", oid: "2" },
 		{ path: "vendor", mode: "160000", oid: DIRTY },
 		{ path: "vendor-lib", mode: "160000", oid: "3" },
 	];
-	expect(
-		inputFiles(task, files, [], cargoUnit(crate, workspace)).map(
-			({ path }) => path,
-		),
-	).toEqual(["a/src/lib.rs", "vendor"]); // A diff lists the bumped submodule by its path alone.
-	expect(unitSelected(task, [], cargoUnit(crate, workspace), ["vendor"])).toBe(
-		true,
-	);
-	expect(
-		unitSelected(task, [], cargoUnit(crate, workspace), ["vendor-lib"]),
-	).toBe(false);
+	expect(inputFiles(task, files, [], cargoUnit(crate, workspace)).map(({ path }) => path)).toEqual([
+		"a/src/lib.rs",
+		"vendor",
+	]); // A diff lists the bumped submodule by its path alone.
+	expect(unitSelected(task, [], cargoUnit(crate, workspace), ["vendor"])).toBe(true);
+	expect(unitSelected(task, [], cargoUnit(crate, workspace), ["vendor-lib"])).toBe(false);
 });
 
 test("a crate reads shared Cargo files and the task's selected files even where a root package owns them", () => {
@@ -644,11 +496,7 @@ test("a crate reads shared Cargo files and the task's selected files even where 
 		"src/main.rs",
 		"tests/vectors",
 	].map((path) => ({ path, mode: "100644", oid: path }));
-	expect(
-		inputFiles(task, files, [], cargoUnit(crate, workspace)).map(
-			({ path }) => path,
-		),
-	).toEqual([
+	expect(inputFiles(task, files, [], cargoUnit(crate, workspace)).map(({ path }) => path)).toEqual([
 		".cargo/config.toml",
 		".config/nextest.toml",
 		"a/src/lib.rs",
@@ -656,110 +504,63 @@ test("a crate reads shared Cargo files and the task's selected files even where 
 	]);
 });
 
-test.if(posix)(
-	"a file whose bytes differ from its commit's only by Git's filters still changes its id",
-	() => {
-		const dir = initRepository(tempDir());
-		writeFileSync(join(dir, ".gitattributes"), "*.sh text eol=lf\n");
-		writeFileSync(join(dir, "run.sh"), "#!/bin/sh\n");
-		execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
-		execFileSync("git", ["-C", dir, "commit", "-q", "-m", "lf"], {
-			stdio: "ignore",
-		});
-		const clean = treeFiles(dir).files.find(
-			({ path }) => path === "run.sh",
-		)!.oid;
-		writeFileSync(join(dir, "run.sh"), "#!/bin/sh\r\n");
-		expect(
-			treeFiles(dir).files.find(({ path }) => path === "run.sh")!.oid,
-		).not.toBe(clean);
-	},
-);
+test.if(posix)("a file whose bytes differ from its commit's only by Git's filters still changes its id", () => {
+	const dir = initRepository(tempDir());
+	writeFileSync(join(dir, ".gitattributes"), "*.sh text eol=lf\n");
+	writeFileSync(join(dir, "run.sh"), "#!/bin/sh\n");
+	execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
+	execFileSync("git", ["-C", dir, "commit", "-q", "-m", "lf"], { stdio: "ignore" });
+	const clean = treeFiles(dir).files.find(({ path }) => path === "run.sh")!.oid;
+	writeFileSync(join(dir, "run.sh"), "#!/bin/sh\r\n");
+	expect(treeFiles(dir).files.find(({ path }) => path === "run.sh")!.oid).not.toBe(clean);
+});
 
-test.if(posix)(
-	"a clean file that checkout writes with CRLF endings counts as its own bytes",
-	() => {
-		const dir = initRepository(tempDir());
-		const git = (...args: string[]) =>
-			execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
-		writeFileSync(
-			join(dir, ".gitattributes"),
-			"*.sh text\n*.lf text eol=lf\n*.bin -text\n",
-		);
-		for (const name of ["run.sh", "keep.lf", "data.bin", "plain"])
-			writeFileSync(join(dir, name), "#!/bin/sh\n");
-		git("add", "-A");
-		git("commit", "-q", "-m", "lf");
-		const oids = () =>
-			Object.fromEntries(
-				treeFiles(dir).files.map(({ path, oid }) => [path, oid]),
-			);
-		const lf = oids();
-		const crlf = execFileSync("git", ["hash-object", "--stdin"], {
-			input: "#!/bin/sh\r\n",
-		})
-			.toString()
-			.trim();
-		const checkout = (...config: string[]) => {
-			for (const [key, value] of config.map((each) => each.split("=")))
-				git("config", key!, value!);
-			for (const name of ["run.sh", "keep.lf", "data.bin", "plain"])
-				rmSync(join(dir, name));
-			git("checkout", "--", ".");
-		};
-		// Git calls each checkout clean, yet a CRLF shebang runs differently.
-		checkout("core.eol=crlf");
-		expect(oids()).toEqual({ ...lf, "run.sh": crlf });
-		checkout("core.eol=lf", "core.autocrlf=true");
-		expect(oids()).toEqual({ ...lf, "run.sh": crlf, plain: crlf });
-		checkout("core.autocrlf=input");
-		expect(oids()).toEqual(lf);
-	},
-);
+test.if(posix)("a clean file that checkout writes with CRLF endings counts as its own bytes", () => {
+	const dir = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	writeFileSync(join(dir, ".gitattributes"), "*.sh text\n*.lf text eol=lf\n*.bin -text\n");
+	for (const name of ["run.sh", "keep.lf", "data.bin", "plain"]) writeFileSync(join(dir, name), "#!/bin/sh\n");
+	git("add", "-A");
+	git("commit", "-q", "-m", "lf");
+	const oids = () => Object.fromEntries(treeFiles(dir).files.map(({ path, oid }) => [path, oid]));
+	const lf = oids();
+	const crlf = execFileSync("git", ["hash-object", "--stdin"], { input: "#!/bin/sh\r\n" }).toString().trim();
+	const checkout = (...config: string[]) => {
+		for (const [key, value] of config.map((each) => each.split("="))) git("config", key!, value!);
+		for (const name of ["run.sh", "keep.lf", "data.bin", "plain"]) rmSync(join(dir, name));
+		git("checkout", "--", ".");
+	};
+	// Git calls each checkout clean, yet a CRLF shebang runs differently.
+	checkout("core.eol=crlf");
+	expect(oids()).toEqual({ ...lf, "run.sh": crlf });
+	checkout("core.eol=lf", "core.autocrlf=true");
+	expect(oids()).toEqual({ ...lf, "run.sh": crlf, plain: crlf });
+	checkout("core.autocrlf=input");
+	expect(oids()).toEqual(lf);
+});
 
-test.if(posix)(
-	"a submodule with uncommitted changes has no id, and an untracked nested repository is left out",
-	() => {
-		const inner = initRepository(tempDir());
-		writeFileSync(join(inner, "file"), "1");
-		execFileSync("git", ["-C", inner, "add", "-A"], { stdio: "ignore" });
-		execFileSync("git", ["-C", inner, "commit", "-q", "-m", "inner"], {
-			stdio: "ignore",
-		});
-		const outer = initRepository(tempDir());
-		execFileSync(
-			"git",
-			[
-				"-C",
-				outer,
-				"-c",
-				"protocol.file.allow=always",
-				"submodule",
-				"add",
-				"-q",
-				inner,
-				"sub",
-			],
-			{
-				stdio: "ignore",
-			},
-		);
-		execFileSync("git", ["-C", outer, "commit", "-q", "-m", "outer"], {
-			stdio: "ignore",
-		});
-		expect(
-			treeFiles(outer).files.map(({ path, mode }) => `${mode} ${path}`),
-		).toEqual(["100644 .gitmodules", "160000 sub"]);
-		writeFileSync(join(outer, "sub", "file"), "2");
-		initRepository(join(outer, "agent"));
-		writeFileSync(join(outer, "agent", "file"), "");
-		expect(
-			treeFiles(outer).files.map(({ path, oid }) =>
-				path === "sub" ? oid : path,
-			),
-		).toEqual([".gitmodules", DIRTY]);
-	},
-);
+test.if(posix)("a submodule with uncommitted changes has no id, and an untracked nested repository is left out", () => {
+	const inner = initRepository(tempDir());
+	writeFileSync(join(inner, "file"), "1");
+	execFileSync("git", ["-C", inner, "add", "-A"], { stdio: "ignore" });
+	execFileSync("git", ["-C", inner, "commit", "-q", "-m", "inner"], { stdio: "ignore" });
+	const outer = initRepository(tempDir());
+	execFileSync("git", ["-C", outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub"], {
+		stdio: "ignore",
+	});
+	execFileSync("git", ["-C", outer, "commit", "-q", "-m", "outer"], { stdio: "ignore" });
+	expect(treeFiles(outer).files.map(({ path, mode }) => `${mode} ${path}`)).toEqual([
+		"100644 .gitmodules",
+		"160000 sub",
+	]);
+	writeFileSync(join(outer, "sub", "file"), "2");
+	initRepository(join(outer, "agent"));
+	writeFileSync(join(outer, "agent", "file"), "");
+	expect(treeFiles(outer).files.map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([
+		".gitmodules",
+		DIRTY,
+	]);
+});
 
 test("a run reads each Cargo home's configuration once, and a check without its memo reads it again", () => {
 	const top = tempDir();
@@ -770,22 +571,12 @@ test("a run reads each Cargo home's configuration once, and a check without its 
 	const first = cargoConfigs(top, { CARGO_HOME: a }, memo);
 	expect(first).toEqual([["home:config.toml", "[build]\njobs = 1\n", null]]);
 	// Each task's own Cargo home is its own.
-	expect(cargoConfigs(top, { CARGO_HOME: b }, memo)).toEqual([
-		["home:config.toml", "[build]\njobs = 2\n", null],
-	]);
+	expect(cargoConfigs(top, { CARGO_HOME: b }, memo)).toEqual([["home:config.toml", "[build]\njobs = 2\n", null]]);
 	writeFileSync(join(a, "config.toml"), "[build]\njobs = 3\n");
 	expect(cargoConfigs(top, { CARGO_HOME: a }, memo)).toEqual(first);
-	expect(cargoConfigs(top, { CARGO_HOME: a })).toEqual([
-		["home:config.toml", "[build]\njobs = 3\n", null],
-	]);
+	expect(cargoConfigs(top, { CARGO_HOME: a })).toEqual([["home:config.toml", "[build]\njobs = 3\n", null]]);
 	// A lockfile override is the task's own, whatever its home found.
-	expect(
-		cargoConfigs(
-			top,
-			{ CARGO_HOME: a, CARGO_RESOLVER_LOCKFILE_PATH: "other.lock" },
-			memo,
-		),
-	).toEqual({
+	expect(cargoConfigs(top, { CARGO_HOME: a, CARGO_RESOLVER_LOCKFILE_PATH: "other.lock" }, memo)).toEqual({
 		uncached: "it uses a Cargo lockfile override",
 	});
 });
@@ -797,11 +588,8 @@ test("the Cargo home config keys alike for checkouts at any depth under it or ou
 	const shallow = join(home, "repo");
 	const deep = join(home, "worktrees", "repo", "t3-x");
 	const outside = join(tempDir(), "repo");
-	for (const top of [shallow, deep, outside])
-		mkdirSync(top, { recursive: true });
-	const keys = [shallow, deep, outside].map((top) =>
-		cargoConfigs(top, { HOME: home }),
-	);
+	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
+	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
 	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
 	expect(keys[1]).toEqual(keys[0]);
 	expect(keys[2]).toEqual(keys[0]);
@@ -814,10 +602,7 @@ test("the Cargo home config keys alike for checkouts at any depth under it or ou
 	]);
 	// An ancestor config between the checkout and the home keeps its own place ahead of the home.
 	mkdirSync(join(home, "worktrees", ".cargo"));
-	writeFileSync(
-		join(home, "worktrees", ".cargo", "config.toml"),
-		"[net]\nretry = 3\n",
-	);
+	writeFileSync(join(home, "worktrees", ".cargo", "config.toml"), "[net]\nretry = 3\n");
 	expect(cargoConfigs(deep, { HOME: home })).toEqual([
 		["parent:2:config.toml", "[net]\nretry = 3\n", null],
 		["home:config.toml", "[net]\nretry = 2\n", null],
@@ -830,111 +615,76 @@ test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(() => nixSystem("win32", "x64")).toThrow("not x64 win32");
 });
 
-test.if(posix)(
-	"dev-shell lookup follows tracked membership, working bytes, and executable modes",
-	async () => {
-		const top = initRepository(tempDir());
-		const git = (...args: string[]) =>
-			execFileSync("git", ["-C", top, ...args], { stdio: "ignore" });
-		const bin = tempDir();
-		const nix = join(bin, "nix");
-		writeFileSync(nix, '#!/bin/sh\necho "$DRV"\n', { mode: 0o755 });
-		const patterns = ["flake.nix", "flake.lock", "nix/"];
-		let previous = "";
-		let generation = 0;
-		const lookup = async (miss: boolean, path: string) => {
-			// A live evaluation returns a distinct store path. A hit must still return the previous one.
-			const drv = join(bin, ++generation + ".drv");
-			writeFileSync(drv, "");
-			const env = { XDG_CACHE_HOME: bin, DRV: drv };
-			expect(
-				await cachedDevShell({
-					top,
-					nix,
-					name: "default",
-					env,
-					patterns,
-					useCache: true,
-				}),
-				path,
-			).toBe(miss ? drv : previous);
-			if (miss) previous = drv;
-		};
-		mkdirSync(join(top, "nix"));
-		mkdirSync(join(top, ".github"));
-		for (const path of ["flake.nix", "flake.lock", "nix/tool.nix"])
-			writeFileSync(join(top, path), "{}");
-		git("add", "-A");
-		await lookup(true, "initial");
-		for (const path of [
-			"rust-toolchain.toml",
-			"pyproject.toml",
-			".github/test",
-			"nix/extra.nix",
-		]) {
-			writeFileSync(join(top, path), "added");
-			await lookup(false, path);
-			git("add", path);
-			await lookup(true, path);
-		}
-		for (const path of [
-			"flake.nix",
-			"flake.lock",
-			"nix/tool.nix",
-			"rust-toolchain.toml",
-		]) {
-			writeFileSync(join(top, path), "edited");
-			await lookup(true, path);
-		}
-		chmodSync(join(top, "nix/tool.nix"), 0o755);
-		await lookup(true, "executable");
-		git("rm", "--cached", "nix/extra.nix");
-		await lookup(true, "untracked again");
-		rmSync(previous);
-		await lookup(true, "collected");
-		await lookup(false, "refreshed");
-	},
-);
-
-test.if(posix)(
-	"a clean file a checkout filter or encoding converts counts as its own bytes",
-	() => {
-		const dir = initRepository(tempDir());
-		const git = (...args: string[]) =>
-			execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
-		const hash = (bytes: Buffer) =>
-			execFileSync("git", ["hash-object", "--no-filters", "--stdin"], {
-				input: bytes,
-			})
-				.toString()
-				.trim();
-		// A filter driver standing in for Git LFS: what checkout writes is not the blob.
-		git("config", "filter.up.clean", "tr A-Z a-z");
-		git("config", "filter.up.smudge", "tr a-z A-Z");
-		writeFileSync(
-			join(dir, ".gitattributes"),
-			"*.dat filter=up\n*.txt working-tree-encoding=UTF-16LE\n",
+test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and executable modes", async () => {
+	const top = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", top, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	writeFileSync(nix, '#!/bin/sh\necho "$DRV"\n', { mode: 0o755 });
+	const patterns = ["flake.nix", "flake.lock", "nix/"];
+	let previous = "";
+	let generation = 0;
+	const lookup = async (miss: boolean, path: string) => {
+		// A live evaluation returns a distinct store path. A hit must still return the previous one.
+		const drv = join(bin, ++generation + ".drv");
+		writeFileSync(drv, "");
+		const env = { XDG_CACHE_HOME: bin, DRV: drv };
+		expect(await cachedDevShell({ top, nix, name: "default", env, patterns, useCache: true }), path).toBe(
+			miss ? drv : previous,
 		);
-		writeFileSync(join(dir, "fixture.dat"), "abc\n");
-		const utf16 = Buffer.from("hi\n", "utf16le");
-		writeFileSync(join(dir, "note.txt"), utf16);
-		git("add", "-A");
-		git("commit", "-q", "-m", "filtered");
-		const oid = (path: string) =>
-			treeFiles(dir).files.find((file) => file.path === path)!.oid;
-		const checkout = () => {
-			rmSync(join(dir, "fixture.dat"));
-			git("checkout", "--", "fixture.dat");
-		};
-		checkout();
-		expect(oid("fixture.dat")).toBe(hash(Buffer.from("ABC\n")));
-		expect(oid("note.txt")).toBe(hash(utf16));
-		// A checkout that skips the smudge, as GIT_LFS_SKIP_SMUDGE=1 leaves pointer files, holds the blob's own bytes.
-		git("config", "filter.up.smudge", "cat");
-		checkout();
-		expect(oid("fixture.dat")).toBe(hash(Buffer.from("abc\n")));
-	},
-);
+		if (miss) previous = drv;
+	};
+	mkdirSync(join(top, "nix"));
+	mkdirSync(join(top, ".github"));
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix"]) writeFileSync(join(top, path), "{}");
+	git("add", "-A");
+	await lookup(true, "initial");
+	for (const path of ["rust-toolchain.toml", "pyproject.toml", ".github/test", "nix/extra.nix"]) {
+		writeFileSync(join(top, path), "added");
+		await lookup(false, path);
+		git("add", path);
+		await lookup(true, path);
+	}
+	for (const path of ["flake.nix", "flake.lock", "nix/tool.nix", "rust-toolchain.toml"]) {
+		writeFileSync(join(top, path), "edited");
+		await lookup(true, path);
+	}
+	chmodSync(join(top, "nix/tool.nix"), 0o755);
+	await lookup(true, "executable");
+	git("rm", "--cached", "nix/extra.nix");
+	await lookup(true, "untracked again");
+	rmSync(previous);
+	await lookup(true, "collected");
+	await lookup(false, "refreshed");
+});
+
+test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {
+	const dir = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	const hash = (bytes: Buffer) =>
+		execFileSync("git", ["hash-object", "--no-filters", "--stdin"], { input: bytes }).toString().trim();
+	// A filter driver standing in for Git LFS: what checkout writes is not the blob.
+	git("config", "filter.up.clean", "tr A-Z a-z");
+	git("config", "filter.up.smudge", "tr a-z A-Z");
+	writeFileSync(join(dir, ".gitattributes"), "*.dat filter=up\n*.txt working-tree-encoding=UTF-16LE\n");
+	writeFileSync(join(dir, "fixture.dat"), "abc\n");
+	const utf16 = Buffer.from("hi\n", "utf16le");
+	writeFileSync(join(dir, "note.txt"), utf16);
+	git("add", "-A");
+	git("commit", "-q", "-m", "filtered");
+	const oid = (path: string) => treeFiles(dir).files.find((file) => file.path === path)!.oid;
+	const checkout = () => {
+		rmSync(join(dir, "fixture.dat"));
+		git("checkout", "--", "fixture.dat");
+	};
+	checkout();
+	expect(oid("fixture.dat")).toBe(hash(Buffer.from("ABC\n")));
+	expect(oid("note.txt")).toBe(hash(utf16));
+	// A checkout that skips the smudge, as GIT_LFS_SKIP_SMUDGE=1 leaves pointer files, holds the blob's own bytes.
+	git("config", "filter.up.smudge", "cat");
+	checkout();
+	expect(oid("fixture.dat")).toBe(hash(Buffer.from("abc\n")));
+});
 
 test("dev-shell env delta excludes secrets and session variables and merges live caller values", () => {
 	const rawEnv: NodeJS.ProcessEnv = {
@@ -992,13 +742,7 @@ test("dev-shell env delta excludes secrets and session variables and merges live
 		rooted: [],
 	});
 	const serialized = JSON.stringify(delta);
-	for (const forbidden of [
-		"should-never-persist",
-		"GH_TOKEN",
-		"AWS_",
-		"TMPDIR",
-		"CUSTOM_API_TOKEN",
-	])
+	for (const forbidden of ["should-never-persist", "GH_TOKEN", "AWS_", "TMPDIR", "CUSTOM_API_TOKEN"])
 		expect(serialized).not.toContain(forbidden);
 
 	// Merge delta with a second session's live carried variables.
@@ -1035,10 +779,7 @@ test("dev-shell env cache key invalidates on drvPath or stable inputs and parser
 	const base = { PATH: "/usr/bin", HOME: "/home/a" };
 	const k1 = devShellEnvKey("/nix/store/a.drv", dir, base);
 	const k2 = devShellEnvKey("/nix/store/b.drv", dir, base);
-	const k3 = devShellEnvKey("/nix/store/a.drv", dir, {
-		PATH: "/usr/local/bin",
-		HOME: "/home/a",
-	});
+	const k3 = devShellEnvKey("/nix/store/a.drv", dir, { PATH: "/usr/local/bin", HOME: "/home/a" });
 	expect(k1).not.toBe(k2);
 	expect(k1).not.toBe(k3);
 	expect(isSensitiveOrEphemeralEnv("GH_TOKEN")).toBe(true);
@@ -1060,117 +801,79 @@ test("dev-shell env cache key invalidates on drvPath or stable inputs and parser
 	expect(parseDevShellEnvEntry({ ...valid, version: 999 })).toBeUndefined();
 	expect(parseDevShellEnvEntry({ ...valid, extra: true })).toBeUndefined();
 	expect(parseDevShellEnvEntry({ ...valid, kind: "live" })).toBeUndefined();
-	expect(
-		parseDevShellEnvEntry({ ...valid, set: { GH_TOKEN: "x" } }),
-	).toBeUndefined();
-	expect(
-		parseDevShellEnvEntry({ ...valid, prepend: { AWS_FOO: "x" } }),
-	).toBeUndefined();
-	expect(
-		parseDevShellEnvEntry({ ...valid, unset: ["SSH_AUTH_SOCK"] }),
-	).toBeUndefined();
-	expect(
-		parseDevShellEnvEntry({ ...valid, rooted: ["GH_TOKEN"] }),
-	).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, set: { GH_TOKEN: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, prepend: { AWS_FOO: "x" } })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, unset: ["SSH_AUTH_SOCK"] })).toBeUndefined();
+	expect(parseDevShellEnvEntry({ ...valid, rooted: ["GH_TOKEN"] })).toBeUndefined();
 	const live = { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" };
 	expect(parseDevShellEnvEntry(live)).toEqual(live);
 	expect(parseDevShellEnvEntry({ ...live, set: {} })).toBeUndefined();
 });
 
-test.if(posix)(
-	"devShellEnvCache enforces 0700/0600 permissions and recovers from corrupt entries",
-	async () => {
-		const cacheHome = tempDir();
-		const cache = devShellEnvCache({ XDG_CACHE_HOME: cacheHome });
-		const dir = join(cacheHome, "quest", "dev-shell-env");
-		expect(statSync(dir).mode & 0o777).toBe(0o700);
-		const key = "a".repeat(64);
-		const delta = {
-			version: DEV_SHELL_ENV_SCHEMA_VERSION,
-			kind: "delta" as const,
-			set: { IN_NIX_SHELL: "impure" },
-			prepend: {},
-			unset: [],
-			mbxShim: null,
-			rooted: [],
-		};
-		await cache.set(key, delta);
-		const file = join(dir, key);
-		expect(statSync(file).mode & 0o777).toBe(0o600);
-		expect(await cache.get(key)).toEqual(delta);
-		// Corrupt file is deleted and returned as a miss.
-		writeFileSync(file, "{not-json");
-		expect(await cache.get(key)).toBeUndefined();
-		expect(readdirSync(dir)).toEqual([]);
-		// Tampered file holding a secret variable name is also rejected and unlinked.
-		writeFileSync(
-			file,
-			JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }),
-		);
-		expect(await cache.get(key)).toBeUndefined();
-		expect(readdirSync(dir)).toEqual([]);
-		// Group/world-writable directory is refused.
-		chmodSync(dir, 0o777);
-		expect(() => devShellEnvCache({ XDG_CACHE_HOME: cacheHome })).toThrow(
-			"must belong to this user and be writable by no one else",
-		);
-		// Sanity-check no file leaked.
-		chmodSync(dir, 0o700);
-		expect(
-			readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8")),
-		).toEqual([]);
-	},
-);
+test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers from corrupt entries", async () => {
+	const cacheHome = tempDir();
+	const cache = devShellEnvCache({ XDG_CACHE_HOME: cacheHome });
+	const dir = join(cacheHome, "quest", "dev-shell-env");
+	expect(statSync(dir).mode & 0o777).toBe(0o700);
+	const key = "a".repeat(64);
+	const delta = {
+		version: DEV_SHELL_ENV_SCHEMA_VERSION,
+		kind: "delta" as const,
+		set: { IN_NIX_SHELL: "impure" },
+		prepend: {},
+		unset: [],
+		mbxShim: null,
+		rooted: [],
+	};
+	await cache.set(key, delta);
+	const file = join(dir, key);
+	expect(statSync(file).mode & 0o777).toBe(0o600);
+	expect(await cache.get(key)).toEqual(delta);
+	// Corrupt file is deleted and returned as a miss.
+	writeFileSync(file, "{not-json");
+	expect(await cache.get(key)).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+	// Tampered file holding a secret variable name is also rejected and unlinked.
+	writeFileSync(file, JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }));
+	expect(await cache.get(key)).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+	// Group/world-writable directory is refused.
+	chmodSync(dir, 0o777);
+	expect(() => devShellEnvCache({ XDG_CACHE_HOME: cacheHome })).toThrow(
+		"must belong to this user and be writable by no one else",
+	);
+	// Sanity-check no file leaked.
+	chmodSync(dir, 0o700);
+	expect(readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([]);
+});
 
 /** `reads` as it was before memoizing the task's patterns, which the memoized one must agree with everywhere. */
-function readsReference(
-	task: ManifestTask,
-	invalidateAll: string[],
-	unit: WorkspaceUnit | null,
-) {
+function readsReference(task: ManifestTask, invalidateAll: string[], unit: WorkspaceUnit | null) {
 	const inputs =
 		unit === null
 			? task.inputs
-			: [
-					...task.inputs,
-					...unit.member.units.flatMap((name) => task.unitInputs[name] ?? []),
-				];
+			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
 		for (const dir of unit!.dirs)
-			if (
-				(dir === "" || path.startsWith(`${dir}/`)) &&
-				(found === undefined || dir.length > found.length)
-			)
+			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
 				found = dir;
 		return found;
 	};
 	const own = (path: string, mode: string): boolean => {
 		if (inputs.some((pattern) => matches(pattern, path))) return true;
-		if (unit === null)
-			return (
-				task.paths === null ||
-				task.paths.some((pattern) => matches(pattern, path))
-			);
+		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
 		const { dirs, local, reads } = unit.member;
 		if (
 			mode === "160000" &&
-			[...dirs, ...local, ...reads].some(
-				(dir) => dir === path || dir.startsWith(`${path}/`),
-			)
+			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
 		)
 			return true;
 		const dir = owner(path);
-		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir)))
-			return true;
+		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
 		const stem = path.replace(/\.[^./]*$/, "");
-		if (
-			reads.some(
-				(each) => path === each || path.startsWith(`${each}/`) || stem === each,
-			)
-		)
-			return true;
+		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
 		return (
 			(dir === undefined || dir === "") &&
 			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
@@ -1179,8 +882,7 @@ function readsReference(
 	};
 	return (path: string, mode: string) =>
 		invalidateAll.some((pattern) => matches(pattern, path)) ||
-		(own(path, mode) &&
-			!task.exclude.some((pattern) => matches(pattern, path)));
+		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
 }
 
 test("every unit reads exactly the files it read before the task's patterns were memoized", () => {
@@ -1194,23 +896,9 @@ test("every unit reads exactly the files it read before the task's patterns were
 	};
 	const pick = <T>(from: readonly T[]): T => from[next(from.length)]!;
 	const some = <T>(from: readonly T[], most: number): T[] => [
-		...new Set(
-			Array.from({ length: from.length === 0 ? 0 : next(most + 1) }, () =>
-				pick(from),
-			),
-		),
+		...new Set(Array.from({ length: from.length === 0 ? 0 : next(most + 1) }, () => pick(from))),
 	];
-	const DIRS = [
-		"",
-		"a",
-		"a/b",
-		"ab",
-		"js/x",
-		"js/x/bench",
-		"js/y",
-		"vendor",
-		"lib",
-	];
+	const DIRS = ["", "a", "a/b", "ab", "js/x", "js/x/bench", "js/y", "vendor", "lib"];
 	const NAMES = [
 		"index.ts",
 		"util.js",
@@ -1232,21 +920,10 @@ test("every unit reads exactly the files it read before the task's patterns were
 		"js/x/bench/",
 		"vendor",
 	];
-	const READS = [
-		"lib/util",
-		"lib",
-		"a/b/fixture",
-		"js/y/index.ts",
-		"vendor/deep",
-		"ab",
-	];
+	const READS = ["lib/util", "lib", "a/b/fixture", "js/y/index.ts", "vendor/deep", "ab"];
 	for (let round = 0; round < 200; round++) {
 		const files = [
-			...new Set(
-				Array.from({ length: 40 }, () =>
-					[pick(DIRS), pick(NAMES)].filter(Boolean).join("/"),
-				),
-			),
+			...new Set(Array.from({ length: 40 }, () => [pick(DIRS), pick(NAMES)].filter(Boolean).join("/"))),
 		]
 			.sort()
 			.map((path) => ({
@@ -1259,9 +936,7 @@ test("every unit reads exactly the files it read before the task's patterns were
 			paths: next(3) === 0 ? null : some(PATTERNS, 3),
 			inputs: some(PATTERNS, 2),
 			unitInputs: Object.fromEntries(
-				unitNames
-					.filter(() => next(3) === 0)
-					.map((name) => [name, some(PATTERNS, 2)]),
+				unitNames.filter(() => next(3) === 0).map((name) => [name, some(PATTERNS, 2)]),
 			),
 			exclude: some(PATTERNS, 2),
 		} as unknown as ManifestTask;
