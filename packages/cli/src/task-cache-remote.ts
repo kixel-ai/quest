@@ -23,7 +23,7 @@ import {
 import { git } from "./git";
 import { originRepository } from "./github";
 import { nixSystem } from "./task-cache";
-import { configDirectory, readPrivateObject } from "./user-config";
+import { configDirectory, isObject, readPrivateJson } from "./user-config";
 
 const ORIGIN = "https://kixel.quest";
 const RESPONSE_TIMEOUT = 30_000;
@@ -100,11 +100,11 @@ function hostSettings(env: NodeJS.ProcessEnv): HostSettings {
 	};
 	if (Object.values(named).some((setting) => setting !== null)) return named;
 	const path = taskCachePath(env);
-	const file = readPrivateObject(path);
-	if (file === null) return named;
+	const file = readPrivateJson(path);
+	if (file === undefined) return named;
 	const fields: readonly string[] = Object.values(FILE_FIELDS);
 	const shape = `${path} must hold {"url": "...", "fallback_url": "...", "read_token": "...", "write_token": "..."} with only url required`;
-	if (Object.keys(file).some((key) => !fields.includes(key))) throw new Error(shape);
+	if (!isObject(file) || Object.keys(file).some((key) => !fields.includes(key))) throw new Error(shape);
 	const field = (key: keyof HostSettings): Setting | null => {
 		const value = file[FILE_FIELDS[key]];
 		if (value === undefined) return null;

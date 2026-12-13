@@ -3970,6 +3970,7 @@ test.if(posix)(
 		};
 		await refused({ url: HOST_CACHE, token: "s3cret" }, `${file} must hold {"url"`);
 		await refused({ read_token: "s3cret" }, `${file} must hold {"url"`);
+		await refused([], `${file} must hold {"url"`);
 		await refused({ url: HOST_CACHE, write_token: "" }, `${file}: write_token must be a non-empty string`);
 		await refused(
 			{ url: HOST_CACHE, read_token: "s3cret!" },

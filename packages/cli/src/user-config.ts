@@ -74,16 +74,16 @@ export function httpsOrigin(name: string, value: string, example = "https://kixe
 }
 
 /**
- * Read a private JSON object, or null when the file is missing. A file other users can read, or that another user owns,
+ * Read a private JSON file, or undefined when the file is missing. A file other users can read, or that another user owns,
  * throws, as does malformed JSON; no error repeats the file's text, which holds a token. Windows keeps no POSIX modes,
  * so there the file's owner-only access rests on the profile directory's default ACL.
  */
-export function readPrivateObject(path: string): Record<string, unknown> | null {
+export function readPrivateJson(path: string): unknown {
 	let fd: number;
 	try {
 		fd = openSync(path, "r");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
 	let text: string;
@@ -105,16 +105,15 @@ export function readPrivateObject(path: string): Record<string, unknown> | null 
 	} catch {
 		throw new Error(`${path} is not JSON`);
 	}
-	if (!isObject(parsed)) throw new Error(`${path} does not hold a JSON object`);
 	return parsed;
 }
 
-/** Read a private `{"url", "token"}` credential file (see `readPrivateObject`), or null when it is missing. */
+/** Read a private `{"url", "token"}` credential file (see `readPrivateJson`), or null when it is missing. */
 export function readTarget(path: string): Target | null {
-	const parsed = readPrivateObject(path);
-	if (parsed === null) return null;
+	const parsed = readPrivateJson(path);
+	if (parsed === undefined) return null;
 	const shape = `${path} must hold {"url": "https://...", "token": "..."} and nothing else`;
-	if (Object.keys(parsed).sort().join() !== "token,url") throw new Error(shape);
+	if (!isObject(parsed) || Object.keys(parsed).sort().join() !== "token,url") throw new Error(shape);
 	const { url, token } = parsed;
 	if (typeof url !== "string" || typeof token !== "string") throw new Error(shape);
 	if (token.trim() === "") throw new Error(`${path}: token is empty`);
