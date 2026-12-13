@@ -151,7 +151,15 @@ export async function upstream(
 	};
 	return {
 		// Reach an ancestor the way the remote is reached, so the same credentials work.
-		git: up === self ? remote.name : /^https:/.test(source.url) ? up.https : up.ssh,
+		// An isolated fork the remote only pushes to is reached the way it pushes there.
+		git:
+			up === self
+				? remote.name
+				: up === headInfo
+					? remote.used().push
+					: /^https:/.test(source.url)
+						? up.https
+						: up.ssh,
 		get push() {
 			return remote.used().push;
 		},
@@ -196,6 +204,11 @@ export async function destination(
 		pushed === undefined || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, undefined);
 	const up = head.isolated ? head : await base(client, self, prefix, undefined);
 	return { repository: up.repository, id: up.id, fixed: self.parent === null || up.isolated, isolated: up.isolated };
+}
+
+/** Whether `repository` is a private fork of a public parent, whose work is never attributed to that parent. */
+export async function isolated(client: GitHub, repository: Repository): Promise<boolean> {
+	return (await repositoryInfo(client, repository, METADATA_TTL)).isolated;
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */

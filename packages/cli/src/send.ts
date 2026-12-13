@@ -48,7 +48,7 @@ import {
 	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
-import { destination } from "./claims";
+import { destination, isolated } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -760,7 +760,7 @@ async function sendTo(
 	const waits = deps.waits(since);
 	for (const [id, { repository, id: repositoryId, group }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
-		const { origin } = group[0]!.pending;
+		const { origin, pushed } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
@@ -828,6 +828,14 @@ async function sendTo(
 				}),
 			);
 			const repositories = new Set([here, key(repository)]);
+			// A sub-agent's checkout pushing to a private fork of a public repository, other than where this group's
+			// pushes, never joins it, since its work belongs to that fork alone.
+			const pushes = new Set([...repositories, ...(pushed === undefined ? [] : [pushed])]);
+			const elsewhere = async (named: string[]) => {
+				for (const name of named)
+					if (!pushes.has(name) && (await isolated(client, ownerRepo(name)))) return true;
+				return false;
+			};
 			const started = await currentStarts(current, exported, (harness, session) =>
 				readStarted(deps.env, harness, session),
 			);
@@ -847,11 +855,21 @@ async function sendTo(
 					if (roots.has(own)) return true;
 					const remote = readRemote(own, "origin");
 					const named = remote === null ? null : remoteRepository(remote).repository;
-					return named !== null && (await current(key(named))) === here;
+					const push = remote === null ? null : remoteRepository(remote, true).repository;
+					return (
+						named !== null &&
+						(await current(key(named))) === here &&
+						(push === null || !(await elsewhere([key(push)])))
+					);
 				}
 				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.
 				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
-				if (start !== null) return start.origin !== null && repositories.has(start.origin);
+				if (start !== null)
+					return (
+						start.origin !== null &&
+						repositories.has(start.origin) &&
+						!(await elsewhere(start.repositories))
+					);
 				const names = known(s);
 				return names !== null && names.every((r) => repositories.has(r));
 			};
