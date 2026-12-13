@@ -1,13 +1,13 @@
 // `quest review --head` reviewing a commit range offline, as a reviewer host does, and `--reviewers`.
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { REVIEW_HARNESSES } from "../packages/cli/src/agent";
 import { REVIEWS } from "../packages/cli/src/models";
 import { SIZES } from "../packages/core/src/core";
-import { FINDING, type Setup, fakes, git, only, quest, setup } from "./review-fakes";
+import { FINDING, type Setup, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
@@ -187,4 +187,59 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	const extra = await quest("--root", s.repo, "review", "--reviewers", "--harness", "claude");
 	expect(extra.code).toBe(2);
 	expect(extra.stderr).toBe("error: --reviewers runs no reviewer, so it takes only --json\n");
+});
+
+fakes("a range review runs no hook or filter the repository's or user's Git configuration names", async () => {
+	const { s, bare, home } = mirror("claude");
+	// The head plants a hook and a filter, which the mirror's and the user's own configuration would run on checkout.
+	const ran = join(home, "ran");
+	const script = `#!/bin/sh\necho "$0" >> ${ran}\ncat\n`;
+	git(s.repo, "checkout", "-q", "feature");
+	write(s.repo, "hooks/post-index-change", script);
+	write(s.repo, "hooks/post-checkout", script);
+	chmodSync(join(s.repo, "hooks/post-index-change"), 0o755);
+	chmodSync(join(s.repo, "hooks/post-checkout"), 0o755);
+	write(s.repo, ".gitattributes", "*.ts filter=planted\n");
+	git(s.repo, "add", "-A");
+	git(s.repo, "commit", "-qm", "plant");
+	git(s.repo, "push", "-q", bare, "feature");
+	const filter = join(home, "filter");
+	writeFileSync(filter, script);
+	chmodSync(filter, 0o755);
+	git(bare, "config", "core.hooksPath", "hooks");
+	git(bare, "config", "filter.planted.smudge", filter);
+	const global = join(home, "gitconfig");
+	writeFileSync(global, `[core]\n\thooksPath = hooks\n[filter "planted"]\n\tsmudge = ${filter}\n`);
+	stubEnv("GIT_CONFIG_GLOBAL", global);
+
+	const run = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--json");
+	expect(run.stderr).toBe("");
+	expect(run.code).toBe(0);
+	expect(existsSync(ran)).toBe(false);
+	// The reviewer read the head's files as committed.
+	expect(s.calls().filter((call) => call.argv[0] !== "auth")[0]!.lib).toBe("export const x = 2;\n");
+});
+
+fakes("both offline modes accept the session quest's own Claude Code hook appends", async () => {
+	const { bare } = mirror("claude");
+	const hooked = ["--claude-session", "11111111-2222-3333-4444-555555555555"];
+	const range = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, ...hooked);
+	expect(range.stderr).toBe("");
+	expect(range.code).toBe(0);
+	const listed = await quest("--root", bare, "review", "--reviewers", ...hooked);
+	expect(listed.stderr).toBe("");
+	expect(listed.code).toBe(0);
+});
+
+fakes("--reviewers reports a harness missing whatever gateway it would take", async () => {
+	const { s } = mirror("claude");
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	const run = await quest("--root", s.repo, "review", "--reviewers", "--json");
+	expect(run.code).toBe(0);
+	expect(JSON.parse(run.stdout).harnesses).toContainEqual({
+		harness: "codex",
+		state: "missing",
+		error: expect.stringContaining("codex"),
+	});
 });

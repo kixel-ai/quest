@@ -1,6 +1,5 @@
 // What a reviewer host runs: one named reviewer on a commit range already in a local repository, offline and keeping
 // nothing, and which of the reviewers `quest` ships this host can run.
-import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,31 +8,24 @@ import { REVIEW_HARNESSES, type ReviewHarness } from "./agent";
 import { git } from "./git";
 import { REVIEWS, type ReviewModel } from "./models";
 import {
-	type Change,
 	type Context,
 	type Finding,
-	REVIEWERS,
 	ReviewInputError,
 	ReviewLimitError,
 	ReviewerUnavailableError,
 	type Usage,
 	type Verdict,
-	baseInstructions,
+	baseRules,
 	emptyTree,
-	exists,
+	exportHead,
+	freshRound,
 	instructionsPrompt,
 	located,
 	modelDiff,
 	prepare,
-	reportPrompt,
-	reported,
 	requireAttrSource,
-	reviewPrompt,
 	saveSchema,
 	schema,
-	show,
-	turn,
-	verdict,
 	workspace,
 } from "./review";
 
@@ -136,10 +128,10 @@ function commit(root: string, rev: string, flag: string): string {
 }
 
 /**
- * Review `mergeBase..head` with the named reviewer alone, in a new session, offline: no fetch, PR, sign-in, level, or
- * classifier, and no session, record, or worktree left behind. The reviewer reads a temporary detached worktree of
- * the head, checked out with no attributes or hooks, and follows the base's instructions and REVIEW.md, as a branch's
- * round does.
+ * Review `mergeBase..head` with the named reviewer alone, in a new session, offline: no fetch, PR, sign-in, or level,
+ * and no review session, record, or checkout left behind. The reviewer reads a temporary copy of the head in a scratch
+ * repository that borrows `root`'s objects and reads no configuration, attributes, or hooks, and follows the base's
+ * instructions and REVIEW.md, as a branch's round does.
  */
 export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv): Promise<RangeReview> {
 	const { root, reviewer: picked } = options;
@@ -160,30 +152,12 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 	// A reviewer would spend a session finding nothing, as when the base was given for the head.
 	if (mergeBase === head) throw new ReviewInputError(`${base} already holds ${head}, so the range has no change`);
 	const empty = emptyTree(root);
-	const change: Change = { base, mergeBase, head, empty };
-	const changed = git(root, [
-		"diff",
-		"--name-only",
-		"--no-renames",
-		"--ignore-submodules=none",
-		"-z",
-		`${mergeBase}..${head}`,
-	])
-		.split("\0")
-		.filter(Boolean);
-	const files = baseInstructions(root, base, changed);
-	const rules = exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null;
+	const { files, rules } = baseRules(root, base, mergeBase, head);
 
 	const dir = workspace({}, env, picked.harness);
-	const checkout = join(dir, "checkout");
-	let added = false;
 	try {
-		// No checkout yet, so no post-checkout hook runs; the reset writes the head's files with no attributes, so no
-		// filter, such as Git LFS's smudge, reaches the network.
-		git(root, ["worktree", "add", "--detach", "--no-checkout", "--quiet", checkout, head]);
-		added = true;
-		git(checkout, [`--attr-source=${empty}`, "reset", "--hard", "--quiet"]);
-
+		const checkout = join(dir, "checkout");
+		exportHead(root, head, checkout, "keep");
 		const cli = await prepare(picked.harness, checkout, env);
 		const replySchema = schema(0);
 		const readable = join(dir, "diff");
@@ -202,20 +176,16 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 			...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 			readable,
 		};
-		const usage: Usage[] = [];
-		const step = async (call: Parameters<typeof turn>[1], phase: Usage["turn"]) => {
-			const done = await turn(cli, call, checkout, picked.model);
-			if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
-			return done;
-		};
-		const reviewer = REVIEWERS[picked.harness];
-		const opened = await step(
-			reviewer.review(context, randomUUID(), reviewPrompt(change, `\`${patch}\``, rules)),
-			"review",
-		);
-		if (opened.session === undefined) throw new Error(`${picked.harness} did not report its session`);
-		const reply = await step(reviewer.resume(context, opened.session, reportPrompt(head)), "findings");
-		const { score, rationale, recommendation, findings: all } = verdict(reply, 0);
+		const { checked, usage } = await freshRound({
+			cli,
+			harness: picked.harness,
+			context,
+			cwd: checkout,
+			opening: { full: { base, mergeBase, head, empty, diff: `\`${patch}\``, rules, earlier: [] } },
+			earlier: [],
+			first: 1,
+		});
+		const { score, rationale, recommendation, findings: all } = checked;
 		return {
 			reviewer: picked,
 			base,
@@ -229,11 +199,7 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 			notes: all.filter((finding) => finding.severity === "low"),
 		};
 	} finally {
-		try {
-			if (added) git(root, ["worktree", "remove", "--force", "--force", checkout]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		rmSync(dir, { recursive: true, force: true });
 	}
 }
 

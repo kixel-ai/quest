@@ -3265,11 +3265,12 @@ The named reviewer alone reviews the change from the two commits' merge base to
 the head, in a new session, in the same read-only sandbox and with the base
 commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
 itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
-level, cross-check, status, or post, and it leaves no session,
-record, or worktree behind; the reviewer reads a temporary detached worktree of
-the head, checked out with no attributes or hooks. A commit the repository lacks,
-or a head the base already holds, is a usage error. `--json` prints `reviewer`, `base`, `mergeBase`, `head`,
-`usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
+level, cross-check, status, or post, and it saves no review session and leaves
+no record or checkout behind. The reviewer reads a temporary copy of the head in
+a scratch repository that borrows the repository's objects and reads no Git
+configuration, attributes, or hooks. A commit the repository lacks, or a head
+the base already holds, is a usage error. `--json` prints `reviewer`, `base`,
+`mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
 reviewer that cannot run also prints `{"unavailable": {...}}` with its
 `harness`, `state` (`missing`, `logged-out`, `unconfinable`, `unavailable`, or
 `limited` with `model` and `resets`), and `error`, exiting 3.
