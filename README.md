@@ -3386,7 +3386,9 @@ One model advises, chosen by the quest's declared size for `--quest` (defaulting
 (its exploration draw included). Before any review, or with no PR, branch advice uses
 the size `quest review` reads, planned quests and oversized diffs included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
-limit, or unable to run sandboxed on this host, each named in a `skipped` line:
+limit, unable to run sandboxed on this host, or whose login check did not answer
+within 60s, each named in a `skipped` line (a timed-out check adds the command in
+parentheses):
 
 | Levels | First | Then | Then |
 |---|---|---|---|
