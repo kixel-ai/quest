@@ -2692,7 +2692,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				"so writers are read only when --model names Sonnet; they are every model the implementing and iterating sessions spent on, as " +
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
