@@ -10,7 +10,7 @@ Check `permissions.push` once on the base repo `quest pr list` targets (followin
 
 Each round (start + agent reports): dispatch non-decision PR work (including un-waited drafts and cleared outside waits), then quest starts (per Coordination); while agents run, batch pending questions per Questions. Briefs give task, context, settled decisions vs recommendations, and expected result (never restate rules).
 
-Never triage or list untagged GitHub issues; that is `/quest-import`'s job.
+Never triage or list GitHub issues; that is `/quest-import`'s job.
 
 ## Quests
 
