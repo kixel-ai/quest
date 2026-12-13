@@ -2,7 +2,7 @@
 // preload points HOME and the agents' config variables at temporary directories, but a subprocess given an env that
 // leaves HOME out still finds the account's home through the password database, as Bun's `os.homedir()` does.
 
-import { statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -13,12 +13,23 @@ const SETTINGS = [
 	join(".gemini", "config", "hooks.json"),
 ];
 
+/** T3 Code's Antigravity profiles under `home`, whose `config/hooks.json` `quest setup` also writes. */
+function t3Profiles(home: string): string[] {
+	const profiles = join(home, ".t3", "userdata", "providers", "antigravity");
+	if (!existsSync(profiles)) return [];
+	return readdirSync(profiles, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => join(profiles, entry.name));
+}
+
 /** Each settings file under `homes`, by path, with its modification time and size, or null where none exists. */
 export function snapshot(homes: readonly string[]): Map<string, string | null> {
 	const found = new Map<string, string | null>();
 	for (const home of new Set(homes))
-		for (const file of SETTINGS) {
-			const path = join(home, file);
+		for (const path of [
+			...SETTINGS.map((file) => join(home, file)),
+			...t3Profiles(home).map((profile) => join(profile, "config", "hooks.json")),
+		]) {
 			const stat = statSync(path, { throwIfNoEntry: false });
 			found.set(path, stat ? `${stat.mtimeMs} ${stat.size}` : null);
 		}

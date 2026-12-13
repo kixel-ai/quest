@@ -884,7 +884,7 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 	}
 });
 
-fakes("--accept records the findings of a lone harness's level L round", async () => {
+fakes("--accept refuses the findings of a lone harness's level L round", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const head = git(s.repo, "rev-parse", "HEAD");
@@ -895,13 +895,11 @@ fakes("--accept records the findings of a lone harness's level L round", async (
 		expect(reviewed.level).toBe("L");
 		const calls = s.calls().length;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
-		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(accepted.code, accepted.stderr).toBe(2);
+		expect(accepted.stderr).toContain("second reviewer");
 		expect(s.calls()).toHaveLength(calls);
 		expect(reviewed.rounds).toMatchObject([{ reviewer: "codex", head }]);
-		expect(writes.posts.at(-1)!.runs).toMatchObject([
-			{ head, outcome: "findings accepted", rounds: [{ round: 1 }] },
-		]);
-		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
 	} finally {
 		unstubAllGlobals();
 	}

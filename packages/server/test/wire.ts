@@ -12,7 +12,8 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+// Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
+// `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
@@ -20,7 +21,7 @@ import type { Body, Endpoint } from "../src/wire";
 type Unsent = {
 	records: "breakerVerdict";
 	reviews: "risk" | "closed";
-	decisions: "outcome" | "disputes";
+	decisions: "outcome" | "disputes" | "dialogId";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 

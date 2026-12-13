@@ -294,6 +294,21 @@ const priceSwitch = () =>
 		],
 		price,
 	);
+function releases() {
+	return panel(
+		"Releases",
+		table(
+			["Upstream", "Latest stable", "Consumer", "Input", "Lag"],
+			D.releases.map((r) => [
+				e(r.upstream_repository),
+				link(github(r.upstream_repository) + "/releases/tag/" + encodeURIComponent(r.tag), e(r.tag)),
+				e(r.repository),
+				e(r.input_name),
+				r.current ? pill("Current", "green") : pill(duration(Number(r.lag_seconds)), "gold"),
+			]),
+		),
+	);
+}
 function overview() {
 	const toolbar = `<div class="line flow">${tabs(
 		"mode",
@@ -317,7 +332,7 @@ function overview() {
 		metrics() +
 		alertBar() +
 		`<div class="two"><div class="stack">${panel("Repositories " + count(allOpen.length), '<div id="matrix">' + repositoryTable() + "</div>", toolbar)}
- ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
+ ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
 	);
 }
 function quietHosts() {

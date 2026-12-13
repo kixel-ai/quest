@@ -29,6 +29,12 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 	const sessions = 200 * days * scale;
 	const pulls = 40 * days * scale;
 	const statements = [
+		`INSERT INTO releases (repository, repository_id, tag, target_commitish, commit_sha, prerelease, published_at)
+ VALUES ('kixel-ai/quest', ${repositoryId("kixel-ai/quest")}, 'v1', 'main', repeat('a',40), false, now() - INTERVAL 1 DAY)`,
+		`INSERT INTO repo_pins (repository, repository_id, commit_sha, pushed_at, input_name, upstream_repository, locked_rev, locked_ref)
+ SELECT ${pick(repos, "number+1")}, ${pick(ids, "number+1")}, repeat('c',40), now(), 'quest', 'kixel-ai/quest', repeat(if(number=0,'a','b'),40), 'main' FROM numbers(2)`,
+		`INSERT INTO repo_pin_snapshots (repository, repository_id, commit_sha, pushed_at, pins)
+ SELECT repository, repository_id, commit_sha, pushed_at, 1 FROM repo_pins`,
 		// Main pushes per repository, each a full tree of quests in three milestones.
 		`INSERT INTO quest_trees (repository, repository_id, commit, pushed_at, quests)
 		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${Math.floor(day / treesPerRepoDay)} + 1000`)}, ${questsPerTree}
