@@ -1,7 +1,6 @@
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
-// A CI post, `POST /ingest/ci`: one job's outcome in a run attempt, its JUnit results, and its benchmark points, which
-// the job uploads itself, so the server downloads no artifacts.
+// A CI post, `POST /ingest/ci`: one job's outcome, measurements, JUnit results and benchmark points.
 
 /** How a run attempt ended. */
 export const CI_STATUSES = ["success", "failure", "cancelled", "skipped"] as const;
@@ -23,8 +22,29 @@ export const CI_MESSAGE_LIMIT = 16 * 1024;
 /** The longest name (workflow, branch, task, suite, test, benchmark, ...) a post keeps, in characters. */
 export const CI_NAME_LIMIT = 1024;
 
+const STAGE_METRICS = ["cpuMs", "peakMemoryBytes", "nixBuiltPaths"] as const;
+const JOB_METRICS = [
+	...STAGE_METRICS,
+	"ioReadBytes",
+	"ioWriteBytes",
+	"psiCpuMs",
+	"psiMemoryMs",
+	"psiIoMs",
+	"nixSubstitutedPaths",
+	"nixDownloadedBytes",
+] as const;
+// Times may be fractional, as cgroups count microseconds; byte and path counts stay whole.
+const TIMES = new Set<string>(["cpuMs", "psiCpuMs", "psiMemoryMs", "psiIoMs"]);
+
+/** A named stage within a job, with only the resources measured for that stage. */
+export interface CiStage extends Partial<Record<(typeof STAGE_METRICS)[number], number>> {
+	name: string;
+	status: CiStatus;
+	wallMs: number;
+}
+
 /** One job of a run attempt, as GitHub Actions or the merge queue names it. */
-export interface CiRun {
+export interface CiRun extends Partial<Record<(typeof JOB_METRICS)[number], number>> {
 	/** The repository as lowercase `owner/repo`. */
 	repository: string;
 	runId: number;
@@ -78,11 +98,12 @@ export interface CiBenchmark {
 /** What a job posts once it ends. */
 export interface CiUpload {
 	run: CiRun;
+	stages?: CiStage[];
 	tests: CiTest[];
 	benchmarks: CiBenchmark[];
 }
 
-const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
+const { fail, isObject, text, count, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
 
 const name = (value: unknown, field: string): string => {
 	const found = text(value, field);
@@ -94,6 +115,43 @@ const bounded = (value: unknown, field: string, limit: number): string =>
 
 const finite = (value: unknown, field: string): number =>
 	typeof value === "number" && Number.isFinite(value) ? value : fail(field);
+
+function metrics<K extends string>(value: Record<string, unknown>, keys: readonly K[]) {
+	const parsed: Partial<Record<K, number>> = {};
+	for (const key of keys) if (key in value) parsed[key] = (TIMES.has(key) ? count : whole)(value[key], key);
+	return parsed;
+}
+
+function stage(value: unknown): CiStage {
+	if (!isObject(value)) return fail("a stage");
+	exact(value, ["name", "status", "wallMs", ...STAGE_METRICS], "a stage");
+	return {
+		name: name(value.name, "a stage's name"),
+		status: oneOf(value.status, CI_STATUSES, "a stage's status"),
+		wallMs: whole(value.wallMs, "a stage's duration"),
+		...metrics(value, STAGE_METRICS),
+	};
+}
+
+/** Read a runner's stage table. Only measured fields may contribute to the job, never its identity or outcome. */
+export function ciMeasurements(rows: unknown) {
+	if (!Array.isArray(rows) || !rows.length) return fail("empty or missing stage table");
+	const totals: Partial<Record<(typeof JOB_METRICS)[number], number>> = {};
+	const stages = rows.map((row: unknown) => {
+		if (!isObject(row)) return fail("a stage");
+		exact(row, ["name", "status", "wallMs", ...JOB_METRICS], "a stage");
+		const measured = metrics(row, JOB_METRICS);
+		for (const key of JOB_METRICS) {
+			const value = measured[key];
+			if (value === undefined) continue;
+			const total = totals[key] ?? 0;
+			totals[key] = key === "peakMemoryBytes" ? Math.max(total, value) : total + value;
+		}
+		const { name, status, wallMs } = row;
+		return stage({ name, status, wallMs, ...metrics(row, STAGE_METRICS) });
+	});
+	return { totals, stages };
+}
 
 function run(value: unknown): CiRun {
 	if (!isObject(value)) return fail("the run");
@@ -112,6 +170,7 @@ function run(value: unknown): CiRun {
 			"status",
 			"startedAt",
 			"endedAt",
+			...JOB_METRICS,
 		],
 		"the run",
 	);
@@ -130,6 +189,7 @@ function run(value: unknown): CiRun {
 		status: oneOf(value.status, CI_STATUSES, "the run's status"),
 		startedAt: instant(value.startedAt, "the run's start"),
 		endedAt: instant(value.endedAt, "the run's end"),
+		...metrics(value, JOB_METRICS),
 	};
 }
 
@@ -163,7 +223,7 @@ function benchmark(value: unknown): CiBenchmark {
 /** A CI post's body, failing whole on any malformed field or a list past its limit. */
 export function parseCi(value: unknown): CiUpload {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["run", "tests", "benchmarks"], "the post");
+	exact(value, ["run", "tests", "benchmarks", "stages"], "the post");
 	if (!Array.isArray(value.tests)) return fail("the post has no test list");
 	if (!Array.isArray(value.benchmarks)) return fail("the post has no benchmark list");
 	if (value.tests.length > CI_TEST_LIMIT) fail(`the post holds more than ${CI_TEST_LIMIT} tests`);
@@ -177,5 +237,12 @@ export function parseCi(value: unknown): CiUpload {
 		fail("the post holds a test twice; merge repeats, keeping the worst status");
 	if (new Set(benchmarks.map((b) => JSON.stringify([b.benchmark, b.measure, b.unit]))).size !== benchmarks.length)
 		fail("the post holds a benchmark measure twice");
-	return { run: parsed, tests, benchmarks };
+	const upload: CiUpload = { run: parsed, tests, benchmarks };
+	if ("stages" in value) {
+		if (!Array.isArray(value.stages)) return fail("the post's stage list");
+		upload.stages = value.stages.map(stage);
+		if (new Set(upload.stages.map((s) => s.name)).size !== upload.stages.length)
+			fail("the post holds a stage twice");
+	}
+	return upload;
 }

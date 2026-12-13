@@ -20,7 +20,6 @@ export {
 	children,
 	entries,
 	has,
-	codeSpan,
 	holds,
 	HOST,
 	type Host,
@@ -49,35 +48,7 @@ export {
 } from "./doc";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
-export {
-	ALWAYS_HIGH,
-	addsPlans,
-	type ChangedFile,
-	changedPaths,
-	BUILT_IN_LOW,
-	type HighPath,
-	type LowPath,
-	lowCovering,
-	lowPaths,
-	PATHS,
-	RISK_FILE,
-	type RecordedRisk,
-	type RiskFile,
-	TIERS,
-	type Tier,
-	heldHigh,
-	highHits,
-	highReason,
-	INSTRUCTIONS,
-	instructionPaths,
-	matches,
-	PLANS,
-	parseRiskFile,
-	patternError,
-	recordedRisk,
-	riskier,
-	riskFileId,
-} from "./risk";
+export { PROTECTED, type ProtectedPath, matches, names, patternError, protectedHits, protectedReason } from "./paths";
 export {
 	CARGO_SHARED,
 	JS_SHARED,
@@ -102,7 +73,7 @@ export {
 	shellPatterns,
 	unitMatches,
 } from "./manifest";
-export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
+export { type Move, type Moved, type Source, move, promote, relocate, relocateAll, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
 export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
@@ -252,6 +223,9 @@ export {
 	type SeatRole,
 	type Settled,
 	type Severity,
+	type OutcomesRefused,
+	outcomeKey,
+	parseOutcomesRefused,
 	parseReviews,
 	parseWorkerReviews,
 } from "./reviews";
@@ -294,6 +268,21 @@ export {
 	type QuotaUpload,
 	parseQuota,
 } from "./quota";
+export {
+	type GrantClaim,
+	QUOTA_WINDOWS,
+	SUBSCRIPTION_POOLS,
+	SUBSCRIPTION_PROVIDERS,
+	SUBSCRIPTION_QUOTA_AGE,
+	SUBSCRIPTION_QUOTA_SAMPLES,
+	type QuotaWindow,
+	type SubscriptionPool,
+	type SubscriptionProvider,
+	type SubscriptionQuotaSample,
+	type SubscriptionQuotaUpload,
+	type SubscriptionSeat,
+	parseSubscriptionQuota,
+} from "./subscription-quota";
 export {
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,
@@ -384,10 +373,12 @@ export {
 	CI_TEST_LIMIT,
 	type CiBenchmark,
 	type CiRun,
+	type CiStage,
 	type CiStatus,
 	type CiTest,
 	type CiUpload,
 	type TestStatus,
+	ciMeasurements,
 	parseCi,
 } from "./ci";
 export {
@@ -401,6 +392,13 @@ export {
 	splitJunit,
 } from "./ci-reports";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
-export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
+export {
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
+	type QueueEvent,
+	type QueueSnapshot,
+	type QueueUpload,
+	parseQueue,
+} from "./queue";
 export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

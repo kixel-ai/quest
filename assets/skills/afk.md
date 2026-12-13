@@ -15,5 +15,5 @@ Queue every prompt that would ask the user (decisions, `--accept`, and PRs that 
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
 
-Carry existing user picks until they land or need input. Finish with a blocker-only summary (in `## Summaries` style) plus `/quest-run`'s issue list (linked, with options and recommendations; list `Maintainer (PC):` items separately).
+Carry existing user picks until they land or need input. Finish with a blocker-only summary (in `## Summaries` style, linked, with options and recommendations; list `Maintainer (PC):` items separately).
 Messages adding work amend afk; any other user message ends afk and resumes the session (or `/quest-run` on the blockers).

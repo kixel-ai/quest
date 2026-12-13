@@ -6,7 +6,7 @@ import {
 	REVIEW_CONTEXT,
 	contributorClearance,
 	unrecordedOutcome,
-	unreviewedHigh,
+	unreviewedProtected,
 } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
@@ -20,6 +20,7 @@ import {
 	type Method,
 	type PullRequest,
 	Refusal,
+	refused as causedByRefused,
 	withoutHandBack,
 } from "@kixel-ai/quest-core/core";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-core/github/merge";
@@ -81,11 +82,13 @@ export async function finish(pr: PullRequest, token: string | null, deps: GitHub
 	if (token === null) {
 		const label = snapshot.labels[0];
 		if (label !== undefined) throw new Refusal(holder(snapshot, label, deps.now()));
+		validCausedBy(snapshot);
 		await markReady();
 		return null;
 	}
 	const hold = keep(snapshot, token, deps.now());
 	return holding(hold, async () => {
+		validCausedBy(snapshot);
 		if (handedBack(snapshot.body)) {
 			await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`, {
 				method: "PATCH",
@@ -178,6 +181,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	open(snapshot);
 	current(snapshot);
 	unheld(snapshot, undefined, deps.now());
+	validCausedBy(snapshot);
 	const slug = `${pr.owner}/${pr.repo}`;
 	const closing = issueReferences(snapshot.body, slug, true);
 	const sameClosingInput = (fresh: Snapshot) => {
@@ -207,6 +211,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw new Refusal(`${snapshot.url} merge queue settings changed on ${fresh.base}; land it again`);
 		}
 		sameClosingInput(fresh);
+		validCausedBy(fresh);
 		if (cleared !== undefined && fresh.body !== cleared)
 			throw new Refusal(
 				`${snapshot.url}'s PR body changed since its security pass was checked; run quest review on it, then land it again`,
@@ -215,7 +220,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
 	await unsignaled(labels.github, pr, snapshot.url, sha);
-	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
+	const unreviewed = await unreviewedProtected(labels.github, { ...pr, base: snapshot.base }, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
@@ -321,6 +326,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		)
 			throw error;
 		sameClosingInput(fresh);
+		validCausedBy(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
 		return submit("merge");
@@ -455,6 +461,12 @@ function open(snapshot: Snapshot): void {
 	if (snapshot.state !== "OPEN") {
 		throw new Refusal(`${snapshot.url} is ${snapshot.state.toLowerCase()}; a push now would bring its branch back`);
 	}
+}
+
+/** Refuse a PR whose `## Caused by` description names a culprit without an allowed finder or reviewer name. */
+function validCausedBy(snapshot: Snapshot): void {
+	const problem = causedByRefused(snapshot.body);
+	if (problem !== null) throw new Refusal(`${snapshot.url}: ${problem}`);
 }
 
 /**

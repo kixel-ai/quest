@@ -156,14 +156,7 @@ let
           programs.ruff-format.enable = lib.mkIf pythonRuff (lib.mkDefault true);
         }).config.build.wrapper;
 
-      presetPackages = [
-        questPackage
-        treefmt
-        pkgs.just
-        pkgs.jq
-        pkgs.git
-        pkgs.gh
-        pkgs.direnv
+      lintPackages = [
         pkgs.shellcheck
         pkgs.shfmt
         pkgs.nixfmt
@@ -172,23 +165,68 @@ let
       ++ lib.optionals hasGithub [
         pkgs.actionlint
         pkgs.zizmor
-      ]
-      ++ lib.optionals rustEnabled [ rustToolchain ]
-      ++ lib.optionals (rustEnabled && (rustCfg.tools or true)) [
-        pkgs.cargo-nextest
-        pkgs.cargo-deny
-        pkgs.cargo-shear
-        pkgs.cargo-sort
-      ]
-      ++ lib.optionals tsBun [ pkgs.bun ]
-      ++ lib.optionals tsTsc [ pkgs.typescript ]
-      ++ lib.optionals tsBiome [ pkgs.biome ]
-      ++ lib.optionals pythonUv [ pkgs.uv ]
-      ++ lib.optionals pythonRuff [ pkgs.ruff ]
-      ++ lib.optionals pythonPyright [ pkgs.pyright ]
-      ++ lib.optionals pythonPytest [ pythonEnv ]
+      ];
+      rustPackages = lib.optionals rustEnabled (
+        [ rustToolchain ]
+        ++ lib.optionals (rustCfg.tools or true) [
+          pkgs.cargo-nextest
+          pkgs.cargo-deny
+          pkgs.cargo-shear
+          pkgs.cargo-sort
+        ]
+      );
+      jsPackages =
+        lib.optionals tsBun [ pkgs.bun ]
+        ++ lib.optionals tsTsc [ pkgs.typescript ]
+        ++ lib.optionals tsBiome [ pkgs.biome ];
+      pyPackages =
+        lib.optionals pythonUv [ pkgs.uv ]
+        ++ lib.optionals pythonRuff [ pkgs.ruff ]
+        ++ lib.optionals pythonPyright [ pkgs.pyright ]
+        ++ lib.optionals pythonPytest [ pythonEnv ];
       # The land daemon needs flock. Quest's tests also need script for their terminal.
-      ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+      linuxTools = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+      # treefmt refers to all enabled toolchains, so keep it with the interactive tools.
+      presetPackages = [
+        questPackage
+        treefmt
+        pkgs.just
+        pkgs.jq
+        pkgs.git
+        pkgs.gh
+        pkgs.direnv
+      ]
+      ++ lintPackages
+      ++ rustPackages
+      ++ jsPackages
+      ++ pyPackages
+      ++ linuxTools;
+
+      # Name the checkout without embedding its path or flake bytes in any shell derivation.
+      rootHook = ''
+        QUEST_DEV_SHELL=$PWD
+        while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
+          QUEST_DEV_SHELL=$(dirname "$QUEST_DEV_SHELL")
+        done
+        if [ -f "$QUEST_DEV_SHELL/flake.nix" ]; then
+          export QUEST_DEV_SHELL
+        else
+          unset QUEST_DEV_SHELL
+        fi
+      '';
+      presets = {
+        lint = lintPackages;
+      }
+      // lib.optionalAttrs rustEnabled { rust = rustPackages; }
+      // lib.optionalAttrs tsEnabled { js = jsPackages; }
+      // lib.optionalAttrs pythonEnabled { py = pyPackages; };
+      taskShells = lib.mapAttrs (
+        name: tools:
+        pkgs.mkShell {
+          packages = [ pkgs.git ] ++ tools ++ linuxTools;
+          shellHook = rootHook + lib.optionalString (name == "rust") quest.lib.mbxShellHook;
+        }
+      ) presets;
 
       shell = own.shell or { };
       repoPackages = shell.packages or [ ];
@@ -201,25 +239,8 @@ let
           packages = lib.unique (
             repoPackages ++ builtins.filter (p: !(builtins.elem (lib.getName p) repoNames)) presetPackages
           );
-          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
-          # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
-          # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a
-          # flake.nix edit that keeps the toolchain keeps this derivation, and the passes it keys. mbx's Cargo
-          # shim goes in front last, after the repository's hook.
-          shellHook = ''
-            QUEST_DEV_SHELL=$PWD
-            while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
-              QUEST_DEV_SHELL=$(dirname "$QUEST_DEV_SHELL")
-            done
-            if [ -f "$QUEST_DEV_SHELL/flake.nix" ]; then
-              export QUEST_DEV_SHELL
-            else
-              unset QUEST_DEV_SHELL
-            fi
-          ''
-          + shell.shellHook or ""
-          + "\n"
-          + quest.lib.mbxShellHook;
+          # Put the Cargo shim first even if the repository's hook changed PATH.
+          shellHook = rootHook + shell.shellHook or "" + "\n" + quest.lib.mbxShellHook;
         }
       );
     in
@@ -228,9 +249,12 @@ let
       "shell"
     ]
     // {
-      devShells = own.devShells or { } // {
-        inherit default;
-      };
+      devShells =
+        taskShells
+        // own.devShells or { }
+        // {
+          inherit default;
+        };
       formatter = treefmt;
       checks = {
         quest = pkgs.runCommand "quest-check" { nativeBuildInputs = [ questPackage ]; } ''

@@ -11,6 +11,14 @@ import { scratchDir } from "../test/state";
 import { mock, run } from "./shell";
 
 const CONFIGURE = fileURLToPath(new URL("../.github/actions/setup-mbx/configure.sh", import.meta.url));
+// Importing all of Bun's types would change the Node suite's global fetch signature.
+const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
+const action = YAML.parse(
+	readFileSync(new URL("../.github/actions/setup-mbx/action.yml", import.meta.url), "utf8"),
+) as {
+	inputs: Record<string, { default: string }>;
+	runs: { steps: { name: string; env?: Record<string, string>; run?: string }[] };
+};
 
 // Answers GitHub's token endpoint and kixel.quest's credentials endpoint from SETUP_MBX_TEST_CREDS.
 const CURL = `#!/usr/bin/env bash
@@ -75,7 +83,8 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 			REGION: "",
 			KEY_ID: "",
 			SECRET: "",
-			WRITE: "false",
+			WRITE: action.inputs["mbx-write"].default,
+			CHECKOUT_PATH: work,
 			RUNNER_ENVIRONMENT: "github-hosted",
 			...overrides,
 		});
@@ -92,10 +101,12 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 		expect(ran.stderr).toContain(want);
 		// A refused job writes nothing for later steps.
 		expect(readFileSync(join(work, "env"), "utf8")).toBe("");
+		expect(lines("output")).toEqual([]);
 	};
 
 	beforeEach(() => {
 		work = scratchDir("setup-mbx-");
+		execFileSync("git", ["init", "-q", work]);
 		mkdirSync(join(work, "bin"));
 		mock(join(work, "bin"), "curl", CURL);
 		path = `${join(work, "bin")}:${process.env.PATH}`;
@@ -153,8 +164,75 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 	// Kixel Quest, not the job, decides it writes.
 	test("OIDC writes where Kixel Quest's credentials say so", () => {
 		const { env } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-write") });
+		expect(readFileSync(log(), "utf8")).not.toContain("read-only");
 		expect(env).toContain("MBX_REMOTE_MODE=read-write");
 		expect(env).toContain("MBX_REMOTE_TRUST_WRITES=true");
+	});
+
+	test("explicit false asks for a read-only key and refuses an older server's write grant", () => {
+		const reader = { ...OIDC, WRITE: "false" };
+		const { env } = passes({ ...reader, SETUP_MBX_TEST_CREDS: creds("read-only") });
+		expect(readFileSync(log(), "utf8")).toContain('{"mode":"read-only"}');
+		expect(env).toContain("MBX_REMOTE_MODE=read-only");
+		expect(env).not.toContain("MBX_REMOTE_TRUST_WRITES=true");
+		fails("read-only", { ...reader, SETUP_MBX_TEST_CREDS: creds("read-write") });
+	});
+
+	test("only writers need full history at the selected path", () => {
+		expect(action.inputs.path.default).toBe(".");
+		expect(action.runs.steps.find((step) => step.run?.includes("configure.sh"))?.env).toMatchObject({
+			CHECKOUT_PATH: "${{ inputs.path }}",
+			WRITE: "${{ inputs.mbx-write }}",
+		});
+		const CHECKOUT_PATH = join(work, "shallow repo");
+		execFileSync("git", [
+			"-C",
+			work,
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.org",
+			"commit",
+			"-qm",
+			"seed",
+			"--allow-empty",
+		]);
+		execFileSync("git", ["clone", "-q", "--depth=1", "--no-local", work, CHECKOUT_PATH]);
+		fails("fetch-depth: 0", { ...STATIC, WRITE: "true", CHECKOUT_PATH });
+		fails("fetch-depth: 0", { ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-write"), CHECKOUT_PATH });
+		fails("fetch-depth: 0", { ...STATIC, WRITE: "true", CHECKOUT_PATH: join(work, "missing") });
+		passes({ ...STATIC, CHECKOUT_PATH });
+		passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-only"), CHECKOUT_PATH });
+	});
+
+	test("only the doctor probe receives the configured HTTP retries", () => {
+		expect(action.inputs["probe-retries"].default).toBe("6");
+		const probes = action.runs.steps.filter((step) => step.env?.MBX_HTTP_RETRIES !== undefined);
+		expect(probes).toHaveLength(1);
+		expect(probes[0].env?.MBX_HTTP_RETRIES).toBe("${{ inputs.probe-retries }}");
+		mock(
+			join(work, "bin"),
+			"mbx",
+			`#!/usr/bin/env bash
+[[ "$*" == "doctor --json" ]] || exit 1
+echo "$MBX_HTTP_RETRIES" >> "$GITHUB_OUTPUT"
+echo '{"checks":[{"name":"remote","severity":"pass","detail":"ok"}]}'
+`,
+		);
+		const probe = (retries: string) =>
+			run("bash", ["-eo", "pipefail", "-c", probes[0].run!], {
+				PATH: path,
+				MBX_REMOTE_MODE: "read-only",
+				MBX_HTTP_RETRIES: retries,
+				GITHUB_ENV: join(work, "env"),
+				GITHUB_OUTPUT: join(work, "output"),
+			});
+		expect(probe("0").status).toBe(0);
+		expect(probe("6").status).toBe(0);
+		expect(probe("7").status).not.toBe(0);
+		expect(probe("-1").status).not.toBe(0);
+		expect(lines("output")).toEqual(["0", "6"]);
+		expect(existsSync(join(work, "env"))).toBe(false);
 	});
 
 	// Windows' jq.exe ends each line in CRLF, which must not reach the token, the mode, or GITHUB_ENV.
@@ -174,7 +252,7 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 	test("refuses OIDC inputs it picks itself, and answers it cannot use", () => {
 		fails("needs the job to grant id-token: write", { AUTH: "oidc" });
 		fails("takes no mbx-remote", { ...OIDC, REMOTE: "s3://mbx-moq-dev" });
-		fails("takes no mbx-remote", { ...OIDC, WRITE: "true" });
+		fails("refuses mbx-write: true", { ...OIDC, WRITE: "true" });
 		fails('refused the job: {"error":"Only public', {
 			...OIDC,
 			SETUP_MBX_TEST_STATUS: "403",

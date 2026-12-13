@@ -12,6 +12,12 @@ import { json, text } from "./shared/http";
 const TIMEOUT = 5_000;
 /** The default age past which an expected host's latest heartbeat is stale. */
 export const STALE_MINUTES = 120;
+/** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
+export const QUEUE_STALL_MINUTES = 60;
+/** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
+export const STREAMS = ["queue_snapshots", "ci_stages", "ci_runs", "host_gate_runs", "cache_savings"] as const;
+/** A ClickHouse-owned stream. */
+export type Stream = (typeof STREAMS)[number];
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */
 const MAX_STALE_MINUTES = 7 * 24 * 60;
 /** The recent window a cache hit rate is compared against its baseline over. */
@@ -31,6 +37,10 @@ export interface HealthConfig {
 	expectedHosts: string[];
 	/** The default staleness threshold in minutes. */
 	staleMinutes: number;
+	/** Independent of the heartbeat threshold and its request override. */
+	queueStallMinutes?: number;
+	/** Streams this deployment never receives, reported as disabled and never degrading. */
+	disabledStreams?: Stream[];
 	redelivery: () => RedeliveryState;
 }
 
@@ -42,6 +52,18 @@ export function expectedHosts(list: string): string[] {
 		.filter((host) => host !== "");
 	for (const host of hosts) if (!HOST.test(host)) throw new Error(`${host} is not a host name`);
 	return hosts;
+}
+
+/** Parse `QUEST_DISABLED_STREAMS`: comma-separated stream names from {@link STREAMS}. */
+export function disabledStreams(list: string): Stream[] {
+	const streams = list
+		.split(",")
+		.map((stream) => stream.trim())
+		.filter((stream) => stream !== "");
+	for (const stream of streams)
+		if (!(STREAMS as readonly string[]).includes(stream))
+			throw new Error(`${stream} is not one of ${STREAMS.join(", ")}`);
+	return streams as Stream[];
 }
 
 /** Parse a staleness threshold in whole minutes, or null when it is not one within bounds. */
@@ -65,6 +87,90 @@ interface CacheRate {
 	/** Whether both windows reached {@link MIN_LOOKUPS}, so a drop counts. */
 	sampled: boolean;
 	ok: boolean;
+}
+
+type QueueCheck =
+	| { ok: true; status: "disabled" }
+	/** No queue posted a snapshot in the last week, so nothing shows the land daemon is alive. */
+	| { ok: false; status: "never-seen"; stallMinutes: number }
+	| {
+			ok: boolean;
+			status: "reported";
+			stallMinutes: number;
+			/** Queues with a snapshot in the last week, and those among them whose latest fresh poll was empty. */
+			queues: number;
+			empty: number;
+			stale: { repository: string; base: string; at: string }[];
+			stalled: {
+				repository: string;
+				base: string;
+				number: number;
+				state: "queued" | "testing";
+				ageMinutes: number;
+			}[];
+	  };
+
+/** A stream's status, gaps first: {@link classify} adds `stale` and `disabled` to `ui_ingestion_health`'s. */
+export const STREAM_STATUSES = [
+	"stale",
+	"never-seen",
+	"partial",
+	"quiet",
+	"fresh (empty)",
+	"fresh",
+	"disabled",
+] as const;
+/** A stream's status. */
+export type StreamStatus = (typeof STREAM_STATUSES)[number];
+/** The statuses Overview lists as gaps. */
+export const GAPS: readonly StreamStatus[] = ["stale", "never-seen", "partial"];
+
+/** What classifying a stream depends on in this deployment. */
+export interface StreamPolicy {
+	stallMinutes: number;
+	disabled: readonly string[];
+	now: number;
+}
+
+/** The policy {@link HealthConfig} sets at `now`. */
+export function streamPolicy(config: HealthConfig, now: number): StreamPolicy {
+	return {
+		stallMinutes: config.queueStallMinutes ?? QUEUE_STALL_MINUTES,
+		disabled: config.disabledStreams ?? [],
+		now,
+	};
+}
+
+/** Apply the deployment's queue stall window and disabled streams to a `ui_ingestion_health` status. */
+export function classify(
+	stream: string,
+	view: { status: Exclude<StreamStatus, "stale" | "disabled">; reason: string; observedAt: number | null },
+	policy: StreamPolicy,
+): { status: StreamStatus; reason: string } {
+	if (policy.disabled.includes(stream)) return { status: "disabled", reason: "This deployment never receives it" };
+	if (
+		stream === "queue_snapshots" &&
+		view.observedAt !== null &&
+		view.observedAt < policy.now - policy.stallMinutes * 60_000
+	)
+		return { status: "stale", reason: `No observation in the last ${policy.stallMinutes} minutes` };
+	return { status: view.status, reason: view.reason };
+}
+
+/** One ClickHouse-owned stream's freshness over the last day. */
+interface StreamReport {
+	stream: Stream;
+	status: StreamStatus;
+	/** Why the stream is not plainly fresh, or empty. */
+	reason: string;
+	/** The latest live arrival at the server. */
+	latestAt: string | null;
+	/** The latest observation among live arrivals, so a delayed upload of old data never reads as fresh. */
+	observedAt: string | null;
+	/** Arrivals in the last day. */
+	events: number;
+	/** For `ci_runs`, the last day's non-skipped jobs and those that sent stage resources. */
+	coverage?: { covered: number; expected: number };
 }
 
 /** The `/api/health` body. */
@@ -95,6 +201,9 @@ export interface Health {
 					unresolvedGuids: string[];
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
+		queue: QueueCheck | { ok: false; error: string };
+		/** Informational: the queue check alone degrades on queue snapshots. */
+		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 	};
 }
 
@@ -172,6 +281,94 @@ async function heartbeats(
 		expected,
 		informational,
 	};
+}
+
+async function queue(
+	readonly: Connection,
+	stallMinutes = QUEUE_STALL_MINUTES,
+	now: number,
+	signal: AbortSignal,
+): Promise<QueueCheck> {
+	const snapshots = await select<{
+		repository: string;
+		base: string;
+		at: string;
+		candidates: [number, string, string | null][];
+	}>(
+		readonly,
+		`SELECT repository, base, toUnixTimestamp64Milli(at) AS at,
+		arrayMap(e -> (e.number, toUnixTimestamp64Milli(e.enqueued_at), toUnixTimestamp64Milli(e.testing_since)), entries) AS candidates
+		FROM ui_queue_backlog ORDER BY repository, base`,
+		{},
+		signal,
+	);
+	if (snapshots.length === 0) return { ok: false, status: "never-seen", stallMinutes };
+	const stale: { repository: string; base: string; at: string }[] = [];
+	const stalled: Extract<QueueCheck, { status: "reported" }>["stalled"] = [];
+	const cutoff = now - stallMinutes * 60_000;
+	let empty = 0;
+	for (const { repository, base, at, candidates } of snapshots) {
+		// Once the daemon falls silent we no longer know which candidates are still in the queue.
+		if (Number(at) < cutoff) {
+			stale.push({ repository, base, at: new Date(Number(at)).toISOString() });
+			continue;
+		}
+		if (candidates.length === 0) empty++;
+		for (const [number, enqueued, testing] of candidates) {
+			const since = Number(testing ?? enqueued);
+			if (since < cutoff)
+				stalled.push({
+					repository,
+					base,
+					number,
+					state: testing === null ? "queued" : "testing",
+					ageMinutes: Math.floor((now - since) / 60_000),
+				});
+		}
+	}
+	return {
+		ok: stale.length === 0 && stalled.length === 0,
+		status: "reported",
+		stallMinutes,
+		queues: snapshots.length,
+		empty,
+		stale,
+		stalled,
+	};
+}
+
+async function streams(readonly: Connection, policy: StreamPolicy, signal: AbortSignal): Promise<StreamReport[]> {
+	const rows = await select<{
+		stream: Stream;
+		status: Exclude<StreamStatus, "stale" | "disabled">;
+		reason: string;
+		latest_at: string | null;
+		observed_at: string | null;
+		events: string;
+		covered: string | null;
+		expected: string | null;
+	}>(
+		readonly,
+		`SELECT stream, status, reason, toUnixTimestamp64Milli(latest_at) AS latest_at,
+		toUnixTimestamp64Milli(observed_at) AS observed_at, events, covered, expected
+		FROM ui_ingestion_health WHERE days = 1 AND has({streams:Array(String)}, stream) ORDER BY stream`,
+		{ param_streams: `[${STREAMS.map((stream) => `'${stream}'`).join(",")}]` },
+		signal,
+	);
+	const at = (ms: string | null) => (ms === null ? null : new Date(Number(ms)).toISOString());
+	return rows.map((row) => ({
+		stream: row.stream,
+		...classify(
+			row.stream,
+			{ ...row, observedAt: row.observed_at === null ? null : Number(row.observed_at) },
+			policy,
+		),
+		latestAt: at(row.latest_at),
+		observedAt: at(row.observed_at),
+		events: Number(row.events),
+		...(row.covered !== null &&
+			row.expected !== null && { coverage: { covered: Number(row.covered), expected: Number(row.expected) } }),
+	}));
 }
 
 const rate = (lookups: number, hits: number) => ({
@@ -269,19 +466,29 @@ export async function handleHealth(
 		ok: false as const,
 		error: message(error),
 	});
-	const [clickhouse, beats, caches] = await Promise.all([
+	const policy = streamPolicy(config, at);
+	const [clickhouse, beats, caches, backlog, reports] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
 			ok: config.expectedHosts.length === 0,
 		})),
 		cacheHitRate(query.readonly, signal).catch(failed),
+		policy.disabled.includes("queue_snapshots")
+			? { ok: true as const, status: "disabled" as const }
+			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+		streams(query.readonly, policy, signal).then(
+			(list) => ({ ok: true as const, streams: list }),
+			(error: unknown) => ({ ok: true as const, error: message(error) }),
+		),
 	]);
 	const checks: Health["checks"] = {
 		clickhouse,
 		heartbeats: beats,
 		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
+		queue: backlog,
+		streams: reports,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };

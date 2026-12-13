@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { isNpmPackageName } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, isNpmPackageName, matches } from "@kixel-ai/quest-core/core";
 import type { WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */
@@ -16,6 +16,8 @@ export interface JsPackage extends WorkspaceMember {
 export interface JsWorkspace {
 	packages: JsPackage[];
 	dirs: string[];
+	/** Include the runtime resolutions of packages whose files this task's unit_inputs reach. */
+	forTask(task: Pick<ManifestTask, "unitInputs" | "exclude">): JsPackage[];
 }
 
 const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -122,9 +124,10 @@ function expand(pattern: string, manifests: readonly string[]): { dir: string; g
  * dependency, and what those depend on without their dev-dependencies; the files its sources name outside its tree,
  * following each source file it names from there; and each `bun.lock` package its closure resolves to, the root
  * package's included, since Bun hoists them where every package resolves them. A `bun.lock` that disagrees with a
- * manifest is an error, as `bun install --frozen-lockfile` would find it.
+ * manifest is an error, as `bun install --frozen-lockfile` would find it. With `baseLock`, another revision's `bun.lock`
+ * text, each package resolves through it instead, with the dependencies it declares for each package.
  */
-export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace {
+export function jsWorkspace(top: string, listed: readonly string[], baseLock?: string): JsWorkspace {
 	const read = (path: string): string => readFileSync(join(top, path), "utf8");
 	const json = (path: string): Manifest => {
 		try {
@@ -146,22 +149,33 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		found.set(dir, (found.get(dir) ?? true) && glob);
 	const dirs = [...found.keys()].sort();
 
-	if (!files.includes("bun.lock")) throw new Error('workspace = "js" reads bun.lock, which the repository lacks');
+	if (baseLock === undefined && !files.includes("bun.lock"))
+		throw new Error('workspace = "js" reads bun.lock, which the repository lacks');
 	let lock: Lock;
 	try {
-		lock = parseBunLock(read("bun.lock")) as Lock;
+		lock = parseBunLock(baseLock ?? read("bun.lock")) as Lock;
 	} catch (error) {
 		throw new Error(`cannot read bun.lock: ${(error as Error).message}`);
 	}
 	if (typeof lock?.workspaces !== "object" || typeof lock.packages !== "object")
 		throw new Error("bun.lock has no workspaces and packages; only Bun's text lockfile is read");
+	/** A manifest with its dependencies as `bun.lock` declares them, which for a base's lockfile are the base's. */
+	const declared = (dir: string, manifest: Manifest): Manifest =>
+		baseLock === undefined
+			? manifest
+			: {
+					...manifest,
+					...Object.fromEntries(DEPENDENCIES.map((field) => [field, lock.workspaces[dir]?.[field]])),
+				};
+	Object.assign(root, declared("", root));
 
 	const members = new Map<string, { dir: string; manifest: Manifest }>();
 	for (const dir of ["", ...dirs]) {
-		const manifest = json(dir === "" ? "package.json" : `${dir}/package.json`);
+		const manifest = declared(dir, json(dir === "" ? "package.json" : `${dir}/package.json`));
 		// A glob may match an unnamed manifest, such as a fixture's, which Bun leaves out of the workspace too.
 		if (dir !== "" && found.get(dir) && typeof manifest.name !== "string") continue;
-		const locked = lock.workspaces[dir];
+		// A package new since the base, which its lockfile lacks, declares nothing there.
+		const locked = baseLock === undefined ? lock.workspaces[dir] : manifest;
 		const where = dir === "" ? "the root package" : `workspace ${dir}`;
 		if (locked === undefined) throw new Error(`bun.lock lacks ${where}; run bun install`);
 		for (const field of DEPENDENCIES) {
@@ -182,14 +196,15 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		members.set(name, { dir, manifest });
 	}
 
-	const owner = (path: string): string | undefined => {
-		let found: string | undefined;
-		for (const [name, { dir }] of members)
-			if (path.startsWith(`${dir}/`) && (found === undefined || dir.length > members.get(found)!.dir.length))
-				found = name;
-		return found;
-	};
 	const byDir = new Map([...members].map(([name, { dir }]) => [dir, name]));
+	/** The package whose directory most closely holds `path`. */
+	const owner = (path: string): string | undefined => {
+		for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+			const name = byDir.get(path.slice(0, at));
+			if (name !== undefined) return name;
+		}
+		return undefined;
+	};
 	/**
 	 * The workspace package that `from`'s dependency `dep`, declared as `spec`, links: by name, or by the path a
 	 * `workspace:` spec names, which installs it under the alias `dep`. Undefined for a lock package.
@@ -217,7 +232,10 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		visit(name, fields);
 		return seen;
 	};
-	/** Each lock entry, `name@version integrity`, the dependencies of `from` resolve to, recursively. */
+	/**
+	 * Each lock entry the dependencies of `from` resolve to, recursively, as its key and `name@version integrity`,
+	 * `\0`-joined. The key names the package it is nested under, so two nested resolutions swapping owners still differ.
+	 */
 	const resolved = new Set<string>();
 	const resolve = (
 		scope: string[],
@@ -253,16 +271,19 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 			resolve(names, meta.peerDependencies ?? {}, false, entry[0]);
 		}
 	};
-	/** The lock packages `names`, workspace packages, load through `fields`, with the root package's hoisted ones. */
+	for (const field of DEPENDENCIES)
+		resolve(
+			[],
+			root[field] ?? {},
+			field !== "optionalDependencies" && field !== "peerDependencies",
+			"the root package",
+		);
+	/** The root's hoisted lock entries, resolved once, which every package's closure starts from. */
+	const hoisted = [...resolved];
+	/** The lock entries each workspace package loads through the given fields, plus the root's hoisted ones. */
 	const external = (loads: Map<string, readonly (typeof DEPENDENCIES)[number][]>): string[] => {
 		resolved.clear();
-		for (const field of DEPENDENCIES)
-			resolve(
-				[],
-				root[field] ?? {},
-				field !== "optionalDependencies" && field !== "peerDependencies",
-				"the root package",
-			);
+		for (const each of hoisted) resolved.add(each);
 		for (const [name, fields] of loads)
 			for (const field of fields)
 				resolve(
@@ -272,7 +293,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 					name,
 					name,
 				);
-		return [...new Set([...resolved].map((each) => each.slice(each.indexOf("\0") + 1)))].sort();
+		return [...resolved];
 	};
 
 	const sources = new Set(files.filter((path) => SOURCES.some((ext) => path.endsWith(ext))));
@@ -291,6 +312,17 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		].find((each) => sources.has(each));
 	};
 
+	/** Each source file's literals `pattern` matches, read and matched once however many packages reach the file. */
+	const literals = new Map<RegExp, Map<string, string[]>>();
+	const literalsOf = (file: string, pattern: RegExp): string[] => {
+		let byFile = literals.get(pattern);
+		if (byFile === undefined) literals.set(pattern, (byFile = new Map()));
+		let found = byFile.get(file);
+		if (found === undefined)
+			byFile.set(file, (found = [...read(file).matchAll(pattern)].map(([, literal]) => literal!)));
+		return found;
+	};
+
 	/**
 	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
 	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
@@ -303,8 +335,8 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		const followed = new Set<string>();
 		while (queue.length > 0) {
 			const { file, pattern } = queue.pop()!;
-			for (const [, literal] of read(file).matchAll(pattern)) {
-				const path = posix.normalize(posix.join(posix.dirname(file), literal!)).replace(/\/$/, "");
+			for (const literal of literalsOf(file, pattern)) {
+				const path = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, "");
 				// Outside the repository, the repository or an ancestor of the package, the package itself, or an
 				// installed package, which the lockfile covers.
 				if (
@@ -374,10 +406,11 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		return {
 			name,
 			dir,
+			units: [...loads.keys()],
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
 			reads: [...reads].sort(),
-			packages: external(loads),
+			packages: external(loads).sort(),
 			unlisted: [],
 		};
 	});
@@ -386,5 +419,53 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		all.add(dir);
 		all.add(`${dir}/bench`);
 	}
-	return { packages: packages.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...all].sort() };
+	packages.sort((a, b) => (a.name < b.name ? -1 : 1));
+	return {
+		packages,
+		dirs: [...all].sort(),
+		forTask({ unitInputs, exclude }) {
+			// Resolve each declaration once, including those of excluded members a selected package still uses.
+			const extra = new Map<string, string[]>();
+			for (const [name, patterns] of Object.entries(unitInputs)) {
+				const loads = new Map<string, typeof RUNTIME>();
+				for (const path of files) {
+					if (!patterns.some((p) => matches(p, path)) || exclude.some((p) => matches(p, path))) continue;
+					const from = owner(path);
+					if (from === undefined || loads.has(from)) continue;
+					for (const dep of internal(from, RUNTIME)) loads.set(dep, RUNTIME);
+				}
+				if (loads.size > 0) extra.set(name, external(loads));
+			}
+			if (extra.size === 0) return packages;
+			return packages.map((member) => {
+				const locks = member.units.flatMap((name) => extra.get(name) ?? []);
+				return locks.length === 0
+					? member
+					: { ...member, packages: [...new Set([...member.packages, ...locks])].sort() };
+			});
+		},
+	};
+}
+
+/**
+ * The workspace at `top` resolved through `base`, its `bun.lock` text at the change's base, for telling which packages
+ * a lockfile change reaches; null, reaching every package, where the base has none, or either lockfile does not read or
+ * differs outside its packages and workspaces, as in overrides, patches, or format, which can change any package.
+ */
+export function bunLockBase(top: string, listed: readonly string[], base: string | null): JsWorkspace | null {
+	if (base === null) return null;
+	const rest = (text: string): string => {
+		const {
+			packages: _packages,
+			workspaces: _workspaces,
+			...others
+		} = parseBunLock(text) as Record<string, unknown>;
+		return JSON.stringify(others);
+	};
+	try {
+		if (rest(base) !== rest(readFileSync(join(top, "bun.lock"), "utf8"))) return null;
+		return jsWorkspace(top, listed, base);
+	} catch {
+		return null;
+	}
 }

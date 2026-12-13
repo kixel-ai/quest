@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { onProcessEnd } from "../../../test/teardown";
 import { type Connection, exec } from "../src/shared/clickhouse";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "../src/migrate";
+import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 
 /** A running server, and how to stop it. */
 export interface TestServer {
@@ -163,11 +163,9 @@ export interface SharedClickHouse {
 	admin: Omit<Connection, "database">;
 	db: Connection;
 	reader: Connection;
-	grafana: Connection;
 }
 
 const SHARED_READER_PASSWORD = "reader-secret";
-const SHARED_GRAFANA_PASSWORD = "grafana";
 
 let shared: { server: TestServer; connections: SharedClickHouse } | undefined;
 
@@ -181,12 +179,10 @@ export async function sharedClickHouse(): Promise<SharedClickHouse> {
 		try {
 			const db: Connection = { ...server.admin, database: DATABASE };
 			await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
-			await setPassword(db, GRAFANA_USER, SHARED_GRAFANA_PASSWORD);
 			const connections: SharedClickHouse = {
 				admin: server.admin,
 				db,
 				reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
-				grafana: { ...db, user: GRAFANA_USER, password: SHARED_GRAFANA_PASSWORD },
 			};
 			shared = { server, connections };
 			onProcessEnd(async () => {

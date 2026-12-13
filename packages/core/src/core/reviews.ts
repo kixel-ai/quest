@@ -1,6 +1,5 @@
 import { SIZES, type Size, storedSize } from "./doc";
 import { parser } from "@kixel-ai/quest-protocol/parse";
-import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
 // of its findings as later rounds settle them. Kixel Quest imports this shape and parser, so sender and store agree.
@@ -72,6 +71,8 @@ export interface PostedRuling extends PostedModel {
 	verdict: RulingVerdict;
 	/** Whether the finding, if real, is a loss nothing undoes, which only the maintainer may dismiss. */
 	irreversible: boolean;
+	/** Whether the ruling closed the finding as refuted. A dismissal can be advisory. */
+	closed?: boolean;
 	reason: string;
 }
 
@@ -97,7 +98,14 @@ export interface PostedDispute {
 	ruling: PostedRuling | null;
 }
 
-/** The head's risk tier before and after review, and the model that classified it, null when a path or default set it. */
+/** The risk tiers an older `quest` classified heads at, from least risk to most, which Kixel Quest still reads. */
+export const TIERS = ["low", "medium", "high"] as const;
+export type Tier = (typeof TIERS)[number];
+
+/**
+ * The head's risk tier before and after review, and the model that classified it, null when a path or default set it,
+ * as an older `quest` posted it.
+ */
 export interface PostedRisk {
 	tier: Tier;
 	reason: string;
@@ -105,7 +113,7 @@ export interface PostedRisk {
 	classified: Tier;
 	classifier: { harness: string; model: string; effort: string; session: string } | null;
 	/**
-	 * The base's risk file the classifier read, as {@link riskFileId} names it: 12 hex characters of its blob, or `none`.
+	 * The base's risk file the classifier read: 12 hex characters of its blob, or `none`.
 	 * Null where a run does not say, which Kixel Quest counts as it always has; the post may leave the field out.
 	 */
 	riskFile: string | null;
@@ -118,7 +126,8 @@ interface RunFields {
 	head: string;
 	/** The base branch, and the merge base the run diffed the head from. */
 	base: { ref: string; sha: string };
-	risk: PostedRisk;
+	/** Present only on a run an older `quest` posted, since `quest` classifies no risk tier. */
+	risk?: PostedRisk;
 	outcome: RunOutcome;
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
@@ -136,7 +145,7 @@ interface RunFields {
 	status?: string;
 }
 
-/** A run whose seats reviewed its head: its classification, and each seat's round (empty only on older low-tier runs). */
+/** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
 export interface ReviewedRun extends RunFields {
 	rounds: PostedRound[];
 	/** The level the run reviewed at. */
@@ -254,7 +263,11 @@ function postedDispute(value: unknown): PostedDispute {
 	if (value.ruling !== null) {
 		const r = value.ruling;
 		if (!isObject(r)) return fail("a dispute's ruling");
-		exact(r, ["harness", "model", "effort", "session", "verdict", "irreversible", "reason"], "a dispute's ruling");
+		exact(
+			r,
+			["harness", "model", "effort", "session", "verdict", "irreversible", "closed", "reason"],
+			"a dispute's ruling",
+		);
 		ruling = {
 			...postedModel(r, "a dispute's ruling"),
 			session: text(r.session, "a dispute's ruling session"),
@@ -262,6 +275,7 @@ function postedDispute(value: unknown): PostedDispute {
 			irreversible: flag(r.irreversible, "a dispute's ruling irreversibility"),
 			reason: text(r.reason, "a dispute's ruling reason"),
 		};
+		if (r.closed !== undefined) ruling.closed = flag(r.closed, "a dispute's ruling closure");
 	}
 	if (writer === null && peer === null) fail("a dispute names no refutation");
 	// The tiebreaker rules only on what a peer's cross-check refuted.
@@ -372,13 +386,13 @@ function reviewRun(value: unknown): ReviewRun {
 		number: pull(value.number, "a run's number"),
 		head: sha(value.head, "a run's head"),
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
-		risk: postedRisk(value.risk),
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
-	if (fields.outcome === "passed with no local reviewer" && fields.risk.tier !== "low")
+	if (fields.outcome === "passed with no local reviewer" && fields.risk?.tier !== "low")
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
@@ -427,6 +441,28 @@ function findingOutcome(value: unknown): FindingOutcome {
 	};
 }
 
+/** The finding an outcome settles, which a post settles at most once. */
+export const outcomeKey = (o: FindingOutcome): string =>
+	`${o.repository}\0${o.number}\0${o.harness}\0${o.session}\0${o.round}\0${o.finding}`;
+
+/**
+ * An ingest server's HTTP 422 refusal of a review post for some of its outcomes alone: those on rounds of repositories
+ * its Kixel Quest App does not cover. The sender keeps them for a later post and posts the rest again without them.
+ */
+export interface OutcomesRefused {
+	error: string;
+	outcomes: FindingOutcome[];
+}
+
+/** {@link OutcomesRefused} from a 422's body, or null for a refusal of the whole post, which names no outcomes. */
+export function parseOutcomesRefused(value: unknown): OutcomesRefused | null {
+	const { fail, isObject, exact, text } = review;
+	if (!isObject(value) || value.outcomes === undefined) return null;
+	exact(value, ["error", "outcomes"], "the refusal");
+	if (!Array.isArray(value.outcomes) || value.outcomes.length === 0) return fail("the refusal names no outcomes");
+	return { error: text(value.error, "the refusal's error"), outcomes: value.outcomes.map(findingOutcome) };
+}
+
 /**
  * A review post's body, failing whole on any malformed run or outcome, a round or outcome sent twice, or runs naming
  * more than one repository.
@@ -455,9 +491,7 @@ export function parseWorkerReviews(value: unknown): WorkerReviewUpload {
 		run.rounds.map((r) => `${run.repository}\0${run.number}\0${r.harness}\0${r.session}\0${r.round}`),
 	);
 	if (new Set(rounds).size !== rounds.length) fail("the post holds a round twice");
-	const settled = outcomes.map(
-		(o) => `${o.repository}\0${o.number}\0${o.harness}\0${o.session}\0${o.round}\0${o.finding}`,
-	);
+	const settled = outcomes.map(outcomeKey);
 	if (new Set(settled).size !== settled.length) fail("the post settles a finding twice");
 	// A passed run keeps a gating finding only where binding arbitration refuted it, so the raw findings stay for calibration.
 	const refuted = new Set(settled.filter((_, i) => outcomes[i]!.outcome === "refuted"));

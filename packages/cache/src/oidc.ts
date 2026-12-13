@@ -18,6 +18,9 @@ export interface Claims {
 	protected: boolean;
 	/** The event that started the workflow, such as `push`. */
 	event: string;
+	/** The calling workflow and the workflow defining the job, required only for Nix pushes. */
+	workflowRef?: string;
+	jobWorkflowRef?: string;
 }
 
 function claims(payload: Record<string, unknown>): Claims {
@@ -48,6 +51,8 @@ function claims(payload: Record<string, unknown>): Claims {
 		ref,
 		protected: ref_protected === "true",
 		event: event_name,
+		workflowRef: typeof payload.workflow_ref === "string" ? payload.workflow_ref : undefined,
+		jobWorkflowRef: typeof payload.job_workflow_ref === "string" ? payload.job_workflow_ref : undefined,
 	};
 }
 

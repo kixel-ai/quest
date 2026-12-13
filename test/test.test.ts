@@ -100,10 +100,20 @@ function stubs(): { bin: string; log: string } {
 			[
 				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
 				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
-				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
+				'if [ "$1" = path-info ]; then',
+				'  if [ -n "$STUB_READ" ] && [ ! -f "$STUB_READ" ]; then echo "missing $STUB_READ" >&2; exit 1; fi',
+				'  if [ -n "$STUB_PROBE" ] && [ -e "$STUB_PROBE" ]; then echo /nix/store/other.drv; exit 0; fi',
+				'  case "$3" in',
+				'    *.default) echo "${STUB_SHELL:-/nix/store/stub-shell.drv}" ;;',
+				'    *.missing) echo "does not provide attribute" >&2; exit 1 ;;',
+				'    *) name=${3##*.}; cat "$PWD/.git/$name.drv" 2>/dev/null || echo "${STUB_SHELLS:-/nix/store}/$name.drv" ;;',
+				"  esac; exit 0",
+				"fi",
+				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
+				'case "$2" in *#devShells.*.*) export STUB_NAME="${2##*.}"; root=${2%%#*}; shift 2; set -- develop "$root" "$@" ;; esac',
 				// Its state lives in the repository unless `.git/stub-state` names a directory every checkout shares.
 				'state=$(cat "$2/.git/stub-state" 2>/dev/null || echo "$2/.git")',
 				'export STUB_METADATA="${STUB_METADATA:-$state/stub-metadata.json}"',
@@ -177,6 +187,7 @@ async function runIn(
 			tier: "pr",
 			all: false,
 			only: null,
+			tags: null,
 			base: undefined,
 			os: [nativeOs()],
 			failFast: false,
@@ -531,20 +542,49 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 		"flake.nix": "{}",
 		"quest.toml": [
 			'[tests.build]\ntier = "pr"\nrun = "touch ran"\ncaches = ["mbx"]\n',
-			'[tests.test]\ntier = "gate"\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
+			'[tests.test]\ntier = "gate"\ntags = ["test"]\nrun = "touch ran"\nafter = ["build"]\nos = ["linux"]\ncapabilities = ["kvm"]\n',
 		].join(""),
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
 	expect(JSON.parse(out.stdout)).toEqual({
 		include: [
-			{ task: "build", os: "linux", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
-			{ task: "test", os: "linux", tier: "gate", after: ["build"], nix: true, capabilities: ["kvm"], caches: [] },
-			{ task: "build", os: "macos", tier: "pr", after: [], nix: true, capabilities: [], caches: ["mbx"] },
+			{
+				task: "build",
+				os: "linux",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
+			{
+				task: "test",
+				os: "linux",
+				tier: "gate",
+				tags: ["test"],
+				after: ["build"],
+				nix: true,
+				capabilities: ["kvm"],
+				caches: [],
+			},
+			{
+				task: "build",
+				os: "macos",
+				tier: "pr",
+				tags: [],
+				after: [],
+				nix: true,
+				capabilities: [],
+				caches: ["mbx"],
+			},
 		],
 	});
 	expect(existsSync(join(dir, "ran"))).toBe(false);
 	expect(out.log).toEqual([]);
+	const tagged = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"], tags: ["test"] });
+	expect(JSON.parse(tagged.stdout).include.map(({ task }: { task: string }) => task)).toEqual(["build", "test"]);
 });
 
 test.if(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
@@ -964,6 +1004,59 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	expect((await check()).stderr).toContain("flake.nix's nixConfig must list https://nix.kixel.quest");
 });
 
+test.if(posix)("a task keys both the working bytes and whether Git tracks them", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.read]\ntier = "pr"\nrun = "cat src/a"\npaths = ["src/"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	write(dir, { "src/a": "one\n" });
+	expect((await go()).stdout).toBe("read | one\n");
+	expect((await go()).stderr).toContain("cached (hit) read");
+	write(dir, { "src/a": "two\n" });
+	expect((await go()).stdout).toBe("read | two\n");
+	execFileSync("git", ["-C", dir, "add", "src/a"]);
+	expect((await go()).stdout).toBe("read | two\n");
+	write(dir, { "src/a": "three\n" });
+	expect((await go()).stdout).toBe("read | three\n");
+	execFileSync("git", ["-C", dir, "add", "src/a"]);
+	expect((await go()).stderr).toContain("cached (hit) read");
+	execFileSync("git", ["-C", dir, "rm", "--cached", "src/a"]);
+	expect((await go()).stdout).toBe("read | three\n");
+});
+
+test.if(posix)("a pass is not recorded if Git starts or stops tracking an input while the task runs", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tests.stage]
+tier = "pr"
+paths = ["src/"]
+run = "if git ls-files --error-unmatch src/a 2>/dev/null; then git rm --cached src/a; else git add src/a; fi"
+`,
+	});
+	write(dir, { "src/a": "" });
+	const env = { XDG_CACHE_HOME: tempDir() };
+	for (const state of ["add", "remove", "add again"]) {
+		const out = await runIn(dir, { all: true, cache: true }, env);
+		expect(out.stderr, state).toContain("quest: stage is not cached, since its inputs changed while it ran");
+	}
+});
+
+test.if(posix)("the package task invalidates a pass when only its Nix derivation changes", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"nix/package.nix": "{}",
+		"quest.toml": readFileSync(new URL("../quest.toml", import.meta.url), "utf8"),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { tier: "gate", only: ["package"], all: true, cache: true }, env);
+	expect((await go()).stdout).toBe("package | built\n");
+	expect((await go()).stderr).toContain("cached (hit) package");
+	write(dir, { "nix/package.nix": "{ changed = true; }" });
+	expect((await go()).stdout).toBe("package | built\n");
+});
+
 test.if(posix)("a pass whose inputs changed while the task ran is not recorded", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -1020,6 +1113,169 @@ function metadata(
 }
 
 const ran = (out: { stdout: string }) => out.stdout.split("\n").filter(Boolean).sort();
+
+test.if(posix)(
+	"unit_inputs follows Cargo dependencies and preserves exact batches across selection modes",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": "",
+			"Cargo.lock": "",
+			"a/Cargo.toml": "",
+			"b/Cargo.toml": "",
+			"c/Cargo.toml": "",
+			"schema/a.json": "{}",
+			"quest.toml": `[tests.rs]
+tier = "pr"
+workspace = "cargo"
+run = 'echo "$QUEST_UNITS"'
+paths = ["**/*.rs"]
+[tests.rs.unit_inputs]
+a = ["schema/*.json"]
+`,
+		});
+		writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, { a: {}, b: {}, c: { deps: ["a"] } }));
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (options: Partial<TestOptions>) => runIn(dir, { cache: true, ...options }, env);
+		expect(ran(await go({ all: true }))).toEqual(["rs | a b c"]);
+		const explicit = (...names: string[]) => go({ units: new Set(names) });
+		expect(ran(await explicit("c", "a"))).toEqual(["rs | a c"]);
+		expect(ran(await explicit("a", "c"))).toEqual([]);
+		expect(ran(await explicit("c"))).toEqual(["rs | c"]);
+		expect(ran(await explicit("b"))).toEqual(["rs | b"]);
+		write(dir, { "schema/a.json": "changed" });
+		expect(ran(await go({}))).toEqual(["rs | a c"]);
+		expect(ran(await explicit("c", "a"))).toEqual([]);
+		expect(ran(await explicit("c"))).toEqual(["rs | c"]);
+		expect(ran(await explicit("b"))).toEqual([]);
+		expect(ran(await go({ all: true }))).toEqual(["rs | a b c"]);
+	},
+);
+
+test.if(posix)("named shells isolate passes and capture, including through setup chains", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `
+[setup.gen]
+dev_shell = "rust"
+run = "echo $STUB_NAME"
+[setup.mid]
+dev_shell = "js"
+after = ["gen"]
+run = "echo $STUB_NAME"
+[tests.app]
+tier = "pr"
+dev_shell = "js"
+after = ["mid"]
+run = "echo $STUB_NAME"
+[tests.web]
+tier = "pr"
+dev_shell = "js"
+run = "echo $STUB_NAME"
+[tests.bad]
+tier = "gate"
+dev_shell = "missing"
+run = "false"
+`,
+	});
+	// Each run has a new stub PATH. Keep the captured state outside the checkout so the delta is shareable.
+	write(dir, { ".git/stub-state": tempDir() });
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (options: Partial<TestOptions> = {}) => runIn(dir, { all: true, cache: true, ...options }, env);
+	const first = await go();
+	const all = ["app | js", "gen | rust", "mid | js", "web | js"];
+	expect(ran(first)).toEqual(all);
+	expect(first.log.filter((line) => line.startsWith("nix path-info")).sort()).toEqual(
+		["js", "rust"].map((name) => `nix path-info --derivation ${dir}#devShells.${nixSystem()}.${name}`),
+	);
+	expect(first.log.filter((line) => line.startsWith("nix develop"))).toHaveLength(2);
+	const warm = await go();
+	expect(ran(warm)).toEqual([]);
+	expect(warm.log.some((line) => line.startsWith("nix develop"))).toBeFalse();
+	write(dir, { ".git/rust.drv": "/nix/store/new-rust.drv" });
+	const changed = await go();
+	expect(ran(changed)).toEqual(all.slice(0, 3));
+	expect(changed.stderr).toContain("cached (hit) web");
+	expect(changed.log.filter((line) => line.startsWith("nix develop"))).toEqual([
+		expect.stringContaining(`#devShells.${nixSystem()}.rust --command`),
+	]);
+	await expect(go({ only: ["bad"] })).rejects.toThrow(`devShells.${nixSystem()}.missing`);
+});
+
+test.if(posix)("named shells run uncached tasks outside an entered default shell", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			'[tests.job]\ntier="pr"\ndev_shell="server"\ncache=false\nrun="echo $STUB_NAME"\n',
+			'[tests.web]\ntier="pr"\nrun="echo ok"\n',
+		].join(""),
+	});
+	for (const cache of [true, false]) {
+		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir(), ...entered(dir) });
+		expect(ran(out)).toEqual(["job | server", "web | ok"]);
+		expect(out.log).toContain(
+			`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`,
+		);
+	}
+});
+
+test.if(posix)("Cargo metadata comes from the workspace task's named shell", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": "[workspace]",
+		"Cargo.lock": "",
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": ["one", "two"]
+			.map(
+				(name) =>
+					`[tests.${name}]\ntier="pr"\nworkspace="cargo"\ndev_shell="${name}"\nrun="echo $QUEST_UNITS $STUB_NAME"\n`,
+			)
+			.join(""),
+	});
+	write(dir, {
+		".git/stub-hook": 'export STUB_METADATA="$PWD/.git/$STUB_NAME.json"',
+		".git/one.json": metadata(dir, { a: {} }),
+		".git/two.json": metadata(dir, { b: {} }),
+	});
+	for (const cache of [true, false]) {
+		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir() });
+		expect(ran(out)).toEqual(["one | a one", "two | b two"]);
+	}
+});
+
+test.if(posix)("explicit units and unit_inputs resolve against each task's named-shell workspace", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": "[workspace]",
+		"Cargo.lock": "",
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"schema/b.json": "{}",
+		"quest.toml": `${["one", "two"]
+			.map(
+				(name) =>
+					`[tests.${name}]\ntier="pr"\nworkspace="cargo"\ndev_shell="${name}"\npaths=["**/*.rs"]\nrun="echo $QUEST_UNITS $STUB_NAME"\n`,
+			)
+			.join("")}[tests.two.unit_inputs]\nb = ["schema/*.json"]\n`,
+	});
+	// Only the "two" shell's Cargo sees crate b, so validating either flag against another shell's crates fails.
+	write(dir, {
+		".git/stub-hook": 'export STUB_METADATA="$PWD/.git/$STUB_NAME.json"',
+		".git/one.json": metadata(dir, { a: {} }),
+		".git/two.json": metadata(dir, { a: {}, b: {} }),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (units: string[], only?: string[]) =>
+		runIn(dir, { cache: true, units: new Set(units), ...(only ? { only } : {}) }, env);
+	expect(ran(await go(["a"]))).toEqual(["one | a one", "two | a two"]);
+	expect(ran(await go(["b"], ["two"]))).toEqual(["two | b two"]);
+	await expect(go(["b"])).rejects.toThrow("--unit b: unknown or excluded unit of one");
+	expect(ran(await go(["b"], ["two"]))).toEqual([]);
+	write(dir, { "schema/b.json": "changed" });
+	expect(ran(await go(["b"], ["two"]))).toEqual(["two | b two"]);
+	expect(ran(await go(["a"]))).toEqual([]);
+});
 
 // Set QUEST_TEST_CARGO_PATH to a PATH with real Cargo, rustc, and cargo-nextest to exercise feature unification.
 test.if(posix && Boolean(process.env.QUEST_TEST_CARGO_PATH))(
@@ -1229,6 +1485,49 @@ test.if(posix)("a change reaching a workspace task through a task it runs after 
 	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
 });
 
+test.if(posix)("a Cargo.lock change selects only the crates whose resolved packages it changes", async () => {
+	const lock = (rand: string, extra = "") =>
+		`version = 4\n${extra}\n` +
+		[
+			'name = "a"\nversion = "0.1.0"\ndependencies = ["rand"]',
+			'name = "b"\nversion = "0.1.0"\ndependencies = ["serde"]',
+			'name = "c"\nversion = "0.1.0"\ndependencies = ["a"]',
+			`name = "rand"\nversion = "${rand}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"`,
+			'name = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
+		]
+			.map((entry) => `\n[[package]]\n${entry}\n`)
+			.join("");
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"c/Cargo.toml": "",
+		"Cargo.lock": lock("0.8.0"),
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS"'\nworkspace = "cargo"\n`,
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	const crates = (rand: string) => ({
+		a: { registry: { rand } },
+		b: { registry: { serde: "1.0.0" } },
+		c: { deps: ["a"] },
+	});
+	const go = () => runIn(dir, {}, { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
+
+	// Bumping a's registry package selects a and its dependent c, not b.
+	writeFileSync(file, metadata(dir, crates("0.8.5")));
+	write(dir, { "Cargo.lock": lock("0.8.5") });
+	const bumped = await go();
+	expect(bumped.stderr).toContain("quest: test selects 2 of 3 crates\n");
+	expect(ran(bumped)).toEqual(["test | testing a c"]);
+	// A table outside the packages, such as an unused patch, can change any crate's build.
+	write(dir, { "Cargo.lock": lock("0.8.5", '\n[[patch.unused]]\nname = "x"\nversion = "1.0.0"\n') });
+	expect(ran(await go())).toEqual(["test | testing a b c"]);
+	// So can a lockfile no structured diff reads.
+	write(dir, { "Cargo.lock": "# changed" });
+	expect(ran(await go())).toEqual(["test | testing a b c"]);
+});
+
 test.if(posix)(
 	"a batch's JUnit report is split into each crate's pass, and refused when it names another crate",
 	async () => {
@@ -1363,6 +1662,126 @@ test.if(posix)(
 		// A cache another user can write is refused, since every pass in it is trusted.
 		chmodSync(join(env.XDG_CACHE_HOME, "quest", "tasks"), 0o777);
 		await expect(go()).rejects.toThrow("must belong to this user and be writable by no one else");
+	},
+);
+
+// Keep the same Nix executable across invocations. runIn normally creates fresh stubs with every call.
+function shellLookup() {
+	const { bin, log } = stubs();
+	const drv = join(bin, "shell.drv");
+	writeFileSync(drv, "");
+	const env = { XDG_CACHE_HOME: tempDir(), STUB_SHELL: drv, PATH: `${bin}:${process.env.PATH}` };
+	const calls = async (dir: string, extra: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}) => {
+		writeFileSync(log, "");
+		const out = await runIn(dir, { all: true, cache: true, ...options }, { ...env, ...extra });
+		expect(out.code, out.stderr).toBe(0);
+		return readFileSync(log, "utf8")
+			.split("\n")
+			.filter((line) => line.startsWith("nix path-info")).length;
+	};
+	return { env, calls };
+}
+
+const shellFiles = {
+	"flake.nix": "{}",
+	"flake.lock": "{}",
+	"nix/tool.nix": "{}",
+	"package.json": "{}",
+	"src/a": "1",
+	"quest.toml": '[repo]\nshell = ["nix/"]\n[tests.check]\ntier = "pr"\nrun = "true"\npaths = ["src/"]\n',
+};
+
+test.if(posix)(
+	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and repository",
+	async () => {
+		const dir = repository(shellFiles);
+		const { env, calls } = shellLookup();
+		expect(await calls(dir)).toBe(2);
+		write(dir, { "src/a": "dirty", "package.json": '{"name":"new"}' });
+		expect(await calls(dir)).toBe(0);
+		expect(await calls(repository(shellFiles))).toBe(2);
+		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "QUEST_NO_SHELL_ENV_CACHE"])
+			expect(await calls(dir, { [name]: "1" }), name).toBe(1);
+		for (const options of [{ cache: false }, { localCache: false }])
+			expect(await calls(dir, entered(dir, env.STUB_SHELL), options)).toBe(1);
+		write(dir, { "quest.toml": shellFiles["quest.toml"].replace("[repo]", "[repo]\nshell_env_cache = false") });
+		expect(await calls(dir)).toBe(1);
+	},
+);
+
+test.if(posix)("dev-shell lookup verifies and keys tracked relative path inputs, including submodules", async () => {
+	const lock = (path: string) => JSON.stringify({ nodes: { dep: { parent: [], locked: { type: "path", path } } } });
+	const dir = repository({
+		...shellFiles,
+		"quest.toml": shellFiles["quest.toml"].replace('"nix/"', '"dep/"'),
+		"flake.lock": lock("./dep"),
+	});
+	const inner = repository({ "tool.nix": "1" });
+	execFileSync("git", ["-C", dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "dep"]);
+	const { calls } = shellLookup();
+	const lookup = () => calls(dir, { STUB_READ: "dep/tool.nix" });
+	expect(await lookup()).toBe(2);
+	write(dir, { "src/a": "dirty" });
+	expect(await lookup()).toBe(0);
+	for (const value of ["2", "3"]) {
+		write(dir, { "dep/tool.nix": value });
+		expect(await lookup()).toBe(2);
+		expect(await lookup()).toBe(0);
+	}
+	write(dir, { "flake.nix": "different store path" });
+	for (const extra of [{ STUB_PROBE: "src/a" }, { STUB_READ: "src/a" }]) {
+		expect(await calls(dir, extra)).toBe(2);
+		expect(await calls(dir, extra)).toBe(2);
+	}
+	write(dir, { "flake.lock": lock("./src"), "quest.toml": shellFiles["quest.toml"] });
+	expect(await calls(dir, { STUB_READ: "src/a" })).toBe(2);
+	expect(await calls(dir)).toBe(0);
+	write(dir, { "src/a": "changed" });
+	expect(await calls(dir)).toBe(2);
+	// A probe inside a path input sees files no key covers, so its shell stays live.
+	write(dir, { "src/a": "builtins.pathExists ../optional" });
+	expect(await calls(dir)).toBe(1);
+	expect(await calls(dir)).toBe(1);
+	write(dir, { "untracked/file": "" });
+	for (const path of ["../outside", inner, "./untracked", "./missing"]) {
+		write(dir, { "flake.lock": lock(path) });
+		expect(await calls(dir), path).toBe(1);
+		expect(await calls(dir), path).toBe(1);
+	}
+});
+
+test.if(posix)("dev-shell lookup keeps each named shell's verified derivation apart", async () => {
+	const dir = repository({
+		...shellFiles,
+		"quest.toml": `${shellFiles["quest.toml"]}[tests.rust]\ntier = "pr"\nrun = "true"\npaths = ["src/"]\ndev_shell = "rust"\n`,
+	});
+	const { env, calls } = shellLookup();
+	const shells = dirname(env.STUB_SHELL);
+	writeFileSync(join(shells, "rust.drv"), "");
+	// Each shell is looked up and verified against the filtered flake once, then both hit.
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(4);
+	expect(await calls(dir, { STUB_SHELLS: shells })).toBe(0);
+});
+
+test.if(posix)(
+	"dev-shell lookup diagnoses undeclared reads and probes, including a probe absent on the first run",
+	async () => {
+		const dir = repository({
+			...shellFiles,
+			"flake.nix": "builtins.pathExists ./optional",
+			"missing.lock": "tracked",
+		});
+		const { calls } = shellLookup();
+		const run = () => calls(dir, { STUB_PROBE: "optional" });
+		expect(await run()).toBe(2);
+		write(dir, { optional: "tracked" });
+		execFileSync("git", ["-C", dir, "add", "optional"]);
+		await expect(run()).rejects.toThrow(/\[repo\] shell/);
+		write(dir, { "flake.nix": "builtins.readFile ./missing.lock" });
+		await expect(calls(dir, { STUB_READ: "missing.lock" })).rejects.toThrow(/\[repo\] shell[\s\S]*missing.lock/);
+		write(dir, { "quest.toml": shellFiles["quest.toml"].replace('"nix/"', '"nix/", "missing.lock"') });
+		expect(await calls(dir, { STUB_READ: "missing.lock" })).toBe(2);
+		expect(await calls(dir)).toBe(0);
 	},
 );
 
@@ -1577,6 +1996,33 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("a task with ci = false never sees CI and shares its pass across CI and other hosts", async () => {
+	// Each script names its task, so no two tasks share a digest.
+	const task = (name: string, rest: string) =>
+		`[tests.${name}]\ntier = "pr"\nrun = 'echo "${name} ci=\${CI-unset}"'\n${rest}`;
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			task("portable", "ci = false\n"),
+			task("sensitive", ""),
+			task("lint", "cache = false\nci = false\n"),
+		].join(""),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
+	// On a runner, neither the cached nor the uncached opted-out task sees CI, while the default task does.
+	expect(ran(await go({ CI: "true" }))).toEqual([
+		"lint      | lint ci=unset",
+		"portable  | portable ci=unset",
+		"sensitive | sensitive ci=true",
+	]);
+	// On a host, the opted-out task reuses the runner's pass, and the default task misses it.
+	const host = await go();
+	expect(ran(host)).toEqual(["lint      | lint ci=unset", "sensitive | sensitive ci=unset"]);
+	expect(host.stderr).toContain("quest: cached (hit) portable\n");
+	expect((await go({ CI: "true" })).stderr).toContain("quest: cached (hit) portable\n");
+});
+
 test.if(posix)("a cached task sees the caller's user-bus address, which its digest leaves out", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -1670,6 +2116,31 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
 });
 
+test.if(posix)("path-free link arguments in a Cargo config keep cache passes portable across checkouts", async () => {
+	// moq-dev/moq's Android flags: library names and operand-free linker switches name no file.
+	const android =
+		'[target.\'cfg(target_os = "android")\']\nrustflags = ["-C", "link-arg=-lc++abi", "-C", "link-arg=-Wl,--no-undefined"]\n';
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": android,
+	});
+	const first = join(tempDir(), "repo");
+	const second = join(tempDir(), "nested", "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const cache = tempDir();
+	const home = tempDir();
+	const go = (checkout: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first))).toEqual(["test | tested"]);
+	expect((await go(second)).stderr).toContain("quest: cached (hit) test\n");
+	// Editing the config still invalidates the pass.
+	write(second, {
+		".cargo/config.toml": android.replace("--no-undefined", "--as-needed"),
+	});
+	expect(ran(await go(second))).toEqual(["test | tested"]);
+});
+
 test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the config location", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -1691,6 +2162,13 @@ test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the
 	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
 	for (const [firstConfig, secondConfig, name, text] of [
 		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
+		[
+			first,
+			second,
+			".cargo/config.toml",
+			'[build]\nrustflags = ["-C", "link-arg=-Wl,--version-script=exports.map"]\n',
+		],
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-Clink-arg=-l:libfoo.a"]\n'],
 		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
 		[
 			first,
@@ -2266,6 +2744,7 @@ test.if(posix)(
 	async () => {
 		const dir = repository({
 			"flake.nix": '{ nixConfig.extra-substituters = [ "https://nix.example.com" ]; }',
+			"flake.lock": "{}",
 			"quest.toml": `[tests.test]\ntier = "pr"\nrun = "echo ran"\n`,
 		});
 		const { state, entry, env } = optedIn();
@@ -2308,8 +2787,8 @@ test.if(posix)(
 		expect(out.code, out.stderr).toBe(0);
 		expect(
 			out.log.filter((line) => /^nix (path-info|develop) --log-format internal-json /.test(line)),
-		).toHaveLength(2);
-		// Each of the two Nix runs, evaluating and capturing the shell, logged the same substitutions.
+		).toHaveLength(3);
+		// Only the real checkout logs these substitutions, once at evaluation and once at capture.
 		expect(savingsLog(state)[0]!.nix).toEqual({
 			substituters: {
 				"nix.example.com": { paths: 2, downloadBytes: 1400 },
@@ -2413,6 +2892,114 @@ const jsWorkspaceFiles = (padVersion = "1.0.0") =>
 		{ "left-pad": { resolution: `left-pad@${padVersion}` } },
 	);
 
+test.if(posix)("explicit units skip the diff and run only the named packages with their setup", async () => {
+	const dir = repository({
+		...jsWorkspaceFiles(),
+		"quest.toml":
+			'[repo]\nmerge = "missing"\n[setup.prep]\nrun = "echo prep"\nnix = false\n' +
+			task("js", 'echo "$QUEST_BUN_FILTERS"', 'workspace = "js"\nexclude_units = ["b"]\nafter = ["prep"]') +
+			task("lint", "exit 1"),
+	});
+	const cli = async (...args: string[]) => {
+		let stdout = "";
+		let stderr = "";
+		const code = await main(["--root", dir, "test", ...args], {
+			stdout: (text) => void (stdout += text),
+			stderr: (text) => void (stderr += text),
+		});
+		return { code, stdout, stderr };
+	};
+	const previous = process.env.PATH;
+	process.env.PATH = `${stubs().bin}:${previous}`;
+	try {
+		const js = (...args: string[]) => cli("--only", "js", ...args);
+		const both = await js("--unit", "c", "--unit", "@s/a", "--unit", "c");
+		expect(both.code, both.stderr).toBe(0);
+		expect(ran(both)).toEqual(["js   | --filter=@s/a", "js   | --filter=c", "prep | prep"]);
+		expect(ran(await js("--unit", "@s/a"))).toEqual(["js   | --filter=@s/a", "prep | prep"]);
+		const empty = await js("--units-empty");
+		expect(empty).toMatchObject({ code: 0, stdout: "", stderr: "quest: no unit to run\n" });
+		for (const name of ["typo", "b"]) {
+			const bad = await js("--unit", "c", "--unit", name);
+			expect(bad.code).not.toBe(0);
+			expect(bad.stderr).toContain(name);
+			expect(bad.stdout).toBe("");
+		}
+		expect((await cli("--unit", "c")).stderr).toContain("lint");
+		for (const flag of ["--all", "--units-empty", "--query"]) {
+			const conflict = await js("--unit", "c", flag);
+			expect(conflict.code).not.toBe(0);
+			expect(conflict.stderr).toContain(flag);
+		}
+	} finally {
+		process.env.PATH = previous;
+	}
+});
+
+test.if(posix)("unit_inputs selects and invalidates just the JS package and its dependents", async () => {
+	const manifest = `[tests.js]
+tier = "pr"
+workspace = "js"
+run = 'echo "$QUEST_UNITS"'
+paths = ["packages/"]
+[tests.js.unit_inputs]
+"@s/a" = ["schemas/*.json"]
+`;
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsWorkspaceFiles(),
+		"schemas/a.json": "{}",
+		"quest.toml": manifest,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const all = () => runIn(dir, { all: true, cache: true }, env);
+	expect(ran(await all())).toEqual(["js | @s/a", "js | b", "js | c"]);
+	write(dir, { "schemas/a.json": "changed" });
+	expect(ran(await runIn(dir))).toEqual(["js | @s/a", "js | c"]);
+	expect(ran(await all())).toEqual(["js | @s/a", "js | c"]);
+	expect((await all()).stderr).toContain("3 passed (3 cached)");
+	write(dir, { "quest.toml": manifest + 'typo = ["fixtures/"]\n' });
+	await expect(runIn(dir, { units: new Set(["b"]) })).rejects.toThrow(/unit_inputs.*typo/);
+});
+
+test.if(posix)("unit_inputs covers sources and lock resolutions behind a second JS dev-dependency", async () => {
+	const libs = (version: string) =>
+		jsFiles(
+			{
+				"packages/doc": { name: "doc", devDependencies: { api: "workspace:*" } },
+				"packages/api": { name: "api", devDependencies: { "@s/lib": "workspace:*" } },
+				"packages/lib": { name: "@s/lib", dependencies: { format: "^1" } },
+				"packages/other": { name: "other" },
+			},
+			{ format: { resolution: `format@${version}` } },
+		);
+	const task = `[tests.js]
+tier = "pr"
+workspace = "js"
+run = 'echo "$QUEST_UNITS"'
+exclude_units = ["api", "@s/lib"]
+`;
+	const dir = repository({
+		"flake.nix": "{}",
+		...libs("1.0.0"),
+		"packages/lib/src/api.ts": "v1",
+		"quest.toml": task,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const all = () => runIn(dir, { all: true, cache: true }, env);
+	expect(ran(await all())).toEqual(["js | doc", "js | other"]);
+	// Without the declaration, neither the library nor its locked dependency reaches doc.
+	write(dir, { "packages/lib/src/api.ts": "v2", ...libs("1.0.1") });
+	expect(ran(await all())).toEqual([]);
+	write(dir, { "quest.toml": task + 'unit_inputs.doc = ["packages/lib/src/"]\n' });
+	expect(ran(await all())).toEqual(["js | doc"]);
+	write(dir, { "packages/lib/src/api.ts": "v3" });
+	expect(ran(await all())).toEqual(["js | doc"]);
+	write(dir, libs("1.0.2"));
+	expect(ran(await all())).toEqual(["js | doc"]);
+	expect((await all()).stderr).toContain("2 passed (2 cached)");
+});
+
 test.if(posix)(
 	"a JS workspace task runs each missed package at once in a run of its own, and reruns only the packages a change reaches",
 	async () => {
@@ -2467,7 +3054,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-	"a change selects the packages it reaches, --only included, unless --all or bun.lock takes them all, less the excluded ones",
+	"a change selects the packages it reaches, --only included, unless --all takes them all, less the excluded ones",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -2491,12 +3078,43 @@ test.if(posix)(
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "packages/b/src/index.ts": "export {};\n" });
 		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
-		// The lockfile takes every package, whose digests then tell which changed.
+		// The lockfile reaches only the packages whose locked packages it changes, here the excluded b.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect(ran(await runIn(dir))).toEqual(["test | @s/a", "test | c"]);
+		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
 	},
 );
+
+test.if(posix)("a bun.lock change selects only the packages whose locked packages it changes", async () => {
+	const files = (pad: string) =>
+		jsFiles(
+			{
+				"packages/a": { name: "a", dependencies: { "left-pad": "^1.0.0" } },
+				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
+				"packages/d": { name: "d", dependencies: { "is-odd": "^1.0.0" } },
+			},
+			{ "left-pad": { resolution: `left-pad@${pad}` }, "is-odd": { resolution: "is-odd@1.0.0" } },
+		);
+	const dir = repository({
+		"flake.nix": "{}",
+		...files("1.0.0"),
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "$QUEST_UNITS"'\nworkspace = "js"\n`,
+	});
+	// Bumping a's locked package within its range selects a and its dependent c, not d.
+	write(dir, files("1.0.1"));
+	const bumped = await runIn(dir);
+	expect(bumped.stderr).toContain("quest: test selects 2 of 3 packages\n");
+	expect(ran(bumped)).toEqual(["test | a", "test | c"]);
+	// An override, which can change any package's install, selects them all.
+	const text = readFileSync(join(dir, "bun.lock"), "utf8");
+	write(dir, {
+		"bun.lock": text.replace(
+			'"lockfileVersion": 1,',
+			'"lockfileVersion": 1,\n  "overrides": { "is-odd": "1.0.0" },',
+		),
+	});
+	expect(ran(await runIn(dir))).toEqual(["test | a", "test | c", "test | d"]);
+});
 
 test.if(posix)(
 	"a JS batch's JUnit report is split by package directory, under escaped scoped names, and a failed batch caches nothing",
@@ -3055,7 +3673,7 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 });
 
 test.if(posix)(
-	"corrupt remote passes rerun, failed uploads stay uncached on disk, and remote errors fail loud without leaking signed URLs",
+	"corrupt remote passes rerun, refused uploads stay uncached on disk, and an unavailable cache warns once without leaking signed URLs",
 	async () => {
 		const { dir, producer, reader, calls, fetch, passes, setLookupStatus, setUploadStatus } =
 			remoteFixture("private");
@@ -3078,39 +3696,54 @@ test.if(posix)(
 		expect(rerun.stdout).toContain("ran");
 		expect(calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup", "download"]);
 
-		// Failed upload aborts and leaves local disk empty so a retry can publish.
+		// A refused upload aborts and leaves local disk empty so a retry can publish.
+		setUploadStatus(401);
+		const refusedHost = { ...host(), ...producer };
+		await expect(runIn(dir, { all: true, cache: true }, refusedHost, undefined, undefined, fetch)).rejects.toThrow(
+			"upload failed (HTTP 401)",
+		);
+		expect(cachedPasses(refusedHost)).toEqual([]);
+
+		// An unavailable upload warns once and still writes the pass to local disk.
+		const warning = "quest: skipping the Kixel Quest task cache for the rest of this run";
 		setUploadStatus(503);
 		const failedHost = { ...host(), ...producer };
-		await expect(runIn(dir, { all: true, cache: true }, failedHost, undefined, undefined, fetch)).rejects.toThrow(
-			"upload failed (HTTP 503)",
-		);
-		expect(cachedPasses(failedHost)).toEqual([]);
+		const failed = await runIn(dir, { all: true, cache: true }, failedHost, undefined, undefined, fetch);
+		expect(failed.code, failed.stderr).toBe(0);
+		expect(failed.stderr.split(warning)).toHaveLength(2);
+		expect(failed.stderr).toContain("upload failed (HTTP 503)");
+		expect(cachedPasses(failedHost)).toHaveLength(1);
 
-		// Failed active lookup aborts with --no-remote-cache hint.
+		// An unavailable lookup runs the task locally, and the writer then skips uploading to it.
 		setUploadStatus(null);
 		setLookupStatus(503);
-		await expect(
-			runIn(dir, { all: true, cache: true }, { ...host(), ...reader }, undefined, undefined, fetch),
-		).rejects.toThrow("lookup failed (HTTP 503)");
+		const lookupBefore = calls.length;
+		const downHost = { ...host(), ...producer };
+		const down = await runIn(dir, { all: true, cache: true }, downHost, undefined, undefined, fetch);
+		expect(down.code, down.stderr).toBe(0);
+		expect(down.stdout).toContain("ran");
+		expect(down.stderr.split(warning)).toHaveLength(2);
+		expect(calls.slice(lookupBefore).map((c) => c.op)).toEqual(["lookup"]);
+		expect(cachedPasses(downHost)).toHaveLength(1);
 
-		// Transport failure on download hides the signed URL while pointing to --no-remote-cache.
+		// A download transport failure misses, and its warning hides the signed URL.
 		setLookupStatus(null);
 		const broken = (async (input: string | URL, init?: RequestInit) => {
 			if (String(input).startsWith(TASK_STORAGE)) throw new Error(`${input}&X-Amz-Signature=secret timed out`);
 			return fetch(input, init);
 		}) as typeof globalThis.fetch;
-		const error = await runIn(
+		const missed = await runIn(
 			dir,
 			{ all: true, cache: true },
 			{ ...host(), ...reader },
 			undefined,
 			undefined,
 			broken,
-		).catch((err: Error) => err);
-		expect(error).toBeInstanceOf(Error);
-		expect(String(error)).toContain("download");
-		expect(String(error)).toContain("--no-remote-cache");
-		expect(String(error)).not.toContain("X-Amz-Signature=secret");
+		);
+		expect(missed.code, missed.stderr).toBe(0);
+		expect(missed.stdout).toContain("ran");
+		expect(missed.stderr).toContain(`${warning}: Kixel Quest task cache download did not complete`);
+		expect(missed.stderr).not.toContain("X-Amz-Signature=secret");
 	},
 );
 
@@ -3312,6 +3945,16 @@ test.if(posix)(
 			{ op: "download", auth: null },
 		]);
 
+		// An unavailable host server falls back to Kixel Quest's hit with one warning.
+		server.setStatus(503);
+		const fellBack = await run(fallback);
+		expect(fellBack.code, fellBack.stderr).toBe(0);
+		expect(fellBack.stderr).toContain("quest: cached (hit) check\n");
+		expect(fellBack.stderr).toContain(
+			"quest: skipping the task cache at http://[fd7a:115c:a1e0::7]/cache for the rest of this run",
+		);
+		server.setStatus(null);
+
 		// Kixel Quest's hits must be its presigned storage objects, never its own origin.
 		const ownUrls = (async (input: string | URL, init?: RequestInit) => {
 			const response = await server.fetch(input, init);
@@ -3364,70 +4007,125 @@ test.if(posix)(
 	},
 );
 
-test.if(posix)("cache server URLs refuse plain public HTTP, and configured servers fail loud", async () => {
-	const { dir, fetch: inner } = remoteFixture("public");
-	const server = hostCache(inner, "https://cache.example");
-	const run = (env: NodeJS.ProcessEnv) =>
-		runIn(
-			dir,
-			{ all: true, cache: true },
-			{ XDG_CACHE_HOME: tempDir(), ...env },
-			undefined,
-			undefined,
-			server.fetch,
-		);
-	for (const url of ["http://cache.example", "http://100.128.0.1", "http://[fd7a:115c:a1e1::1]", "http://localhost"])
-		await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
-			"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
-		);
-	await expect(
-		run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
-	).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
+test.if(posix)(
+	"cache server URLs refuse plain public HTTP, refusals fail loud, and unavailable servers degrade",
+	async () => {
+		const { dir, fetch: inner } = remoteFixture("public");
+		const server = hostCache(inner, "https://cache.example");
+		const run = (env: NodeJS.ProcessEnv) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...env },
+				undefined,
+				undefined,
+				server.fetch,
+			);
+		for (const url of [
+			"http://cache.example",
+			"http://100.128.0.1",
+			"http://[fd7a:115c:a1e1::1]",
+			"http://localhost",
+		])
+			await expect(run({ QUEST_TASK_CACHE_URL: url })).rejects.toThrow(
+				"QUEST_TASK_CACHE_URL must use HTTPS, or HTTP to a loopback or Tailscale address",
+			);
+		await expect(
+			run({ QUEST_TASK_CACHE_URL: "https://kixel.quest/", QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest" }),
+		).rejects.toThrow("QUEST_TASK_CACHE_FALLBACK_URL names the same server");
 
-	// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
-	expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
-	expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
-	for (const status of [401, 403, 404, 503]) {
-		server.setStatus(status);
-		await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
-			`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
-		);
-	}
-	// A hit outside the server's base path is refused, before its token is sent there.
-	server.setStatus(null);
-	const based = hostCache(inner, "https://cache.example/cache");
-	const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
-	const call = (fetch: typeof globalThis.fetch) =>
-		runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
-	expect((await call(based.fetch)).code).toBe(0);
-	const escaping = (async (input: string | URL, init?: RequestInit) => {
-		const response = await based.fetch(input, init);
-		if (!String(input).endsWith("/tasks/lookup")) return response;
-		return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
-	}) as typeof globalThis.fetch;
-	await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
-	expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
+		// An HTTPS host server works anonymously for a public repository, and its refusals stop the run.
+		expect((await run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).code).toBe(0);
+		expect(server.calls.map((call) => `${call.op} ${call.auth}`)).toEqual(["lookup null"]);
+		for (const status of [401, 403, 404]) {
+			server.setStatus(status);
+			await expect(run({ QUEST_TASK_CACHE_URL: "https://cache.example" })).rejects.toThrow(
+				`task cache at https://cache.example lookup failed (HTTP ${status}); use --no-remote-cache`,
+			);
+		}
+		// A redirect is a misconfigured URL, not an outage.
+		const redirecting = (async () =>
+			new Response(null, {
+				status: 302,
+				headers: { location: "https://elsewhere.example/" },
+			})) as unknown as typeof globalThis.fetch;
+		await expect(
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), QUEST_TASK_CACHE_URL: "https://cache.example" },
+				undefined,
+				undefined,
+				redirecting,
+			),
+		).rejects.toThrow("task cache at https://cache.example lookup answered a redirect (HTTP 302)");
+		// An unavailable one warns and runs the task locally.
+		for (const status of [502, 503]) {
+			server.setStatus(status);
+			const down = await run({ QUEST_TASK_CACHE_URL: "https://cache.example" });
+			expect(down.code, down.stderr).toBe(0);
+			expect(down.stdout).toContain("ran");
+			expect(down.stderr).toContain(
+				`quest: skipping the task cache at https://cache.example for the rest of this run: task cache at https://cache.example lookup failed (HTTP ${status})`,
+			);
+		}
+		// A hit outside the server's base path is refused, before its token is sent there.
+		server.setStatus(null);
+		const based = hostCache(inner, "https://cache.example/cache");
+		const env = { QUEST_TASK_CACHE_URL: "https://cache.example/cache", QUEST_TASK_CACHE_URL_WRITE_TOKEN: "w" };
+		const call = (fetch: typeof globalThis.fetch) =>
+			runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...env }, undefined, undefined, fetch);
+		expect((await call(based.fetch)).code).toBe(0);
+		const escaping = (async (input: string | URL, init?: RequestInit) => {
+			const response = await based.fetch(input, init);
+			if (!String(input).endsWith("/tasks/lookup")) return response;
+			return new Response((await response.text()).replaceAll("/cache/tasks/pass/", "/other/"), response);
+		}) as typeof globalThis.fetch;
+		await expect(call(escaping)).rejects.toThrow("returned a download URL outside its task storage");
+		expect(based.calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup"]);
 
-	// So does a fallback's.
-	const failing = (async (input: string | URL, init?: RequestInit) =>
-		new URL(String(input)).origin === "https://kixel.quest"
-			? Response.json({ error: "down" }, { status: 503 })
-			: server.fetch(input, init)) as typeof globalThis.fetch;
-	await expect(
-		runIn(
-			dir,
-			{ all: true, cache: true },
-			{
-				XDG_CACHE_HOME: tempDir(),
-				QUEST_TASK_CACHE_URL: "https://cache.example",
-				QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
-			},
-			undefined,
-			undefined,
-			failing,
-		),
-	).rejects.toThrow("Kixel Quest task cache lookup failed (HTTP 503)");
-});
+		// A fallback's refusal stops the run too.
+		server.setStatus(null);
+		const withFallback = {
+			QUEST_TASK_CACHE_URL: "https://cache.example",
+			QUEST_TASK_CACHE_FALLBACK_URL: "https://kixel.quest",
+		};
+		const answering = (status: number | null, primaryDown: boolean) =>
+			(async (input: string | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				if (url.origin === "https://cache.example" && primaryDown) throw new Error("connection refused");
+				if (url.origin === "https://kixel.quest" && status !== null)
+					return Response.json({ error: "down" }, { status });
+				return server.fetch(input, init);
+			}) as typeof globalThis.fetch;
+		const fallbackRun = (fetch: typeof globalThis.fetch) =>
+			runIn(
+				dir,
+				{ all: true, cache: true },
+				{ XDG_CACHE_HOME: tempDir(), ...withFallback },
+				undefined,
+				undefined,
+				fetch,
+			);
+		await expect(fallbackRun(answering(403, false))).rejects.toThrow(
+			"Kixel Quest task cache lookup failed (HTTP 403)",
+		);
+
+		// An unavailable primary falls back, and with every server unavailable the run warns once per server and runs
+		// locally.
+		const primaryWarning = "quest: skipping the task cache at https://cache.example for the rest of this run";
+		const fallbackWarning = "quest: skipping the Kixel Quest task cache for the rest of this run";
+		const fellBack = await fallbackRun(answering(null, true));
+		expect(fellBack.code, fellBack.stderr).toBe(0);
+		expect(fellBack.stderr.split(primaryWarning)).toHaveLength(2);
+		expect(fellBack.stderr).not.toContain(fallbackWarning);
+		const allDown = await fallbackRun(answering(503, true));
+		expect(allDown.code, allDown.stderr).toBe(0);
+		expect(allDown.stdout).toContain("ran");
+		expect(allDown.stderr.split(primaryWarning)).toHaveLength(2);
+		expect(allDown.stderr.split(fallbackWarning)).toHaveLength(2);
+	},
+);
 
 test.if(posix)(
 	"dev-shell env cache hits across rotating secrets and sessions, merges live credentials and mbx shim, invalidates on drvPath, recovers from corruption, and honors opt-outs",
@@ -3456,6 +4154,7 @@ test.if(posix)(
 					tier: "pr",
 					all: true,
 					only: null,
+					tags: null,
 					base: undefined,
 					os: [nativeOs()],
 					failFast: false,

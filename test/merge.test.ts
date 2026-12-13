@@ -1,11 +1,12 @@
 // The core's line merge against `git merge-file --diff3`, which it ports, and against merge-ort itself.
 
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
+import { spawnPiped } from "../packages/cli/src/program";
 import { merge, render } from "../packages/core/src/core";
 import { type Change, diff } from "../packages/core/src/core/xdiff";
 import { tempDir } from "./fixture";
@@ -18,38 +19,69 @@ const MERGE_FILES = 8;
  * Git's merge of each case's ours, base, and theirs texts, with the markers `render` writes by default. Each case
  * takes its own `git merge-file`, since no batch mode merges several, run a few at a time.
  */
-async function gitMerges(cases: readonly (readonly [string, string, string])[]): Promise<string[]> {
+async function gitMerges(cases: readonly (readonly [string, string, string])[], first?: number): Promise<string[]> {
 	const dir = tempDir();
-	const mergeFile = (i: number) => {
+	const mergeFile = async (i: number) => {
 		const [o, b, t] = ["ours", "base", "theirs"].map((name, at) => {
 			const path = join(dir, `${i}.${name}`);
 			writeFileSync(path, cases[i]![at]!);
 			return path;
 		});
 		const args = ["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", o!, b!, t!];
-		const child = spawn("git", args, { stdio: ["ignore", "pipe", "pipe"] });
-		const [stdout, stderr]: Buffer[][] = [[], []];
-		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-		return new Promise<string>((resolve, reject) => {
-			child.once("error", reject);
-			// Its status counts the conflicts; above 127 it failed.
-			child.once("close", (status) => {
-				if (status === null || status > 127) reject(new Error(Buffer.concat(stderr).toString("utf8")));
-				else resolve(Buffer.concat(stdout).toString("utf8"));
-			});
+		// On macOS Bun can emit node:child_process's close before spawn returns. Its native exit
+		// promise retains the result even then. Drain both pipes as well, as close would.
+		const child = spawnPiped(["git", ...args], { stdin: "ignore", env: process.env, detached: false });
+		const label = `git merge-file ${first === undefined ? "case " + i : "seed " + (first + i)} (pid ${child.pid})`;
+		const started = performance.now();
+		const events: Record<string, number> = {};
+		const timed = async <T>(name: string, result: Promise<T>) => {
+			const value = await result;
+			events[name] = Math.round(performance.now() - started);
+			return value;
+		};
+		let timer: NodeJS.Timeout | undefined;
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new Error(`${label} timed out, completed events (ms) ${JSON.stringify(events)}`)),
+				30_000,
+			);
 		});
+		try {
+			const [status, stdout, stderr] = await Promise.race([
+				Promise.all([
+					timed("exit", child.exited),
+					timed("stdout EOF", child.stdout.text()),
+					timed("stderr EOF", child.stderr.text()),
+				]),
+				deadline,
+			]);
+			// Its status counts the conflicts; above 127 it failed.
+			if (status < 0 || status > 127) throw new Error(`${label} exited ${status}: ${stderr}`);
+			return stdout;
+		} catch (error) {
+			if (child.exitCode === null) child.kill("SIGKILL");
+			await child.exited;
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
 	};
 	const merged: string[] = [];
 	let next = 0;
-	await Promise.all(
-		Array.from({ length: MERGE_FILES }, async () => {
-			while (next < cases.length) {
-				const i = next++;
-				merged[i] = await mergeFile(i);
-			}
-		}),
-	);
+	const workers = Array.from({ length: MERGE_FILES }, async () => {
+		while (next < cases.length) {
+			const i = next++;
+			merged[i] = await mergeFile(i);
+		}
+	});
+	try {
+		await Promise.all(workers);
+	} catch (error) {
+		// Let in-flight children finish before teardown removes their inputs.
+		next = cases.length;
+		await Promise.allSettled(workers);
+		throw error;
+	}
 	return merged;
 }
 
@@ -204,7 +236,7 @@ describe("merge", () => {
 				const base = Array.from({ length: next(25) }, () => word(next));
 				return [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))] as const;
 			});
-			const merged = await gitMerges(cases);
+			const merged = await gitMerges(cases, first);
 			for (const [i, [o, b, t]] of cases.entries())
 				expect(render(merge(o, b, t), 7, true), `seed ${first + i}`).toBe(merged[i]!);
 		});

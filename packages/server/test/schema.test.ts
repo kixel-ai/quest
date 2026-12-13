@@ -5,13 +5,13 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
+import { type PostedRuling, QUERY_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, migrations, setPassword, statements } from "../src/migrate";
+import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
@@ -20,6 +20,8 @@ const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
 /** `row` without the repository ID `0017` added, as a writer from before it sent. */
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+/** When a queue poll and a gate run from before arrival times were recorded took place. */
+const LEGACY_AT = "2026-01-02T03:04:05.678Z";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -48,8 +50,18 @@ beforeAll(async () => {
 			}),
 		),
 	]);
+	const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
+	expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
+		applied: list.slice(hostMetrics, freshness).map((m) => m.version),
+	});
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
-		applied: list.slice(hostMetrics).map((m) => m.version),
+		applied: list.slice(freshness).map((m) => m.version),
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -80,6 +92,27 @@ afterAll(async () => {
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
 
+test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
+	const arrivals = () =>
+		read<{ stream: string; legacy: number }>(`SELECT * FROM (SELECT 'queue' AS stream, ingested_at = at AS legacy
+			FROM queue_snapshots FINAL WHERE repository = 'legacy/queue'
+			UNION ALL SELECT 'gates', ingested_at = end FROM host_gate_runs FINAL WHERE host = 'legacy-gates') ORDER BY stream`);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 1 },
+		{ stream: "queue", legacy: 1 },
+	]);
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: iso(Date.parse(LEGACY_AT) + 1), entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 0 },
+		{ stream: "queue", legacy: 0 },
+	]);
+});
+
 test("a second run applies nothing and keeps the read-only password", async () => {
 	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 	expect(await read("SELECT 1 AS one")).toEqual([{ one: 1 }]);
@@ -91,13 +124,20 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+	expect(
+		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
+	).toEqual([]);
+	expect(
+		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
+			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
+});
+
+test("the host metrics migration can run twice", async () => {
 	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
 	for (const statement of statements(sql)) await exec(db, statement);
-	expect(
-		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
-			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
-	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -154,56 +194,9 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	]);
 });
 
-test("Grafana's user reads within its bounds, can set only what they allow, and repeats a read from the query cache", async () => {
-	await setPassword(db, GRAFANA_USER, "grafana");
-	const grafana: Connection = { ...reader, user: GRAFANA_USER, password: "grafana" };
-	const refused = async (sql: string, params: Record<string, string> = {}) => {
-		const error = await exec(grafana, sql, params).catch((e: unknown) => e);
-		expect(error).toBeInstanceOf(ClickHouseError);
-		return (error as ClickHouseError).body;
-	};
-	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
-		/READONLY|ACCESS_DENIED/,
-	);
-	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
-	// The data source sends its own 10 s timeout, which the bounds admit, and nothing past them.
-	expect(await rows(grafana, "SELECT 1 AS one", { max_execution_time: "10" })).toEqual([{ one: 1 }]);
-	for (const [name, value] of [
-		["max_execution_time", "11"],
-		["max_execution_time", "0"],
-		["max_memory_usage", "0"],
-		["max_result_rows", "0"],
-		["max_result_bytes", "0"],
-		["readonly", "0"],
-		["final", "0"],
-		["result_overflow_mode", "break"],
-	])
-		expect(await refused("SELECT 1", { [name]: value }), name).toMatch(/SETTING_CONSTRAINT_VIOLATION|READONLY/);
-	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
-	const settings = await rows<{ name: string; value: string }>(
-		grafana,
-		`SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'final', 'join_algorithm',
-			'use_query_cache', 'query_cache_ttl') ORDER BY name`,
-	);
-	expect(settings).toEqual([
-		{ name: "final", value: "1" },
-		{ name: "join_algorithm", value: "hash" },
-		{ name: "max_execution_time", value: "10" },
-		{ name: "query_cache_ttl", value: "60" },
-		{ name: "readonly", value: "2" },
-		{ name: "use_query_cache", value: "1" },
-	]);
-	// A view read calling now64() is cached, so the repeat returns the first read's instant.
-	const sql = "SELECT now64(6) AS at, count() AS sessions FROM v_sessions";
-	const first = await rows(grafana, sql);
-	await Bun.sleep(5);
-	expect(await rows(grafana, sql)).toEqual(first);
-	expect(await rows(grafana, sql, { use_query_cache: "0" })).not.toEqual(first);
-	// `quest query`'s user keeps its own limits and no cache.
-	expect(await read("SELECT value FROM system.settings WHERE name = 'use_query_cache'")).toEqual([{ value: "0" }]);
-	// Starting without the secret revokes the password it set before.
-	await setPassword(db, GRAFANA_USER, null);
-	expect(await refused("SELECT 1")).toMatch(/AUTHENTICATION_FAILED|REQUIRED_PASSWORD/);
+test("the obsolete dashboard user and its settings are gone after upgrading", async () => {
+	for (const table of ["users", "settings_profiles"])
+		expect(await rows(db, `SELECT name FROM system.${table} WHERE name = 'quest_grafana'`)).toEqual([]);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
@@ -935,7 +928,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
 		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
 	]);
-	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY) => ({
+	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY, dialog_id: string | null = null) => ({
 		repository,
 		number: 1,
 		harness: "claude",
@@ -951,11 +944,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		prompts: 1,
 		waiting: 0,
 		answer_ms,
+		dialog_id,
 		rules_version: "quest 1.0.0",
 	});
 	await insert(db, "decisions", [
 		decision(1, 10 * 60_000),
 		decision(2, 5 * 60_000),
+		// Three questions batched into one prompt wait one minute together, not three.
+		decision(4, 60_000, 5 * DAY, "batch"),
+		decision(5, 60_000, 5 * DAY, "batch"),
+		decision(6, 60_000, 5 * DAY, "batch"),
 		// Answered after PR 1 merged: no part of its lifecycle.
 		decision(3, 20 * 60_000, DAY),
 	]);
@@ -1021,7 +1019,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: DAY,
 			total_ms: 9 * DAY,
 			iterate_ms: HOUR,
-			decision_wait_ms: 15 * 60_000,
+			decision_wait_ms: 16 * 60_000,
 			person_wait_ms: 30 * 60_000,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: false,
@@ -1075,10 +1073,9 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 	]);
 });
 
-/** A tiebreaker's dismissal of `roundId`'s first finding, as `quest review` posts it. */
-const dismissal = (roundId: string, path: string, verdict = "dismiss", irreversible = false) => ({
+const dispute = (roundId: string, path: string, ruling: Partial<PostedRuling>, finding = 1) => ({
 	roundId,
-	finding: 1,
+	finding,
 	path,
 	start: 1,
 	end: 1,
@@ -1091,13 +1088,14 @@ const dismissal = (roundId: string, path: string, verdict = "dismiss", irreversi
 		model: "tiebreak-model",
 		effort: "high",
 		session: "tiebreak",
-		verdict,
-		irreversible,
+		verdict: "dismiss",
+		irreversible: false,
 		reason: "The peer is right.",
+		...ruling,
 	},
 });
 
-test("ui_tiebreaker_escapes joins reversible dismissals to later escapes in the same PR across a rename, with 7-day maturity", async () => {
+test("ui_tiebreaker_escapes joins only closed dismissals to later escapes in the same PR across a rename, with 7-day maturity", async () => {
 	const id = repositoryId("tie/new");
 	const now = Date.now();
 	await insert(db, "repository_names", [
@@ -1128,34 +1126,41 @@ test("ui_tiebreaker_escapes joins reversible dismissals to later escapes in the 
 			...old,
 			number: 1,
 			head: sha(1),
-			disputes: JSON.stringify([dismissal("codex:tie-a:1", "src/a.ts")]),
+			disputes: JSON.stringify([
+				// The reversible medium finding closed. The reversible high one went back to the maintainer.
+				dispute("codex:tie-a:1", "src/a.ts", { closed: true }),
+				dispute("codex:tie-a:1", "src/high.ts", { closed: false }, 2),
+			]),
 		}),
 		reviewRun({
 			repository: "tie/new",
 			number: 2,
 			head: sha(2),
-			disputes: JSON.stringify([dismissal("codex:tie-b:1", "src/b.ts")]),
+			disputes: JSON.stringify([dispute("codex:tie-b:1", "src/b.ts", { closed: true })]),
 		}),
 		// Upheld findings are no dismissal.
 		reviewRun({
 			repository: "tie/new",
 			number: 3,
 			head: sha(3),
-			disputes: JSON.stringify([dismissal("codex:tie-c:1", "src/c.ts", "uphold")]),
+			disputes: JSON.stringify([dispute("codex:tie-c:1", "src/c.ts", { verdict: "uphold", closed: false })]),
 		}),
 		// No bug was ever found in PR 4.
 		reviewRun({
 			repository: "tie/new",
 			number: 4,
 			head: sha(4),
-			disputes: JSON.stringify([dismissal("codex:tie-d:1", "src/d.ts")]),
+			disputes: JSON.stringify([
+				dispute("codex:tie-d:1", "src/d.ts", { closed: true }),
+				dispute("codex:tie-d:1", "src/unknown.ts", {}, 2),
+			]),
 		}),
 		// An irreversible finding stays the maintainer's to close, whatever the tiebreaker rules.
 		reviewRun({
 			repository: "tie/new",
 			number: 5,
 			head: sha(5),
-			disputes: JSON.stringify([dismissal("codex:tie-e:1", "src/e.ts", "dismiss", true)]),
+			disputes: JSON.stringify([dispute("codex:tie-e:1", "src/e.ts", { irreversible: true, closed: false })]),
 		}),
 	]);
 	await insert(db, "pulls", [

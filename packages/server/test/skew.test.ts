@@ -15,7 +15,7 @@ import {
 	load,
 	skew,
 } from "../scripts/skew";
-import { PARSERS, PATHS } from "../src/wire";
+import { type Body, PARSERS, PATHS } from "../src/wire";
 import { CANONICAL, NOW, PAYLOADS, type Variants } from "./wire";
 
 /** A tree's wire from endpoint-keyed tables, by default this tree's. */
@@ -45,13 +45,24 @@ const tolerating =
 		});
 	};
 
+/** What the parser returns for a payload: a quota sample that leaves `grant_claim` out reads as a null claim. */
+const parsed = (endpoint: keyof typeof PAYLOADS, payload: unknown) =>
+	endpoint === "subscription-quota"
+		? {
+				samples: (payload as Body<"subscription-quota">).samples.map((s) => ({
+					...s,
+					grant_claim: s.grant_claim ?? null,
+				})),
+			}
+		: payload;
+
 describe("payloads", () => {
 	test.each(Object.keys(PAYLOADS) as (keyof typeof PAYLOADS)[])(
 		"%s parse whole under this tree's parser",
 		(endpoint) => {
 			for (const payload of PAYLOADS[endpoint]) {
 				const parse = PARSERS[endpoint] as Parse;
-				expect(parse(JSON.parse(JSON.stringify(payload)), NOW)).toEqual(payload);
+				expect(parse(JSON.parse(JSON.stringify(payload)), NOW)).toEqual(parsed(endpoint, payload));
 			}
 		},
 	);
@@ -269,4 +280,42 @@ describe("missing wire modules", () => {
 		expect(error).not.toBeInstanceOf(MissingWireError);
 		expect((error as Error).message).toContain("cannot resolve a dependency");
 	});
+});
+
+test("job metrics, stages and snapshots parse strictly", () => {
+	const [ci] = CANONICAL.ci;
+	// cgroups count microseconds, so times keep their fraction while counts stay whole.
+	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 1.5 } as const;
+	const job = { ...ci, run: { ...ci.run, cpuMs: 1.001, psiCpuMs: 0.5, nixBuiltPaths: 0 }, stages: [stage] };
+	expect(PARSERS.ci(job)).toEqual(job);
+	for (const changes of [
+		{ wallMs: -1 },
+		{ wallMs: 1.5 },
+		{ cpuMs: -0.5 },
+		{ cpuMs: Infinity },
+		{ nixBuiltPaths: 1.5 },
+		{ peakMemoryBytes: 0.5 },
+		{ status: "unknown" },
+		{ name: "" },
+		{ extra: true },
+	])
+		expect(() => PARSERS.ci({ ...job, stages: [{ ...stage, ...changes }] })).toThrow();
+	for (const changes of [{ psiIoMs: -1 }, { ioReadBytes: 0.5 }, { nixDownloadedBytes: 1.5 }])
+		expect(() => PARSERS.ci({ ...job, run: { ...job.run, ...changes } })).toThrow();
+	expect(() => PARSERS.ci({ ...job, stages: [stage, stage] })).toThrow();
+	expect(() => PARSERS.ci({ ...job, run: { ...job.run, psiCpuMs: null } })).toThrow();
+	const entry = { number: 1, state: "queued", enqueuedAt: event.at } as const;
+	const snapshot = { repository: event.repository, base: "main", at: event.at, entries: [entry] };
+	expect(PARSERS.queue({ ...queue, snapshot })).toEqual({ ...queue, snapshot });
+	for (const changes of [
+		{ state: "waiting" },
+		{ state: "testing" },
+		{ testingSince: event.at },
+		{ enqueuedAt: new Date(NOW).toISOString() },
+	])
+		expect(() =>
+			PARSERS.queue({ ...queue, snapshot: { ...snapshot, entries: [{ ...entry, ...changes }] } }),
+		).toThrow();
+	expect(() => PARSERS.queue({ ...queue, snapshot: { ...snapshot, entries: [entry, entry] } })).toThrow();
+	expect(() => PARSERS.queue({ ...queue, snapshot: { ...snapshot, repository: "org/other" } })).toThrow();
 });

@@ -5,7 +5,17 @@
 // hook runs the same command and the handler dispatches on the event, so a new
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readSync,
+	readdirSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
@@ -17,6 +27,7 @@ import { languageContext } from "./context";
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
+import { questExecutable, which } from "./program";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
@@ -63,9 +74,9 @@ const SESSION_END_TIMEOUT = 60;
  * without the session's. A second hook on each adds the checkout's primary
  * language packs, within its own context cap. PreToolUse blocks the shell
  * calls and question dialogs that break a rule a program can check. Stop and
- * SubagentStop refuse to end a turn while a gate the agent started still runs
- * in the background, and so do agent turns and waits, except in an attended
- * session's Stop. Stop, SubagentStop and SessionEnd queue records and start a
+ * SubagentStop refuse to end a turn while a gate, agent turn, or wait the agent
+ * started still runs in the background, except in an attended session's Stop,
+ * which wakes when each ends. Stop, SubagentStop and SessionEnd queue records and start a
  * flush.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
@@ -134,18 +145,32 @@ export interface Target {
 /**
  * The settings `quest setup` configures: Claude Code's always; Codex's
  * `hooks.json` when its home directory exists, in `CODEX_HOME` when set, else
- * `~/.codex`; and Antigravity's `~/.gemini/config/hooks.json` when that
- * directory exists.
+ * `~/.codex`; and Antigravity's `hooks.json` in `~/.gemini/config` and in
+ * each T3 Code Antigravity profile's config directory, where they exist.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
 	const codexHome = env.CODEX_HOME || join(home(env), ".codex");
 	if (existsSync(codexHome))
 		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
-	const agyConfig = join(home(env), ".gemini", "config");
-	if (existsSync(agyConfig))
-		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
+	for (const config of [join(home(env), ".gemini", "config"), ...t3AntigravityConfigs(env)])
+		if (existsSync(config))
+			found.push({ kind: "agy", name: "Antigravity", path: join(config, "hooks.json"), hooks: AGY_HOOKS });
 	return found;
+}
+
+/**
+ * Each T3 Code Antigravity profile's config directory, existing or not. T3 Code runs `agy acp --gemini-dir <profile>`,
+ * so agy reads that profile's `config/hooks.json` rather than `~/.gemini`'s, which T3 Code does not link in.
+ * Profiles live in `providers/antigravity/<profile>` under `$T3CODE_HOME/userdata`, or else `~/.t3/userdata`.
+ */
+function t3AntigravityConfigs(env: NodeJS.ProcessEnv = process.env): string[] {
+	const profiles = join(env.T3CODE_HOME || join(home(env), ".t3"), "userdata", "providers", "antigravity");
+	if (!existsSync(profiles)) return [];
+	return readdirSync(profiles, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => join(profiles, entry.name, "config"))
+		.sort();
 }
 
 /**
@@ -252,6 +277,53 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	if (changes.length === 0) return [];
 	write(path, updated);
 	return changes;
+}
+
+/**
+ * Whether `target`'s file holds exactly the hooks this `quest` installs (`current`), none of them (`missing`), or
+ * others, as an older or newer `quest setup` wrote (`drifted`). Worktree hooks count when present. A malformed file
+ * throws, as `setup` does.
+ */
+export function hookState(target: Target): "current" | "missing" | "drifted" {
+	const { path } = target;
+	if (!existsSync(path)) return "missing";
+	let settings: unknown;
+	try {
+		settings = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		throw new Error(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (target.kind === "agy") {
+		if (settings[AGY_HOOK_NAME] === undefined) return "missing";
+		return withNamedHook(settings, target.hooks, path) === settings ? "current" : "drifted";
+	}
+	if (withHooks(settings, [], path) === settings) return "missing";
+	const entries =
+		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
+	// Only Quest's own handlers count, not where other tools' groups sit around them: Codex keys trust by a group's
+	// index, so advising a rewrite over another tool's appended group would invalidate trust that still holds.
+	const installed = Object.entries(settings.hooks as Json).flatMap(([event, groups]) =>
+		(groups as Json[]).flatMap((group) =>
+			(group.hooks as unknown[]).filter(isOurs).map((handler) => ({ event, matcher: group.matcher, handler })),
+		),
+	);
+	const wanted = entries.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
+		event,
+		matcher,
+		handler: { type: "command", command, ...extra },
+	}));
+	// A stable sort keeps each event's own order, which Codex's trust keys follow.
+	const key = (hooks: { event: string }[]) =>
+		canonical([...hooks].sort((a, b) => (a.event < b.event ? -1 : a.event > b.event ? 1 : 0)));
+	return key(installed) === key(wanted) ? "current" : "drifted";
+}
+
+/** `value` as JSON with each object's keys sorted, so a formatter's key order is no difference. */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_, v: unknown) =>
+		isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+	);
 }
 
 /** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */
@@ -377,6 +449,8 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
+	/** The running hook's script and executable, as in the CLI's output dependencies. */
+	entry?: string[];
 	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
 	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
@@ -397,8 +471,8 @@ const BLOCK_ON_TASKS =
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason. Stop and SubagentStop refuse to end the turn while a
- * gate the agent started runs in the background, and so do agent turns and
- * waits, except in an attended session's Stop (see `runningTasks`).
+ * gate, agent turn, or wait the agent started runs in the background, except
+ * in an attended session's Stop (see `runningTasks`).
  */
 export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;
@@ -455,34 +529,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				value.tool_input === null
 			)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
-			const root = questRoot(value.cwd);
-			if (root === null) {
-				// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
-				const updatedInput = deps.codex ? undefined : claudeRoute(value);
-				return updatedInput === undefined
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
+			const respond = (result: object | undefined) =>
+				result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+			if (questRoot(value.cwd) !== null) {
+				const rules = broken({ tool: value.tool_name, input: value.tool_input });
+				if (rules.length)
+					return respond({ permissionDecision: "deny", permissionDecisionReason: rules.join("\n") });
+				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string")
+					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
-			const rules = broken({ tool: value.tool_name, input: value.tool_input });
-			if (rules.length === 0) {
-				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
-					const result = codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env);
-					if (result !== undefined)
-						return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
-				}
-				const updatedInput = deps.codex ? undefined : claudeRoute(value);
-				return updatedInput === undefined
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
-			}
-			const reason = rules.join("\n");
-			return JSON.stringify({
-				hookSpecificOutput: {
-					hookEventName: event,
-					permissionDecision: "deny",
-					permissionDecisionReason: reason,
-				},
-			});
+			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
+			return deps.codex ? "" : respond(claudeRoute(value, deps));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
@@ -506,8 +563,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
 			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
-			const waits = event === "SubagentStop" || !attended(deps.env);
-			const tasks = runningTasks(value as StopInput, waits);
+			const held = event === "SubagentStop" || !attended(deps.env);
+			const tasks = held ? runningTasks(value as StopInput) : [];
 			if (tasks.length === 0) return stopped(value, "claude", deps);
 			const named = tasks.map((command) => `- ${command}`).join("\n");
 			return JSON.stringify({
@@ -665,12 +722,44 @@ function codexRoute(
 	}
 }
 
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
+/** The commands whose Claude Bash call the hook gives the caller's session. */
+export const PIN_COMMANDS = ["records route", "implementer", "review"] as const;
+
+/**
+ * Fail when the `quest` Bash resolves on PATH is a Nix pin lacking --claude-session for `command`. `quest hook --pin`
+ * runs it inside Bash just before the call, since the hook's PATH can differ from Bash's dev-shell PATH. The Nix
+ * package is a Bun bundle, so its Commander registration is read without running it. Some pins accept the option for
+ * `records route` alone.
+ */
+export function checkPin(command: (typeof PIN_COMMANDS)[number], deps: HookDependencies): void {
+	const path = which("quest", deps.env);
+	if (!path || deps.entry?.some((entry) => existsSync(entry) && realpathSync(entry) === path)) return;
+	const fd = openSync(path, "r");
+	try {
+		// nix/package.nix keeps the shebang within 128 bytes. Leave shims and native binaries alone.
+		const header = Buffer.alloc(128);
+		readSync(fd, header, 0, header.length, 0);
+		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
+		const bundle = readFileSync(fd);
+		const start = bundle.indexOf(`.command("${command.split(" ").at(-1)}")`);
+		const end = bundle.indexOf(".action(", start);
+		if (start >= 0 && end >= 0 && bundle.subarray(start, end).includes("--claude-session <")) return;
+	} finally {
+		closeSync(fd);
+	}
+	throw new Error(
+		`The dev-shell pin ${path} on PATH lacks --claude-session for quest ${command}. Run ~/.nix-profile/bin/quest ${command} ... or update the pin with nix flake update quest.`,
+	);
+}
+
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
  * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
  * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
  */
-function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
@@ -682,7 +771,19 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 		return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
+	// Bash's PATH can differ from the hook's, so the call checks the quest it resolves, through this one, first.
+	// Wrappers such as `bun run --silent quest` and an explicit PATH can select an entirely different program.
+	const name = group === "records" ? "records route" : group;
+	const guard =
+		call.inheritsPath && call.argv[0] === "quest"
+			? `${[...questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]), "hook", "--pin", name].map(shellWord).join(" ")} && `
+			: "";
+	return {
+		updatedInput: {
+			...input,
+			command: `${guard}${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+		},
+	};
 }
 
 /**

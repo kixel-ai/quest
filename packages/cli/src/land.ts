@@ -146,12 +146,8 @@ export interface Plan {
 
 /** A queued PR waiting on required checks that have not reported, or on an approving review. */
 export interface Waiting {
-	number: number;
-	url: string;
-	/** Its pick, from which the wait is measured. */
-	enabledAt: string;
-	/** The pinned head it waits on. */
-	head: string;
+	/** The pick as resolved, so the queue can still check it against the base and drop it. */
+	entry: Entry;
 	/** The required checks, and required workflows as `owner/name:path`, still pending on its head. */
 	pending: string[];
 	/** It still needs an approving review its base requires, which an automated reviewer may give. */
@@ -431,14 +427,7 @@ export async function resolveQueue(
 				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
 			} else if (unmet.pending.length > 0 || approval) {
 				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
-				plan.waiting!.push({
-					number: entry.number,
-					url: entry.url,
-					enabledAt: entry.enabledAt,
-					head: entry.head,
-					pending: unmet.pending,
-					approval,
-				});
+				plan.waiting!.push({ entry, pending: unmet.pending, approval });
 			} else {
 				plan.queue.push(entry);
 			}
@@ -579,7 +568,7 @@ function checks(
  * changed.
  */
 function prune(dir: string, head: string): string[] {
-	const since = git(dir, ["merge-base", "HEAD", head]);
+	// `head...HEAD` diffs from their merge base.
 	const finished = new Set(
 		git(dir, [
 			"diff",
@@ -588,8 +577,7 @@ function prune(dir: string, head: string): string[] {
 			"--diff-filter=D",
 			"--name-only",
 			"-z",
-			since,
-			"HEAD",
+			`${head}...HEAD`,
 			"--",
 			"quest",
 		])
@@ -613,27 +601,79 @@ function prune(dir: string, head: string): string[] {
 	return [...texts.keys()];
 }
 
-/** The trusted merge driver and scratch worktree a PR head is prepared in. */
-export function mergeWorktree<T>(root: string, start: string, run: (dir: string, driver: string) => T): T {
-	const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
-	if (probe.status !== 0) {
-		throw new Error("quest land merges quest files with `quest resolve`, so `quest` must be on PATH");
+/**
+ * A scratch worktree of `root` with the trusted quest merge driver, where PR heads are merged one after another, so a
+ * candidate of many picks probes `quest` and sets up the worktree once. Close it when done.
+ */
+export class MergeWorktree {
+	readonly dir: string;
+	private readonly root: string;
+	private readonly driver: string;
+	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
+	private at: string | null;
+	/** Whether the last merge conflicted, which may leave untracked files behind. */
+	private dirty = false;
+	private closed = false;
+
+	constructor(root: string, start: string) {
+		const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
+		if (probe.status !== 0) {
+			throw new Error("quest land merges quest files with `quest resolve`, so `quest` must be on PATH");
+		}
+		this.root = root;
+		this.dir = resolve(root, git(root, ["rev-parse", "--git-path", "quest-land"]));
+		// The driver runs from the git directory, not the chain's worktree, where a
+		// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
+		const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		this.driver =
+			`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
+			`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
+		// A crashed run can leave its worktree registered.
+		tryGit(root, ["worktree", "remove", "--force", this.dir]);
+		git(root, ["worktree", "prune"]);
+		git(root, ["worktree", "add", "--quiet", "--detach", this.dir, start]);
+		this.at = start;
 	}
-	const dir = resolve(root, git(root, ["rev-parse", "--git-path", "quest-land"]));
-	// The driver runs from the git directory, not the chain's worktree, where a
-	// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
-	const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const driver =
-		`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
-		`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
-	// A crashed run can leave its worktree registered.
-	tryGit(root, ["worktree", "remove", "--force", dir]);
-	git(root, ["worktree", "prune"]);
-	git(root, ["worktree", "add", "--quiet", "--detach", dir, start]);
-	try {
-		return run(dir, driver);
-	} finally {
-		git(root, ["worktree", "remove", "--force", dir]);
+
+	/**
+	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
+	 * `settle`, given a conflicted merge, may resolve every conflict in the worktree and return true to keep it.
+	 */
+	merge(
+		head: string,
+		onto: string,
+		settle?: (dir: string) => boolean,
+	): { tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
+		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
+		this.at = null;
+		// The driver orders the base's inserts before the PR's.
+		const result = tryGit(this.dir, [
+			"-c",
+			`merge.quest.driver=${this.driver}`,
+			"merge",
+			"--no-ff",
+			"--no-commit",
+			head,
+		]);
+		this.dirty = result.status !== 0;
+		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
+		if (result.status !== 0 && result.status !== 1)
+			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
+		if (result.status !== 0 && !settle?.(this.dir))
+			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
+		const pruned = prune(this.dir, head);
+		return { tree: git(this.dir, ["write-tree"]), pruned };
+	}
+
+	/**
+	 * Remove the worktree; later calls do nothing. A failure is left for the next setup's cleanup rather than thrown
+	 * over the error that may be unwinding.
+	 */
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		tryGit(this.root, ["worktree", "remove", "--force", this.dir]);
 	}
 }
 
@@ -651,22 +691,18 @@ export function mergeBase(
 	base: string,
 	settle?: (dir: string) => boolean,
 ): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
-	return mergeWorktree(root, base, (dir, driver) => {
-		// The driver orders the base's inserts before the PR's.
-		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
-		if (result.status !== 0 && !settle?.(dir))
-			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(dir, head);
-		const tree = git(dir, ["write-tree"]);
-		const message = pruned.length
-			? `quest land: merge tested base\n\nDrop links to quests the base finished from ${pruned.join(", ")}.\n`
+	const worktree = new MergeWorktree(root, base);
+	try {
+		const merged = worktree.merge(head, base, settle);
+		if ("reason" in merged) return merged;
+		const message = merged.pruned.length
+			? `quest land: merge tested base\n\nDrop links to quests the base finished from ${merged.pruned.join(", ")}.\n`
 			: "quest land: merge tested base\n";
-		const commit = git(dir, ["commit-tree", tree, "-p", head, "-p", base], {
-			input: message,
-			env: BOT,
-		});
-		return { head: commit, tree, pruned };
-	});
+		const commit = git(root, ["commit-tree", merged.tree, "-p", head, "-p", base], { input: message, env: BOT });
+		return { head: commit, ...merged };
+	} finally {
+		worktree.close();
+	}
 }
 
 /** The identity the land daemons author and commit as. */
