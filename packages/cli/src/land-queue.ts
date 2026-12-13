@@ -422,18 +422,28 @@ class Queue {
 		}
 	}
 
-	/** Cancel every unfinished run on a queue branch, and delete the branch. */
+	/** Latest attempt only, so a failed prior attempt never changes a rerun's result. */
+	jobs(run: ObjectValue) {
+		const path = `/repos/${this.name}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
+		return listed(this.github, path, "jobs");
+	}
+
+	/** Cancel unfinished builds, leaving a trailing telemetry job alone, and delete the branch. */
 	async clear(branch: string): Promise<void> {
 		const runs = await listed(
 			this.github,
 			`/repos/${this.name}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`,
 			"workflow_runs",
 		);
-		for (const run of runs.filter((item) => item.status !== "completed"))
+		for (const run of runs.filter((item) => item.status !== "completed")) {
+			const jobs = await this.jobs(run);
+			// A run without visible jobs may still be waiting to start.
+			if (jobs.length && jobs.every((job) => job.status === "completed" || job.name === "post")) continue;
 			await this.github.request(`/repos/${this.name}/actions/runs/${Number(run.id)}/cancel`, {
 				method: "POST",
 				allow: [409],
 			});
+		}
 		await this.delete(`refs/heads/${branch}`);
 	}
 
@@ -733,6 +743,19 @@ class Queue {
 	 */
 	async land(runs: ObjectValue[]): Promise<void> {
 		const active = this.data.active!;
+		// Actions may wait for quota. Revalidate the picks after that wait, just before pushing.
+		const workflows: number[] = [];
+		for (const run of runs) {
+			if (typeof run.workflow_id !== "number") continue;
+			if (run.conclusion === "success") workflows.push(run.workflow_id);
+			else if (run.status !== "completed") {
+				// The required check can pass long before the telemetry runner starts.
+				const jobs = await this.jobs(run);
+				const build = jobs.filter((job) => job.name !== "post");
+				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
+					workflows.push(run.workflow_id);
+			}
+		}
 		for (const { entry } of active.members) {
 			const pull = await readPull(this.github, entry.id);
 			const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
@@ -750,9 +773,6 @@ class Queue {
 			this.settled = true;
 			return this.abandon();
 		}
-		const workflows = runs.flatMap((run) =>
-			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
-		);
 		active.landing = { settled: [], workflows };
 		this.save();
 		const { root, read, token } = this.queue;
@@ -1156,6 +1176,16 @@ export async function ownPass(
 	const open = new Set<number>();
 	const current = own.data.active;
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
+	queue.report?.snapshot(
+		plan.queue
+			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
+			.map(({ number, enabledAt }) => ({
+				number,
+				pick: enabledAt,
+				testing: members.has(number),
+				started: members.has(number) ? current?.started : undefined,
+			})),
+	);
 	const waiting = plan.queue.filter(
 		(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !members.has(entry.number),
 	);

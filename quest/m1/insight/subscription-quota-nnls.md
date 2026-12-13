@@ -22,7 +22,7 @@ Implementation (`packages/server/scripts/`, `packages/server/test/`, `quest/m1/m
 
 ## Required
 
-- [Ingest subscription quota history and expose pool-level cost views and Grafana panels](/quest/m1/insight/subscription-quota-ingest.md) - provides `subscription_quota_samples` and pool-level cost views
+- [Ingest subscription quota history and expose pool-level cost views and dashboard panels](/quest/m1/insight/subscription-quota-ingest.md) - provides `subscription_quota_samples` and pool-level cost views
 
 ## Closes
 

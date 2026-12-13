@@ -2,7 +2,7 @@
 
 ## Goal
 
-Evaluate the `m-backup-writer` 75/25 A/B cohort (`COHORTS` in `packages/cli/src/models.ts`, started 2026-12-12: arm A 75% runs `WRITERS.M` in order, `claude-opus-5-5 high` first; arm B 25% starts on the list's second entry, `gpt-6.3-astra medium`, then the rest in order) using ClickHouse (`quest query`) across all repositories, measuring first-round findings, review rounds, hand-backs, closed-unmerged rate, mean API and `$200/mo` subscription-effective cost (`v_subscription_multipliers`) including later fixes, Codex quota pressure against review seats and `L`/`XL` writing, and mature 7-day `## Caused by` escapes—and recommend to the maintainer whether `gpt-6.3-astra medium` should lead `M` quests or remain secondary to `claude-opus-5-5 high`.
+Evaluate the `m-backup-writer` A/B cohort (`COHORTS` in `packages/cli/src/models.ts`, started 2026-12-12 at 75/25 and flipped to 25/75 the same day: arm A, now 25%, runs `WRITERS.M` in order, `claude-opus-5-5 high` first; arm B, now 75%, starts on the list's second entry, `gpt-6.3-astra medium`, then the rest in order) using ClickHouse (`quest query`) across all repositories, measuring first-round findings, review rounds, hand-backs, closed-unmerged rate, mean API and `$200/mo` subscription-effective cost (`v_subscription_multipliers`) including later fixes, Codex quota pressure against review seats and `L`/`XL` writing, and mature 7-day `## Caused by` escapes—and recommend to the maintainer whether `gpt-6.3-astra medium` should lead `M` quests or remain secondary to `claude-opus-5-5 high`.
 
 ## Plan
 

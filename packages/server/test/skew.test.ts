@@ -271,7 +271,7 @@ describe("missing wire modules", () => {
 	});
 });
 
-test("server-first job metrics, stages and snapshots parse strictly without changing sender payloads", () => {
+test("job metrics, stages and snapshots parse strictly", () => {
 	const [ci] = CANONICAL.ci;
 	// cgroups count microseconds, so times keep their fraction while counts stay whole.
 	const stage = { name: "build", status: "success", wallMs: 1, cpuMs: 1.5 } as const;

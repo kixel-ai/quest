@@ -49,6 +49,7 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: |
+          echo "QUEST_CI_METRICS_DIR=$RUNNER_TEMP/quest-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
           picks=()
           if [[ "$EVENT" == merge_group ]]; then
             base=$GROUP_BASE
@@ -115,15 +116,23 @@ jobs:
           done <<<"$PICKS"
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
-        run: nix develop --command just install
+        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage install -- nix develop --command just install'
       # The gate tests in quest.toml that the group changes since the base affects, run in parallel; a test that
       # already passed on the same files here is not run again.
       - name: Check and test
         env:
           BASE: ${{ steps.picks.outputs.base }}
-        run: nix develop --command just gate --base "$BASE" --fail-fast
+        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage gate -- nix develop --command just gate --base "$BASE" --fail-fast'
       - name: Check Nix package
-        run: nix flake check
+        run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage package -- nix flake check'
+      - name: Save measured stages for the isolated post job
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-stages-${{ github.run_attempt }}
+          path: ${{ env.QUEST_CI_METRICS_DIR }}/stages.jsonl
+          retention-days: 1
 
   # The required `Queue` context, reported on the same runner class, on the merge
   # group's or candidate's commit. A reusable workflow's jobs report as

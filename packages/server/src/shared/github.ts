@@ -100,7 +100,13 @@ export async function github(id: number, pem: string) {
 		repositories: async (installation: number) =>
 			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
-	return { app, token, get, list, tip, pull, resolve, listing };
+	// Only sync-tree needs to read issues. Keep webhook and listing tokens independent.
+	const openIssues = async (repository: number, installation: number) =>
+		list(
+			`/repositories/${repository}/issues?state=open&per_page=100`,
+			await client.token(installation, { permissions: { issues: "read" } }),
+		);
+	return { app, token, get, list, tip, pull, resolve, listing, openIssues };
 }
 
 /** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */

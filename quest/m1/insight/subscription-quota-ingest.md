@@ -1,8 +1,8 @@
-# [M] Ingest subscription quota history and expose pool-level cost views and Grafana panels
+# [M] Ingest subscription quota history and expose pool-level cost views and dashboard panels
 
 ## Goal
 
-Add `POST /ingest/subscription-quota` to `packages/core` and `packages/server`, store unconditional 5-minute subscription quota snapshots and plan prices in ClickHouse, and expose pool-level utilization, capacity/realized subscription `$`, and realized `API $ per $1` SQL views and Grafana panels on `kixel.quest`.
+Add `POST /ingest/subscription-quota` to `packages/core` and `packages/server`, store unconditional 5-minute subscription quota snapshots and plan prices in ClickHouse, and expose pool-level utilization, capacity/realized subscription `$`, and realized `API $ per $1` SQL views and dashboard panels on `kixel.quest`.
 
 Non-goals: polling provider quota APIs or storing OAuth credentials in `quest`, replacing `token-max` API list-price tracking, adding per-account attribution to the `sessions` table, or building the per-model NNLS estimator (tracked in `/quest/m1/insight/subscription-quota-nnls.md`).
 
@@ -23,8 +23,8 @@ Implementation (`packages/core`, `packages/server`):
    - Define `v_subscription_quota` and `v_subscription_cost` as plain ClickHouse `VIEW`s (not insert-triggered `ui_*` `MATERIALIZED VIEW`s, which cannot compute query-time deduplication or cross-row `Δused_percent`).
    - Keep `five_hour` and scoped sub-windows out of weekly burn totals; compute positive `Δused_percent` per `(provider, pool, account, window)` across weekly resets and mid-week Fable refunds/grant claims, flagging missing intervals or ambiguous boundaries instead of inventing usage.
    - Separate full-capacity subscription `$` (`(Δweekly% / 100) * (monthly_usd / 4.33)`) from prorated realized seat spend (counting `monthly_usd` once per `(provider, account)`), keep unknown prices `NULL`, and join against `sessions` API spend to expose realized `API $ per $1` per pool.
-4. **Grafana panels & verification (`packages/server/dashboards/`, `packages/server/test/`):**
-   - Add declarative Grafana panels alongside existing cost/routing dashboards.
+4. **Dashboard panels and verification (`packages/server/dashboards/`, `packages/server/test/`):**
+   - Connect Overview and Performance → Plans to current capacity, limiting window, next reset and account availability. Show pool history and coverage on Spend. Expire stale samples and keep GitHub rate limits separate. This feed stays independent of the opt-in host metrics daemon.
    - Test with synthetic prices and scoped test credentials (per `#1504`): a shared seat observed by two hosts, duplicate retries, a mid-window Fable refund/grant claim, a mid-month tier price change, missing intervals, and unknown prices. Verify `server-skew` passes; production server deploy and rollout order before enabling the sender are handed off to `kixel-ai/dotfiles` (tracked in `kixel-ai/dotfiles#976`).
 
 ## Related

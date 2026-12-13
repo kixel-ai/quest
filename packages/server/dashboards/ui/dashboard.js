@@ -1,0 +1,1770 @@
+import { classifyPulls, queueCovered } from "/pipeline.js";
+import {
+	$,
+	e,
+	num,
+	money,
+	pct,
+	ratio,
+	sum,
+	uniq,
+	raw,
+	slug,
+	github,
+	link,
+	join,
+	fmt,
+	duration,
+	utc,
+	stamp,
+	day,
+	icon,
+	mark,
+	repo,
+	illustration,
+	button,
+	panel,
+	count,
+	pill,
+	empty,
+	note,
+	tabs,
+	table,
+	action,
+	meter,
+	chart,
+} from "/display.js";
+const art = illustration();
+let D, now, today, dates;
+let page = "home",
+	range = 7,
+	price = "c",
+	scope = "",
+	sort = "focus",
+	direction = 1,
+	filter = "",
+	limit = 10,
+	selected = "",
+	qs = "all",
+	word = "",
+	milestone = null,
+	perf = "Fleet",
+	analysis = "Writers",
+	role = "",
+	size = "",
+	pipe = "All",
+	mode = "table",
+	beforeFocus;
+const age = (x) => (x ? duration((now - utc(x)) / 1000) : "—");
+const fresh = (x, minutes) => x != null && now - utc(x) <= minutes * 60000 && utc(x) <= now;
+const hardware = (h) => D.work.findLast((x) => x.h === h.h);
+const freshHardware = (h) => fresh(hardware(h)?.x, D.stale);
+const totalOrUnknown = (items, fn = (x) => x) => (items.some((x) => fn(x) != null) ? sum(items, fn) : null);
+
+const queueLabel = (p) => (p.verified ? num(p.merging) : p.merging ? num(p.merging) + "*" : "—");
+const queueNote = "* Inferred or partial. A dash means no complete Quest queue poll.";
+const noPlans = "No subscription quota feed yet. Spend estimates use recorded model usage.";
+const labels = {
+	home: "Overview",
+	watch: "Watch",
+	book: "Quest log",
+	queue: "Pipeline",
+	models: "Models",
+	perf: "Performance",
+	data: "Sources",
+	quality: "Quality",
+	cost: "Spend",
+	activity: "Activity",
+};
+const status = {
+	ready: ["Ready", "gold", "!"],
+	active: ["Active", "green", "●"],
+	draft: ["Draft", "violet", "◇"],
+	pr: ["PR", "blue", "?"],
+	merging: ["Merging", "green", "↗"],
+	waiting: ["Waiting", "red", "…"],
+	blocked: ["Blocked", "muted", "×"],
+	scheduled: ["Scheduled", "muted", "◷"],
+};
+const states = Object.keys(status),
+	swatches = {
+		ready: "#efbd56",
+		active: "#48d7b0",
+		draft: "#b7a0fc",
+		pr: "#77b9ff",
+		merging: "#8be4a7",
+		waiting: "#ed8b85",
+		blocked: "#536578",
+		scheduled: "#8597aa",
+	};
+const time = (x) => String(x ?? "").slice(0, 10),
+	bucket = (a, n = range) => a.filter((x) => time(x.x) >= dates.at(-n) && time(x.x) < today),
+	inRepo = (a, r) => a.filter((x) => x.r === r),
+	pick = (a, k) => a.filter((x) => x.s === k),
+	title = (t) => e(t?.replace(/^\[[A-Z]+\] /, "") || "Untitled"),
+	ntr = (n, k = "") =>
+		n ? `<span class="${k}">${num(n)}</span>` : `<span class="muted">${n == null ? "—" : "0"}</span>`;
+let projects, allQ, allP, allOpen, series, backlog, hosts, issueCount;
+function index() {
+	const observed = new Set(D.repositories.map((r) => r.r));
+	const events = D.traffic.filter((x) => observed.has(x.r));
+	allP = classifyPulls(
+		D.prs.filter((p) => observed.has(p.r)),
+		events,
+		D.polls,
+		(x) => fresh(x, D.stall),
+	);
+	const linked = new Map();
+	for (const p of allP) {
+		const key = p.r + ":" + p.q;
+		if (p.q && !linked.has(key)) linked.set(key, p);
+	}
+	allQ = D.quests
+		.filter((q) => q.kind === "quest" && observed.has(q.r))
+		.map((q, id) => {
+			const pr = linked.get(q.r + ":" + q.p);
+			return {
+				...q,
+				id,
+				pr,
+				dc: q.dep.length,
+				wc: q.waits.length,
+				s: pr?.s ?? (q.s === "claimed" ? "active" : q.s),
+			};
+		});
+	hosts = uniq([...D.expected, ...D.beats.map((x) => x.h), ...D.work.map((x) => x.h)]).map(
+		(h) => D.beats.find((x) => x.h === h) ?? { h },
+	);
+	projects = D.repositories
+		.map(({ r, archived, seeded, tree, pull }) => {
+			const q = inRepo(allQ, r),
+				p = inRepo(allP, r),
+				c = inRepo(bucket(D.prices), r);
+			const issues = inRepo(D.issues, r),
+				imports = seeded ? issues.filter((i) => !i.imported).length : null;
+			const polls = inRepo(D.polls, r);
+			const verified = queueCovered(p, polls, (x) => fresh(x, D.stall));
+			return {
+				r,
+				imports,
+				issues,
+				total: seeded ? issues.length : null,
+				bugs: issues.filter((i) => i.bug).length,
+				archived,
+				tree,
+				pull,
+				seeded,
+				q,
+				p,
+				events: inRepo(events, r),
+				polls,
+				verified,
+				drops: p.filter((p) => p.dropped).length,
+				draft: pick(p, "draft").length,
+				pr: pick(p, "pr").length,
+				merging: pick(p, "merging").length,
+				waiting: p.filter((x) => x.w).length,
+				spend: totalOrUnknown(c, (x) => x[price]),
+				merged: sum(inRepo(bucket(D.changes), r), (x) => x.m),
+			};
+		})
+		.sort((a, b) => b.merged - a.merged || b.p.length - a.p.length || b.q.length - a.q.length);
+	projects.forEach((v, i) => {
+		v.id = i;
+		v.focus = -i;
+	});
+	allOpen = projects.filter((x) => !x.archived);
+	issueCount = allOpen.some((x) => x.seeded)
+		? num(sum(allOpen, (x) => x.imports)) + (allOpen.some((x) => !x.seeded) ? "+" : "")
+		: "—";
+	backlog = allOpen.flatMap((x) => x.q);
+	if (!selectedProject()) selected = allOpen[0]?.r ?? projects[0]?.r ?? "";
+	series = dates.map((x) => {
+		const on = (a) => a.filter((b) => time(b.x) === x),
+			p = on(D.prices),
+			bd = on(D.budget)[0];
+		return {
+			x,
+			merged: D.changes.length ? sum(on(D.changes), (z) => z.m) : null,
+			cost: totalOrUnknown(p, (z) => z[price]),
+			bugs: D.changes.length || D.quality.length ? on(D.quality).length : null,
+			sessions: bd?.n,
+			gate: bd?.g,
+		};
+	});
+}
+const selectedProject = () => projects.find((p) => p.r === selected);
+const order = (a, b) =>
+	direction *
+	(sort === "name"
+		? raw(a.r).localeCompare(raw(b.r))
+		: sort === "quests"
+			? b.q.length - a.q.length
+			: b[sort] - a[sort]);
+const activeProjects = () =>
+	projects
+		.filter((x) =>
+			filter === "arch"
+				? x.archived
+				: !x.archived &&
+					(!filter || (filter === "imports" ? x.imports : filter === "waiting" ? x.waiting : x.merging)),
+		)
+		.filter((x) => raw(x.r).toLowerCase().includes(scope.toLowerCase()))
+		.sort(order);
+const bar = (q) =>
+	`<span class="bar">${join(states, (k) => {
+		let n = pick(q, k).length;
+		return n ? `<i style="background:${swatches[k]};flex:${n}" data-tip="${status[k][0]} · ${n}"></i>` : "";
+	})}</span>`;
+const legend = (q = null) =>
+	`<div class="key">${join(states, (s) => `<span><i style="background:${swatches[s]}"></i>${status[s][0]}${q ? " " + pick(q, s).length : ""}</span>`)}</div>`;
+function trend(cur, prev, bad = false) {
+	let delta = prev && cur != null ? Math.round(((cur - prev) / prev) * 100) : null;
+	return delta == null
+		? '<span class="change muted">No baseline</span>'
+		: `<span class="change ${delta === 0 ? "muted" : delta > 0 !== bad ? "green" : "red"}">${delta > 0 ? "↗ +" : delta < 0 ? "↘ −" : ""}${Math.abs(delta)}%</span>`;
+}
+const dimensions = [
+	["merged", "PRs merged", "pr", "green", "activity"],
+	["cost", "Est. cost", "cost", "gold", "cost"],
+	["bugs", "Escaped bugs", "bug", "red", "quality"],
+	["sessions", "Sessions", "watch", "blue", "watch"],
+];
+const metricValue = (k, n) => (k === "cost" ? money(n) : num(n));
+function metrics() {
+	return `<section class="surface metrics">${join(dimensions, ([k, name, ic, c, act]) => {
+		let points = series.map((x) => x[k]),
+			v = totalOrUnknown(points.slice(-range)),
+			p = totalOrUnknown(points.slice(-2 * range, -range)),
+			label = k === "cost" && price === "a" ? "API value" : name;
+		return button(
+			"page:" + act,
+			`<span class="name"><span class="${c}">${icon(ic, 16)}</span>${label}</span><span class="value">${metricValue(k, v)}</span><span>${trend(v, p, k === "cost" || k === "bugs")}</span><span class="plot">${chart(points, c)}</span>`,
+			"metric",
+			label +
+				" · " +
+				metricValue(k, v) +
+				" vs " +
+				metricValue(k, p) +
+				" in the previous " +
+				range +
+				"d · 14-day trend" +
+				(k === "cost" ? " · partial price coverage" : ""),
+		);
+	})}</section>`;
+}
+const search = (id, ph, v) =>
+	`<label class="input">${icon("search", 14)}<input type="search" id="${id}" aria-label="${ph}" placeholder="${ph}" value="${e(v)}"></label>`;
+function select(id, options, v) {
+	return `<select id="${id}" aria-label="${id}">${join(options, ([k, n]) => `<option value="${e(k)}" ${k === v ? "selected" : ""}>${e(n)}</option>`)}</select>`;
+}
+function repositoryTable() {
+	if (!projects.length) return empty("No repositories reported by the GitHub App.");
+	if (mode === "map") return '<div class="pad">' + milestoneMatrix() + "</div>";
+	const rows = activeProjects();
+	const heads = [
+		["name", "Repository", ""],
+		["imports", "Import", ""],
+		["draft", "Draft", ""],
+		["pr", "PRs", ""],
+		["merging", "Queue", ""],
+		["quests", "Quests", ""],
+		["merged", "Merged", "mobilehide"],
+		["spend", price === "c" ? "Est. cost" : "API $", "mobilehide"],
+	];
+	const html = `<div class="scroller"><table class="rtable"><thead><tr>${join(heads, ([k, name, cl]) => `<th class="${cl}">${button("sort:" + k, name + (sort === k ? (direction === 1 ? " ↓" : " ↑") : ""))}</th>`)}</tr></thead><tbody>${join(
+		rows.slice(0, limit),
+		(v) => {
+			const row = (k, val, desc, cl = "") =>
+				button("repo:" + v.id + ":" + k, val, "wide " + cl, raw(v.r) + " · " + desc);
+			return `<tr class="rrow" data-do="repo:${v.id}:summary"><td>${button("repo:" + v.id + ":summary", repo(v.r))}</td><td>${row("imports", v.imports ? pill(num(v.imports), "gold") : ntr(v.imports), v.seeded ? v.imports + " to import of " + v.total + " open issues" : "Awaiting issue seed")}</td><td>${row("draft", ntr(v.draft), v.draft + " draft PRs")}</td><td>${row("pr", ntr(v.pr, "blue"), v.pr + " open PRs outside draft and observed queue")}</td><td>${row("merging", v.merging ? `<span class="green">${queueLabel(v)}</span>` : ntr(v.verified ? 0 : null), v.verified ? "Observed in fresh queue polls" : queueNote)}</td><td style="width:22%">${button("log:" + v.id, bar(v.q) + `<span class="num">${v.tree ? num(v.q.length) : "—"}</span>`, "progress", raw(v.r) + " · " + v.q.length + " quests · " + pick(v.q, "ready").length + " ready")}</td><td class="mobilehide">${num(v.merged)}</td><td class="mobilehide">${money(v.spend)}</td></tr>`;
+		},
+	)}</tbody></table></div>`;
+	return (
+		(rows.length ? html : empty("No repositories match these filters.")) +
+		`<div class="stack pad">${legend()}<div class="split small muted flow"><span>${queueNote}</span>${rows.length > 10 ? button("more", limit === 10 ? "Show all " + rows.length + " " + icon("down", 13) : "Show fewer", "strong") : ""}</div></div>`
+	);
+}
+const priceSwitch = () =>
+	tabs(
+		"price",
+		[
+			["c", "Subscription estimate"],
+			["a", "API list"],
+		],
+		price,
+	);
+function overview() {
+	const toolbar = `<div class="line flow">${tabs(
+		"mode",
+		[
+			["table", "Status"],
+			["map", "Milestones"],
+		],
+		mode,
+	)}${search("repoSearch", "Find a repo", scope)}${select(
+		"filter",
+		[
+			["", "All active"],
+			["imports", "Needs import"],
+			["waiting", "PR waits"],
+			["queue", "In queue"],
+			["arch", "Archived"],
+		],
+		filter,
+	)}</div>`;
+	return (
+		metrics() +
+		alertBar() +
+		`<div class="two"><div class="stack">${panel("Repositories " + count(allOpen.length), '<div id="matrix">' + repositoryTable() + "</div>", toolbar)}
+ ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
+	);
+}
+function quietHosts() {
+	return D.expected.filter((name) => !fresh(hosts.find((h) => h.h === name)?.x, D.stale)).length;
+}
+function attention() {
+	const waits = openWaits().length,
+		dropped = droppedPRs().length;
+	const silent = quietHosts();
+	const missing = allOpen.filter((v) => !v.seeded).length;
+	const items = [
+		waits && action("answer", "gold", waits + " PRs with open waits", "Review blockers and handoffs", "inbox"),
+		dropped && action("warning", "red", dropped + " open PRs last dropped", "Check queue exit reasons", "dropped"),
+		action(
+			"inbox",
+			"blue",
+			issueCount + " issues to import",
+			missing
+				? missing + (missing === 1 ? " repo" : " repos") + " awaiting issue seed"
+				: allOpen.filter((v) => v.imports).length + " repositories · quest-import",
+			"imports",
+		),
+		silent &&
+			action(
+				"host",
+				"red",
+				silent + (silent === 1 ? " expected host quiet" : " expected hosts quiet"),
+				"Missing or stale heartbeat",
+				"perf:Fleet",
+			),
+	].filter(Boolean);
+	return panel(icon("bell", 18) + " Needs attention", list(items.join("")));
+}
+function capacity() {
+	return panel("Subscriptions", note(noPlans), button("perf:Plans", icon("right"), "muted", "Subscription windows"));
+}
+function alertBar() {
+	const stale = quietHosts();
+	return (
+		'<div class="heroAlert">' +
+		button("inbox", icon("answer", 14) + " " + openWaits().length + " PR waits", "chip gold") +
+		button("imports", icon("inbox", 14) + " " + issueCount + " to import", "chip") +
+		button(
+			"perf:Fleet",
+			icon("host", 14) + " " + (stale ? stale + " stale or absent" : hosts.length + " hosts"),
+			"chip " + (stale ? "red" : ""),
+		) +
+		"</div>"
+	);
+}
+function fleetMini() {
+	return panel(
+		"Hosts " + count(hosts.length),
+		`<div class="list"><div class="hostline muted"><small>Host</small><small class="right">CPU</small><small class="right">RAM</small><small class="right">Free GiB</small></div>${join(
+			hosts,
+			(b, i) => {
+				const a = hardware(b);
+				return button(
+					"host:" + i,
+					`<span class="clip">${e(b.h)}</span>${join(["c", "m", "d"], (k) => `<span class="right mono ${freshHardware(b) ? "" : "muted"}">${k === "d" ? num(a?.d) : pct(a?.[k])}</span>`)}`,
+					"hostline",
+				);
+			},
+		)}</div>${note("Last hourly readings · muted values are stale")}`,
+		button("perf:Fleet", icon("right"), "muted", "Performance details"),
+	);
+}
+function bigChart(k, c) {
+	let values = series.map((a) => a[k]),
+		known = values.filter(Number.isFinite),
+		labels = dates.map(fmt),
+		f = (n) => metricValue(k, n);
+	return `<div class="split"><b>${dimensions.find((x) => x[0] === k)?.[1] || "Gate wait · hours"}${k === "cost" && price === "a" ? " · API basis" : ""}</b><small>${f(Math.min(...known))} – ${f(Math.max(...known))} per day</small></div><div class="graph">${chart(values, c, true, labels, f)}</div><div class="axis">${join(
+		labels.filter((_, i) => (i % 4 === 0 && i < 12) || i === 13),
+		(x) => `<span>${x}</span>`,
+	)}</div>`;
+}
+function chartPair(a, b) {
+	return `<div class="pair">${join([a, b], (k) => panel("", `<div class="pad">${bigChart(k, dimensions.find((x) => x[0] === k)?.[3])}</div>`))}</div>`;
+}
+function linkPR(r, n) {
+	return !n ? "—" : link(github(r) + "/pull/" + n, "PR " + n);
+}
+const buttonRepo = (r) => {
+	let p = projects.find((x) => x.r === r);
+	return p ? button("repo:" + p.id + ":summary", repo(r)) : repo(r);
+};
+function prList(ps) {
+	return ps.length
+		? `<div class="list">${join(ps, (p) => action(p.w ? "answer" : "queue", p.w ? "gold" : status[p.s][1], e(p.t), slug(p.r) + " · PR " + p.n + " · " + (p.w ? p.w + (p.w === 1 ? " wait" : " waits") : p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0]) + " · " + age(p.u), "pr:" + allP.indexOf(p)))}</div>`
+		: empty("No open PRs match this view.");
+}
+const repoSelect = () =>
+	select(
+		"repoSelect",
+		projects.map((x) => [x.r, raw(x.r) + (x.archived ? " · archived" : "")]),
+		selected,
+	);
+function log() {
+	let p = selectedProject();
+	if (!p) return empty("No repositories reported.");
+	if (!p.tree) return empty("No quest tree received for this repository.");
+	return `<div class="qgrid">${panel(
+		"",
+		`<div class="sidelist" style="padding:7px"><div class="tight label">Repositories</div>${join(
+			projects.filter((x) => x.q.length),
+			(v) =>
+				button(
+					"log:" + v.id,
+					repo(v.r) + `<span class="mono muted">${v.q.length}</span>`,
+					"sidebtn " + (v.r === selected ? "on" : ""),
+				),
+		)}</div>`,
+	)}<div class="stack">${panel(repo(selected) + " " + count(p.q.length), `<div class="stack pad divider">${bar(p.q)}${legend(p.q)}</div>`, `<div class="line flow">${search("questWord", "Search quests", word)}${select("qstate", [["all", "All states"], ...states.map((s) => [s, status[s][0]])], qs)}</div>`)}
+ <div id="questRows" class="stack">${questRows()}</div></div></div>`;
+}
+function questRows() {
+	const p = selectedProject(),
+		ms = uniq(p.q.map((x) => x.m)).sort(sortMilestones);
+	return (
+		join(ms, (m, i) => {
+			const all = p.q.filter((q) => q.m === m),
+				list = all
+					.filter((q) => (qs === "all" || q.s === qs) && q.t.toLowerCase().includes(word.toLowerCase()))
+					.sort((a, b) => states.indexOf(a.s) - states.indexOf(b.s)),
+				ready = pick(list, "ready").length;
+			const opened = milestone === m || word || qs !== "all",
+				shown = opened ? list : list.slice(0, i === 0 ? 6 : 2);
+			if (!list.length) return "";
+			const history = D.oldest.find((z) => z.r === p.r && z.m === m),
+				delta = history?.n != null ? all.length - history.n : null;
+			return panel(
+				`<span class="gold">${icon("flag", 17)}</span>${mileLabel(p.r, m)} ${count(list.length)}`,
+				`<div class="qpixels">${join(list, (q) => button("quest:" + q.id, status[q.s][2], "", status[q.s][0] + " · " + q.t).replace("<button", '<button style="color:' + swatches[q.s] + '"'))}</div>${join(
+					shown,
+					(q) => {
+						const [name, c, marker] = status[q.s];
+						return button(
+							"quest:" + q.id,
+							`${pill(marker + " " + name, c)}<span class="mono" style="color:${{ XS: "#9ba5b4", S: "#4ade80", M: "#4da3ff", L: "#b98cff", XL: "#ff9a3c" }[q.z] || "#aaa"}">${e(q.z || "·")}</span><span class="qdesc">${title(q.t)}</span><small class="tail">${q.pr ? "PR " + q.pr.n : q.s === "blocked" ? q.dc + " dependencies" : q.wc ? q.wc + " waits" : ""}</small><span class="muted">${icon("chev", 13)}</span>`,
+							"qr",
+						);
+					},
+				)}${list.length > (i === 0 ? 6 : 2) && !word && qs === "all" ? `<div class="divider tight center">${button("expand:" + i, opened ? "Show fewer" : "Show all " + list.length + " quests", "small blue")}</div>` : ""}`,
+				`<div class="line"><small>${delta != null ? (delta > 0 ? "+" : "") + delta + " vs last week" + " · " : ""}${ready} ready · ${pick(list, "blocked").length} blocked</small></div>`,
+			);
+		}).trim() || empty("No matching quests in this repository.")
+	);
+}
+
+function mileLabel(r, m) {
+	const s = D.quests.find((x) => x.kind === "epic" && x.r === r && x.m === m)?.t;
+	const t = s?.toLowerCase().startsWith(m.toLowerCase()) ? s.slice(m.length).replace(/^[\s.:·–-]+/, "") : s;
+	return e(m.toUpperCase() || "Ungrouped") + (t ? " · " + e(t) : "");
+}
+function milestoneMatrix() {
+	let rows = activeProjects().filter((v) => v.q.length);
+	return stack(
+		rows.length
+			? join(rows, (v) => {
+					const groups = uniq(v.q.map((x) => x.m)).sort(sortMilestones);
+					return panel(
+						repo(v.r) + " " + count(v.q.length),
+						join(groups, (m, i) => {
+							let items = v.q.filter((x) => x.m === m);
+							return button(
+								"jump:" + v.id + ":" + i,
+								`<div class="split"><b class="clip">${mileLabel(v.r, m)}</b><span class="mono">${items.length}</span></div>${bar(items)}<div class="key">${join(
+									states.filter((s) => pick(items, s).length),
+									(s) =>
+										`<span><i style="background:${swatches[s]}"></i>${status[s][0]} ${pick(items, s).length}</span>`,
+								)}</div>`,
+								"lane",
+							);
+						}),
+						button("log:" + v.id, "Quest log " + icon("right", 13), "small muted"),
+					);
+				}).trim()
+			: empty("No quest backlogs matched."),
+	);
+}
+function miniFleet() {
+	return `<div class="surface monitor"><div class="split"><b class="title">${icon("host", 16)} Hosts</b><small>${"Last reported CPU / RAM"}</small></div><div class="monitorCells">${join(
+		hosts,
+		(b, i) => {
+			const last = hardware(b);
+			return button(
+				"host:" + i,
+				`<b>${e(b.h)}</b><span class="mono">${last ? num(last.c == null ? null : Math.round(last.c)) + " / " + pct(last.m == null ? null : Math.round(last.m)) : "—"}</span>${meter(last?.c, freshHardware(b) ? "blue" : "muted")}`,
+				"monitorCell",
+				b.h + " · " + (last ? age(last.x) + " since sample" : "No resource sample"),
+			);
+		},
+	)}</div></div>`;
+}
+function recent() {
+	return panel(
+		"Recent sessions",
+		table(
+			["Repository", "Role", "Model", "Effort", "Host", "Ended", "API value"],
+			D.recent.map((x) => [
+				repo(x.r),
+				e(x.role),
+				e(x.model),
+				e(x.effort),
+				e(x.host),
+				age(x.finished),
+				money(x.cost),
+			]),
+		) + note("Last 12 records. A session upload does not establish current thread status."),
+	);
+}
+function sparkruns(row) {
+	const items = (D.dailyModel || []).filter((a) => ["m", "r", "e", "z"].every((k) => a[k] === row[k])),
+		series = dates.map((x) =>
+			sum(
+				items.filter((z) => z.x === x),
+				(q) => q.n,
+			),
+		),
+		n = sum(series.slice(-7)),
+		p = sum(series.slice(0, 7));
+	return `<div class="line" data-tip="${n} sessions vs ${p} in prior 7 days"><span class="mini" style="width:78px">${chart(series, "blue")}</span>${num(n)}</div>`;
+}
+function repotrends(v) {
+	const a = dates.map((x) =>
+			sum(
+				D.changes.filter((z) => z.x === x && z.r === v.r),
+				(z) => z.m,
+			),
+		),
+		b = dates.map((x) => D.quality.filter((z) => z.r === v.r && time(z.x) === x).length),
+		c = dates.map((x) =>
+			sum(
+				D.prices.filter((z) => z.r === v.r && z.x === x),
+				(z) => z[price],
+			),
+		);
+	return panel(
+		"Last 7 complete days",
+		table(
+			["Metric", "14 days", "7 days", "Change"],
+			[
+				["Merges", a, "green"],
+				["Escapes", b, "red"],
+				[price === "c" ? "Est. cost" : "API value", c, "gold"],
+			].map(([label, s, k], i) => {
+				const cur = sum(s.slice(-7)),
+					prev = sum(s.slice(0, 7));
+				if (i === 2 && v.spend == null) return [label, "—", "—", "—"];
+				return [
+					label,
+					`<div class="mini">${chart(s, k)}</div>`,
+					i === 2 ? money(cur) : num(cur),
+					trend(cur, prev, i > 0),
+				];
+			}),
+		),
+	);
+}
+
+function sortMilestones(a, b) {
+	return Number(/^m\d+$/i.test(b)) - Number(/^m\d+$/i.test(a)) || a.localeCompare(b, undefined, { numeric: true });
+}
+
+const stack = (x) => `<div class="stack">${x}</div>`,
+	notice = (x) => `<div class="notice">${icon("warning", 16)}<span>${x}</span></div>`,
+	list = (x) => `<div class="list">${x}</div>`;
+const activePRs = () => allOpen.flatMap((v) => v.p),
+	openWaits = () =>
+		activePRs()
+			.filter((x) => x.w)
+			.sort((a, b) => utc(b.u) - utc(a.u)),
+	droppedPRs = () => activePRs().filter((p) => p.dropped);
+const importsList = () =>
+	list(
+		join(
+			allOpen.filter((x) => x.imports || !x.seeded).sort((a, b) => b.imports - a.imports),
+			(v) =>
+				action(
+					"inbox",
+					v.seeded ? "gold" : "muted",
+					slug(v.r),
+					v.seeded ? v.imports + " untriaged · " + v.total + " open" : "Awaiting issue seed",
+					"repo:" + v.id + ":imports",
+				),
+		) || empty("No issues to import in reporting repositories."),
+	);
+function watch() {
+	let groups = [
+		["Open PR waits", "gold", openWaits()],
+		["Dropped from queue", "red", droppedPRs()],
+		["Open drafts", "violet", activePRs().filter((x) => x.d && !x.w)],
+	];
+	const column = ([k, c, rows]) => {
+		const items = rows;
+		return stack(
+			`<div class="split"><h2 class="title"><span class="dot ${c}"></span>${k} ${count(items.length)}</h2>${items.length > 5 ? button(k === "Open PR waits" ? "inbox" : k === "Open drafts" ? "drafts" : "dropped", "View all", "small muted") : ""}</div>` +
+				join(items.slice(0, 5), (p) =>
+					button(
+						"pr:" + allP.indexOf(p),
+						`<div class="split">${repo(p.r)}<small>${age(p.u || p.x)}</small></div><b>${e(p.t)}</b><div class="split"><small>${"PR " + p.n + " · " + (p.w ? p.w + " waits" : e(p.o || "No review yet"))}</small>${icon("chev", 13)}</div>`,
+						"slot",
+					),
+				) +
+				(items.length ? "" : empty("Nothing here.")),
+		);
+	};
+	return stack(
+		miniFleet() +
+			notice("Live T3 Code state is unavailable. Open PR waits and drafts come from GitHub.") +
+			`<div class="kanban">${join(groups, column)}</div>${recent()}<div class="pair">${capacity()}${panel("Import inbox", importsList(), pill(issueCount, "gold"))}</div>`,
+	);
+}
+function pipeline() {
+	const p = selectedProject();
+	if (!p) return empty("No repositories reported.");
+	const all = p.p,
+		subset = all.filter((x) => pipe === "All" || (pipe === "wait" ? x.w : x.s === pipe)),
+		events = p.events;
+	const times = dates.slice(-7).map((x) => {
+		const rows = D.queueTimes.filter((y) => y.r === p.r && y.x === x);
+		const peak = (k) => {
+			const series = rows.map((y) => y[k]).filter(Number.isFinite);
+			return series.length ? Math.max(...series) : null;
+		};
+		return { x, w: peak("w"), b: peak("b") };
+	});
+	const observations = p.polls.map((x) => [
+		e(x.base),
+		age(x.x),
+		fresh(x.x, D.stall) ? num(x.members.length) : "Stale",
+		join(x.members, (n) => linkPR(p.r, n) + " ") || "—",
+	]);
+	return stack(
+		(p.verified ? "" : notice(queueNote)) +
+			(observations.length
+				? panel("Queue polls", table(["Branch", "Age", "Depth", "Members"], observations))
+				: "") +
+			`<div class="pair">${join(
+				[
+					["w", "Queue wait", "gold"],
+					["b", "Build time", "blue"],
+				],
+				([k, label, c]) =>
+					panel(
+						label,
+						`<div class="pad"><div class="focusnum">${duration(times.at(-1)?.[k] == null ? null : times.at(-1)[k] / 1000)}</div><div class="graph">${chart(
+							times.map((x) => (x[k] == null ? null : x[k] / 1000)),
+							c,
+							true,
+							times.map((x) => fmt(x.x)),
+							duration,
+						)}</div><div class="axis">${join(times.slice(-7), (x) => `<span>${fmt(x.x)}</span>`)}</div></div>`,
+						"<small>Highest p95 by branch · yesterday</small>",
+					),
+			)}</div>` +
+			panel(
+				repo(p.r) + " " + count(all.length),
+				prList(subset),
+				tabs(
+					"pipe",
+					[
+						["All", "All"],
+						["draft", "Draft " + p.draft],
+						["pr", "PRs " + p.pr],
+						["merging", "Queue " + queueLabel(p)],
+						["wait", "Waiting " + p.waiting],
+					],
+					pipe,
+				),
+			) +
+			panel(
+				"Queue history",
+				events.length
+					? table(
+							["Pull request", "Last event", "Time ago", "Duration", "Reason"],
+							events.map((x) => [
+								linkPR(x.r, x.n),
+								pill(e(x.s), x.s === "dropped" ? "red" : x.s === "landed" ? "green" : "blue"),
+								age(x.x),
+								x.ms != null ? duration(x.ms / 1000) : "—",
+								`<span class="block smooth" data-tip="${e(x.why)}">${e(x.why || "—")}</span>`,
+							]),
+						)
+					: empty("No recent events captured."),
+				"<small>Latest 40 transitions</small>",
+			),
+	);
+}
+function models() {
+	const menu = tabs(
+			"analysis",
+			[
+				["Writers", "By model"],
+				["Seats", "Reviewers"],
+				["Tests", "Experiments"],
+				["Trend", "Spend trend"],
+			],
+			analysis,
+		),
+		roles = uniq(D.models.map((x) => x.r)).sort();
+	let body = "",
+		controls = `<div class="line flow">${select("role", [["", "All roles"], ...roles.map((r) => [r, r])], role)}${select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size)}</div>`;
+	if (analysis === "Writers") {
+		const items = D.models.filter((x) => (!role || role === x.r) && (!size || x.z === size));
+		body = panel(
+			"Model performance " + count(items.length),
+			(items.length
+				? table(
+						[
+							"Model",
+							"Effort",
+							"Role",
+							"Size",
+							"14d trend · 7d runs",
+							"Sessions",
+							"Est. cost",
+							"API list",
+							"Rounds / PR",
+							"R1 findings / PR",
+							"7d escapes",
+						],
+						items.map((x) => [
+							e(x.m || "Unknown"),
+							e(x.e || "—"),
+							e(x.r),
+							e(x.z || "—"),
+							sparkruns(x),
+							num(x.n),
+							money(x.c),
+							money(x.a) + (x.complete ? "" : " *"),
+							num(x.l),
+							num(x.f),
+							x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
+						]),
+					)
+				: empty("No matching cells.")) +
+				note(
+					"Lifetime totals · Activity covers 14 complete UTC days. Grouped by model and effort that ran. Escapes use only PRs with seven days of follow-up. Missing denominators stay blank. Subscription estimates exclude unpriced usage. * Partial API pricing.",
+				),
+			controls,
+		);
+	} else if (analysis === "Seats") {
+		let rows = D.seats;
+		body = panel(
+			"Reviewer outcomes",
+			table(
+				["Model", "Effort", "Seat", "Size", "PRs", "Fixed", "Refuted", "Settled", "Est. / fix"],
+				rows.map((x) => [
+					e(x.m || "Unknown"),
+					e(x.e || "—"),
+					e(x.s),
+					e(x.z || "—"),
+					num(x.p),
+					num(x.f),
+					num(x.b),
+					num(x.n),
+					x.f > 0 && x.c != null ? money(x.c / x.f) : "—",
+				]),
+			) + note("Lifetime · PRs can have multiple seats. Missing prices are excluded."),
+		);
+	} else if (analysis === "Tests") {
+		const ks = uniq(D.cohorts.map((x) => x.k));
+		const coverage = D.assignmentCoverage[0];
+		body = stack(
+			`<div class="cards">${join(ks, (k) => {
+				let rows = D.cohorts.filter((x) => x.k === k),
+					n = sum(rows, (x) => x.n);
+				return panel(
+					e(k),
+					`<div class="pad divider"><div class="stack">${join(rows, (x) => `<div><div class="split"><b class="${x.a === "A" ? "blue" : "gold"}">Arm ${e(x.a)}</b><span class="mono">${x.n} PRs · ${pct(ratio(x.n, n))}</span></div><div style="padding:9px 0">${meter(ratio(x.n, n), x.a === "A" ? "blue" : "gold")}</div><div class="split"><small>${money(x.c / x.n)} API / PR</small><small>${x.d > 0 ? x.b + " / " + x.d + " escapes" : "No mature PRs"}</small></div></div>`)}</div></div>`,
+					pill("Observed", "green"),
+				);
+			})}</div>` +
+				(!ks.length ? empty("No writer assignments linked to PRs in this window.") : "") +
+				note(
+					`Unknown assignment for ${num(coverage.unknown)} of ${num(coverage.total)} linked writer PRs over 14 days. These may include ineligible PRs and are excluded from arm totals. Each arm counts distinct PRs. Escapes use seven days of follow-up. Costs exclude later fixes.`,
+				),
+		);
+	} else {
+		let names = uniq(D.shifts.map((x) => x.m)).filter(Boolean),
+			rows = names
+				.map((m) => {
+					const z = D.shifts.filter((x) => x.m === m);
+					return {
+						m,
+						a: sum(z, (x) => x.a),
+						s: dates.map((x) =>
+							totalOrUnknown(
+								z.filter((y) => y.x === x),
+								(v) => v[price],
+							),
+						),
+					};
+				})
+				.sort((a, b) => b.a - a.a);
+		body =
+			chartPair("cost", "sessions") +
+			panel(
+				"By model · 14 complete days",
+				rows.length
+					? table(
+							["Model", "Trend", "7 days", "Prior 7 days", "Change"],
+							rows.map((x) => {
+								let a = totalOrUnknown(x.s.slice(-7)),
+									b = totalOrUnknown(x.s.slice(0, 7));
+								return [
+									e(x.m),
+									`<div class="mini">${chart(x.s, "blue")}</div>`,
+									money(a),
+									money(b),
+									trend(a, b, true),
+								];
+							}),
+						)
+					: empty("No model spend recorded."),
+				priceSwitch(),
+			);
+	}
+	return stack(
+		`<div class="split flow">${menu}${button("page:cost", "Spend " + icon("right", 15), "chip")}</div>` + body,
+	);
+}
+function budget() {
+	const rows = projects.filter((x) => bucket(inRepo(D.prices, x.r)).length).sort((a, b) => b.spend - a.spend),
+		tot = bucket(D.prices),
+		un = sum(tot, (x) => x.un);
+	return stack(
+		`<div class="split flow">${priceSwitch()}<small>${sum(tot, (x) => x.i)} incomplete records · ${money(un)} unmapped API value</small></div>` +
+			chartPair("cost", "merged") +
+			panel(
+				"Cost by repository",
+				table(
+					["Repository", "Estimated", "API value", "Merged", "Cost / merge¹", "Change"],
+					rows.map((p) => {
+						const series = inRepo(D.prices, p.r),
+							here = bucket(series),
+							prior = bucket(series, range * 2).filter((x) => !here.includes(x));
+						return [
+							buttonRepo(p.r),
+							here.some((x) => x.c != null) ? money(sum(here, (x) => x.c)) : "—",
+							money(sum(here, (x) => x.a)),
+							num(p.merged),
+							p.merged && p.spend != null ? money(p.spend / p.merged) : "—",
+							trend(
+								p.spend,
+								sum(prior, (x) => x[price]),
+								true,
+							),
+						];
+					}),
+				) +
+					note(
+						"¹ Period spend divided by merges for the selected basis. Includes work in progress. Estimates use model multipliers and are not invoices.",
+					),
+			) +
+			(D.costs.length
+				? panel(
+						"Most expensive merges · trailing 7 days",
+						table(
+							["Repository", "PR", "Original", "Later fixes", "Total API"],
+							D.costs.map((x) => [
+								repo(x.r),
+								linkPR(x.r, x.n),
+								money(x.a),
+								money(x.f),
+								money(x.c) + (x.ok ? "" : " *"),
+							]),
+						) + note("* Incomplete price coverage."),
+					)
+				: ""),
+	);
+}
+function quality() {
+	const bugs = bucket(D.quality),
+		groups = uniq(bugs.map((x) => x.r)),
+		rows = groups.map((r) => [r, inRepo(bugs, r)]).sort((a, b) => b[1].length - a[1].length);
+	return stack(
+		chartPair("bugs", "merged") +
+			panel(
+				"Escapes by repository",
+				table(
+					["Repository", "Escapes", "People", "Checks", "Reviewers", "Other / unknown"],
+					rows.map(([r, a]) => [
+						buttonRepo(r),
+						a.length,
+						...["person", "check", "reviewer"].map((s) => a.filter((x) => x.a === s).length),
+						a.filter((x) => !["person", "check", "reviewer"].includes(x.a)).length,
+					]),
+				),
+			) +
+			panel(
+				"Culprit and fix " + count(bugs.length),
+				table(
+					["Culprit", "PR", "Found by", "Delay", "Fix repo", "Fix", "Fix API"],
+					bugs.map((x) => [
+						repo(x.r),
+						linkPR(x.r, x.n),
+						e(x.a || "Unknown"),
+						x.l == null ? "—" : duration(x.l * 86400),
+						x.b ? slug(x.b) : "—",
+						linkPR(x.b, x.f),
+						money(x.c),
+					]),
+				) + note("Grouped by discovery date. Each row is a breakage. A fix can address multiple breakages."),
+			),
+	);
+}
+function activity() {
+	return stack(
+		chartPair("merged", "bugs") +
+			chartPair("cost", "sessions") +
+			panel(
+				"Daily totals · UTC",
+				table(
+					["Day", "Merged", "Fix PRs", "Escapes", "Sessions", "Est. cost", "Gate wait"],
+					series
+						.slice()
+						.reverse()
+						.map((x) => [
+							fmt(x.x),
+							x.merged,
+							sum(
+								D.changes.filter((z) => z.x === x.x),
+								(z) => z.f,
+							),
+							x.bugs,
+							num(x.sessions),
+							money(
+								totalOrUnknown(
+									D.prices.filter((z) => z.x === x.x),
+									(z) => z.c,
+								),
+							),
+							num(x.gate) + " h",
+						]),
+				),
+			),
+	);
+}
+
+function hostPanel(h, i) {
+	let history = D.work.filter((x) => x.h === h.h),
+		last = history.at(-1);
+	return `<div class="surface host"><div class="split"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(last ? (freshHardware(h) ? "Sample " : "Stale · ") + age(last.x) : "No sample", freshHardware(h) ? "blue" : "gold")}</div>
+ ${join(
+		[
+			["c", "CPU", "blue"],
+			["m", "RAM", "violet"],
+			["d", "Disk free", "green"],
+		],
+		([k, t, c]) =>
+			`<div class="row"><small>${t}</small>${meter(k === "d" ? last?.f : last?.[k], c)}<span class="mono right">${k !== "d" ? pct(last?.[k]) : last?.d == null ? "—" : Math.round(last.d) + " GiB"}</span></div>`,
+ )}
+ <div class="split">${
+		last
+			? `<div class="tinyplot">${chart(
+					history.map((a) => a.c),
+					"blue",
+				)}</div>`
+			: "<small>No CPU series</small>"
+ }${button("host:" + i, "History " + icon("right", 13), "small blue")}</div></div>`;
+}
+function performancePage() {
+	let menu = tabs(
+			"perf",
+			["Fleet", "Plans", "CI", "Caches", "CPU & waits"].map((k) => [k, k]),
+			perf,
+		),
+		body = "";
+	if (perf === "Fleet")
+		body =
+			notice(
+				"Sender heartbeats and resource samples are independent. Mount and service checks are unavailable.",
+			) +
+			`<div class="cards">${join(hosts, hostPanel)}</div>` +
+			panel(
+				"Host coverage",
+				table(
+					["Host", "Heartbeat", "Last resources", "Sessions · 24h", "Reviews · 24h", "Last gates", "Queued"],
+					hosts.map((h) => {
+						const l = hardware(h);
+						return [
+							e(h.h),
+							fresh(h.x, D.stale) ? age(h.x) : pill(h.x ? "Stale · " + age(h.x) : "Missing", "gold"),
+							age(l?.x),
+							num(h.n),
+							num(h.r),
+							num(l?.g),
+							num(l?.q),
+						];
+					}),
+				) + note("Memory is peak usage for the sampled hour."),
+			);
+	if (perf === "Plans")
+		body =
+			capacity() +
+			(D.quota.length
+				? panel(
+						"GitHub rate limits",
+						table(
+							["Host", "Resource", "Headroom", "Sample age"],
+							D.quota.map((x) => [e(x.h), e(x.r), pct(x.p), age(x.x)]),
+						),
+					)
+				: "");
+	if (perf === "CI")
+		body =
+			panel(
+				"CI regressions · 7 days",
+				table(
+					["Repository", "Workflow / job", "Runs", "Failures", "Flagged", "p95 wall", "CPU h", "Nix builds"],
+					D.ci.map((x) => [
+						buttonRepo(x.r),
+						e([x.w, x.j].filter(Boolean).join(" / ")),
+						num(x.n),
+						ntr(x.f, "red"),
+						ntr(x.b, "gold"),
+						duration(x.t == null ? null : x.t / 1000),
+						num(x.h),
+						num(x.p),
+					]),
+				) +
+					note(
+						"Flagged by ClickHouse against earlier successful runs. A dash means no measurement. Top job groups by flagged runs.",
+					),
+			) +
+			panel(
+				"Benchmark changes",
+				D.benchmark.length
+					? table(
+							["Repo", "Benchmark", "Metric", "Value", "Change"],
+							D.benchmark.map((x) => [
+								repo(x.r),
+								`<span class="smooth block" data-tip="${e(x.t)}">${e(x.t)}</span>`,
+								e(x.m),
+								num(x.v) + " " + e(x.u),
+								pill((x.b > 0 ? "+" : "") + pct(x.b), "gold"),
+							]),
+						) +
+							note(
+								"Largest absolute changes · verify the metric direction and sample before treating a change as a regression.",
+							)
+					: empty("No comparable observations."),
+			) +
+			panel(
+				"Flaky tests",
+				D.flakes.length
+					? table(
+							["Repo", "Test", "Runs"],
+							D.flakes.map((x) => [repo(x.r), e(x.t), x.n]),
+						)
+					: empty("No flagged tests in this sample. Coverage depends on JUnit reports."),
+			);
+	if (perf === "Caches")
+		body =
+			`<div class="pair">${join(["mbx", "tasks"], (k) => {
+				let xs = D.cacheTrend.filter((x) => x.k === k),
+					h = k === "mbx" ? "h" : "a",
+					m = k === "mbx" ? "m" : "b",
+					hits = sum(xs, (x) => x[h]),
+					n = hits + sum(xs, (x) => x[m]),
+					val = ratio(hits, n),
+					ds = uniq(xs.map((x) => time(x.x)));
+				if (!n)
+					return panel(
+						k === "mbx" ? "mbx · server lookups" : "Task cache · host reports",
+						empty("No lookups reported."),
+					);
+				return panel(
+					k === "mbx" ? "mbx · server lookups" : "Task cache · host reports",
+					`<div class="pad"><div class="focusnum">${pct(val)}</div><p class="sub">${num(hits)} hits / ${num(n)} lookups</p><div class="graph">${chart(
+						xs.map((x) => ratio(x[h], Number(x[h]) + Number(x[m]))),
+						k === "mbx" ? "gold" : "green",
+						true,
+						xs.map((x) => x.x.slice(0, 16)),
+						pct,
+					)}</div><div class="axis"><span>${fmt(ds[0])}</span><span>${fmt(ds.at(-1))}</span></div></div>` +
+						note(
+							k === "mbx"
+								? "Observed hourly buckets only. Local hits and bypasses are not measured."
+								: "Reported hit and miss counts. Skips are excluded.",
+						),
+					"<small>Last bucket · " + age(xs.at(-1)?.x) + "</small>",
+				);
+			})}</div>` +
+			(D.cacheMore.length
+				? panel(
+						"Cache counters · 7 days",
+						table(
+							["Cache", "Counter", "Count"],
+							D.cacheMore.map((x) => [e(x.k), e(x.c), num(x.n)]),
+						),
+					)
+				: "") +
+			panel(
+				"Remote task cache",
+				D.ratios.length
+					? table(
+							["Repo", "Task", "Hits", "Lookups"],
+							D.ratios.map((x) => [repo(x.r), e(x.k), x.h, x.n]),
+						)
+					: empty("No authenticated remote lookup samples."),
+			);
+	if (perf === "CPU & waits")
+		body =
+			panel(
+				"CPU consumed · 7 days",
+				table(
+					["Host", "Repository", "Command", "Runs", "CPU h", "Peak GiB", "Failed"],
+					D.cpu.map((x) => [e(x.h), slug(x.r), e(x.c), num(x.n), num(x.t), num(x.m), num(x.f)]),
+				),
+			) +
+			panel(
+				"Time waiting for admission · 7 days",
+				table(
+					["Host", "Repository", "Task", "Reason", "Waits", "Wall time"],
+					D.waits.map((x) => [
+						e(x.h),
+						slug(x.r),
+						e(x.c || "Agent"),
+						e(x.y || "Unknown"),
+						num(x.n),
+						duration(x.t),
+					]),
+				),
+			);
+	return stack(
+		`<div class="split flow">${menu}${button("page:data", "Source health " + icon("right", 14), "muted small")}</div>` +
+			body,
+	);
+}
+function catalog(query = "") {
+	const groups = {
+		"Quests & PRs": "quest|burndown|milestone|claim|open_pr|pull|landed|pr_lifecycle",
+		"Models & spend": "session|model|spend|subscription|decisions|transcript|pr_cost|pr_benchmark",
+		"Review & quality": "review|dispute|breakage|finding|bug|escape|culprit|rules|merges",
+		"Pipeline & CI": "queue|benchmark|flake|ci_|junit",
+		Performance: "host|quota|shell|cache|heartbeat|otel",
+		"Identity & coverage": ".",
+	};
+	let all = Object.keys(D.schema ?? {}).filter((s) =>
+		[s, ...D.schema[s]].some((s) => s.toLowerCase().includes(query.toLowerCase())),
+	);
+	return join(Object.entries(groups), ([k, re]) => {
+		let items = all.filter((s) => new RegExp(re).test(s));
+		all = all.filter((s) => !items.includes(s));
+		return !items.length
+			? ""
+			: `<details class="surface pad" ${query ? "open" : ""}><summary>${k} ${count(items.length)}</summary><div class="line flow">${join(items, (s) => button("schema:" + s, e(s), "mono chip"))}</div></details>`;
+	});
+}
+function sources() {
+	const observed = D.events.concat(D.counts.map((x) => ({ s: x.k, t: x.x, n: x.n, all: true })));
+	return stack(
+		`<div class="pair">${panel(
+			"Ingestion",
+			table(
+				["Stream", "Records", "Last seen"],
+				observed.map((x) => [e(x.s), num(x.n) + (x.all ? " *" : ""), x.t ? age(x.t) : pill("No rows", "gold")]),
+			) +
+				note(
+					"7 days · * all records · repository count is current. Task cache uses the hour of the latest requests. Queue polls use observation time.",
+				),
+		)}
+ ${stack(
+		panel(
+			"Coverage",
+			list(
+				join(
+					[
+						[
+							"inbox",
+							"Imports",
+							allOpen.filter((v) => v.seeded).length +
+								" of " +
+								allOpen.length +
+								" active repositories seeded. Counts exclude the quest label.",
+							"imports",
+						],
+						["queue", "Queue", queueNote, "page:queue"],
+						[
+							"cost",
+							"Cost",
+							"Subscription equivalents and API value. Incomplete costs remain partial.",
+							"page:cost",
+						],
+						["clock", "Hosts & plans", noPlans, "perf:Plans"],
+						[
+							"models",
+							"Experiments",
+							"Observed writer arms. Eligibility is unavailable.",
+							"analysis:Tests",
+						],
+					],
+					([ic, t, s, a]) => action(ic, "blue", t, s, a),
+				),
+			),
+		) +
+			panel(
+				"Dates and scope",
+				note(
+					"Trends cover complete UTC days, including unassigned spend and archived work. Current status uses the GitHub App inventory. A fresh page can still contain old source data.",
+				),
+			),
+ )}</div>` +
+			panel(
+				"Supporting reports " + count(D.reports.length),
+				`<div class="line flow pad divider">${join(D.reports, (r) => button("report:" + r.id, e(r.title), "chip", r.description || r.title))}</div>`,
+			) +
+			`<div class="split flow"><h2>ClickHouse catalog ${count(D.catalog.length)}</h2>${search("sourceSearch", "Find a table or column", "")}</div><div id="catalog" class="stack">${catalog()}</div>`,
+	);
+}
+
+function showReport(id) {
+	const report = D.reports.find((x) => x.id === id);
+	const choices = {
+		days: ["1", "7", "30"],
+		dimension: ["repository", "role", "harness", "model", "effort", "host"],
+		lookups: ["authenticated", "all"],
+	};
+	const controls = join(report.filters, (key) => {
+		const options = choices[key];
+		const field = options
+			? select(
+					key,
+					options.map((x) => [x, x]),
+					D.defaults[key],
+				)
+			: `<label class="input"><input id="${key}" placeholder="All" value="${e(key === "repo" && report.filters.includes("pr") ? selected : "")}" ${key === "pr" ? 'type="number" required min="1"' : ""}></label>`;
+		return `<label class="stack">${key}${field}</label>`;
+	});
+	openSheet(
+		e(report.title),
+		`<p class="muted">${e(report.description)}</p><form id="filters" class="line flow">${controls}<button class="chip">Run report</button></form><div id="result"></div>`,
+	);
+	const result = $("result");
+	result.closest(".sheet").classList.add("report");
+	let seq = 0;
+	const run = async (offset = 0) => {
+		const request = ++seq;
+		const params = new URLSearchParams({ offset });
+		for (const key of report.filters) params.set(key, $(key).value);
+		result.innerHTML = note("Loading…");
+		try {
+			const { rows, more } = await fetchData("/reports/" + id + "?" + params);
+			if (request !== seq) return;
+			const cols = Object.keys(rows[0] || {});
+			const cell = (key, x) =>
+				x == null
+					? "—"
+					: key === "repository"
+						? slug(x)
+						: typeof x === "number"
+							? num(x)
+							: e(typeof x === "object" ? JSON.stringify(x) : x);
+			result.innerHTML =
+				table(
+					cols.map((k) => e(k.replaceAll("_", " "))),
+					rows.map((row) => cols.map((k) => cell(k, row[k]))),
+				) +
+				`<div class="split pad">${offset ? '<button id="prev">← Previous</button>' : ""}<small>${rows.length ? num(offset + 1) + " – " + num(offset + rows.length) : ""}</small>${more ? '<button id="next">Next →</button>' : ""}</div>`;
+			result.querySelector("#prev")?.addEventListener("click", () => run(offset - 100));
+			result.querySelector("#next")?.addEventListener("click", () => run(offset + 100));
+		} catch {
+			if (request === seq) result.innerHTML = notice("Report unavailable. Check the filters and retry.");
+		}
+	};
+	$("filters").onsubmit = (ev) => {
+		ev.preventDefault();
+		void run();
+	};
+	if (!report.filters.includes("pr")) void run();
+}
+function other() {
+	return { watch, queue: pipeline, perf: performancePage, data: sources, cost: budget, models, quality, activity }[
+		page
+	]();
+}
+
+let asOf,
+	requestId = 0,
+	timer;
+const cache = new Map();
+async function fetchData(url) {
+	const response = await fetch(url, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000) });
+	if (!response.ok) throw new Error("HTTP " + response.status);
+	return response.json();
+}
+async function fetchPage(key, force) {
+	const cached = cache.get(key);
+	if (!force && cached && Date.now() - cached.loaded < 60000) return cached;
+	const result = await fetchData("/dashboard/" + key);
+	const entry = { ...result, loaded: Date.now() };
+	if (!cache.has(key) || cache.get(key).at <= result.at) cache.set(key, entry);
+	return entry;
+}
+function schedule() {
+	clearTimeout(timer);
+	if (!document.hidden) timer = setTimeout(() => refresh(true), 60000);
+}
+async function refresh(force = false, jump) {
+	const id = ++requestId;
+	clearTimeout(timer);
+	// A sheet's drill-down indices and keyboard focus refer to one snapshot.
+	if ($("drawer").classList.contains("open") || document.hidden) {
+		schedule();
+		return;
+	}
+	const detail =
+		page === "perf"
+			? perf === "Fleet"
+				? null
+				: perf === "CPU & waits"
+					? "commands"
+					: perf
+			: ["queue", "models", "data", "watch", "cost", "book"].includes(page)
+				? page
+				: null;
+	const status = $("status");
+	status.innerHTML = force && D ? "" : note("Updating…");
+	try {
+		const [base, extra] = await Promise.all([
+			fetchPage("overview", force),
+			detail ? fetchPage(detail, force) : null,
+		]);
+		if (id !== requestId) return;
+		if ($("drawer").classList.contains("open")) {
+			status.innerHTML = "";
+			return;
+		}
+		D = { ...base.data, ...extra?.data };
+		if (D.catalog) D.schema = Object.fromEntries(D.catalog.map((x) => [x.name, x.fields]));
+		asOf = Math.min(base.at, extra?.at ?? Infinity);
+		now = Date.now();
+		today = stamp(now);
+		dates = Array.from({ length: 14 }, (_, i) => stamp(now - (14 - i) * day));
+		const active = document.activeElement,
+			focus = active?.id,
+			caret = active?.selectionStart;
+		const query = $("sourceSearch")?.value;
+		status.innerHTML = "";
+		render();
+		if (query && $("sourceSearch")) {
+			$("sourceSearch").value = query;
+			$("catalog").innerHTML = catalog(query);
+		}
+		if (focus && $(focus)) {
+			$(focus).focus({ preventScroll: true });
+			if (caret != null) $(focus).setSelectionRange(caret, caret);
+		}
+		if (jump != null) $("questRows")?.children[jump]?.scrollIntoView({ block: "start" });
+	} catch (error) {
+		if (id !== requestId) return;
+		console.error("Dashboard update failed", error);
+		status.innerHTML = notice(
+			"Update failed. " +
+				(asOf ? "Last successful read " + new Date(asOf).toLocaleString() + ". " : "") +
+				button("refresh", "Retry", "chip") +
+				" " +
+				link("/", "Sign in again"),
+		);
+	} finally {
+		if (id === requestId) schedule();
+	}
+}
+document.addEventListener("visibilitychange", () => {
+	if (document.hidden) clearTimeout(timer);
+	else void refresh(true);
+});
+function handleNav(target, jump) {
+	page = target;
+	window.scrollTo(0, 0);
+	void refresh(false, jump);
+}
+function render() {
+	index();
+	const buttons = ["home", "watch", "book", "queue", "models", "perf"],
+		active = ["activity", "quality", "cost"].includes(page) ? "home" : page;
+	const sub = {
+		home:
+			range === 7
+				? fmt(dates.at(-7)) + " – " + fmt(dates.at(-1)) + " UTC · vs prior week"
+				: fmt(dates.at(-1)) + " UTC · vs previous day",
+		book: num(backlog.length) + " quests · " + allOpen.filter((v) => v.q.length).length + " active repositories",
+		watch: "PR handoffs and recent activity",
+		models: "Model, effort, role and experiment",
+		perf: "Capacity, CI and cache health",
+		queue: "Open pull requests and recorded queue activity",
+		cost: "Partial pricing · USD",
+		quality: "Breakages found after merge",
+		data: "Coverage, freshness and detailed reports",
+		activity: "14 complete days · UTC",
+	};
+	$("app").innerHTML =
+		`<header class="topline"><div class="top">${button("page:home", mark + "Quest", "logo")}<nav>${join(buttons, (k) => button("page:" + k, icon(k) + labels[k], active === k ? "on" : ""))}</nav><div class="line">${button("refresh", icon("clock", 14) + " " + new Date(asOf).toISOString().slice(11, 16) + " UTC", "muted small", "Refresh now · refreshes every minute")}${button("page:data", icon("data", 17), "iconBtn", "Data sources and freshness")}</div></div></header>
+ <main class="shell"><div class="mast">${art}<div><h1>${labels[page]}</h1><p class="sub">${sub[page]}</p></div><div class="rangebox">${
+		["home", "cost", "quality"].includes(page)
+			? tabs(
+					"range",
+					[
+						[1, "1D"],
+						[7, "7D"],
+					],
+					range,
+				)
+			: ["book", "queue"].includes(page)
+				? repoSelect()
+				: ""
+ }</div></div><div class="bodyContent">${page === "home" ? overview() : page === "book" ? log() : other()}</div>
+ <footer><span>Updated ${new Date(asOf).toISOString().slice(0, 16).replace("T", " ")} UTC · ${page === "home" ? "14-day trends · " + (price === "a" ? "API list prices" : "partial subscription estimates") : ""}</span>${button("page:data", "Data sources " + icon("right", 13))}</footer></main>`;
+}
+
+function closeSheet() {
+	$("drawer").className = "";
+	$("drawer").innerHTML = "";
+	$("app").inert = false;
+	document.body.style.overflow = "";
+	if (beforeFocus?.isConnected) beforeFocus.focus({ preventScroll: true });
+	beforeFocus = null;
+}
+function openSheet(t, content) {
+	const drawer = $("drawer");
+	if (!drawer.classList.contains("open")) beforeFocus = document.activeElement;
+	drawer.className = "open";
+	drawer.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Details"><div class="split"><span class="title">${t}</span>${button("close", icon("close", 19), "iconBtn", "Close details")}</div>${content}</div>`;
+	$("app").inert = true;
+	document.body.style.overflow = "hidden";
+	drawer.querySelector("button").focus({ preventScroll: true });
+}
+function repoSheet(v, kind) {
+	const { r, q, p, imports, total, bugs, events, id } = v;
+	const fields = {
+		summary: "All PRs",
+		draft: "Drafts",
+		pr: "Open PRs outside queue",
+		merging: "Merge queue",
+		imports: "Open issues",
+	};
+	const issues = !v.seeded
+		? note(
+				"No complete issue listing. " +
+					link(github(r) + "/issues?q=is%3Aissue%20is%3Aopen%20-label%3Aquest", "Check issues on GitHub"),
+			)
+		: `<div class="stack pad divider"><div class="split"><span>To import</span>${pill(imports + " / " + total, "gold")}</div><div class="split"><small>Already labeled quest</small><b>${total - imports}</b></div><div class="split"><small>Bug label</small><b>${bugs}</b></div>${imports ? `<div class="split"><code class="gold">quest-import</code>${link(github(r) + "/issues?q=is%3Aissue%20is%3Aopen%20-label%3Aquest", "View untriaged")}</div>` : empty("All open issues have the quest label.")}${join(
+				v.issues.filter((i) => !i.imported),
+				(i) => link(github(r) + "/issues/" + i.n, "#" + i.n + " · " + e(i.t)),
+			)}</div>`;
+	const details = panel(
+		"Quest log " + (v.tree ? count(q.length) : ""),
+		v.tree
+			? `<div class="stack pad divider">${bar(q) + legend(q)}<small>Last push · ${age(v.tree)}</small></div>`
+			: note("No quest tree received."),
+		button("log:" + id, "View milestones " + icon("right", 14), "blue small"),
+	);
+	const pulls = panel(
+		fields[kind],
+		note(
+			(v.pull ? "Last PR update · " + age(v.pull) : "No PR updates received") +
+				" · " +
+				link(github(r) + "/pulls", "Check GitHub"),
+		) +
+			(kind === "merging" && !v.verified ? note(queueNote) : "") +
+			prList(kind === "summary" ? p : p.filter((x) => x.s === kind)),
+		button("pipeRepo:" + id, "Pipeline " + icon("right", 14), "small blue"),
+	);
+	openSheet(
+		repo(r),
+		kind === "imports"
+			? panel("Open issues", issues) + details
+			: details +
+					(kind === "summary" ? panel("Issues", issues) + repotrends(v) : "") +
+					pulls +
+					(events.length
+						? panel(
+								"Recent queue transitions",
+								table(
+									["PR", "Event", "Age"],
+									events.slice(0, 6).map((x) => [linkPR(r, x.n), e(x.s), age(x.x)]),
+								),
+							)
+						: ""),
+	);
+}
+function showPR(p) {
+	const q = allQ.find((x) => x.pr === p),
+		ev = D.traffic.filter((x) => x.r === p.r && x.n === p.n);
+	openSheet(
+		repo(p.r),
+		`<h2>${e(p.t)}</h2><div class="split">${pill(p.last ? e(p.last.s) + (p.inferred ? "*" : "") : status[p.s][0], status[p.s][1])}${linkPR(p.r, p.n)}</div>` +
+			panel(
+				"Status",
+				`<div class="stack pad divider"><div class="split"><small>Review</small>${e(p.o || "Not reported")}</div><div class="split"><small>Open waits</small>${p.w}</div>${join(p.waits, (w) => "<p>" + e(w) + "</p>")}<div class="split"><small>Updated</small>${age(p.u)} ago</div>${p.w ? link(github(p.r) + "/pull/" + p.n, "Read waiting items on GitHub") : ""}</div>`,
+			) +
+			(q
+				? panel("Quest", list(action("book", "gold", title(q.t), e(q.m) + " · " + e(q.z), "quest:" + q.id)))
+				: "") +
+			(ev.length
+				? panel(
+						"Queue history",
+						list(
+							join(
+								ev.slice(0, 20),
+								(x) =>
+									`<div class="trace"><div class="split"><b>${e(x.s)}</b><small>${age(x.x)} ago</small></div>${x.why ? `<p class="muted">${e(x.why)}</p>` : ""}</div>`,
+							),
+						),
+					)
+				: ""),
+	);
+}
+function showQuest(q) {
+	const [name, c, m] = status[q.s],
+		v = projects.find((p) => p.r === q.r);
+	openSheet(
+		repo(q.r),
+		`<h2>${title(q.t)}</h2><div class="split">${pill(m + " " + name, c)}<small>${e(q.m)} · ${e(q.z)}</small></div>` +
+			(q.pr ? panel("Pull request", prList([q.pr])) : "") +
+			panel(
+				"Quest details",
+				`<div class="stack pad divider"><p class="mono muted">${e(q.p)}</p>${q.s === "active" ? "<p>Claimed without a linked open PR. Session activity is unknown.</p>" : ""}
+ ${
+		q.s === "blocked" || q.dc
+			? `<div>${q.dc} requirements</div>${join(q.dep, (x) => {
+					let d = allQ.find((a) => a.r === q.r && a.p === x);
+					return d
+						? button("quest:" + d.id, title(d.t) + " " + icon("chev", 14), "blue")
+						: '<p class="mono">' + e(x) + "</p>";
+				})}`
+			: ""
+ }
+ ${q.wc ? '<b class="gold">' + q.wc + " waiting items</b>" + join(q.waits, (w) => "<p>" + e(w) + "</p>") : ""}
+ ${link(github(q.r) + "/blob/HEAD/" + q.p.split("/").map(encodeURIComponent).join("/"), "Open quest on GitHub")}</div>`,
+			) +
+			button("log:" + v.id, "View milestones " + icon("right", 14), "chip"),
+	);
+}
+function hostSheet(i) {
+	const h = hosts[i],
+		a = D.work.filter((x) => x.h === h.h),
+		last = a.at(-1);
+	openSheet(
+		"<b>" + e(h.h) + "</b>",
+		(last
+			? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill(freshHardware(h) ? "Reported" : "Stale", freshHardware(h) ? "blue" : "gold")}</div>` +
+				join(
+					[
+						["c", "CPU used", "blue"],
+						["m", "Peak memory", "violet"],
+						["d", "Free disk · GiB", "green"],
+					],
+					([k, t, c]) => {
+						const f = k === "d" ? num : pct,
+							v = a.map((x) => x[k]).filter(Number.isFinite);
+						return panel(
+							t,
+							`<div class="pad"><div style="height:105px">${chart(
+								a.map((x) => x[k]),
+								c,
+								true,
+								a.map((x) => x.x.slice(0, 16)),
+								f,
+							)}</div><div class="axis"><span>${fmt(time(a[0].x))}</span><span>${v.length ? f(Math.min(...v)) + " – " + f(Math.max(...v)) : ""}</span><span>${fmt(time(last.x))}</span></div></div>`,
+							"<b>" + f(last[k]) + "</b>",
+						);
+					},
+				) +
+				note(
+					"Hourly samples · peak load per core " +
+						num(last.l) +
+						" · I/O stall " +
+						pct(last.i) +
+						" · " +
+						num(last.g) +
+						" gates · " +
+						num(last.q) +
+						" queued",
+				) +
+				note("Per-mount floors and service state unavailable.")
+			: empty("No hardware samples. Sender heartbeat " + age(h.x) + " ago.")) +
+			button("perf:CPU & waits", "CPU & waits " + icon("right", 13), "chip"),
+	);
+}
+function dispatch(command) {
+	if (command === "refresh") return refresh(true);
+	const [key, a, b] = command.split(":"),
+		v = projects[a];
+	$("tooltip").hidden = true;
+	if (key === "close") {
+		closeSheet();
+		return;
+	}
+	if (key === "jump") {
+		selected = v.r;
+		qs = "all";
+		word = "";
+		milestone = uniq(v.q.map((x) => x.m)).sort(sortMilestones)[b];
+		return handleNav("book", b);
+	}
+	if (key === "repo") return repoSheet(v, b);
+	if (key === "host") return hostSheet(+a);
+	if (key === "quest") return showQuest(allQ[a]);
+	if (key === "pr") return showPR(allP[a]);
+	if (key === "inbox" || key === "dropped" || key === "drafts") {
+		const ps =
+			key === "inbox" ? openWaits() : key === "dropped" ? droppedPRs() : activePRs().filter((x) => x.d && !x.w);
+		return openSheet(
+			(key === "inbox" ? "PRs with waits" : key === "dropped" ? "Last dropped" : "Open drafts") +
+				" " +
+				count(ps.length),
+			panel("", prList(ps)),
+		);
+	}
+	if (key === "imports") return openSheet("Import inbox", panel("Issues without a quest label", importsList()));
+	if (key === "report") return showReport(a);
+
+	if (key === "schema")
+		return openSheet(
+			'<b class="mono">' + e(a) + "</b>",
+			panel(
+				"Columns " + count(D.schema[a].length),
+				'<div class="line flow pad divider">' +
+					join(D.schema[a], (x) => `<span class="mono count">${e(x)}</span>`) +
+					"</div>",
+			),
+		);
+	closeSheet();
+	switch (key) {
+		case "page":
+			if (a === "queue") pipe = "All";
+			return handleNav(a);
+		case "range":
+			range = +a;
+			break;
+		case "price":
+			price = a;
+			break;
+		case "analysis":
+			analysis = a;
+			return handleNav("models");
+		case "perf":
+			perf = a;
+			return handleNav("perf");
+		case "pipe":
+			pipe = a;
+			break;
+		case "pipeRepo":
+			selected = v.r;
+			pipe = "All";
+			return handleNav("queue");
+		case "mode":
+			mode = a;
+			break;
+		case "sort":
+			direction = sort === a ? -direction : 1;
+			sort = a;
+			break;
+		case "more":
+			limit = limit === 10 ? Infinity : 10;
+			break;
+		case "log":
+			selected = v.r;
+			word = "";
+			milestone = null;
+			qs = "all";
+			return handleNav("book");
+		case "expand": {
+			const ms = uniq(selectedProject().q.map((x) => x.m)).sort(sortMilestones);
+			milestone = milestone === ms[a] ? null : ms[a];
+			$("questRows").innerHTML = questRows();
+			return;
+		}
+	}
+	render();
+}
+document.addEventListener("click", (ev) => {
+	const target = ev.target.closest("[data-do]");
+	if (target) dispatch(target.dataset.do);
+	else if (ev.target === $("drawer")) closeSheet();
+});
+document.addEventListener("keydown", (ev) => {
+	if (ev.key === "Escape") closeSheet();
+});
+document.addEventListener("input", (ev) => {
+	const { id, value } = ev.target;
+	if (id === "repoSearch") {
+		scope = value;
+		$("matrix").innerHTML = repositoryTable();
+	}
+	if (id === "questWord") {
+		word = value;
+		$("questRows").innerHTML = questRows();
+	}
+	if (id === "sourceSearch") $("catalog").innerHTML = catalog(value);
+});
+document.addEventListener("change", (ev) => {
+	const { id, value } = ev.target;
+	switch (id) {
+		case "filter":
+			filter = value;
+			limit = 10;
+			break;
+		case "role":
+			role = value;
+			break;
+		case "size":
+			size = value;
+			break;
+		case "repoSelect":
+			selected = value;
+			pipe = "All";
+			qs = "all";
+			word = "";
+			milestone = null;
+			break;
+		case "qstate":
+			qs = value;
+			break;
+		default:
+			return;
+	}
+	render();
+});
+document.addEventListener("pointermove", (ev) => {
+	const el = ev.target.closest("[data-tip]"),
+		tip = $("tooltip");
+	if (!el?.dataset.tip || ev.pointerType === "touch") {
+		tip.hidden = true;
+		return;
+	}
+	tip.textContent = el.dataset.tip;
+	tip.hidden = false;
+	tip.style.left = Math.max(4, Math.min(ev.clientX + 13, innerWidth - tip.offsetWidth - 10)) + "px";
+	tip.style.top =
+		(ev.clientY + tip.offsetHeight + 18 > innerHeight ? ev.clientY - tip.offsetHeight - 10 : ev.clientY + 14) +
+		"px";
+});
+document.addEventListener(
+	"scroll",
+	() => {
+		$("tooltip").hidden = true;
+	},
+	true,
+);
+document.addEventListener("pointerleave", () => {
+	$("tooltip").hidden = true;
+});
+
+void refresh();
