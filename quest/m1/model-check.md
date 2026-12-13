@@ -12,7 +12,7 @@ Current ladders in `packages/cli/src/models.ts` (as of 2026-12-12, calibrated fo
 
 - **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med → Neon med; `S`: Opus 5.5 medium → Astra 6.3 med → Neon med; `M`: Opus 5.5 high → Astra 6.3 med → Neon high (25/75 `m-backup-writer` A/B: arm A Opus high first, arm B Astra med first); `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high.
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med; `S`: Astra 6.3 med + Opus med; `M`: Astra 6.3 med + Opus high; `L`: Astra 6.3 high + Opus high; `XL`: Astra 6.3 xhigh + Opus xhigh.
-- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M`/`L`/`XL` 75% (expanded `M` from 25% → 75% on 2026-12-13). (`CLASSIFIERS` is scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md).)
+- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M`/`L`/`XL` 75% (expanded `M` from 25% → 75% on 2026-12-13).
 
 What to check each milestone:
 
