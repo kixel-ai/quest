@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, setSystemTime } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { writeFileSync, unlinkSync, chmodSync, mkdirSync, renameSync } from "node:fs";
@@ -8,6 +8,7 @@ import { type Origin, Path } from "@moq/net";
 import { parseHostSnapshot, type HostSnapshot } from "../packages/protocol/src/host";
 import golden from "../packages/protocol/test/host.json";
 import { hostConfig, readGrant } from "../packages/cli/src/host/config";
+import { sampler } from "../packages/cli/src/host/sample";
 import { Metrics } from "../packages/cli/src/host/exporter";
 import { psi, workload, mount } from "../packages/cli/src/host/native";
 import { endpoint } from "./host-relay";
@@ -18,6 +19,23 @@ function grant(path: string, exp: number, publication = scope) {
 	const payload = Buffer.from(JSON.stringify({ root: "project", publish: [publication], exp })).toString("base64url");
 	writeFileSync(path, `e30.${payload}.test\n`, { mode: 0o600 });
 }
+
+test("a backward clock step preserves the publisher and strictly increasing frame times", async () => {
+	const config = hostConfig({ host: "build", relay: "https://example.org/project", grant: join(tempDir(), "grant") });
+	const next = sampler(config, new AbortController().signal);
+	const initial = await next();
+	try {
+		setSystemTime(new Date(initial.startedAt - 60000));
+		const later = await next();
+		expect(later.incarnation).toBe(initial.incarnation);
+		expect(later.capturedAt).toBeGreaterThan(initial.capturedAt);
+		expect(source(later, "cpu").observation!.observedAt).toBeGreaterThan(
+			source(initial, "cpu").observation!.observedAt,
+		);
+	} finally {
+		setSystemTime();
+	}
+});
 
 test("strict config and single-project grant", () => {
 	const path = join(tempDir(), "grant");

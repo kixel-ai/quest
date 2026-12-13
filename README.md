@@ -451,8 +451,8 @@ rewrote, or one side removed while the other edited, keep the usual conflict
 markers. A binary file the driver still receives, through an older
 `quest/**` line, is left as ours with an exit status of 1 when this version's
 `quest resolve` is on the merge's PATH, so git records an ordinary binary
-conflict instead of aborting the merge. Any `quest`
-command registers the driver in a fresh clone or worktree whose
+conflict instead of aborting the merge. A repository
+command such as `quest check` registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
 that the file's link lists were not auto-resolved. GitHub's merges ignore
@@ -466,7 +466,7 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-The next `quest` command registers the driver when no config sets one; a driver
+The next repository command registers the driver when no config sets one; a driver
 already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
@@ -4045,8 +4045,8 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Quest samples no OS or cache-server metrics;
-run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
+which only an older `quest` sent. `quest records flush` samples no OS or cache-server metrics.
+Run [`quest host-metrics`](#publish-live-host-metrics) separately for live snapshots. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under

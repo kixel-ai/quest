@@ -55,7 +55,10 @@ async function relay(config: Config, publish: Origin.Consumer, signal: AbortSign
 					signal: stop,
 				});
 				if (stop.aborted || Date.now() >= expires) session.abort();
-				else await session.closed;
+				else {
+					backoff = 250;
+					await session.closed;
+				}
 			} catch {
 				/* Never log the connection URL or a peer's rejection text. */
 			} finally {
