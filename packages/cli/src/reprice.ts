@@ -44,6 +44,9 @@ const BATCH = 50;
 
 const name = (harness: string, session: string) => `${harness}\0${session}`;
 
+/** The store's own completeness, as `v_priced_sessions.cost_complete` reads it, negated. */
+const INCOMPLETE = "NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))";
+
 /** `text` as a ClickHouse string literal. */
 const literal = (text: string) => `'${text.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 
@@ -87,11 +90,10 @@ export async function repriceIncomplete(deps: SendDependencies, since: number | 
 	const { target, url } = repriceTarget(deps.env);
 	const ask = (sql: string) => query(sql, "json", { env: deps.env, fetch: deps.fetch });
 
-	// The store's own completeness, as `v_priced_sessions.cost_complete` reads it.
 	const stored: Stored[] = rows(
 		await ask(
-			`SELECT harness, session, toString(toUnixTimestamp64Milli(start)) AS start_ms FROM sessions
-WHERE session != '' AND NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))${
+			`SELECT harness, session, toString(toUnixTimestamp64Milli(start)) AS start_ms FROM sessions FINAL
+WHERE session != '' AND ${INCOMPLETE}${
 				since === null ? "" : ` AND start >= fromUnixTimestamp64Milli(toInt64(${since}))`
 			}`,
 		),
@@ -119,7 +121,7 @@ WHERE session != '' AND NOT (complete AND arrayAll(m -> tupleElement(m, 'complet
 			.slice(at, at + BATCH)
 			.map((s) => `(${literal(s.harness)}, ${literal(s.session)})`)
 			.join(", ");
-		const sql = `SELECT harness, session, toString(repository_id) AS repository_id, raw FROM sessions WHERE (harness, session) IN (${keys})`;
+		const sql = `SELECT harness, session, toString(repository_id) AS repository_id, raw FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 		if (Buffer.byteLength(sql) > QUERY_LIMIT) throw new Error("a raw-record read is longer than the query allows");
 		// Each changed record by the repository ID the store resolved its name to and that name, since an upload
 		// names one repository, and a renamed one's records carry both its old and new names.

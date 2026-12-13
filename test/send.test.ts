@@ -3371,7 +3371,10 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 	});
 	expect(pass.sql[0]).toContain("NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))");
 	expect(pass.sql[0]).toContain(`start >= fromUnixTimestamp64Milli(toInt64(${Date.parse("2026-11-01T00:00:00Z")}))`);
-	expect(pass.sql[1]).toContain("('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved')");
+	expect(pass.sql[0]).toContain("FROM sessions FINAL");
+	expect(pass.sql[1]).toContain(
+		"FROM sessions FINAL WHERE (harness, session) IN (('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved')) AND NOT (complete",
+	);
 	expect(pass.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	// Only its pricing changes: the detached reviewer's and the remembered session's role, PR, routing, and rules
 	// stay as stored.
