@@ -603,9 +603,7 @@ class Queue {
 		const fresh: Waiting[] = [];
 		for (const wait of waits) {
 			if (wait.pending.length === 0 || triaged.get(wait.entry.number) === key(wait.entry)) continue;
-			// Another session holding it may be fixing it, as for a pick in the queue.
-			if (isHeld(await readPull(this.github, wait.entry.id))) continue;
-			fresh.push(wait);
+			if (await this.stands(wait.entry)) fresh.push(wait);
 		}
 		if (fresh.length === 0) return;
 		await read(root, [
@@ -631,6 +629,25 @@ class Queue {
 		} finally {
 			worktree.close();
 		}
+	}
+
+	/**
+	 * Whether `entry` is still the live pick, so {@link triage} may drop it: open, at its pinned head, armed by the same
+	 * request, and unheld (another session holding it may be fixing it). A fork or uncleared contributor's head is left
+	 * alone, since the land fixer would refuse it.
+	 */
+	private async stands(entry: Entry): Promise<boolean> {
+		const pull = await readPull(this.github, entry.id);
+		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
+		return (
+			pull.state === "OPEN" &&
+			string(pull.headRefOid) === entry.approved &&
+			request !== null &&
+			string(request.enabledAt) === entry.enabledAt &&
+			!isHeld(pull) &&
+			!isFork(pull, this.name) &&
+			(await this.uncleared(entry)) === null
+		);
 	}
 
 	/** `candidate` committed again with a fresh date, the same trees on the same base, so its push fires a new run. */

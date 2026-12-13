@@ -712,6 +712,56 @@ describe("the watcher's own queue", () => {
 		expect(queued(forge)).toBeNull();
 	});
 
+	test.each([
+		["closed", (pull: Pull) => void (pull.closed = true)],
+		["disarmed", (pull: Pull) => void delete pull.autoMerge],
+		["re-armed", (pull: Pull) => void (pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:01:00Z" })],
+		[
+			"pushed",
+			(pull: Pull, origin: string) => {
+				const tip = git(origin, "commit-tree", `${pull.head}^{tree}`, "-p", pull.head!, "-m", "fix");
+				git(origin, "update-ref", `refs/heads/${pull.branch}`, tip);
+			},
+		],
+		["held", (pull: Pull) => void (pull.labels = ["quest:active"])],
+	] as const)("a conflicting waiting pick %s after the queue read it is not dropped", async (_, change) => {
+		const { forge, queue, pass, intercept } = setup();
+		const pick = forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		// Withdrawn between the queue's read of its picks and the triage's live read of this one.
+		let read = false;
+		intercept.push((url, real) => {
+			if (read || !url.endsWith("/graphql")) return;
+			return real().then(async (response) => {
+				if ((await response.clone().text()).includes('"queue"')) {
+					read = true;
+					change(pick, forge.origin);
+				}
+				return response;
+			});
+		});
+		await pass();
+		expect(read).toBe(true);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		expect(forge.comment(1)).toBeUndefined();
+	});
+
+	test.each([
+		["a fork's", {}],
+		["an uncleared contributor's", { security: undefined }],
+	] as const)("%s conflicting waiting pick is left for its author, not dropped", async (_, options) => {
+		const { forge, queue, pass } = setup();
+		forge.pull(
+			"Clash",
+			{ "code.txt": "one\nII\nthree\n" },
+			{ contributor: "outside", edits: true, pull: { ...options, runs: [] } },
+		);
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		expect(await pass()).toEqual([]);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
+	});
+
 	test("a pick missing its required checks that merges cleanly is logged once per head and base, and never built", async () => {
 		const { forge, queue, pass } = setup();
 		const pick = forge.pull("Quiet", { "one.txt": "1\n" }, { pull: { runs: [] } });
