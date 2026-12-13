@@ -3618,7 +3618,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-finish`, `/quest-yolo`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
@@ -4492,16 +4492,17 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests, asking only about open decisions (batched into multi-question dialogs) and about each external or unconfirmed-author issue in its own single-issue call. |
+| `quest-import` | Adversarially triage open GitHub issues without the `quest` label (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests, asking only about open decisions (batched into multi-question dialogs) and about each external or unconfirmed-author issue in its own single-issue call; add `afk` / `afk soon` to run under `quest-afk`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` (or `quest-import` when asked) with `/quest-start`, `/quest-iterate`, `/quest-review`, and `/quest-import` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, and host capacity/placement rules while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and, in an active `quest-run`, its auto-merges; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: defaults to making decisions automatically, auto-merging PRs with confident reversible decisions, holding ready any PR carrying `AFK (unsure)` decisions (including review lockouts and rule/merge-gate edits) for `quest-back`, and pausing only on hard gates (untrusted PRs lacking a security pass, external issue closes/replies, releases, human-only actions); `afk soon` asks pending questions in one batch before you leave. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs and recent merges, settle any queued hard blockers, and resume interactive mode. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

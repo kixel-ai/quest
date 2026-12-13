@@ -20,3 +20,5 @@ Post one comment per issue with the outcome:
 - Tracked by a quest: once the planning PR enters the queue/merges (or right away if already in `## Closes`), link the quest (and PR, if any); invite contributors to run `/quest-start <branch>` when ready, or note what it waits on if blocked.
 - Fixed inline: link the PR (its `Closes #N` closes the issue on merge).
 - Closed: comment why when closing the issue.
+
+With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk` for internal issues (auto-deciding `Plan`/`Fix`/`Close`, recording `AFK:` or `AFK (unsure):`, and holding PRs with `AFK (unsure)` ready for `/quest-back`); for external or unconfirmed-author issues, triage and prepare any recommended `Plan`/`Fix` PR marked `AFK (unsure):` held ready without closing or commenting externally until `/quest-back`.

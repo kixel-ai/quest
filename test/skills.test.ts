@@ -89,6 +89,7 @@ test("an internal skill composes into others but is neither installed nor listed
 	expect(SKILLS.map((s) => s.name)).toEqual([
 		"advice",
 		"afk",
+		"back",
 		"brainstorm",
 		"finish",
 		"import",
