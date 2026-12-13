@@ -2615,6 +2615,8 @@ export class UnreviewedError extends Error {
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
+	// Checked before any other field, so no reply saying it did not review reaches a repair turn.
+	if (fields?.reviewed === false) throw new UnreviewedError();
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
 	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0)) throw new UnreviewedError();

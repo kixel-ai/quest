@@ -187,6 +187,10 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 	expect(unread.code).toBe(1);
 	expect(unread.stderr).toContain("did not review");
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Could not read the change." }));
+	const bare = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(bare.code).toBe(1);
+	expect(bare.stderr).toContain("did not review");
 	expect(repairs()).toHaveLength(4);
 	// A repair that still fails names both replies' errors.
 	stubEnv("FAKE_REPLY", reply([renamed]));
