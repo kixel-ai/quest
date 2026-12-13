@@ -15,5 +15,7 @@ Queue every prompt that would ask the user (decisions, `--accept`, and PRs that 
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
 
-On `landing-stopped` follow **Active merge picks** in `quest skill run` even outside a run. Auto-dispatch repairs and requeue standing picks for at most two rounds per pick, then queue the question. Finish with a blocker-only summary (in `## Summaries` style, linked, with options and recommendations; list `Maintainer (PC):` items separately).
+On a standing pick's `landing-stopped` handback, auto-dispatch `/quest-iterate` for repairs or `/quest-review` for same-head `unreviewed`, then re-run `/quest-merge` once resolved and landable. Never repeat the watcher's unchanged retry. After two rounds per pick, queue the question. Manual dequeue or another session's hold ends the pick.
+
+Finish with a blocker-only summary (in `## Summaries` style, linked, with options and recommendations; list `Maintainer (PC):` items separately).
 Messages adding work amend afk; any other user message ends afk and resumes the session (or `/quest-run` on the blockers).
