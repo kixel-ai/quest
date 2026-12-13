@@ -851,6 +851,7 @@ export function untrackedSession(input: {
 		cost: spent.cost,
 		complete: spent.complete,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files: [],
 	};
 }
