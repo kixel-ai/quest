@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -1234,6 +1235,8 @@ describe("usage", () => {
 					query: string;
 					variables: Record<string, unknown>;
 				};
+				if (query.includes("collaborators("))
+					return collaborator(String(variables.login), variables.login === "writer" ? "write" : "read");
 				if (variables.id === "t1" && variables.after === "c1")
 					return json({
 						data: {
@@ -1299,10 +1302,6 @@ describe("usage", () => {
 						: [{ filename: "src/a.ts" }],
 				);
 			}
-			if (url.pathname === "/repos/acme/proj/collaborators/writer/permission")
-				return json({ permission: "write" });
-			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
-				return json({ permission: "read" });
 			if (url.pathname === "/repos/acme/proj/pulls/98") return new Response("forbidden", { status: 403 });
 			if (url.pathname === "/repos/acme/proj/pulls/2")
 				return json(

@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
 import { execFileSync } from "node:child_process";
@@ -256,6 +257,8 @@ function deps(world: World): GitHubDependencies {
 			world.requests.push(`${init?.method ?? "GET"} ${path}`);
 			if (path === "/graphql") {
 				const { query, variables } = JSON.parse(String(init?.body));
+				if (query.includes("collaborators("))
+					return collaborator(variables.login, variables.login === "maintainer" ? "admin" : "read");
 				if (query.includes("viewer")) return Response.json({ data: { viewer: { login: `${APP}[bot]` } } });
 				if (query.includes("defaultBranchRef"))
 					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });
@@ -532,8 +535,7 @@ function deps(world: World): GitHubDependencies {
 						.map((item) => ({ number: item.number, node_id: `PR_${item.number}` })),
 				);
 			}
-			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
-			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
+
 			// A commit's tree and parents, from the upstream repository.
 			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
 			if (commit && world.origin) {

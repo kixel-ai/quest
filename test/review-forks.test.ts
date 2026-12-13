@@ -1379,7 +1379,7 @@ fakes("a review refuses before any reviewer runs when the author's permission ca
 	try {
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code).toBe(1);
-		expect(result.stderr).toContain("collaborators/member/permission");
+		expect(result.stderr).toContain("cannot read the permission of member");
 		expect(reviewed(s.calls())).toEqual([]);
 	} finally {
 		unstubAllGlobals();

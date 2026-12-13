@@ -11,7 +11,14 @@ import {
 	Refusal,
 	handedBack,
 } from "@kixel-ai/quest-core/core";
-import { GitHub, type GitHubDependencies, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
+import {
+	updatePull,
+	GitHub,
+	type GitHubDependencies,
+	object,
+	repositoryPath,
+	string,
+} from "@kixel-ai/quest-core/github/client";
 import { finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
@@ -57,22 +64,25 @@ export class GitHubWrites implements ForgeWrites {
 	}
 
 	async close(pull: PullRequest): Promise<void> {
-		await this.#github.request(this.#path(pull), { method: "PATCH", body: { state: "closed" } });
+		await this.#github.graphql(
+			`mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { clientMutationId } }`,
+			{ id: await this.#id(pull) },
+		);
 	}
 
 	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
-		await this.#github.request(this.#path(pull), {
-			method: "PATCH",
-			body: { ...(title === null ? {} : { title }), ...(body === null ? {} : { body }) },
-		});
+		await updatePull(this.#github, await this.#id(pull), { title, body });
 	}
 
 	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
-			const response = await this.#github.request(`${repositoryPath(pull)}/issues/${pull.number}/comments`, {
-				body: { body },
-			});
-			return string(object(await response.json()).html_url);
+			const data = await this.#github.graphql(
+				`mutation($id: ID!, $body: String!) {
+					addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
+				}`,
+				{ id: await this.#id(pull), body },
+			);
+			return string(object(object(object(data.addComment).commentEdge).node).url);
 		}
 		await this.#thread(pull, thread);
 		const data = await this.#github.graphql(
@@ -108,8 +118,14 @@ export class GitHubWrites implements ForgeWrites {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check }, this.deps);
 	}
 
-	#path(pull: PullRequest): string {
-		return `${repositoryPath(pull)}/pulls/${pull.number}`;
+	async #id({ owner, repo, number }: PullRequest): Promise<string> {
+		const data = await this.#github.graphql(
+			`query WriteTarget($owner: String!, $repo: String!, $number: Int!) {
+				repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id } }
+			}`,
+			{ owner, repo, number },
+		);
+		return string(object(object(data.repository).pullRequest).id);
 	}
 
 	/** Refuse a thread ID that names no review thread on `pull`, as one copied from another PR would. */

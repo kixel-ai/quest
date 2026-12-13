@@ -4,6 +4,7 @@
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "../core";
 import { type GitHubReader, type ObjectValue, array, object, string } from "./client";
+import { permission } from "./permission";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
 
 /** The picked heads whose signals a later commit carries unread, and when the pick was made. */
@@ -17,9 +18,6 @@ export interface Carried {
  * a quote or code, which four leading spaces or a tab also start.
  */
 export const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b/i;
-
-/** Repository permissions that can push, whose decisions and answers count. */
-const WRITE = ["admin", "maintain", "write"];
 
 /** A body's first line of prose, past markup such as a bot's HTML comments and images, cut short. */
 const firstLine = (body: string) =>
@@ -171,11 +169,9 @@ export async function canPush(client: GitHubReader, repository: Repository, acco
 	if (account.bot) return false;
 	if (account.association === "OWNER") return true;
 	if (account.association !== "MEMBER" && account.association !== "COLLABORATOR") return false;
-	const response = await client.request(
-		`/repos/${repository.owner}/${repository.repo}/collaborators/${encodeURIComponent(account.login)}/permission`,
-		{ allow: [404] },
-	);
-	return response.status !== 404 && WRITE.includes(string(object(await response.json()).permission));
+	const result = await permission(client, repository, account.login);
+	if ("unreadable" in result) throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
+	return result.kind === "write";
 }
 
 /** A PR author's login and whether they can push to the PR's base repository. */

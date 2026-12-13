@@ -27,6 +27,7 @@ import {
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-core/github/merge";
 import {
 	currentChecks,
+	updatePull,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -57,7 +58,7 @@ export async function take(pr: PullRequest, token: string | null, deps: GitHubDe
 		return null;
 	}
 
-	await labels.add(ACTIVE_LABEL);
+	await labels.add(snapshot);
 	const after = await labels.read();
 	const ours = latestHold(after.events, ACTIVE_LABEL);
 	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
@@ -91,10 +92,7 @@ export async function finish(pr: PullRequest, token: string | null, deps: GitHub
 	return holding(hold, async () => {
 		validCausedBy(snapshot);
 		if (handedBack(snapshot.body)) {
-			await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`, {
-				method: "PATCH",
-				body: { body: withoutHandBack(snapshot.body) },
-			});
+			await updatePull(labels.github, snapshot.id, { title: null, body: withoutHandBack(snapshot.body) });
 		}
 		await markReady();
 	});
@@ -440,7 +438,7 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 		return { label: event.label, token };
 	}
 	held(snapshot, token);
-	await labels.remove(event.label);
+	await labels.remove(snapshot);
 	return { label: event.label, token };
 }
 
@@ -531,30 +529,44 @@ function holder(snapshot: Snapshot, label: string, now: number): string {
 /** One PR's labels on GitHub. */
 class Labels {
 	readonly github: GitHub;
-	/** The PR's REST path as an issue, where its labels live. */
-	readonly issue: string;
 
 	constructor(
 		private readonly pr: PullRequest,
 		deps: GitHubDependencies,
 	) {
 		this.github = new GitHub(deps);
-		this.issue = `${repositoryPath(pr)}/issues/${pr.number}`;
 	}
 
-	read(): Promise<Snapshot> {
+	read() {
 		return readSnapshot(this.github, this.pr);
 	}
 
-	async add(label: string): Promise<void> {
-		await this.github.request(`${this.issue}/labels`, { body: { labels: [label] } });
+	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
+		let label = snapshot.labelId;
+		if (label === null) {
+			const data = await this.github.graphql(
+				`mutation($repository: ID!, $name: String!) {
+					createLabel(input: { repositoryId: $repository, name: $name, color: "5319E7" }) { label { id } }
+				}`,
+				{ repository: snapshot.repositoryId, name: ACTIVE_LABEL },
+			);
+			label = string(object(object(data.createLabel).label).id);
+		}
+		await this.github.graphql(
+			`mutation($id: ID!, $label: ID!) {
+				addLabelsToLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
+			}`,
+			{ id: snapshot.id, label },
+		);
 	}
 
-	/** Remove `label`; one already gone is fine. */
-	async remove(label: string): Promise<void> {
-		await this.github.request(`${this.issue}/labels/${encodeURIComponent(label)}`, {
-			method: "DELETE",
-			allow: [404],
-		});
+	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
+		if (snapshot.labelId === null) throw new Error("held label missing from repository");
+		await this.github.graphql(
+			`mutation($id: ID!, $label: ID!) {
+				removeLabelsFromLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
+			}`,
+			{ id: snapshot.id, label: snapshot.labelId },
+		);
 	}
 }

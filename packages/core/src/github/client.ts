@@ -533,10 +533,10 @@ export class GitHub extends GitHubReader {
 
 	/**
 	 * Run a GraphQL query, or a mutation: it repeats only once its effect is confirmed missing, and one
-	 * confirmed to have taken effect returns no data.
+	 * confirmed to have taken effect returns the payload its caller needs.
 	 */
-	override graphql(query: string, variables: ObjectValue): Promise<ObjectValue> {
-		return this.operate(query, variables, this.mutationRepeat(query, variables));
+	override async graphql(query: string, variables: ObjectValue): Promise<ObjectValue> {
+		return this.operate(query, variables, await this.mutationRepeat(query, variables));
 	}
 
 	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
@@ -584,12 +584,72 @@ export class GitHub extends GitHubReader {
 	}
 
 	/**
-	 * Repeat a query; confirm a pull request mutation `PULL_MUTATIONS` knows; never repeat another.
+	 * Repeat queries and confirm known mutations before retrying. Never repeat an unknown mutation.
 	 * One pinned to `expectedHeadOid` is confirmed only at that head; at any other, its repeat gets
 	 * GitHub's refusal for the caller.
 	 */
-	private mutationRepeat(query: string, variables: ObjectValue): Repeat {
+	private async mutationRepeat(query: string, variables: ObjectValue): Promise<Repeat> {
 		if (!mutates(query)) return true;
+		const operation = /^\s*mutation\b[^{]*\{\s*(\w+)\s*\(/.exec(query)?.[1];
+		if (operation === "createLabel") {
+			return async () => {
+				const data = await this.graphql(
+					`query($repository: ID!, $name: String!) { node(id: $repository) { ... on Repository { label(name: $name) { id } } } }`,
+					variables,
+				);
+				const label = object(data.node).label;
+				if (label !== null) return Response.json({ data: { createLabel: { label } } });
+			};
+		}
+		if (operation === "addComment") {
+			// Anchor the read before posting so an older identical comment never confirms this write.
+			const id = string(variables.id);
+			const before = await this.graphql(
+				`query($id: ID!) { node(id: $id) { ... on PullRequest { comments(last: 1) { pageInfo { endCursor } } } } }`,
+				{ id },
+			);
+			const cursor = object(object(object(before.node).comments).pageInfo).endCursor;
+			return async () => {
+				let after = cursor === null ? null : string(cursor);
+				for (;;) {
+					const data = await this.graphql(
+						`query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest {
+									comments(first: 100, after: $after) { nodes { body url } pageInfo { hasNextPage endCursor } }
+						} } }`,
+						{ id, after },
+					);
+					const comments = object(object(data.node).comments);
+					const node = array(comments.nodes).find((comment) => comment.body === variables.body);
+					if (node) return Response.json({ data: { addComment: { commentEdge: { node } } } });
+					const page = object(comments.pageInfo);
+					if (page.hasNextPage === false) return;
+					after = string(page.endCursor);
+				}
+			};
+		}
+		if (operation === "addLabelsToLabelable" || operation === "removeLabelsFromLabelable") {
+			const label = string(variables.label);
+			return this.confirmPull(
+				string(variables.id),
+				"labels(first:100){nodes{id} pageInfo{hasNextPage}}",
+				(pull) => {
+					const labels = object(pull.labels);
+					const present = array(labels.nodes).some((node) => node.id === label);
+					if (!present && object(labels.pageInfo).hasNextPage !== false)
+						throw new Error("cannot confirm label change from a partial label list");
+					return present === (operation === "addLabelsToLabelable");
+				},
+			);
+		}
+		if (operation === "updatePullRequest") {
+			return this.confirmPull(
+				string(variables.id),
+				"title body",
+				(pull) =>
+					(variables.title === undefined || pull.title === variables.title) &&
+					(variables.body === undefined || pull.body === variables.body),
+			);
+		}
 		const call = /^\s*mutation\b[^{]*\{\s*(\w+)\s*\(\s*input:\s*\{\s*pullRequestId:\s*\$(\w+)\b/.exec(query);
 		const effect = call && Object.hasOwn(PULL_MUTATIONS, call[1]) ? PULL_MUTATIONS[call[1]] : undefined;
 		const id = call && variables[call[2]];
@@ -610,6 +670,20 @@ export class GitHub extends GitHubReader {
 			return landed(pull) ? Response.json({ data: {} }) : undefined;
 		};
 	}
+}
+
+/** Update only the supplied fields, leaving omitted fields unchanged. */
+export async function updatePull(
+	github: GitHub,
+	id: string,
+	{ title, body }: { title: string | null; body: string | null },
+): Promise<void> {
+	await github.graphql(
+		`mutation($id: ID!, $title: String, $body: String) {
+			updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { clientMutationId }
+		}`,
+		{ id, title: title ?? undefined, body: body ?? undefined },
+	);
 }
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
@@ -670,6 +744,7 @@ function landingOutcome(pull: ObjectValue, head: string, action: LandingMutation
  * they do. Each takes its pull request as `pullRequestId`.
  */
 const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue): boolean }> = {
+	closePullRequest: { fields: "closed", landed: (pull) => pull.closed === true },
 	mergePullRequest: { fields: "merged", landed: (pull) => pull.merged === true },
 	enqueuePullRequest: {
 		fields: "merged mergeQueueEntry { state }",
