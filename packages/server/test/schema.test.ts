@@ -91,13 +91,20 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+	expect(
+		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
+	).toEqual([]);
+	expect(
+		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
+			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
+});
+
+test("the host metrics migration can run twice", async () => {
 	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
 	for (const statement of statements(sql)) await exec(db, statement);
-	expect(
-		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
-			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
-	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
