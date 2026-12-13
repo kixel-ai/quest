@@ -277,10 +277,18 @@ if (pid ? !fs.existsSync(pid) : ready) {
 	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
 	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 	if (pid) {
+		const published = process.env.FAKE_HANG_READY;
 		if (ready) fs.readFileSync(ready + ".waiting");
-		else slowExit();
+		else if (!published) slowExit();
 		fs.writeFileSync(pid, String(process.pid));
-		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
+		if (published) {
+			// Its open blocks until the test reads, so the handler comes after it: a SIGTERM then, as from a test that
+			// timed out, still ends it.
+			const fd = fs.openSync(published, "w");
+			if (!ready) slowExit();
+			fs.writeSync(fd, String(process.pid));
+			fs.closeSync(fd);
+		}
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
