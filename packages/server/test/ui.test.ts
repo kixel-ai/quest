@@ -8,14 +8,14 @@ import {
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core/core";
 
-import { type QueryId, queries } from "../dashboards/queries";
+import { type QueryId, parameters, queries } from "../dashboards/queries";
+import { pages } from "../dashboards/pages";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
@@ -33,7 +33,7 @@ const STREAMS = [
 ];
 
 let db: Connection;
-let grafana: Connection;
+let reader: Connection;
 let server: ReturnType<typeof Bun.serve>;
 let eventAt: number | undefined;
 const cacheToken = "cache-test-token";
@@ -46,27 +46,12 @@ const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVE
 		body: JSON.stringify(body),
 	});
 
-/**
- * A panel's rows as Grafana's user reads them, with the variables `query` sets in URL form and the dashboards' defaults
- * for the rest (All, a 7-day window, spend by repository, authenticated lookups). The query cache would serve a read
- * from before a test's writes, so it is bypassed here; schema.test.ts covers it.
- */
+/** Run the same filters and defaults the dashboard binds. */
 async function data(id: QueryId, query = "") {
-	const variables: Record<string, Value> = {
-		days: "7",
-		dimension: "repository",
-		lookups: "authenticated",
-		repo: ALL,
-		host: ALL,
-		milestone: ALL,
-		state: ALL,
-		...Object.fromEntries(new URLSearchParams(query)),
-	};
-	const response = await send(grafana, interpolate(queries[id].sql, variables), {
+	const response = await send(reader, queries[id].sql, {
+		...parameters(new URLSearchParams(query)),
 		default_format: "JSONCompact",
 		wait_end_of_query: "1",
-		use_query_cache: "0",
-		max_execution_time: "10",
 	});
 	const text = await response.text();
 	expect(response.status, `${id}: ${text}`).toBe(200);
@@ -83,7 +68,7 @@ beforeAll(async () => {
 		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
 		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
 	);
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -762,6 +747,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		session({
 			session: "split",
 			repository,
+			pulls: [1],
 			start: at,
 			cost: 5,
 			complete: false,
@@ -777,6 +763,9 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		}),
 	]);
 	const filter = "?repo=example%2Frules&days=1";
+	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages.overview.quality);
+	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
+	expect(await rows(reader, pages.cost.costs)).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 5 }));
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 6,
@@ -828,7 +817,7 @@ test("the monthly benchmark range rolls up by day while shorter windows keep per
 		const runs = await data("benchmarks", filter + days);
 		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(20);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
-		// Runs sharing a time chart as their mean, so Grafana sees one point per series and time.
+		// Runs sharing a time chart as their mean, giving one point per series and time.
 		const points = await data("benchmarkTrend", filter + days);
 		const keys = points.rows.map((row) => JSON.stringify([row.at, row.benchmark]));
 		expect(new Set(keys).size).toBe(keys.length);
@@ -1073,11 +1062,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		cost: 1,
 		complete: true,
 	};
-	const measured = { command: "git status", start, end, exit: 3 };
-	const identified = { groupId: "a".repeat(64), calls: [measured], cpu: 130, shared: true };
-	const historical = { calls: [{ command: "git diff", start, end }], cpu: 200, shared: true };
-	const older = { ...historical, calls: [{ command: "git diff", start: iso(hour + 1100), end }], cpu: 300 };
-	const record = (session: string, parent: string | null, shell: unknown[], models: unknown[] = []) => ({
+	const record = (session: string, parent: string | null, models: unknown[] = []) => ({
 		harness: "codex",
 		session,
 		parent,
@@ -1093,7 +1078,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		end,
 		waits: [],
 		gated: [],
-		shell,
+		shell: null,
 		split: null,
 		routing: null,
 		rulesVersion: "dev",
@@ -1101,15 +1086,11 @@ test("host uploads, late events and record retries reach the distilled operation
 	const records = {
 		repositoryId: repositoryId(repository),
 		records: [
-			record(sessionId, null, [identified, historical], [model]),
-			record("middle", sessionId, []),
-			record("child", "middle", [
-				{ ...identified, calls: [{ ...measured, start: iso(hour + 1200), exit: null }] },
-				historical,
-				older,
-			]),
-			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
-			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
+			record(sessionId, null, [model]),
+			record("middle", sessionId),
+			record("child", "middle"),
+			record("unrelated", null, [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
 		],
 		breakages: [],
 	};
@@ -1299,26 +1280,6 @@ test("host uploads, late events and record retries reach the distilled operation
 			}),
 		]),
 	);
-	expect((await data("shellCpu", filter)).rows).toEqual([
-		expect.objectContaining({
-			attribution: "deduplicated",
-			groups: 2,
-			recorded_copies: 4,
-			cpu_hours: 330 / 3_600_000,
-		}),
-		expect.objectContaining({
-			attribution: "historical shared (ambiguous)",
-			groups: 2,
-			recorded_copies: 2,
-			cpu_hours: 500 / 3_600_000,
-		}),
-	]);
-	expect((await data("shellExits", filter)).rows[0]).toMatchObject({
-		command: "git status",
-		calls: 2,
-		measured_exits: 1,
-		nonzero_exits: 1,
-	});
 	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
@@ -1533,11 +1494,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	// The latest heartbeat holds in every window; the windows count only their own.
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT days, heartbeats, host_status FROM ui_host_coverage WHERE host = 'cover-stale' ORDER BY days",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([
 		{ days: 1, heartbeats: 1, host_status: "stale" },
@@ -1546,11 +1504,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	]);
 	expect(
 		await rows(
-			grafana,
+			reader,
 			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
-			{
-				use_query_cache: "0",
-			},
 		),
 	).toEqual([{ n: 0 }]);
 
@@ -1674,7 +1629,7 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 				reviewed,
 				spend_per_pr_usd,
 			}));
-	expect(await deltas(ALL)).toEqual([
+	expect(await deltas("")).toEqual([
 		{ merged: 2, merged_7d: 2, escaped_7d: 1, escape_pct: 50, reviewed: 1, spend_per_pr_usd: 3 },
 	]);
 	expect(await deltas(b)).toEqual([

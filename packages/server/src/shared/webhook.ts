@@ -3,6 +3,7 @@ import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/qu
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
+import { issueEvent } from "./issues";
 import { identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
 /** GitHub’s maximum delivery size in bytes. */
@@ -143,6 +144,8 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 			await pullEvent(config.db, payload, event, delivery);
 			config.culprits();
 		}
+	} else if (event === "issues") {
+		await issueEvent(config.db, object(JSON.parse(bytes.toString("utf8"))));
 	} else if (event === "repository") {
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
