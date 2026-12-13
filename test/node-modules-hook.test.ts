@@ -3,6 +3,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
@@ -10,7 +11,7 @@ import { tempDir } from "./fixture";
 
 // The hook and the stubs are shell scripts.
 const posix = process.platform !== "win32";
-const HOOK = join(import.meta.dir, "..", "nix", "node-modules-hook.sh");
+const HOOK = fileURLToPath(new URL("../nix/node-modules-hook.sh", import.meta.url));
 
 /** A quest checkout with no node_modules, and a PATH directory whose `bun` logs and installs, or fails on $BUN_FAIL. */
 function setup() {
