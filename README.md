@@ -1902,7 +1902,10 @@ exits only warns, and leaves the command's charge as it was.
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
 `quest usage`) also records `waited`: the milliseconds its admission waited in
 the queue for room in the CPU budget (`queue`) and, once there was room, for
-`memory`. It stays on the host and is left out of session records.
+`memory`. The gate counts from the first blocking reason until admission or
+interruption, excluding setup and cleanup. An uncontended run has all zeros.
+The current gate always reports zero for `load`. Session records omit the
+split. With host metrics enabled, the gate also uploads it with the run.
 
 A user's admissions on one host are recorded under
 `~/.cache/quest/admissions-v4/<hostname>`, whatever the caller's environment or

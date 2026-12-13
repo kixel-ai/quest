@@ -39,7 +39,7 @@ import {
 import { stubbed } from "./job";
 import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
+import { type CommandMetrics, type GateWaited, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
@@ -852,6 +852,8 @@ export interface Wait {
 
 /** How `admit` waits for one caller. */
 export interface AdmitOptions {
+	/** Accumulates wait intervals even when admission is interrupted. */
+	waited?: Waited;
 	/** Told each time the caller waits, with what holds it. */
 	waiting?: (wait: Wait) => void;
 	/** How the caller is admitted; `queue` when omitted. */
@@ -951,7 +953,15 @@ export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
-	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits), tmpfs, group }: AdmitOptions = {},
+	{
+		waiting,
+		waited = { queue: 0, memory: 0 },
+		lane = "queue",
+		tier = "start",
+		charge = coldCharge(limits),
+		tmpfs,
+		group,
+	}: AdmitOptions = {},
 ): Promise<{ id: string; admission: Admission; waited: Waited; expires: boolean }> {
 	// An idle head still needs one command's memory beside its uncut cap, so a larger cap could never start.
 	if (tmpfs !== undefined && tmpfs + commandMemory(limits.memory) > limits.memory)
@@ -960,7 +970,14 @@ export async function admit(
 		);
 	const id = randomUUID();
 	let admission: Admission | undefined;
-	const waited: Waited = { queue: 0, memory: 0 };
+	// Keep the last reason through retries, including a lost publish after the final sleep.
+	let interval: { reason: Waiting; start: number } | undefined;
+	const transition = (reason?: Waiting) => {
+		if (interval?.reason === reason) return;
+		const now = Math.round(host.now());
+		if (interval) waited[interval.reason] += Math.max(0, now - interval.start);
+		interval = reason === undefined ? undefined : { reason, start: now };
+	};
 	const self = {
 		pid: process.pid,
 		start: processStart(process.pid),
@@ -1047,11 +1064,10 @@ export async function admit(
 			admission = entry;
 			return true;
 		}
+		transition(reason);
 		waiting?.({ reason, ahead: ahead.length, queued: queued.length, running: admitted.length });
 		// Only a publish can make room in the queue; a memory waiter would spend a reading, a spawn on macOS, per publish.
 		await host.sleep(POLL_MS, signal, reason === "queue" ? ledger.version : undefined);
-		// A clock stepped backward measures no wait.
-		waited[reason] += Math.max(0, host.now() - now);
 		return false;
 	};
 
@@ -1060,10 +1076,9 @@ export async function admit(
 			signal.throwIfAborted();
 			if (await turn()) return { id, admission: admission!, waited, expires: self.start === undefined };
 		}
-	} catch (error) {
-		// A cancelled caller leaves the queue at once, rather than once its gate ends.
-		release(host, id);
-		throw error;
+	} finally {
+		transition();
+		if (!admission) release(host, id);
 	}
 }
 
@@ -1515,7 +1530,7 @@ interface Observed {
 	cpu?: number | null;
 	waitReason?: Waiting;
 	/** What its admission waited on. */
-	waited?: Waited;
+	waited?: GateWaited;
 	resources?: Partial<CommandMetrics>;
 	/** The most working set a sample of the command's scope saw, where its owner sampled one. */
 	workingSet?: number | null;
@@ -1609,6 +1624,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 									admitted,
 									end: ended,
 									waitReason: observed.waitReason ?? null,
+									...(observed.waited && { waited: observed.waited }),
 									exit: status,
 									cancelled: cancel.signal.aborted,
 									...commandMetrics(resources),
@@ -1673,17 +1689,18 @@ async function gated(
 			const limits = hostLimits(undefined, usableMemory(user));
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
-			const { id, admission, waited, expires } = await admit(limits, host, cancel.signal, {
+			observed.waited = { load: 0, queue: 0, memory: 0 };
+			const { id, admission, expires } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
 				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
 				charge: charge(recent, coldCharge(limits)),
+				waited: observed.waited,
 				...(tmpfs !== undefined && { tmpfs: tmpfs.size, group }),
 			});
 			learned = deadline(recent);
 			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();
-			observed.waited = waited;
 		} catch (error) {
 			if (cancel.signal.aborted) return cancelled(cancel.signal);
 			throw error;
