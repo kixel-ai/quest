@@ -28,6 +28,7 @@ import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/ques
 import {
 	currentChecks,
 	updatePull,
+	WRITE,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -544,29 +545,17 @@ class Labels {
 	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
 		let label = snapshot.labelId;
 		if (label === null) {
-			const data = await this.github.graphql(
-				`mutation($repository: ID!, $name: String!) {
-					createLabel(input: { repositoryId: $repository, name: $name, color: "5319E7" }) { label { id } }
-				}`,
-				{ repository: snapshot.repositoryId, name: ACTIVE_LABEL },
-			);
+			const data = await this.github.graphql(WRITE.createLabel, {
+				repository: snapshot.repositoryId,
+				name: ACTIVE_LABEL,
+			});
 			label = string(object(object(data.createLabel).label).id);
 		}
-		await this.github.graphql(
-			`mutation($id: ID!, $label: ID!) {
-				addLabelsToLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
-			}`,
-			{ id: snapshot.id, label },
-		);
+		await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
 	}
 
 	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
 		if (snapshot.labelId === null) throw new Error("held label missing from repository");
-		await this.github.graphql(
-			`mutation($id: ID!, $label: ID!) {
-				removeLabelsFromLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
-			}`,
-			{ id: snapshot.id, label: snapshot.labelId },
-		);
+		await this.github.graphql(WRITE.removeLabelsFromLabelable, { id: snapshot.id, label: snapshot.labelId });
 	}
 }

@@ -13,6 +13,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import {
 	updatePull,
+	WRITE,
 	GitHub,
 	type GitHubDependencies,
 	object,
@@ -76,12 +77,7 @@ export class GitHubWrites implements ForgeWrites {
 
 	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
-			const data = await this.#github.graphql(
-				`mutation($id: ID!, $body: String!) {
-					addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
-				}`,
-				{ id: await this.#id(pull), body },
-			);
+			const data = await this.#github.graphql(WRITE.addComment, { id: await this.#id(pull), body });
 			return string(object(object(object(data.addComment).commentEdge).node).url);
 		}
 		await this.#thread(pull, thread);

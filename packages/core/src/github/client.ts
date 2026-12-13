@@ -590,8 +590,7 @@ export class GitHub extends GitHubReader {
 	 */
 	private async mutationRepeat(query: string, variables: ObjectValue): Promise<Repeat> {
 		if (!mutates(query)) return true;
-		const operation = /^\s*mutation\b[^{]*\{\s*(\w+)\s*\(/.exec(query)?.[1];
-		if (operation === "createLabel") {
+		if (query === WRITE.createLabel) {
 			return async () => {
 				const data = await this.graphql(
 					`query($repository: ID!, $name: String!) { node(id: $repository) { ... on Repository { label(name: $name) { id } } } }`,
@@ -601,7 +600,7 @@ export class GitHub extends GitHubReader {
 				if (label !== null) return Response.json({ data: { createLabel: { label } } });
 			};
 		}
-		if (operation === "addComment") {
+		if (query === WRITE.addComment) {
 			// Anchor the read before posting so an older identical comment never confirms this write.
 			const id = string(variables.id);
 			const before = await this.graphql(
@@ -627,7 +626,7 @@ export class GitHub extends GitHubReader {
 				}
 			};
 		}
-		if (operation === "addLabelsToLabelable" || operation === "removeLabelsFromLabelable") {
+		if (query === WRITE.addLabelsToLabelable || query === WRITE.removeLabelsFromLabelable) {
 			const label = string(variables.label);
 			return this.confirmPull(
 				string(variables.id),
@@ -637,11 +636,11 @@ export class GitHub extends GitHubReader {
 					const present = array(labels.nodes).some((node) => node.id === label);
 					if (!present && object(labels.pageInfo).hasNextPage !== false)
 						throw new Error("cannot confirm label change from a partial label list");
-					return present === (operation === "addLabelsToLabelable");
+					return present === (query === WRITE.addLabelsToLabelable);
 				},
 			);
 		}
-		if (operation === "updatePullRequest") {
+		if (query === WRITE.updatePullRequest) {
 			return this.confirmPull(
 				string(variables.id),
 				"title body",
@@ -672,18 +671,32 @@ export class GitHub extends GitHubReader {
 	}
 }
 
+/** Exact mutation documents whose variable and result shapes the retry checks rely on. */
+export const WRITE = {
+	createLabel: `mutation($repository: ID!, $name: String!) {
+		createLabel(input: { repositoryId: $repository, name: $name, color: "5319E7" }) { label { id } }
+	}`,
+	addLabelsToLabelable: `mutation($id: ID!, $label: ID!) {
+		addLabelsToLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
+	}`,
+	removeLabelsFromLabelable: `mutation($id: ID!, $label: ID!) {
+		removeLabelsFromLabelable(input: { labelableId: $id, labelIds: [$label] }) { clientMutationId }
+	}`,
+	addComment: `mutation($id: ID!, $body: String!) {
+		addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
+	}`,
+	updatePullRequest: `mutation($id: ID!, $title: String, $body: String) {
+		updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { clientMutationId }
+	}`,
+};
+
 /** Update only the supplied fields, leaving omitted fields unchanged. */
 export async function updatePull(
 	github: GitHub,
 	id: string,
 	{ title, body }: { title: string | null; body: string | null },
 ): Promise<void> {
-	await github.graphql(
-		`mutation($id: ID!, $title: String, $body: String) {
-			updatePullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { clientMutationId }
-		}`,
-		{ id, title: title ?? undefined, body: body ?? undefined },
-	);
+	await github.graphql(WRITE.updatePullRequest, { id, title: title ?? undefined, body: body ?? undefined });
 }
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */

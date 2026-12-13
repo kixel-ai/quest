@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -226,17 +227,14 @@ describe("TTL", () => {
 		expect(sent).toEqual([null, '"c"']);
 	});
 
-	test("a collaborator permission read revalidates every time, so a downgrade counts at once", async () => {
+	test("a collaborator permission read bypasses the cache, so a downgrade counts at once", async () => {
 		const cache = diskResponseCache(directory());
-		const { github, sent } = client(cache, [
-			json({ permission: "write" }, { etag: '"w"' }),
-			json({ permission: "read" }, { etag: '"r"' }),
-		]);
+		const { github, sent } = client(cache, [collaborator("rabbit", "write"), collaborator("rabbit", "read")]);
 		const reviewer = { login: "rabbit", bot: false, association: "COLLABORATOR" };
 		const project = { owner: "example", repo: "project" };
 		expect(await canPush(github, project, reviewer)).toBe(true);
 		expect(await canPush(github, project, reviewer)).toBe(false);
-		expect(sent).toEqual([null, '"w"']);
+		expect(sent).toEqual([null, null]);
 	});
 });
 
