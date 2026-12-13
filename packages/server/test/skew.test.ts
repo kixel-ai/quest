@@ -15,7 +15,7 @@ import {
 	load,
 	skew,
 } from "../scripts/skew";
-import { PARSERS, PATHS } from "../src/wire";
+import { type Body, PARSERS, PATHS } from "../src/wire";
 import { CANONICAL, NOW, PAYLOADS, type Variants } from "./wire";
 
 /** A tree's wire from endpoint-keyed tables, by default this tree's. */
@@ -45,13 +45,24 @@ const tolerating =
 		});
 	};
 
+/** What the parser returns for a payload: a quota sample that leaves `grant_claim` out reads as a null claim. */
+const parsed = (endpoint: keyof typeof PAYLOADS, payload: unknown) =>
+	endpoint === "subscription-quota"
+		? {
+				samples: (payload as Body<"subscription-quota">).samples.map((s) => ({
+					...s,
+					grant_claim: s.grant_claim ?? null,
+				})),
+			}
+		: payload;
+
 describe("payloads", () => {
 	test.each(Object.keys(PAYLOADS) as (keyof typeof PAYLOADS)[])(
 		"%s parse whole under this tree's parser",
 		(endpoint) => {
 			for (const payload of PAYLOADS[endpoint]) {
 				const parse = PARSERS[endpoint] as Parse;
-				expect(parse(JSON.parse(JSON.stringify(payload)), NOW)).toEqual(payload);
+				expect(parse(JSON.parse(JSON.stringify(payload)), NOW)).toEqual(parsed(endpoint, payload));
 			}
 		},
 	);

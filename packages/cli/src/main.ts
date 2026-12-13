@@ -468,7 +468,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
-				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. When none of " +
+				"these four variables is set, each run rereads them from $XDG_CONFIG_HOME/quest/task-cache.json " +
+				'(owner-only {"url", "fallback_url", "read_token", "write_token"}, only url required), so replacing the ' +
+				"file rotates tokens; mount its directory, not the file, into containers so replacements show. " +
 				"--no-cache bypasses all caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
 				"and uses the remote cache for reads only. " +
@@ -605,7 +608,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
 				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
 				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
-				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+				"both files and bind only on a trusted network such as Tailscale. Clients take the URL and tokens from " +
+				"QUEST_TASK_CACHE_URL, its token, and fallback variables or $XDG_CONFIG_HOME/quest/task-cache.json; " +
+				"see quest test --help.",
 		)
 		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
 		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
@@ -1953,7 +1958,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
-				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
+				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds, v_pr_review_coverage) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",
@@ -2384,12 +2389,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"credential in the environment, since the host set them, and reviews on the stored login. A logged-out error names the profile it checked, " +
 				"CLAUDE_CONFIG_DIR or CODEX_HOME, or the default when unset, and any gateway or provider.\n\n" +
 				"Every turn reviews only the branch's own change, from the merge base of HEAD with the base's tip, so " +
-				"a branch behind its base draws no findings on the base's newer code. The first round runs the " +
-				"reviewer's own review (`codex exec review` with custom instructions, or Claude Code's " +
-				"`/code-review <effort> <merge-base>...HEAD` with text after it), given the range, Quest's shared review rules, the base's REVIEW.md, if " +
-				"any (which adds to them and takes precedence), and any responses up front, then resumes that session " +
-				"for one turn that reports the review in one " +
-				"JSON schema without reading anything again. Each finding is high, medium, or low, its body ending with the " +
+				"a branch behind its base draws no findings on the base's newer code. The first round gives each reviewer " +
+				"the range, Quest's shared review rules, the base's REVIEW.md, if any (which adds to them and takes precedence), " +
+				"and any responses up front. `codex exec --output-schema` reads and reports in one turn. Claude Code runs " +
+				"`/code-review <effort> <merge-base>...HEAD` and reports in the same session without reading again. " +
+				"Both must confirm they reviewed this head. Quest rejects empty output and JSON verdicts with missing, " +
+				"invalid or negative confirmation or a zero score without findings. Nonempty prose and other schema errors " +
+				"get one repair turn in the same session under the same confirmation rule. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
 				"the last round's findings, required while that round reported any; the reply settles each of those " +
@@ -3176,8 +3182,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"calls there that break a rule a program can check: a push without an " +
 				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a gated command it started runs in the background, and " +
-				"so does `quest wait`, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"SubagentStop refuse to end an agent's turn while a gated command or `quest wait` it started runs in the " +
+				"background, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
 				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
@@ -3280,7 +3286,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"that the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
 				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +

@@ -983,16 +983,18 @@ test.each([
 	// Print mode holds like any unattended session.
 	const entry = (CLAUDE_CODE_ENTRYPOINT: string) => ({ ...deps, env: { ...deps.env, CLAUDE_CODE_ENTRYPOINT } });
 	expect(JSON.parse(hook(ungated, entry("sdk-cli"))).reason).toContain(wait.command);
+	expect(JSON.parse(hook(stop, entry("sdk-cli"))).reason).toContain(gate.command);
 	for (const attended of ["cli", "t3-code"].map(entry)) {
+		// A subagent's background commands stop when it ends, even in an attended session.
 		if (event === "SubagentStop") {
-			expect(JSON.parse(hook(ungated, attended)).reason).toContain(wait.command);
+			const held = JSON.parse(hook(stop, attended)).reason;
+			expect(held).toContain(gate.command);
+			expect(held).toContain(wait.command);
 			continue;
 		}
-		// An attended session's Stop ends on waits, since the harness wakes it when each ends.
-		const ends = JSON.parse(hook(stop, attended)).reason;
-		expect(ends).toContain(gate.command);
-		for (const task of [admit, wait, rooted]) expect(ends).not.toContain(task.command);
-		expect(hook(ungated, attended)).toBe("");
+		// An attended session's Stop ends on long gates and waits, since the harness wakes it when each ends.
+		expect(hook(stop, attended)).toBe("");
+		expect(hook({ ...stop, [key]: "" }, attended)).toBe("");
 	}
 });
 

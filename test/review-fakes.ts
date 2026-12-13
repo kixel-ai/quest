@@ -60,7 +60,7 @@ const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
 	reason: "Checked against the head.",
 }));
-let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
+let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
@@ -126,7 +126,7 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
  * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
@@ -341,8 +341,9 @@ const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
 const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
 const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
-	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
-	message("Found an off-by-one.");
+	// Native review reports only the parent ID. Its child reads the diff and returns a summary.
+	event({ type: "thread.started", thread_id: "parent" });
+	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
 	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
@@ -350,11 +351,13 @@ if (argv[1] === "review") {
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
-	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
+	const threadId = argv[1] === "resume" ? process.env.FAKE_REPAIR_SESSION ?? argv.at(-2)
+		: stdin.startsWith("The branch is now at ") ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : "thread-1";
 	event({ type: "thread.started", thread_id: threadId });
 	message("Checking the findings.");
 	${REPLY}
-	message(reply);
+	message(threadId === "parent" ? JSON.stringify({ reviewed: false, score: 9, rationale: "No reads.", findings: [] })
+		: process.env.FAKE_CODEX_REPLY ?? reply);
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,

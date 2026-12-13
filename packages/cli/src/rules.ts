@@ -96,21 +96,29 @@ export interface StopInput {
 }
 
 /**
- * Only gated commands hold an attended turn. Admission can run in the background.
- * Unattended turns also wait for `quest wait` because Claude Code stops their
- * background work on exit. Claude lists tasks from the whole session, so use
- * the transcript to identify this agent's tasks. Without one, count all gated
- * commands but avoid holding a turn for another agent's potentially long wait.
+ * The `quest gate <command>` and `quest wait` commands still running in the
+ * background that the agent ending its turn started, in a repository that uses
+ * Quest, for a turn whose background commands end with it, as a subagent's or a
+ * headless session's do, so ending on one loses its result (a session someone
+ * attends keeps them across turns and wakes when each ends). Admission can run
+ * in the background. Claude Code lists the whole session's background work,
+ * subagents' included, so a command counts as this agent's when its transcript
+ * holds the ID Claude Code gave the command on backgrounding it (`ID: <id>`).
+ * Without a transcript, every gated command counts, since losing one loses a
+ * whole build, but no wait does, since another agent's could hold this one for
+ * hours. Claude Code lists a command only while it runs, so a refusal lasts no
+ * longer than the command. Input without the list, from a Claude Code older
+ * than it, has none.
  */
-export function runningTasks(input: StopInput, waits: boolean): string[] {
-	const held = (input.background_tasks ?? []).flatMap((task) => {
+export function runningTasks(input: StopInput): string[] {
+	const running = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate" && gateBoundary(call, 1) !== null);
 		const blocking = calls.some((call) => call[0] === "wait");
-		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
+		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
-	if (held.length === 0 || !usesQuest(input.cwd)) return [];
+	if (running.length === 0 || !usesQuest(input.cwd)) return [];
 	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;
 	let transcript: string | undefined;
 	try {
@@ -118,7 +126,7 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	return held
+	return running
 		.filter((task) => (transcript === undefined ? task.gate : transcript.includes(`ID: ${task.id}`)))
 		.map((task) => task.command);
 }
