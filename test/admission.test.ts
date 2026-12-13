@@ -261,8 +261,8 @@ async function simulate(backpressure: boolean) {
 test("in a mixed workload, backpressure completes as many checks with a shorter tail queue wait", async () => {
 	const bounded = await simulate(true);
 	const unbounded = await simulate(false);
-	// Both keep the CPU budget full (236 checks each); only the queue's length differs. Agents already admitted still
-	// queue their later checks, so the tail shrinks about threefold (30 against 95 minutes) rather than vanishing.
+	// Both keep the CPU budget full; only the queue's length differs. Agents already admitted still queue their later
+	// checks, so the tail shrinks severalfold rather than vanishing.
 	expect(bounded.completed).toBeGreaterThanOrEqual(unbounded.completed);
 	expect(bounded.tail).toBeLessThan(unbounded.tail / 2);
 });

@@ -71,6 +71,7 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 	const started = deps.agents.now();
 	const waited: Waited = { memory: 0, queue: 0 };
 	const shown = new Set<keyof Waited>();
+	let last: keyof Waited = "memory";
 	try {
 		for (;;) {
 			signal.throwIfAborted();
@@ -99,13 +100,18 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 				shown.add(reason);
 				deps.notice(NOTICES[reason]);
 			}
-			await deps.agents.sleep(AGENT_POLL_MS, signal);
-			// A clock stepped backward measures no wait.
-			waited[reason] += Math.max(0, deps.agents.now() - now);
+			last = reason;
+			try {
+				await deps.agents.sleep(AGENT_POLL_MS, signal);
+			} finally {
+				// Counted even when cancelled mid-sleep. A clock stepped backward measures no wait.
+				waited[reason] += Math.max(0, deps.agents.now() - now);
+			}
 		}
 	} finally {
-		if (shown.size > 0)
-			await deps.waited?.(started, deps.agents.now(), waited.queue > waited.memory ? "queue" : "memory");
+		// What held the wait longest, or on a tie, as a wait cancelled before any time passed, what held it last.
+		const reason = waited.queue === waited.memory ? last : waited.queue > waited.memory ? "queue" : "memory";
+		if (shown.size > 0) await deps.waited?.(started, deps.agents.now(), reason);
 	}
 }
 
