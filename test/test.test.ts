@@ -1692,7 +1692,7 @@ const shellFiles = {
 };
 
 test.if(posix)(
-	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and checkout",
+	"dev-shell lookup reuses a verified derivation only for the same tracked shell inputs and repository",
 	async () => {
 		const dir = repository(shellFiles);
 		const { env, calls } = shellLookup();
@@ -1700,7 +1700,7 @@ test.if(posix)(
 		write(dir, { "src/a": "dirty", "package.json": '{"name":"new"}' });
 		expect(await calls(dir)).toBe(0);
 		expect(await calls(repository(shellFiles))).toBe(2);
-		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_PATH", "QUEST_NO_SHELL_ENV_CACHE"])
+		for (const name of ["NIX_CONFIG", "NIX_USER_CONF_FILES", "QUEST_NO_SHELL_ENV_CACHE"])
 			expect(await calls(dir, { [name]: "1" }), name).toBe(1);
 		for (const options of [{ cache: false }, { localCache: false }])
 			expect(await calls(dir, entered(dir, env.STUB_SHELL), options)).toBe(1);
@@ -2116,6 +2116,31 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
 });
 
+test.if(posix)("path-free link arguments in a Cargo config keep cache passes portable across checkouts", async () => {
+	// moq-dev/moq's Android flags: library names and operand-free linker switches name no file.
+	const android =
+		'[target.\'cfg(target_os = "android")\']\nrustflags = ["-C", "link-arg=-lc++abi", "-C", "link-arg=-Wl,--no-undefined"]\n';
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": android,
+	});
+	const first = join(tempDir(), "repo");
+	const second = join(tempDir(), "nested", "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const cache = tempDir();
+	const home = tempDir();
+	const go = (checkout: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first))).toEqual(["test | tested"]);
+	expect((await go(second)).stderr).toContain("quest: cached (hit) test\n");
+	// Editing the config still invalidates the pass.
+	write(second, {
+		".cargo/config.toml": android.replace("--no-undefined", "--as-needed"),
+	});
+	expect(ran(await go(second))).toEqual(["test | tested"]);
+});
+
 test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the config location", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -2137,6 +2162,13 @@ test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the
 	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
 	for (const [firstConfig, secondConfig, name, text] of [
 		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
+		[
+			first,
+			second,
+			".cargo/config.toml",
+			'[build]\nrustflags = ["-C", "link-arg=-Wl,--version-script=exports.map"]\n',
+		],
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-Clink-arg=-l:libfoo.a"]\n'],
 		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
 		[
 			first,

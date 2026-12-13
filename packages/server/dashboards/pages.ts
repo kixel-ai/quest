@@ -55,6 +55,12 @@ export const pages = {
     FROM ui_host_coverage
     WHERE days=1 AND host!='(unknown)'
     ORDER BY sessions DESC`,
+		plans: `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
+      tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
+    FROM subscription_quota_samples
+    WHERE at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)+INTERVAL 5 MINUTE
+    GROUP BY provider, pool, account, window
+    ORDER BY pool, account, window`,
 		work: `SELECT host h, hour x,round(cpu_pct,1) c, round(peak_ram_pct,1) m,round(disk_free_bytes/1073741824,1) d, round(disk_free_pct,1) f,cores k,round(io_stall_pct,2) i,round(peak_load_per_core,2) l,active_agents a,active_gates g,queued_gates q
     FROM ui_host_saturation
     WHERE days=7
@@ -104,6 +110,11 @@ export const pages = {
     ORDER BY day`,
 	},
 	cost: {
+		pools: `SELECT day x, provider p, pool o, accounts n, weekly_burn_percent b, capacity_usd c, seat_usd s, api_usd a,
+      api_complete ok, coverage v, gaps g, unknown_intervals u
+    FROM v_subscription_cost
+    WHERE day>=toDate(now(), 'UTC')-30
+    ORDER BY day`,
 		costs: `SELECT p.repository r,p.number n,p.title t,round(cost,2) a,round(fix_cost,2) f,round(total_cost,2) c,total_cost_complete ok
     FROM v_pr_cost p INNER JOIN v_landed l
       ON p.repository_id=l.repository_id AND p.number=l.number
@@ -171,7 +182,9 @@ export const pages = {
     UNION ALL SELECT 'otel_spans',count(),maxOrNull(ingested_at)
     FROM otel_spans
     UNION ALL SELECT 'task_cache_events',sum(requests),maxOrNull(hour)
-    FROM task_cache_events`,
+    FROM task_cache_events
+    UNION ALL SELECT 'subscription_quota_samples',count(),maxOrNull(ingested_at)
+    FROM subscription_quota_samples`,
 		catalog: `SELECT table AS name,groupArray(c.name) AS fields FROM system.columns AS c
     WHERE database=currentDatabase() AND table!='schema_migrations' AND NOT startsWith(table,'.inner') GROUP BY table ORDER BY table`,
 	},

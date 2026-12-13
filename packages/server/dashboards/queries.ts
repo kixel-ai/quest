@@ -194,18 +194,20 @@ export const queries = {
 			"Median and 90th percentile of each stage over PRs merged in the window, counting only PRs where it was observed. Stages after total overlap the sequential ones.",
 		sql: `SELECT stage, count(ms) AS prs, quantileExact(0.5)(ms) AS median_ms, quantileExact(0.9)(ms) AS p90_ms
 			FROM ui_pr_lifecycle
-			ARRAY JOIN ['claim', 'implement', 'review', 'post-review', 'merge queue', 'total', 'iterating', 'decision wait',
+			ARRAY JOIN ['claim', 'implement', 'review', 'post-review', 'merge queue', 'total', 'review active', 'review sessions', 'review gap',
+				'iterating', 'decision wait',
 				'person wait', 'agent queue wait'] AS stage,
-				[claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, iterate_ms, decision_wait_ms,
-				person_wait_ms, queue_wait_ms] AS ms, range(1, 11) AS i
+				[claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, review_active_ms, review_session_ms,
+				review_gap_ms, iterate_ms, decision_wait_ms,
+				person_wait_ms, queue_wait_ms] AS ms, range(1, 14) AS i
 			WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
 			GROUP BY i, stage ORDER BY i`,
 	},
 	lifecycle: {
 		title: "Lifecycle per merged PR",
 		description: "PRs merged in the window, slowest first.",
-		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms,
-			iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
+		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, review_active_ms,
+			review_session_ms, review_gap_ms, post_review_ms, queue_ms, iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
 			FROM ui_pr_lifecycle WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
 			ORDER BY total_ms DESC NULLS LAST, repository, number`,
 	},
@@ -232,7 +234,7 @@ export const queries = {
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the tier of the passing or accepted review on the queue-tested or landed head (none when neither passed). A PR can have several writers.",
 		sql: `SELECT repository, model, risk_tier, merged AS merged_prs, culprit_count AS culprits,
 			100 * culprits / merged_prs AS culprit_pct FROM ui_culprits WHERE ${WINDOW} AND ${REPO}
 			ORDER BY repository, model, risk_tier`,
@@ -315,14 +317,23 @@ export const queries = {
 		title: "Lifecycle waterfall",
 		description:
 			"Sequential stages from the first implementing session to the merge: claim to opening, opening to the first review, the reviewer seats' span, review to the merge queue (iteration and decisions), and the queue. An unobserved stage is missing.",
-		sql: `SELECT concat('#', toString(number)) AS pr, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms
+		sql: `SELECT concat('#', toString(number)) AS pr, title, claim_ms, implement_ms, review_ms, review_active_ms,
+			review_session_ms, review_gap_ms, post_review_ms, queue_ms
 			FROM ui_pr_lifecycle WHERE ${PR}`,
+	},
+	prTimeline: {
+		title: "PR timeline",
+		description:
+			"UTC events by start time. Review outcomes use reviewer session times. CI requires an explicit PR number.",
+		sql: `SELECT kind, at, end_at, duration_ms, actor, status, detail FROM ui_pr_timeline WHERE ${PR}
+			ORDER BY at, kind, end_at, actor, status, detail, duration_ms`,
 	},
 	prWaits: {
 		title: "Lifecycle instants and overlapping waits",
 		description:
 			"Iteration, decision answer waits, and agents' person and merge-queue waits overlap the stages and each other.",
-		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms, iterate_ms,
+		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms,
+			review_ms, review_active_ms, review_session_ms, review_gap_ms, iterate_ms,
 			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {

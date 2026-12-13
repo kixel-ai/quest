@@ -20,10 +20,6 @@ Implementation (`packages/server/scripts/`, `packages/server/test/`, `quest/m1/m
 3. **Verification:**
    - Deterministic unit tests over synthetic mixed-pool hourly fixtures covering: cleanly separable models, collinear/unresolved models (explicitly flagged), and missing/ambiguous windows excluded from the fit.
 
-## Required
-
-- [Ingest subscription quota history and expose pool-level cost views and dashboard panels](/quest/m1/insight/subscription-quota-ingest.md) - provides `subscription_quota_samples` and pool-level cost views
-
 ## Closes
 
 - [#1864](https://github.com/kixel-ai/quest/issues/1864)

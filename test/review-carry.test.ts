@@ -206,6 +206,28 @@ describe("the land gate's trust", () => {
 		expect(attestation("findings open", true, { carried: A })).toBe("Review: findings open");
 	});
 
+	test("reads a trailing decisions marker on a passing status, which no writer sets yet", async () => {
+		const flagged = "Review: passed, decisions";
+		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", flagged, A) }), base, A, [B])).toEqual({
+			attested: { outcome: "passed", unrecorded: false, decisions: true },
+		});
+		const accepted = "Review: findings accepted, carried from aaaaaaaaaaaa, decisions";
+		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", accepted, A) }), base, A, [B])).toEqual({
+			attested: { outcome: "findings accepted", unrecorded: false, decisions: true },
+		});
+		// The marker keeps an unrecorded status unrecorded, and a status without it reports none.
+		expect(unrecordedOutcome("Review: passed, unrecorded, decisions")).toBe("passed");
+		expect(unrecordedOutcome(flagged)).toBeNull();
+		// Open findings carry no marker, and nothing else may trail it.
+		expect(
+			await carriedReview(gate({ [A]: reviewStatus("FAILURE", `${open}, decisions`, A) }), base, A, [B]),
+		).toEqual({
+			refused: expect.stringContaining("attests no review quest reads"),
+		});
+		expect(unrecordedOutcome("Review: passed, decisions, unrecorded")).toBeNull();
+		expect(unrecordedOutcome("Review: passed, decisions, decisions")).toBeNull();
+	});
+
 	test("carries only a writer's pass", async () => {
 		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, [B])).toEqual({
 			attested: { outcome: "passed", unrecorded: false },

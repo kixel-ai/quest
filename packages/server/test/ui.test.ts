@@ -1705,6 +1705,9 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 		"post-review",
 		"merge queue",
 		"total",
+		"review active",
+		"review sessions",
+		"review gap",
 		"iterating",
 		"decision wait",
 		"person wait",
@@ -1717,7 +1720,18 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 	]);
 	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
 	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
-		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+		{
+			pr: "#1",
+			title: "A PR",
+			claim_ms: DAY,
+			implement_ms: null,
+			review_ms: null,
+			review_active_ms: null,
+			review_session_ms: null,
+			review_gap_ms: null,
+			post_review_ms: null,
+			queue_ms: null,
+		},
 	]);
 });
 
