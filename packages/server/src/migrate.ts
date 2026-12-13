@@ -3,6 +3,10 @@
 // ClickHouse DDL is not transactional, so every statement is idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`): a
 // migration that failed partway runs again whole on the next start. An applied migration whose file has since
 // changed fails the run; add a new migration instead.
+//
+// The read-only role, its settings profile, and `quest_ro` are not migrations: `migrate()` replaces them whole on every
+// start, so a database-only restore onto a fresh server gets them back and any drift is reset. Change them here, never
+// in a new migration.
 
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -14,7 +18,7 @@ import { type Connection, exec, rows } from "./shared/clickhouse";
 /** The one database the schema lives in; the read-only role's grants name it. */
 export const DATABASE = "quest";
 
-/** The read-only user `/api/query` connects as, whose role and settings profile the migrations create. */
+/** The read-only user `/api/query` connects as, which `migrate()` recreates on every run. */
 export const READONLY_USER = "quest_ro";
 
 // A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
@@ -71,14 +75,41 @@ export function statements(sql: string): string[] {
 
 const stripComments = (sql: string): string => sql.replace(/^\s*--.*$/gm, "").trim();
 
+/**
+ * The read-only access entities, each replaced whole so a run leaves exactly these. The settings are CONST, so no query
+ * can lift them; `final` applies FINAL to every table read, so even a raw-table query sees one row per key; and one
+ * hash table per join keeps the views' joins under the memory bound, which a read-only user cannot change.
+ */
+function readerStatements(passwordHash: string): string[] {
+	return [
+		`CREATE SETTINGS PROFILE OR REPLACE quest_reader SETTINGS
+			readonly = 1 CONST,
+			max_execution_time = 10 CONST,
+			max_memory_usage = 1000000000 CONST,
+			max_result_rows = 100000 CONST,
+			max_result_bytes = 67108864 CONST,
+			result_overflow_mode = 'throw' CONST,
+			final = 1 CONST,
+			join_algorithm = 'hash' CONST`,
+		"CREATE ROLE OR REPLACE quest_reader",
+		`GRANT SELECT ON ${DATABASE}.* TO quest_reader`,
+		`CREATE USER OR REPLACE ${READONLY_USER}
+			IDENTIFIED WITH sha256_hash BY '${passwordHash}'
+			DEFAULT DATABASE ${DATABASE}
+			SETTINGS PROFILE quest_reader`,
+		`GRANT quest_reader TO ${READONLY_USER}`,
+		`ALTER USER ${READONLY_USER} DEFAULT ROLE quest_reader`,
+	];
+}
+
 /** What a run applied, by version. */
 export interface Applied {
 	applied: number[];
 }
 
 /**
- * Create the database, apply each pending migration, and set the read-only user's password, as `connection`'s user,
- * which needs DDL and access-management rights.
+ * Create the database, apply each pending migration, and recreate the read-only role and user with `readonlyPassword`,
+ * as `admin`'s user, which needs DDL and access-management rights.
  */
 export async function migrate(
 	admin: Omit<Connection, "database">,
@@ -124,6 +155,6 @@ export async function migrate(
 	}
 	// Keep the password out of both the statement and ClickHouse's query log.
 	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
-	await exec(db, `ALTER USER ${READONLY_USER} IDENTIFIED WITH sha256_hash BY '${hash}'`);
+	for (const statement of readerStatements(hash)) await exec(db, statement);
 	return { applied };
 }
