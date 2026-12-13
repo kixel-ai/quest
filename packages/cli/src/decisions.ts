@@ -126,8 +126,9 @@ const defers = (text: string) =>
 
 /**
  * The session's decisions: one asked per answer in `sources.answers`, then one unasked per entry its `sources.posts`
- * introduced, each indexed from 1 apart so a resend replaces each in place. An answer names the PR its session's
- * branch headed when the person answered, from the session's own repositories as session attribution matches them,
+ * introduced, each indexed from 1 apart so a resend replaces each in place. An answer names the one repository PR its
+ * question or header links by URL; where it links none or several, a coordinator's names none, and a branch-bound
+ * role's names the PR its session's branch headed when the person answered, from the session's own repositories as session attribution matches them,
  * else the session's one PR where the session ran on no branch then, as a detached reviewer does, and none on a branch
  * that headed no PR yet or whose repositories are unknown. An entry names the PR its post names, else the one its
  * branch headed then. Each `## Waiting` depth comes from that PR's body as it stood then, or as the post left it, a
@@ -149,7 +150,8 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 	const prompts = new Map<number | null, number>();
 	const asked = answers.map(({ answer: a, asked }, i): DecisionRecord => {
 		const end = Date.parse(a.time);
-		const number = pullAt(session, start, known, record, pulls, end);
+		const linked = askedPull(a, repository, pulls);
+		const number = linked ?? (BRANCH_BOUND[record.role] ? pullAt(session, start, known, record, pulls, end) : null);
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
 		const picked = pickedOptions(a);
@@ -205,6 +207,38 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 			rulesVersion: record.rulesVersion,
 		})),
 	];
+}
+
+/**
+ * Whether a role's checkout branch names the PR it asks about; a coordinator's does not, running on `main` or another
+ * PR's branch while it asks about others.
+ */
+const BRANCH_BOUND: Record<Role, boolean> = {
+	planning: true,
+	implementing: true,
+	iterating: true,
+	reviewing: true,
+	classifying: true,
+	breaking: true,
+	coordinating: false,
+	merging: false,
+	advising: false,
+	auditing: false,
+};
+
+/** The `repository` PR numbers an answer's question or header links, distinct. */
+function linkedPulls(answer: Answer, repository: string): Set<number> {
+	const found = new Set<number>();
+	for (const text of [answer.question, answer.header ?? ""])
+		for (const [, repo, n] of text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi))
+			if (repo!.toLowerCase() === repository) found.add(Number(n));
+	return found;
+}
+
+/** The one PR of the repository's `pulls` an answer's question or header links, or null for none or several. */
+function askedPull(answer: Answer, repository: string, pulls: Pull[]): number | null {
+	const linked = [...linkedPulls(answer, repository)].filter((n) => pulls.some((p) => p.number === n));
+	return linked.length === 1 ? linked[0]! : null;
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */

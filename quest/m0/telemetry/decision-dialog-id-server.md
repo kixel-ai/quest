@@ -20,6 +20,5 @@ Tests: unit and ClickHouse migration/view tests in `packages/core` and `packages
 
 ## Related
 
-- [Fix asked-decision PR attribution for coordinators](/quest/m0/telemetry/decision-pr-attribution.md) - companion attribution fix
 - [Verify server accepts decision dialogId before CLI emits it](/quest/m0/telemetry/decision-dialog-id-rollout.md) - deploy gate before CLI emission
 - [Emit dialogId on asked decisions from CLI](/quest/m0/telemetry/decision-dialog-id-cli.md) - CLI sender side
