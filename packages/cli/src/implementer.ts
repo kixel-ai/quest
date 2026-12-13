@@ -32,8 +32,8 @@ export type TranscriptSession = EnvSession & { harness: "claude" | "codex" };
 export interface WriterDependencies {
 	env: NodeJS.ProcessEnv;
 	home: string;
-	/** token-max's sessions on this host with a request since an instant, or null when it is not installed. */
-	sessions: (since: Date) => Session[] | null;
+	/** token-max's sessions on this host with a request since an instant and a native ID among `ids`, or null when it is not installed. */
+	sessions: (since: Date, ids: readonly string[]) => Session[] | null;
 }
 
 /** What a transcript records of its turns: each turn's pair in order, null where the transcript names none. */
@@ -81,7 +81,7 @@ export function sessionWriter(named: TranscriptSession | null, deps: WriterDepen
 	const path = transcriptPath(deps, named);
 	if (!path) throw new Error(`no transcript on this host of ${name}`);
 	const since = new Date(firstTime(path));
-	const sessions = deps.sessions(since);
+	const sessions = deps.sessions(since, [named.session]);
 	if (sessions === null)
 		throw new Error(
 			"token-max is not installed, so quest cannot price the session; install it with `cargo install --locked token-max`",

@@ -2169,7 +2169,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
 				env: process.env,
 				home: homedir(),
-				sessions: (since) => runTokenMax(since, []),
+				sessions: (since, ids) => runTokenMax(since, [], ids),
 			});
 			print(implementerLine(writer));
 		});

@@ -79,13 +79,13 @@ describe("sessionWriter", () => {
 				claudeReply(4, "claude-opus-5-5", "medium") +
 				'{"type":"assistant", not json\n',
 		);
-		let asked: Date | undefined;
+		let asked: [Date, readonly string[]] | undefined;
 		const env = { CLAUDE_CODE_SESSION_ID: "c1", CLAUDE_EFFORT: "xhigh" };
 		const writer = sessionWriter(invokingSession(env, "c1"), {
 			env,
 			home,
-			sessions: (since) => {
-				asked = since;
+			sessions: (since, ids) => {
+				asked = [since, ids];
 				return [
 					session("claude", "c1", [path], {
 						models: [spent("claude-opus-5-5", "high", 3), spent("claude-opus-5-5", "medium", 1)],
@@ -93,8 +93,8 @@ describe("sessionWriter", () => {
 				];
 			},
 		});
-		// The whole session is priced, from its first record.
-		expect(asked?.toISOString()).toBe(at(0));
+		// The whole session is priced, from its first record, reading only its own transcripts.
+		expect(asked).toEqual([new Date(at(0)), ["c1"]]);
 		expect(writer).toEqual({
 			harness: "claude",
 			session: "c1",

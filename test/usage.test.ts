@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -21,6 +21,8 @@ import {
 	escapes,
 	fold,
 	parseSessions,
+	runTokenMax,
+	TOKEN_MAX_HARNESSES,
 	share,
 	unheaded,
 	usage,
@@ -85,6 +87,54 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 });
 
 const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+
+describe("runTokenMax", () => {
+	// A fake token-max that records its arguments, or fails as one too old for a flag fails.
+	const fake = (script: string) => {
+		const bin = tempDir();
+		writeFileSync(join(bin, "token-max"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+		return bin;
+	};
+
+	test("reads only the harnesses quest counts, and only the named sessions", () => {
+		const bin = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
+		try {
+			const since = new Date("2026-12-01T00:00:00.000Z");
+			expect(runTokenMax(since, ["box"], ["s1", "s2"])).toEqual([]);
+			const args = readFileSync(join(bin, "args"), "utf8").trim().split("\n");
+			expect(args).toEqual([
+				"sessions",
+				"--since",
+				since.toISOString(),
+				...[...TOKEN_MAX_HARNESSES.keys()].flatMap((h) => ["--harness", h]),
+				"--session",
+				"s1",
+				"--session",
+				"s2",
+				"--ssh",
+				"box",
+			]);
+			// Every harness quest parses is asked for, under token-max's name, so none is dropped.
+			expect([...TOKEN_MAX_HARNESSES.keys()]).toContain("antigravity");
+			expect(runTokenMax(since, [])).toEqual([]);
+			expect(readFileSync(join(bin, "args"), "utf8")).not.toContain("--session");
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
+	test("fails loudly when token-max rejects a flag, rather than listing no sessions", () => {
+		fake(`echo '{"error":"unknown flag --session"}' >&2; exit 2`);
+		try {
+			expect(() => runTokenMax(new Date(0), [], ["s1"])).toThrow(
+				'token-max sessions exited 2: {"error":"unknown flag --session"}',
+			);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+});
 
 describe("parseSessions", () => {
 	test("reads each session's host, ID, repositories, branches, and spend per model and effort", () => {

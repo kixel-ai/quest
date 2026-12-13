@@ -4,7 +4,7 @@
 
 Run `token-max sessions` at most once per routed destination (and reuse exports across distinct destinations that share an identical `since` cutoff) in a `quest records flush` pass when `pending/` holds stops queued for multiple `queuedFor` URLs (such as pre-cutover `https://kixel.quest` and post-cutover `https://next.kixel.quest/ingest`), while preserving independent accounting windows, `prepare()` checks, retries, and acknowledgments across distinct destinations.
 
-Non-goals: widening a distinct destination's `since` window across cutoffs (which breaks per-destination resumed-session cost accounting in `test/send.test.ts:1752`), merging uploads across distinct destinations, or adopting `--session`/`--harness` flags (tracked separately in [Use token-max --session and --harness filters in implementer, sender, and usage](/quest/m0/telemetry/token-max-targeted-sessions.md)).
+Non-goals: widening a distinct destination's `since` window across cutoffs (which breaks per-destination resumed-session cost accounting in `test/send.test.ts:1752`), merging uploads across distinct destinations, or adopting `--session` flags (tracked separately in [Pass targeted --session to token-max in quest records flush](/quest/m0/telemetry/token-max-session-trees.md)).
 
 ## Plan
 
@@ -22,4 +22,4 @@ Verified in `packages/cli/src/send.ts:593-625` and `791-810`: `sendOnce()` itera
 
 ## Related
 
-- [Use token-max --session and --harness filters in implementer, sender, and usage](/quest/m0/telemetry/token-max-targeted-sessions.md) - complementary targeted-export optimization once token-max ships the new flags
+- [Pass targeted --session to token-max in quest records flush](/quest/m0/telemetry/token-max-session-trees.md) - complementary targeted-export optimization once token-max prints joined sessions
