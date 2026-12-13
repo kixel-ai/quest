@@ -444,7 +444,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"user. Quest caches verified shell derivations per repository, shared by its worktrees, under $XDG_CACHE_HOME/quest/dev-shell-drv " +
 				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
 				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
@@ -2298,7 +2298,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
-				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
+				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds, v_pr_review_coverage) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",
@@ -2692,7 +2692,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				"so writers are read only when --model names Sonnet; they are every model the implementing and iterating sessions spent on, as " +
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
@@ -2734,7 +2734,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`/code-review <effort> <merge-base>...HEAD` with text after it), given the range, Quest's shared review rules, the base's REVIEW.md, if " +
 				"any (which adds to them and takes precedence), and any responses up front, then resumes that session " +
 				"for one turn that reports the review in one " +
-				"JSON schema without reading anything again. Each finding is high, medium, or low, its body ending with the " +
+				"JSON schema without reading anything again; a reply that breaks the schema gets one more turn quoting the " +
+				"error and schema, and fails the run if still invalid. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
 				"the last round's findings, required while that round reported any; the reply settles each of those " +

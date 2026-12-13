@@ -2102,7 +2102,8 @@ without Nix has no digest, so a task after one is not cached.
 List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
-shell before reusing its derivation in this checkout. If the check fails,
+shell before reusing its derivation in every worktree of the same clone;
+other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
 For relative path inputs rooted in the checkout, Quest includes the tracked
 working files, including edits inside a submodule. If the filtered copy can't
@@ -2945,7 +2946,7 @@ merge base's `.gitattributes` marks `linguist-generated`, and binary files,
 which the line names, quoted, up to three, and a rename counts only its edits. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
-it. The writers are every model Kixel Quest records the open PR's implementing
+it, and a review reads the writers only when `--model` names Sonnet. The writers are every model Kixel Quest records the open PR's implementing
 and iterating sessions spending on, read through `/api/query` when this host
 holds a query token, in `QUEST_QUERY_TOKEN` or `query.json` as for `quest query`,
 and the model of the latest turn naming one in the agent
@@ -3025,7 +3026,8 @@ them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. None returns a JSON schema
 itself, so the round resumes that session for one turn that reads nothing and
-reports the review in one schema, with a score from 0 to 10 for how ready the
+reports the review in one schema (a reply that breaks the schema gets one more
+turn quoting the error and schema, and fails the run if still invalid), with a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any
@@ -3715,6 +3717,20 @@ GitHub ID and events. The server accepts snapshots only from a sender in
 The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
+Hosts that read subscription quotas outside `quest` post them to
+`POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
+of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC
+ending in `Z`), `provider` (`codex`, `claude`, or `antigravity`), `pool`
+(`codex`, `claude`, or Antigravity's `gemini` and `antigravity_claude_gpt`),
+an opaque `account` that is stable across hosts, `window` (`five_hour`,
+`seven_day`, or `fable`), and `used_percent`. Each also has `resets_at`,
+`monthly_usd`, and `share_of_weekly` (a `fable` window's fraction of the weekly
+window), which may be null but are always present. An optional `grant_claim`
+(`{"grant", "result", "at"}`) can mark a reading. A malformed reading refuses
+the whole post. Every five-minute tick can be posted as is: ClickHouse's
+`v_subscription_quota` and `v_subscription_cost` views collapse retries and
+hosts that read the same seat.
+
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
 covered by the Kixel Quest App. On every record or review upload, including
@@ -3879,8 +3895,9 @@ first and split into posts under its 1 MB limit. Each answer to a blocking quest
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
 role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
 whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the PR the branch the session was on when the person
-answered heads from the session's own repositories, opened by the answer and open when the session reached that
+or was typed instead; and the minutes the person took. It names the one PR its question or header links by URL, if
+that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
+another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
 heading no PR yet or where the session's repositories are unknown), and that PR's open
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
@@ -3955,7 +3972,8 @@ $ quest query --schema --format markdown
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
-GitHub or landed by the trusted merge queue),
+GitHub or landed by the trusted merge queue, with the head the queue tested),
+`v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),

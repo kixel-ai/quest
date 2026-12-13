@@ -20,6 +20,8 @@ const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
 /** `row` without the repository ID `0017` added, as a writer from before it sent. */
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+/** When a queue poll and a gate run from before arrival times were recorded took place. */
+const LEGACY_AT = "2026-01-02T03:04:05.678Z";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -48,8 +50,18 @@ beforeAll(async () => {
 			}),
 		),
 	]);
+	const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
+	expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
+		applied: list.slice(hostMetrics, freshness).map((m) => m.version),
+	});
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
-		applied: list.slice(hostMetrics).map((m) => m.version),
+		applied: list.slice(freshness).map((m) => m.version),
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -79,6 +91,27 @@ afterAll(async () => {
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
+
+test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
+	const arrivals = () =>
+		read<{ stream: string; legacy: number }>(`SELECT * FROM (SELECT 'queue' AS stream, ingested_at = at AS legacy
+			FROM queue_snapshots FINAL WHERE repository = 'legacy/queue'
+			UNION ALL SELECT 'gates', ingested_at = end FROM host_gate_runs FINAL WHERE host = 'legacy-gates') ORDER BY stream`);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 1 },
+		{ stream: "queue", legacy: 1 },
+	]);
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: iso(Date.parse(LEGACY_AT) + 1), entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 0 },
+		{ stream: "queue", legacy: 0 },
+	]);
+});
 
 test("a second run applies nothing and keeps the read-only password", async () => {
 	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
