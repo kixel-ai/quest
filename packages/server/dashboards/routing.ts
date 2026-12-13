@@ -130,9 +130,10 @@ export function experimentQueries(active: readonly Experiment[]) {
 	const writerCohorts = active.filter((x) => !x.cohort.startsWith("plan-advice-"));
 	const adviceCohorts = active.filter((x) => x.cohort.startsWith("plan-advice-"));
 	const designs = [...active, previousM];
+	const windows = [...designs, { cohort: unknownM, start: previousM.start }];
 	/** When each running A/B's recent window opens: the last {@link RATE_DAYS} days, or since it started if later. */
 	const since = (cohort: string) =>
-		`greatest(map(${designs.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
+		`greatest(map(${windows.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
 		now64(3) - INTERVAL ${RATE_DAYS} DAY)`;
 	/** The running cohort a quest PR of `size` would enroll in, from `experiments`, or ''. */
 	const enrolled = (experiments: readonly Experiment[], size: string) =>
@@ -140,7 +141,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 			? "''"
 			: `multiIf(${experiments.map((x) => `${size} IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
 
-	const advice = `multiIf(ifNull(advice_size, size) != 'M', ${enrolled(adviceCohorts, "ifNull(advice_size, size)")},
+	const advice = `multiIf(coalesce(advice_size, size, '') != 'M', ${enrolled(adviceCohorts, "ifNull(advice_size, size)")},
 		advice_phase = 1, '${previousM.cohort}', advice_phase = 2, 'plan-advice-M', '${unknownM}')`;
 
 	/**
@@ -160,7 +161,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 			quest IS NOT NULL AND started_at >= ${since(advice)},
 			(${advice}, 'unknown'), ('', ''))
 	] AS a
-	WHERE in_cohort IN (${list([...designs.map((x) => x.cohort), unknownM])}) AND ${where}`;
+	WHERE in_cohort IN (${list(windows.map((x) => x.cohort))}) AND ${where}`;
 
 	/** Each running arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
