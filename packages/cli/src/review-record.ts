@@ -378,9 +378,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 			if (now.head !== selected.head || now.base !== selected.base)
 				throw new Error(`${url} changed head or base during review; review it again`);
 			if (body !== undefined && (now.data.body ?? "") !== body)
-				throw new Error(
-					`the contributor's PR body changed since this run read it, so ${url} needs a review that reads it`,
-				);
+				throw new Error(`the PR body changed since this run read it, so ${url} needs a review that reads it`);
 		},
 	};
 }
@@ -578,20 +576,15 @@ export async function pullOn(
 		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/**
- * The author and body of `branch`'s open PR into `baseRef` when the author cannot push to its base, or null when they
- * can or the branch has no PR. Throws where the forge cannot say, so no failure makes an author a writer.
- */
-export async function pullContributor(
+/** Read the author and PR body together so an acceptance can check the context of the last review. */
+export async function reviewAuthor(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<Contributor | null> {
+): Promise<(Contributor & { writer: boolean }) | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	if ("skipped" in pull) return null;
-	const { login, writer, body } = await pull.author();
-	return writer ? null : { login, body };
+	return "skipped" in pull ? null : pull.author();
 }
 
 /**
@@ -725,7 +718,10 @@ export async function recordRounds(
 			else throw error;
 		}
 	}
-	await deps.selected?.verify(reviewed.body);
+	const body = reviewed.body ?? reviewed.writerBody;
+	if (reviewed.writerBody !== undefined && !deps.selected && (await pull.body()) !== reviewed.writerBody)
+		throw new Error("the PR body changed during acceptance; review it again");
+	await deps.selected?.verify(body);
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
@@ -813,11 +809,11 @@ export async function recordRounds(
 	let waited = false;
 	const superseded = async () => {
 		if (waited) {
-			if (deps.selected) await deps.selected.verify(reviewed.body);
+			if (deps.selected) await deps.selected.verify(body);
 			else {
 				const moved =
 					(await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps)) ??
-					(await edited(pull, reviewed.body));
+					(await edited(pull, body));
 				if (moved !== null) return moved;
 			}
 		}
@@ -990,7 +986,7 @@ async function edited(
 	body: string | undefined,
 ): Promise<string | null> {
 	if (body === undefined || (await pull.body()) === body) return null;
-	return `the contributor's PR body changed since this run read it, so ${pull.url} needs a review that reads it`;
+	return `the PR body changed since this run read it, so ${pull.url} needs a review that reads it`;
 }
 
 /** A newer `quest review` status found while setting a pass, which stops the write; only {@link attestPass} catches it. */

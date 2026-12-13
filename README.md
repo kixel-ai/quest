@@ -2951,7 +2951,7 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every level seats two
+before it, except when accepting the same head. Every level seats two
 reviewers of different families, one Codex and one Claude Code, with no
 fallback, the same for every repository:
 
@@ -3006,7 +3006,7 @@ size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and epics count for
-nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes
 caused fixes as often as the next size's PRs did, and the `size` line says
@@ -3216,7 +3216,7 @@ precedence where they conflict.
 It prints the size and its source, base, and head; the `level`, and an
 `explored` line when the draw moved it; then for each reviewer its
 harness, model, and effort, session, round,
-an `unchanged` line for a repeated round, an `accepted` line for a round `--accept` repeats, or a `carried` line for a round whose acceptance a review carried to a moved head, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
+an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
 finding count, then each finding as its number, severity, `path:line`, and title over its
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
@@ -3232,7 +3232,7 @@ come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
 branch's rounds, `skipped`,
-`tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `acceptedFrom`, the earlier head whose rounds were accepted and whether the run `kept` or `carried` that acceptance, or null, `record`, and
+`tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
 A fork's own PR can record with a GitHub status alone, and a caller who cannot
@@ -3357,17 +3357,15 @@ round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
 hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
-When no round reviewed the head because the branch moved past the last head
-reviewed, as by merging the base, `--accept` applies the same checks to that
-head's rounds, sets no status, posts nothing, prints `record skipped` and
-`next review`, and keeps the acceptance, which answers a locked checkpoint, for
-the branch's next review. That review, unless `--new` or `--harness` runs it,
-applies it running no reviewer when the change reads the same (each changed path
-at the same mode and blob on both sides) and the base's instructions, REVIEW.md,
-and PR body are those the rounds read, printing a `carried` line per round and
-recording the head as an `--accept` would; otherwise its reviewers see the
-accepted findings as context to check again. Either way the acceptance is not
-kept for a later review. Security-pass findings are never accepted or carried.
+After a base merge, `--accept` can attest the merged head directly. The last
+rounds must meet the current review level, and each changed path must have
+the same mode and object ID on both sides of the diff as before. The base
+instructions, `REVIEW.md` and PR body must also match. A contributor's new
+head always needs its own security pass. If these checks fail, nothing is
+accepted. Review the same target again, passing `--responses <file>` for
+open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
+locked branch once the maintainer picks another round.
+
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.

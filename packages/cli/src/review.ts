@@ -649,11 +649,8 @@ export interface ReviewDependencies {
 	 * forge, no PR counts as merged.
 	 */
 	merged?: (pull: PostedOn) => Promise<boolean>;
-	/**
-	 * The author and body of the open PR from `branch` into `base` when its author cannot push to the base, or null when
-	 * they can or there is no PR; it throws where the forge cannot say. Without it, no reviewer is told of a contributor.
-	 */
-	contributor?: (root: string, base: string, branch: string) => Promise<Contributor | null>;
+	/** One snapshot of the PR body and the author's write access, or null without an open PR. */
+	author?: (root: string, base: string, branch: string) => Promise<(Contributor & { writer: boolean }) | null>;
 	/**
 	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
@@ -726,18 +723,14 @@ export interface Reviewed {
 	localOnly?: true;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
-	/**
-	 * Set when the accepted rounds reviewed `head`, an earlier head than this run's: `kept` when `--accept` found the
-	 * branch moved past them, so it recorded nothing and left the acceptance for the next review, `carried` when that
-	 * review applied it.
-	 */
-	acceptedFrom?: { head: string; step: "kept" | "carried" };
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
 	checkpoint: { round: number; until: number };
 	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
+	/** A moved acceptance also binds a writer's body, without attesting a security pass. */
+	writerBody?: string;
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
@@ -913,20 +906,6 @@ interface State {
 	checkpoint?: Checkpoint;
 	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
 	tiebreaks?: SavedTiebreak[];
-	/** The maintainer's acceptance of rounds on a head the branch has since moved past, for its next review. */
-	carry?: Carry;
-}
-
-/**
- * An acceptance of the findings the rounds of `head` from `mergeBase` left open, taken once the branch had moved past
- * that head, so nothing attested it. The next review applies it, running no reviewer, when the change and what each
- * reviewer was given still match; otherwise it shows the reviewers `findings` as context. That review drops it either way.
- */
-interface Carry {
-	reason: string;
-	head: string;
-	mergeBase: string;
-	findings: Finding[];
 }
 
 /**
@@ -987,7 +966,7 @@ interface Session {
 	 * `body` digests the contributor's PR body the last round read, which a round
 	 * takes anew each time, so only a round repeated unreviewed needs it unchanged.
 	 */
-	given: { instructions: string; rules: string | null; body: string | null };
+	given: { instructions: string; rules: string | null; body: string | null; writerBody?: string };
 }
 
 /** What a turn needs to build its command line. */
@@ -2973,48 +2952,6 @@ function pastParts(past: Past[]): string[] {
 	];
 }
 
-/** The maintainer's acceptance on an earlier head, which the change or what reviewers are given has moved past. */
-function carriedParts(carry: Carry | undefined): string[] {
-	if (carry === undefined || carry.findings.length === 0) return [];
-	const list = carry.findings.map((f) => `- ${f.severity} ${located(f)} ${f.title}`).join("\n");
-	return [
-		`The maintainer accepted the findings below on ${carry.head}, an earlier head reviewed from ${carry.mergeBase}, ` +
-			`for this reason: ${flat(carry.reason)}\n\nSince then the change, the base's review instructions, or the PR ` +
-			"body differ, so that acceptance does not settle them here. Check each again at this head under the current " +
-			"instructions, and report it if it still holds, so the maintainer can rule on it again.\n\n" +
-			`<accepted-earlier>\n${list}\n</accepted-earlier>`,
-	];
-}
-
-/**
- * The sessions whose last rounds `carry` accepted, when this run may apply it running no reviewer: each still ends on
- * those rounds and was given what this run gives, and the change reads as the one they reviewed, each changed path at
- * the same mode and blob on both sides. Else none, and its findings go to the reviewers as context.
- */
-function carriedSessions(
-	root: string,
-	carry: Carry,
-	sessions: Session[],
-	change: Change,
-	given: Session["given"],
-): Session[] {
-	const accepted = sessions.filter(
-		(session) =>
-			session.last.head === carry.head &&
-			session.last.base.ref === change.base &&
-			session.rounds.at(-1)!.mergeBase === carry.mergeBase,
-	);
-	const same = (session: Session) =>
-		session.given.instructions === given.instructions &&
-		session.given.rules === given.rules &&
-		session.given.body === given.body;
-	if (accepted.length === 0 || !accepted.every(same) || !present(root, carry.head) || !present(root, carry.mergeBase))
-		return [];
-	const raw = (from: string, to: string) =>
-		git(root, ["diff", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z", from, to]);
-	return raw(carry.mergeBase, carry.head) === raw(change.mergeBase, change.head) ? accepted : [];
-}
-
 /** What earlier rounds left as non-blocking low-severity notes, so a fresh later round does not repeat them. */
 function notedParts(notes: Finding[]): string[] {
 	if (notes.length === 0) return [];
@@ -3152,14 +3089,12 @@ interface FullRound extends Change {
 	first?: number;
 	responses?: string;
 	past?: Past[];
-	/** The maintainer's acceptance on an earlier head that this run does not apply, shown as context. */
-	carried?: Carry;
 	contributor?: Contributor | null;
 }
 
 /** Review the full range, reporting either directly in the schema or via a native review command. */
 export function reviewPrompt(change: FullRound, format: "schema" | "native"): string {
-	const { diff, rules, earlier, first = 1, responses, past = [], carried, contributor = null } = change;
+	const { diff, rules, earlier, first = 1, responses, past = [], contributor = null } = change;
 	return [
 		scope(change),
 		reading(diff),
@@ -3169,7 +3104,6 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 			: []),
 		...responseParts(responses),
 		...pastParts(past),
-		...carriedParts(carried),
 		...(contributor === null ? [] : [contributorPrompt(contributor)]),
 		DEPENDENTS,
 		format === "schema"
@@ -3249,7 +3183,6 @@ export function laterPrompt(round: LaterRound): string {
 	parts.push(
 		...responseParts(responses),
 		...pastParts(round.past ?? []),
-		...carriedParts(round.carried),
 		...notedParts(round.noted ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
@@ -3695,12 +3628,6 @@ export function parseState(value: unknown): State {
 			(Array.isArray(state.history) &&
 				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
 		(state.continuedFrom === undefined || typeof state.continuedFrom === "string") &&
-		(state.carry === undefined ||
-			(typeof state.carry?.reason === "string" &&
-				typeof state.carry.head === "string" &&
-				typeof state.carry.mergeBase === "string" &&
-				Array.isArray(state.carry.findings) &&
-				state.carry.findings.every((finding) => typeof finding?.title === "string"))) &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
 		SIZES.includes(state.floor.level) &&
@@ -3953,7 +3880,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 	}
 
-	// Accepting reads no diff, so it needs no such Git.
+	// A moved acceptance checks the Git version below, once the reviewed head is known.
 	if (options.accept === undefined) requireAttrSource();
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
@@ -3987,7 +3914,8 @@ async function reviewHead(
 	// As `quest usage` matches a kept session to its PR.
 	const pullUrl = pull === undefined ? null : `https://github.com/${pull.repository}/pull/${pull.number}`;
 	// Read once, before any reviewer spends a round.
-	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
+	const author = await deps.author?.(root, baseRef, branch);
+	const contributor = author && !author.writer ? author : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
 	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
 	if (contributor !== null && contributor.body.length > BODY_LIMIT)
@@ -4098,6 +4026,18 @@ async function reviewHead(
 		throw new ReviewInputError(`HEAD shares no history with ${baseRef}`);
 	}
 	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
+	// An exact repeat already holds the planned floor. A moved head must meet today's full sizing rules.
+	// Keep the actual reviewed head even after posting, so retrying a failed attestation checks the same rounds.
+	const reviewed = options.accept === undefined ? head : (prior?.floor.head ?? head);
+	const moved = reviewed !== head;
+	const resize = options.accept === undefined || moved;
+	if (moved) requireAttrSource();
+	const sized = resize ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
+
+	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
+	// are checked before any reviewer starts.
+	if (options.accept === undefined)
+		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
 
 	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
 	// whatever the local config hides.
@@ -4117,6 +4057,8 @@ async function reviewHead(
 	const given = {
 		instructions: digest(JSON.stringify(files)),
 		body: contributor === null ? null : digest(contributor.body),
+		// Writer bodies bind acceptance across a merge, but never trigger a contributor security pass.
+		...(author?.writer && { writerBody: digest(author.body) }),
 		// With the diffs' form, so a session that read the change some other way, which config or attributes could
 		// shape, reviews it whole again instead of resuming.
 		rules: digest(
@@ -4129,22 +4071,6 @@ async function reviewHead(
 			]),
 		),
 	};
-	// An acceptance the branch moved past is the next review's to apply, which a run that resets or names its reviewer
-	// is not.
-	const carry = prior?.carry;
-	const carrying =
-		carry !== undefined && options.accept === undefined && auto && !options.fresh
-			? carriedSessions(root, carry, sessions, change, given)
-			: [];
-	const accept = options.accept ?? (carrying.length > 0 ? carry!.reason : undefined);
-	// Accepting keeps the sizes its rounds saved, which already hold the planned floor, and reads no diff.
-	const sized =
-		options.accept === undefined ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
-
-	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
-	// are checked before any reviewer starts.
-	if (accept === undefined)
-		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
 
 	const shared = {
@@ -4158,8 +4084,6 @@ async function reviewHead(
 		rules,
 		given,
 		past: prior?.history ?? [],
-		// Shown as context only when this run does not apply it.
-		carried: accept === undefined ? carry : undefined,
 		contributor,
 		dir,
 		diffs: statePath.replace(/\.json$/, ""),
@@ -4190,7 +4114,6 @@ async function reviewHead(
 		history: Past[],
 		pending: FindingOutcome[] = [],
 		gate: Checkpoint = checkpoint,
-		carry?: Carry,
 	): State => ({
 		branch,
 		continuedFrom,
@@ -4200,36 +4123,64 @@ async function reviewHead(
 		history,
 		...(pending.length > 0 && { pending }),
 		...(tiebreaks.length > 0 && { tiebreaks }),
-		...(carry !== undefined && { carry }),
-		floor: { level: levelAt(sized.size), head, ...(floorPull !== undefined && { pull: floorPull }) },
+		floor: {
+			level: levelAt(sized.size),
+			head: reviewed,
+			...(floorPull !== undefined && { pull: floorPull }),
+		},
 	});
 	const level = levelAt(sized.size);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
-	if (accept !== undefined) {
-		const lastOn = (at: string, from?: string) => (session: Session) =>
-			session.last.head === at &&
-			session.last.base.ref === baseRef &&
-			(from === undefined || session.rounds.at(-1)!.mergeBase === from);
-		// The status binds the reviewed diff alone, so later edits to the base's instructions do not void it.
-		const onHead = sessions.filter(lastOn(head, mergeBase));
-		// With no round of this head, the head the branch last reviewed, which it moved past since, as by merging the
-		// base: its rounds are accepted for the next review to carry, and nothing is attested for this unreviewed head.
-		const moved =
-			carrying.length > 0 || onHead.length > 0 || prior === undefined || prior.floor.head === head
-				? []
-				: sessions.filter(lastOn(prior.floor.head));
-		const accepting = carrying.length > 0 ? carrying : onHead.length > 0 ? onHead : moved;
-		if (accepting.length === 0)
+	if (options.accept !== undefined) {
+		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs.
+		const accepting = sessions.filter(
+			(session) => session.last.head === reviewed && session.last.base.ref === baseRef,
+		);
+		const from = accepting[0]?.rounds.at(-1)?.mergeBase;
+		if (
+			from === undefined ||
+			accepting.some((session) => session.rounds.at(-1)!.mergeBase !== from) ||
+			(!moved && from !== mergeBase)
+		)
 			throw new ReviewInputError(
 				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings`,
 			);
-		const from = accepting[0]!.last.head;
-		const fromBase = accepting[0]!.rounds.at(-1)!.mergeBase;
-		// A contributor's body is part of what the security pass judged, so an edited one is reviewed before acceptance.
 		if (accepting.some((session) => session.given.body !== given.body))
 			throw new ReviewInputError(
-				`the PR body changed since ${from} was last reviewed; review it again before accepting its findings`,
+				`the PR body changed since ${reviewed} was last reviewed; review it again before accepting its findings`,
 			);
+		const retry =
+			next > 1
+				? "repeat the same command replacing --accept <reason> with --responses <file> answering each open finding"
+				: "repeat the same command without --accept <reason>";
+		if (moved) {
+			if (contributor)
+				throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
+			if (
+				accepting.some(
+					({ given: old }) =>
+						old.instructions !== given.instructions ||
+						old.rules !== given.rules ||
+						old.writerBody !== given.writerBody,
+				)
+			)
+				throw new ReviewInputError(`the base instructions, REVIEW.md or PR body changed; ${retry}`);
+			// Quote paths to compare even non-UTF-8 names losslessly. Compare both modes and both full object IDs.
+			const raw = (base: string, tip: string) =>
+				git(root, [
+					"-c",
+					"core.quotePath=true",
+					"diff",
+					"--raw",
+					"--no-abbrev",
+					"--no-renames",
+					"--ignore-submodules=none",
+					base,
+					tip,
+				]);
+			if (!present(root, reviewed) || !present(root, from) || raw(from, reviewed) !== raw(mergeBase, head))
+				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
+		}
 		const last = accepting.map((session) => session.last);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
@@ -4247,9 +4198,7 @@ async function reviewHead(
 			.map((session) => session.rounds.at(-1)!)
 			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
-			throw new ReviewInputError(
-				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
-			);
+			throw new ReviewInputError(`a head at level ${needed} was last reviewed at level ${below.level}; ${retry}`);
 		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
 			(seat) => !last.some((round) => round.seat === seat),
 		);
@@ -4266,9 +4215,9 @@ async function reviewHead(
 			);
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handBacks = tiebreaks.filter((each) => holdsDiff(each, from, fromBase));
+		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewed, from));
 		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
-			throw new ReviewInputError(`no finding is open on ${from}, so there is nothing to accept`);
+			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
 		const accepted = last.flatMap((round) =>
@@ -4277,41 +4226,16 @@ async function reviewHead(
 				.map((finding) => ({
 					...finding,
 					disposition: "accepted" as const,
-					reason: accept,
+					reason: options.accept!,
 				})),
 		);
 		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
-		// Once each, however many seats raised it.
 		const once = accepted.filter((each, i) => accepted.findIndex(same(each)) === i);
 		const kept = [...past, ...once.filter((each) => !past.some(same(each)))];
-		// The rounds reviewed an earlier head, so no status may attest this one: the acceptance answers the checkpoint and
-		// waits, with the findings it accepts, for the next review, keeping the floor the last review set.
-		if (moved.length > 0) {
-			const findings = once.map(({ disposition: _, reason: __, ...finding }) => finding);
-			const saved: Carry = { reason: accept, head: from, mergeBase: fromBase, findings };
-			saveState({ ...state(sessions, tallies, past, carried, checkpoint, saved), floor: prior!.floor });
-			return {
-				rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
-				tallies,
-				level,
-				explored,
-				skipped: [],
-				branch,
-				head,
-				base,
-				sized: acceptSized,
-				...(pull && { pull }),
-				...(localOnly !== undefined && { localOnly }),
-				accepted: accept,
-				acceptedFrom: { head: from, step: "kept" },
-				checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
-				outcomes: () => [],
-			};
-		}
 		// Kixel Quest stores no outcome of an accepted finding, so it keeps one left to later work: on the PR this run
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
-		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: accept });
+		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
 		let stored: PostedOn | undefined;
 		const storedSessions = () =>
 			stored === undefined
@@ -4363,8 +4287,8 @@ async function reviewHead(
 			sized: acceptSized,
 			...(pull && { pull }),
 			...(localOnly !== undefined && { localOnly }),
-			accepted: accept,
-			...(from !== head && { acceptedFrom: { head: from, step: "carried" as const } }),
+			accepted: options.accept,
+			...(moved && author?.writer && { writerBody: author.body }),
 			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
 			...(contributor && { body: contributor.body }),
 			outcomes,
@@ -4373,9 +4297,7 @@ async function reviewHead(
 			posted: (at, left) => {
 				stored = at;
 				// Only an attested acceptance answers a locked checkpoint, so until then the lock holds.
-				saveState(
-					state(storedSessions(), tallies, past, left, earlier, carrying.length > 0 ? carry : undefined),
-				);
+				saveState(state(storedSessions(), tallies, past, left, earlier));
 			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
@@ -4383,7 +4305,7 @@ async function reviewHead(
 			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) => {
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
-				for (const each of handBacks) each.accepted = accept;
+				for (const each of handBacks) each.accepted = options.accept!;
 				saveState(state(storedSessions(), tallies, kept, unposted ? unsent() : left));
 			},
 		};
@@ -5111,8 +5033,6 @@ interface Shared {
 	contributor: Contributor | null;
 	/** What the branch's earlier rounds settled without a fix, which no reviewer reports again as new. */
 	past: Past[];
-	/** The maintainer's acceptance on an earlier head that this run does not apply, shown as context. */
-	carried?: Carry;
 	/** The directory holding the branch's sessions and the reply schemas. */
 	dir: string;
 	/** The branch's own prefix for its seats' diff directories, since other branches' reviews share `dir`. */
@@ -5190,7 +5110,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		const stamped = { ...kept, level: shared.level, ...(shared.alone && { alone: true as const }) };
 		return {
 			round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true },
-			session: { ...stored!, rounds: [...stored!.rounds.slice(0, -1), stamped] },
+			session: { ...stored!, given, rounds: [...stored!.rounds.slice(0, -1), stamped] },
 		};
 	}
 
@@ -5258,7 +5178,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			first,
 			responses: answered,
 			past: shared.past,
-			carried: shared.carried,
 			contributor: shared.contributor,
 		};
 		let prompt: string;
@@ -5450,7 +5369,6 @@ export function roundLines({
 	base,
 	sized,
 	accepted,
-	acceptedFrom,
 	tiebreak,
 }: Reviewed): string[] {
 	const lines = [
@@ -5472,11 +5390,7 @@ export function roundLines({
 			`round ${round.round}`,
 			...(accepted !== undefined
 				? [
-						acceptedFrom === undefined
-							? `accepted round ${round.round} of this head, for the maintainer's reason; no reviewer ran`
-							: acceptedFrom.step === "kept"
-								? `accepted round ${round.round} of ${acceptedFrom.head}, for the maintainer's reason, kept for the next review; no reviewer ran`
-								: `carried the acceptance of round ${round.round} of ${acceptedFrom.head} to this head; no reviewer ran`,
+						`accepted round ${round.round} of ${round.head === head ? "this head" : round.head}, for the maintainer's reason; no reviewer ran`,
 					]
 				: round.unchanged
 					? [`unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`]

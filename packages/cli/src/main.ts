@@ -128,7 +128,7 @@ import {
 import {
 	type Recorded,
 	pullBody,
-	pullContributor,
+	reviewAuthor,
 	pullMerged,
 	pullModels,
 	pullOn,
@@ -2695,7 +2695,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch and --carry, and with --accept creates no worktree. " +
 				"Reviewers are picked by review level, never one " +
 				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
-				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except when accepting the same head. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
 				"The run's report names each that could not run and why. " +
@@ -2712,7 +2712,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
-				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Without --accept, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
+				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size, except when accepting the same head, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Except when accepting the same head, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
@@ -2781,7 +2781,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"\n\n" +
 				"Prints the size and where it came from, base, and head, a level line, ending in held when an earlier run's level holds it above this head's, an explored line, -1 or +1, when the PR's draw moved its level a rung, then for each reviewer its harness, model, and " +
 				"effort, followed by second or third for those seats, session, round, an " +
-				"unchanged line for a repeated round, an accepted line for a round --accept repeats, or a carried line for a round whose acceptance a review carried to a moved head, a usage line per turn (input tokens, the " +
+				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
@@ -2793,7 +2793,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `acceptedFrom`, the earlier head whose rounds were accepted and whether the run `kept` or `carried` that acceptance, or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
@@ -2812,9 +2812,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
 				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
-				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. " +
-				"When no round reviewed the head because the branch moved past the last head reviewed, as by merging the base, it checks that head's rounds the same way, sets no status, posts nothing, prints `record skipped` and `next review`, and keeps the acceptance, which answers a locked checkpoint, for the next review: " +
-				"that review, unless --new or --harness runs it, applies it running no reviewer when each changed path has the same mode and blob on both sides and the base's instructions, REVIEW.md, and PR body are those the rounds read, printing a `carried` line per round and recording the head as --accept does; otherwise its reviewers see the accepted findings as context to check again. Either way the acceptance is then dropped. With no " +
+				"and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions, REVIEW.md and PR body match. A contributor head always needs its own security pass. Otherwise review again with --responses for open findings before accepting. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer and taking none of the flags that run, reset, or settle a round. " +
 				"Only a head whose diff from its merge base changes a protected path (.github/workflows/ or .github/actions/, either side of a rename) needs one, since the land gate holds no other head for a review of its own, and none of those paths may differ between <reviewed-sha> and HEAD. " +
@@ -3037,10 +3035,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),
 							// Only --pr requires a forge lookup for a checkout's own build.
-							contributor:
+							author:
 								own && !selected
 									? undefined
-									: (dir, base, branch) => pullContributor(dir, base, branch, github),
+									: (dir, base, branch) => reviewAuthor(dir, base, branch, github),
 							...(own && {
 								identify: (dir: string, base: string, branch: string) =>
 									pullOn(dir, base, branch, github).catch(() => null),
@@ -3056,16 +3054,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
 						let record: Recorded | undefined;
 						let failure: unknown;
-						const kept = reviewed.acceptedFrom?.step === "kept" ? reviewed.acceptedFrom.head : undefined;
 						try {
-							// An acceptance of an earlier head attests nothing on this one; the next review carries it.
 							record = own
 								? { skipped: OWN_REVIEW }
-								: kept !== undefined
-									? {
-											skipped: `the accepted rounds reviewed ${kept}, not ${reviewed.head}, so nothing attests it`,
-										}
-									: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
 						} catch (error) {
 							failure = error;
 						}
@@ -3086,19 +3078,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						const next =
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
-								: kept !== undefined
-									? `next review: run quest review to carry the maintainer's acceptance to ${reviewed.head}; it runs no reviewer while the change, the base's review instructions, and the PR body read as they did at ${kept}, else the reviewers check the accepted findings again`
-									: !accepting
-										? reviewed.partial && step.startsWith("next done")
-											? "next stop: run quest review without --harness to complete the level's seats"
-											: own && step.startsWith("next done")
-												? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-												: step
-										: attested
-											? "next done: the maintainer accepted the findings left open on this head"
-											: failure !== undefined
-												? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-												: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+								: !accepting
+									? reviewed.partial && step.startsWith("next done")
+										? "next stop: run quest review without --harness to complete the level's seats"
+										: own && step.startsWith("next done")
+											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+											: step
+									: attested
+										? "next done: the maintainer accepted the findings left open on this head"
+										: failure !== undefined
+											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -3109,7 +3099,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									skipped,
 									tiebreak: reviewed.tiebreak ?? null,
 									accepted: reviewed.accepted ?? null,
-									acceptedFrom: reviewed.acceptedFrom ?? null,
 									record: record ?? null,
 									next,
 								}),
@@ -3126,7 +3115,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						}
 						if (failure === undefined)
 							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
-								(accepting && kept === undefined && !attested)
+								(accepting && !attested)
 								? 1
 								: 0;
 						warn(
