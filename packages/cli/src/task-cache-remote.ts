@@ -1,5 +1,6 @@
 // The remote task-result cache: batch lookups after local disk misses, pass downloads with provenance stamping, and
 // publication by protected GitHub Actions OIDC runs (Kixel Quest) or host write tokens (a loopback or tailnet server).
+import { join } from "node:path";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
 	TASK_LOOKUP_LIMIT,
@@ -22,6 +23,7 @@ import {
 import { git } from "./git";
 import { originRepository } from "./github";
 import { nixSystem } from "./task-cache";
+import { configDirectory, isObject, readPrivateJson } from "./user-config";
 
 const ORIGIN = "https://kixel.quest";
 const RESPONSE_TIMEOUT = 30_000;
@@ -57,6 +59,63 @@ export function taskCacheHttpAllowed(url: URL): boolean {
 	// URL parsing canonicalizes IPv4 hosts, so a dotted quad here is the address itself.
 	const second = /^100\.(\d+)\.\d+\.\d+$/.exec(host)?.[1];
 	return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
+}
+
+/** Where a host keeps its cache server URL, fallback, and tokens when the environment names none. */
+export function taskCachePath(env: NodeJS.ProcessEnv): string {
+	return join(configDirectory(env), "task-cache.json");
+}
+
+/** A host cache setting, named in errors by where it came from: its variable or its file field. */
+interface Setting {
+	name: string;
+	value: string;
+}
+
+/** A host's cache server settings, from the environment or `task-cache.json`, never a mix of both. */
+interface HostSettings {
+	url: Setting | null;
+	fallback: Setting | null;
+	read: Setting | null;
+	write: Setting | null;
+}
+
+const FILE_FIELDS = { url: "url", fallback: "fallback_url", read: "read_token", write: "write_token" } as const;
+
+/**
+ * Any non-blank `QUEST_TASK_CACHE_URL`, `_FALLBACK_URL`, `_URL_TOKEN`, or `_URL_WRITE_TOKEN` variable makes the environment the only source, so an explicit server or a
+ * read-only setup never picks up a token from `task-cache.json`; else the file, reread on every run so a host rotates
+ * tokens by replacing it.
+ */
+function hostSettings(env: NodeJS.ProcessEnv): HostSettings {
+	const variable = (name: string): Setting | null => {
+		const value = env[name]?.trim() ?? "";
+		return value === "" ? null : { name, value };
+	};
+	const named: HostSettings = {
+		url: variable(PRIMARY_URL),
+		fallback: variable(FALLBACK_URL),
+		read: variable(HOST_READ_TOKEN),
+		write: variable(HOST_WRITE_TOKEN),
+	};
+	if (Object.values(named).some((setting) => setting !== null)) return named;
+	const path = taskCachePath(env);
+	const file = readPrivateJson(path);
+	if (file === undefined) return named;
+	const fields: readonly string[] = Object.values(FILE_FIELDS);
+	const shape = `${path} must hold {"url": "...", "fallback_url": "...", "read_token": "...", "write_token": "..."} with only url required`;
+	if (!isObject(file) || Object.keys(file).some((key) => !fields.includes(key))) throw new Error(shape);
+	const field = (key: keyof HostSettings): Setting | null => {
+		const value = file[FILE_FIELDS[key]];
+		if (value === undefined) return null;
+		const name = `${path}: ${FILE_FIELDS[key]}`;
+		if (typeof value !== "string" || value.trim() === "") throw new Error(`${name} must be a non-empty string`);
+		return { name, value: value.trim() };
+	};
+	const settings = { url: field("url"), fallback: field("fallback"), read: field("read"), write: field("write") };
+	if (settings.url === null) throw new Error(shape);
+	for (const token of [settings.read, settings.write]) if (token !== null) bearerToken(token.name, token.value);
+	return settings;
 }
 
 /** A cache server: `${base}/tasks/lookup` and `${base}/tasks/upload`, named in errors by `label`. */
@@ -204,13 +263,15 @@ export function bearerToken(name: string, value: string): string {
  * The host token for a `QUEST_TASK_CACHE_URL` server: its write token, unless the run is read-only, else its read
  * token (or, lacking one, the write token for lookups only).
  */
-function hostCredential(io: RemoteIO, visibility: TaskVisibility, readOnly: boolean): Credential | "anonymous" | null {
-	const read = io.env[HOST_READ_TOKEN];
-	const write = io.env[HOST_WRITE_TOKEN];
-	const chosen = !readOnly && write ? HOST_WRITE_TOKEN : read ? HOST_READ_TOKEN : write ? HOST_WRITE_TOKEN : null;
+function hostCredential(
+	{ read, write }: HostSettings,
+	visibility: TaskVisibility,
+	readOnly: boolean,
+): Credential | "anonymous" | null {
+	const chosen = !readOnly && write ? write : (read ?? write);
 	if (chosen === null) return visibility === "public" ? "anonymous" : null;
-	const token = bearerToken(chosen, io.env[chosen]!);
-	return { bearer: async () => token, visibility, kind: "host", write: !readOnly && chosen === HOST_WRITE_TOKEN };
+	const token = bearerToken(chosen.name, chosen.value);
+	return { bearer: async () => token, visibility, kind: "host", write: !readOnly && chosen === write };
 }
 
 /** Kixel Quest's credential: Actions OIDC when its claims fit this checkout, else an org read token. */
@@ -316,13 +377,14 @@ async function server(
 	io: RemoteIO,
 	send: Send,
 	readOnly: boolean,
+	host: HostSettings,
 ): Promise<RemoteTaskCache | null> {
 	// Kixel Quest's credentials go only to Kixel Quest, and host tokens only to `QUEST_TASK_CACHE_URL`'s server.
 	const kixel = at.base === ORIGIN;
 	const chosen = kixel
 		? await kixelCredential(top, scope.repository, visibility, io, send, readOnly)
 		: primary
-			? hostCredential(io, visibility, readOnly)
+			? hostCredential(host, visibility, readOnly)
 			: visibility === "public"
 				? "anonymous"
 				: null;
@@ -430,8 +492,8 @@ async function server(
 
 /**
  * Set up the remote cache for a GitHub checkout opted in via `quest.toml`'s `[repo] task_cache`: `QUEST_TASK_CACHE_URL`
- * (Kixel Quest by default) for lookups and uploads, then `QUEST_TASK_CACHE_FALLBACK_URL`, if set, for lookups the
- * first missed. A fallback hit is never copied back to the first server.
+ * or `task-cache.json`'s `url` (Kixel Quest by default) for lookups and uploads, then its fallback, if set, for lookups
+ * the first missed. A fallback hit is never copied back to the first server.
  */
 export async function remoteTaskCache(
 	top: string,
@@ -444,10 +506,11 @@ export async function remoteTaskCache(
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
 	const [arch, os] = nixSystem().split("-") as [TaskScope["arch"], TaskScope["os"]];
 	const scope: TaskScope = { repository, os, arch };
-	const first = endpoint(PRIMARY_URL, io.env[PRIMARY_URL] || ORIGIN);
-	const fallbackUrl = io.env[FALLBACK_URL];
-	const second = fallbackUrl ? endpoint(FALLBACK_URL, fallbackUrl) : null;
-	if (second?.base === first.base) throw new Error(`${FALLBACK_URL} names the same server as ${PRIMARY_URL}`);
+	const host = hostSettings(io.env);
+	const first = host.url === null ? endpoint(PRIMARY_URL, ORIGIN) : endpoint(host.url.name, host.url.value);
+	const second = host.fallback === null ? null : endpoint(host.fallback.name, host.fallback.value);
+	if (second?.base === first.base)
+		throw new Error(`${host.fallback!.name} names the same server as ${host.url?.name ?? PRIMARY_URL}`);
 	const send: Send = async (label, operation, url, init) => {
 		let response: Response;
 		try {
@@ -467,8 +530,8 @@ export async function remoteTaskCache(
 		}
 		return response;
 	};
-	const main = await server(top, first, true, scope, visibility, io, send, readOnly);
-	const fallback = second === null ? null : await server(top, second, false, scope, visibility, io, send, true);
+	const main = await server(top, first, true, scope, visibility, io, send, readOnly, host);
+	const fallback = second === null ? null : await server(top, second, false, scope, visibility, io, send, true, host);
 	if (second !== null && fallback === null)
 		io.stderr(`quest: skipping the fallback ${second.label}, since this run has no credential to read it with\n`);
 	if (main === null && fallback === null) return null;
