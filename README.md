@@ -1130,6 +1130,29 @@ longer open, and either its follow-up quest, added to the base since the
 disable was committed, is gone from it again (as after the fix, or a move of
 the quest), or the pull request closed unmerged.
 
+With a fixer, the watcher also files the merge branch's red release-gating
+suites, keeping its state in `red.json`. Each pass reads the newest completed
+`schedule` run of each workflow on the merge branch from the last week, and
+each failed attempt it has not read before: the `quest: <unit> failed` lines
+in its failed jobs' logs, mapped to the `quest.toml` tests of the revision it
+ran, name the failing suites, with the tests their output or junit reports
+name. Only a test that gates a release counts, so a `weekly` test, one setting
+`release_gate = false`, a manual run, and another branch's file nothing. For
+each suite it commits `quest/<milestone>/red/<suite>.md` in the base's first
+milestone in path order from a fixed template, listing the failing units and
+tests, the run, its jobs, and the commit it ran, creates the `red` epic's
+README when the base has none, and opens it on `quest-land/red-<suite>-<sha>`
+and enqueues it like a disable. A later failure that lists nothing new files
+nothing, as does another matrix leg of it; a new failing unit or test
+rebuilds the open filing's commit in place, or opens one filing updating the
+quest already on the base. A green run deletes nothing: a fix or a maintainer
+deletes the quest. Each run attempt is read once, so a restart, or a rescan
+after a maintainer deleted the quest, files nothing again, while a rerun's
+failed attempt or a later failed run does. A run listing GitHub refuses fails
+the pass loudly; a revision whose `quest.toml` does not parse, a job log
+GitHub no longer keeps, or a failed job that reports no unit, such as one
+failing in its setup, is said once and files nothing for it.
+
 Its token asks for `contents: write`, which disarming a signaled pull
 request's auto-merge needs, `pull_requests: write`, `actions: read`, which
 the App needs for the logs, `merge_queues: write`, which

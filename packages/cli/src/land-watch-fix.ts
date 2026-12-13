@@ -97,6 +97,7 @@ import {
 	saveFlaky,
 	writeKnownFlaky,
 } from "./land-watch-flaky";
+import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
 import {
 	type CulpritRange,
 	type DropSignature,
@@ -541,6 +542,7 @@ export async function advanceFixes(
 	}
 	output.push(...(await collectAll(github, base, state, context, deps, queue, true)));
 	output.push(...(await advanceDisables(github, repository, state, context, deps, queue)));
+	output.push(...(await advanceRed(github, repository, base, state, context, deps, queue)));
 	return output;
 }
 
@@ -1580,6 +1582,67 @@ async function advanceDisables(
 	return output;
 }
 
+/**
+ * File the release-gating suites the merge branch's scheduled runs found red ({@link scanRed}), then open and enqueue
+ * each filing's pull request, and forget each filing that ended: its quest landed as filed, or its pull request closed.
+ * Run history or membership that cannot be read is said, and files nothing.
+ */
+async function advanceRed(
+	github: GitHub,
+	repository: string,
+	base: { ref: string; sha: string },
+	state: string,
+	context: FixContext,
+	deps: GitHubDependencies,
+	queue: QueueMode,
+): Promise<string[]> {
+	const isOpen = async (filing: RedFiling) => (await readPull(github, filing.id!)).state === "OPEN";
+	let output: string[];
+	try {
+		output = await scanRed(github, repository, base, state, context, deps.now(), isOpen);
+	} catch (error) {
+		output = [`red unread: ${String(error)}`];
+	}
+	const red = readRed(state);
+	const ended = new Set<RedFiling>();
+	for (const filing of red.filings) {
+		try {
+			if (filing.done !== undefined) {
+				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
+				const filed = tryGit(context.root, ["show", `${filing.head}:${filing.quest}`]);
+				if ((landed.status === 0 && landed.stdout === filed.stdout) || !(await isOpen(filing)))
+					ended.add(filing);
+				continue;
+			}
+			const name = suiteName(filing.suite);
+			const text = () => ({
+				title: `quest land: file the red suite ${name}`,
+				body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${filing.suite.replace(/`/g, "")}\`. This pull request adds or updates its quest, \`${filing.quest}\`, which lists the failing units, tests, and runs. quest land watch enqueues it like any other pull request, and updates it while it is open when a later run fails something new.\n\n(written by quest land watch)`,
+			});
+			const say = { kind: "red", done: "red filed", name };
+			const record = () => saveRed(state, red);
+			output.push(
+				await openBotPull(
+					github,
+					repository,
+					context,
+					filing,
+					filing.branch,
+					text,
+					say,
+					record,
+					deps.warn,
+					queue,
+				),
+			);
+		} catch (error) {
+			deps.warn(`quest land watch: red filing of ${filing.quest} pending: ${String(error)}`);
+		}
+	}
+	if (ended.size) saveRed(state, { ...red, filings: red.filings.filter((filing) => !ended.has(filing)) });
+	return output;
+}
+
 /** A failing job's link, for a disable's PR body; only GitHub's own URLs. */
 const jobLinks = (jobs: string[]) =>
 	jobs
@@ -1587,74 +1650,80 @@ const jobLinks = (jobs: string[]) =>
 		.map((url, index) => `[job ${index + 1}](${url})`)
 		.join(", ") || "no failing job found";
 
+/** A pull request the watcher opens itself from a commit it made, and how far it has come. */
+interface BotPull {
+	head: string;
+	base: { ref: string; sha: string };
+	/** What the branch held before `head`, empty for a new branch, while `head` is unpushed. */
+	lease?: string;
+	number?: number;
+	id?: string;
+	/** How it ended: queued (`queued` or `armed`), or why it could not be. */
+	done?: string;
+}
+
 /**
- * Push `disable` to its own `quest-land/flaky-<sha>` branch, open it on the base it was committed on,
- * and put it in the merge queue, recording each step with `record`, so a restart repeats none.
- * Returns what it did.
+ * Push `pull`'s head to `branch`, open its pull request on the base it was committed on with `text` unless one is
+ * open, and put it in the queue, recording each step with `record`, so a restart repeats none. Says each outcome as
+ * `<kind> held`, `<kind> refused`, or `<done>`, naming `name`.
  */
-async function openDisable(
+async function openBotPull(
 	github: GitHub,
 	repository: string,
 	context: FixContext,
-	test: FlakyTest,
-	disable: Disable,
+	pull: BotPull,
+	branch: string,
+	text: () => { title: string; body: string },
+	say: { kind: string; done: string; name: string },
 	record: () => void,
 	warn: (text: string) => void,
 	queue: QueueMode,
 ): Promise<string> {
-	const name = questName(disable.quest);
-	if (disable.id === undefined) {
-		const branch = `quest-land/flaky-${disable.head.slice(0, 12)}`;
-		const ref = `refs/heads/${branch}`;
+	if (pull.lease !== undefined || pull.id === undefined) {
 		const remote = `https://github.com/${repository}.git`;
+		const ref = `refs/heads/${branch}`;
 		// A retry after a restart finds its own push already there.
-		if ((await remoteHead(context.root, remote, ref, context.read)) !== disable.head) {
+		if ((await remoteHead(context.root, remote, ref, context.read)) !== pull.head) {
 			const pushed = await push(github, context.root, {
 				remote,
-				from: disable.base.sha,
-				to: disable.head,
+				from: pull.base.sha,
+				to: pull.head,
 				ref,
-				lease: "",
+				lease: pull.lease ?? "",
 				token: context.token,
 			});
 			// Retried on the next pass: a push fails as often for an outage as for a rule.
 			if (pushed.status !== 0) throw new Error(`push failed: ${pushed.stderr.trim()}`);
 		}
+		delete pull.lease;
+		record();
+	}
+	if (pull.id === undefined) {
 		const head = `${repository.split("/")[0]}:${branch}`;
 		const [open] = await github.all(`/repos/${repository}/pulls?head=${encodeURIComponent(head)}&state=open`);
-		const seen = test.verdicts
-			.slice(-RECENT)
-			.map((verdict) => `#${verdict.number} (${jobLinks(verdict.jobs)})`)
-			.join(", ");
-		const reason = `skip the flaky ${test.failure}, and add ${disable.quest} to fix or delete it`;
-		const pull =
+		const opened =
 			open ??
 			object(
 				await (
 					await github.request(`/repos/${repository}/pulls`, {
-						body: {
-							title: `quest land: disable the flaky test ${name}`,
-							head,
-							base: disable.base.ref,
-							body: `The land fixer judged ${fixerText(test.failure)} flaky ${test.verdicts.length} times, most recently in the \`merge_group\` builds of ${seen}. This pull request skips it and adds its follow-up quest, \`${disable.quest}\`, to fix or delete it. quest land watch enqueues it like any other pull request, and fixes it if the queue drops it.${review("", disable.head, reason, disable.attribution)}\n\n(written by ${disable.attribution})`,
-						},
+						body: { ...text(), head, base: pull.base.ref },
 					})
 				).json(),
 			);
-		disable.number = Number(pull.number);
-		disable.id = string(pull.node_id);
+		pull.number = Number(opened.number);
+		pull.id = string(opened.node_id);
 		record();
 	}
-	const entry = { number: disable.number!, enabledAt: disable.head };
+	const entry = { number: pull.number!, enabledAt: pull.head };
 	try {
-		disable.done = await requeue(github, disable.id, disable.head, disable.base.ref, "", queue);
+		pull.done = await requeue(github, pull.id, pull.head, pull.base.ref, "", queue);
 	} catch (error) {
 		if (error instanceof Held) {
 			// Left for a maintainer, as a refused one is, once recorded.
-			disable.done = "held";
+			pull.done = "held";
 			record();
 			await sayHeld(github, repository, entry, warn);
-			return `disable held ${name} ${disable.number}`;
+			return `${say.kind} held ${say.name} ${pull.number}`;
 		}
 		if (!(error instanceof FixerRefusal)) throw error;
 		await post(
@@ -1665,10 +1734,42 @@ async function openDisable(
 			"refused",
 			MERGER,
 		);
-		disable.done = error.message;
+		pull.done = error.message;
 		record();
-		return `disable refused ${name}: ${error.message}`;
+		return `${say.kind} refused ${say.name}: ${error.message}`;
 	}
 	record();
-	return `disabled ${name} ${disable.number}`;
+	return `${say.done} ${say.name} ${pull.number}`;
+}
+
+/**
+ * Push `disable` to its own `quest-land/flaky-<sha>` branch, open it on the base it was committed on,
+ * and put it in the merge queue, recording each step with `record`, so a restart repeats none.
+ * Returns what it did.
+ */
+function openDisable(
+	github: GitHub,
+	repository: string,
+	context: FixContext,
+	test: FlakyTest,
+	disable: Disable,
+	record: () => void,
+	warn: (text: string) => void,
+	queue: QueueMode,
+): Promise<string> {
+	const name = questName(disable.quest);
+	const text = () => {
+		const seen = test.verdicts
+			.slice(-RECENT)
+			.map((verdict) => `#${verdict.number} (${jobLinks(verdict.jobs)})`)
+			.join(", ");
+		const reason = `skip the flaky ${test.failure}, and add ${disable.quest} to fix or delete it`;
+		return {
+			title: `quest land: disable the flaky test ${name}`,
+			body: `The land fixer judged ${fixerText(test.failure)} flaky ${test.verdicts.length} times, most recently in the \`merge_group\` builds of ${seen}. This pull request skips it and adds its follow-up quest, \`${disable.quest}\`, to fix or delete it. quest land watch enqueues it like any other pull request, and fixes it if the queue drops it.${review("", disable.head, reason, disable.attribution)}\n\n(written by ${disable.attribution})`,
+		};
+	};
+	const branch = `quest-land/flaky-${disable.head.slice(0, 12)}`;
+	const say = { kind: "disable", done: "disabled", name };
+	return openBotPull(github, repository, context, disable, branch, text, say, record, warn, queue);
 }
