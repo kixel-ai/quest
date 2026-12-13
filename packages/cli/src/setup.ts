@@ -222,7 +222,7 @@ function removeLine(root: string, path: string, marker: string): boolean {
 	return true;
 }
 
-/** Missing, invalid, or retired skill stubs. Only an explicit init refreshes valid stubs. */
+/** Missing or invalid skill stubs. Only an explicit init refreshes valid stubs. */
 export function stubFindings(root: string): string[] {
 	const repo = checkout(root);
 	let changes: ReturnType<typeof planInit>;
@@ -236,17 +236,11 @@ export function stubFindings(root: string): string[] {
 				: [];
 		throw error;
 	}
-	return (
-		changes
-			// planInit already checked each existing stub with isStub.
-			.filter(
-				({ path, content }) =>
-					SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)) &&
-					(content === null || repo.stat(path) === null),
-			)
-			.map(({ path, content }) => {
-				const why = content === null ? "is a retired skill's stub" : "is missing";
-				return `${path}: ${why}; run \`quest init\` and commit the result`;
-			})
-	);
+	// planInit validates existing stubs. A planned deletion may be a newer release's skill.
+	return changes
+		.filter(
+			({ path, content }) =>
+				content !== null && SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)) && repo.stat(path) === null,
+		)
+		.map(({ path }) => `${path}: is missing; use an up-to-date Quest to run \`quest init\` and review the changes`);
 }

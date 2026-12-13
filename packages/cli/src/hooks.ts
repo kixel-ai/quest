@@ -489,7 +489,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			try {
 				const stubs = stubFindings(root).length;
 				if (stubs > 0)
-					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). In a PR, run \`quest init\` and commit the result.\n`;
+					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
 			} catch {
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;

@@ -377,7 +377,7 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` reports missing, invalid, or retired skill stubs. Valid stubs
+`quest check` reports missing or invalid skill stubs. Valid stubs
 from other versions pass. Run `quest init` to refresh their descriptions.
 A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
@@ -2944,7 +2944,6 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
-  `perSystem`'s `quest` replaces the `quest` package.
 - `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
   language presets, and `devShells.lint` for the shell, Nix, TOML and
   GitHub linters and formatters. Each includes Git, `util-linux` on Linux

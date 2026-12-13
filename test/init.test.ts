@@ -452,7 +452,7 @@ test("stub check allows older stubs and flags missing and edited stubs, and the 
 		["SessionStart", "SubagentStart"].map(
 			(event) => JSON.parse(hook({ hook_event_name: event, cwd: dir })).hookSpecificOutput.additionalContext,
 		);
-	const flagged = (text: string) => text.includes("run `quest init`");
+	const flagged = (text: string) => text.includes("update Quest before running `quest init`");
 
 	// No stubs.
 	expect(stubFindings(dir).some((line) => line.includes("is missing"))).toBe(true);
@@ -460,6 +460,11 @@ test("stub check allows older stubs and flags missing and edited stubs, and the 
 
 	// Current stubs.
 	init(dir);
+	expect(stubFindings(dir)).toEqual([]);
+	expect(context().some(flagged)).toBe(false);
+
+	// A newer release may ship a skill this binary does not know yet.
+	write(dir, ".claude/skills/quest-ready/SKILL.md", READY_STUB);
 	expect(stubFindings(dir)).toEqual([]);
 	expect(context().some(flagged)).toBe(false);
 

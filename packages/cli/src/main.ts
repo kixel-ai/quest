@@ -705,7 +705,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also reports missing, invalid, or retired skill stubs. " +
+				"A repository's own check also reports missing or invalid skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
@@ -3500,7 +3500,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Print a skill's instructions, or list the skills with no name")
 		.description(
 			"Print a skill's instructions, or list the skills with no name.\n\n" +
-				"A repository installs only a stub per skill, so the pinned binary decides what every agent follows. " +
+				"A repository installs only a stub per skill, so the installed binary determines which instructions an agent follows. " +
 				"Claude Code's stub runs this when the skill is invoked and reads its output in place; the stub other " +
 				"agents read asks them to run it. It prints the skill's own instructions, then each skill it builds " +
 				"on, then the quest guide's sections any of them use, so one call holds everything the skill needs.",
