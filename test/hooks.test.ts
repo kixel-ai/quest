@@ -517,8 +517,11 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 			tool_input: { command, description: "Record routing" },
 		};
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
-		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
-		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
+		for (const wrapped of [`cd repo && ${command}`, `bash -c "${command}"`])
+			expect(
+				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps)).hookSpecificOutput
+					.permissionDecision,
+			).toBe("deny");
 		for (const agent of [undefined, "child"]) {
 			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
 				const original = { ...call.tool_input, command: `${command}${suffix}` };
@@ -558,6 +561,52 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 		updatedInput: { command: `${guard("review")}quest --root ${cwd} review --claude-session 'a1'` },
 	});
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
+});
+
+test("Claude's Bash hook denies a session-naming quest call it cannot name, and never allows one", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = { ...sampled(), entry: ENTRY };
+	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
+	const output = (command: string, at = cwd) =>
+		hook({ ...call, cwd: at, tool_input: { command } }, deps);
+	for (const [command, name] of [
+		["quest implementer | head -5", "implementer"],
+		["quest implementer 2>&1 | tail -1", "implementer"],
+		["cd repo && quest review --base origin/main", "review"],
+		[`${USER_ASKED} quest review; echo done`, "review"],
+		["(quest review)", "review"],
+		["echo $(quest implementer)", "implementer"],
+		["sh -c 'quest records route --size S'", "records route"],
+		["bun run --silent quest records route --size S | cat", "records route"],
+	] as const) {
+		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
+		expect(permissionDecision).toBe("deny");
+		expect(permissionDecisionReason).toContain(`\`quest ${name} ...\` as its own Bash command`);
+		// Denied from outside any checkout too, where no repository rule runs.
+		expect(JSON.parse(output(command, tempDir())).hookSpecificOutput.permissionDecision).toBe("deny");
+	}
+	// Help, other quest commands, and mere mentions run as before.
+	for (const command of [
+		"quest review --help | head",
+		"quest status 7 | head",
+		"quest records flush && echo ok",
+		"echo quest review | cat",
+		"grep -n 'quest implementer' README.md",
+	])
+		expect(output(command)).toBe("");
+	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.
+	for (const command of [
+		"quest implementer",
+		`${USER_ASKED} quest review --new`,
+		"QUEST_GATE_STAGE=finish quest review",
+		`env ${USER_ASKED} quest implementer`,
+		"quest implementer 2>&1",
+		"quest review > review.txt",
+	]) {
+		const result = JSON.parse(output(command)).hookSpecificOutput;
+		expect(result.updatedInput.command).toContain("--claude-session 'child'");
+		expect(result).not.toHaveProperty("permissionDecision");
+	}
 });
 
 test.skipIf(process.platform === "win32")("quest hook --pin checks the quest Bash resolves, per command", () => {
