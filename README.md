@@ -817,6 +817,28 @@ Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
 
+## List unpublished security advisories with `quest advisories`
+
+`quest advisories [--remote <name>] [--json]` lists the triage and draft
+security advisories of the GitHub repository a remote (default `origin`) names,
+with each temporary private fork's open PRs, read straight from GitHub on your
+token. It only reads, and caches, logs, counts, and sends nothing: no response
+cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+which minimizes accidental exposure when a listing is pasted, and never feeds
+private-fork PRs into `/quest-run` or `quest review`.
+
+```sh
+quest advisories
+quest advisories --json
+```
+
+GitHub shows unpublished advisories only to administrators, security managers,
+and advisory collaborators, and answers anyone else with an empty list, so an
+empty result reads `0 draft/triage advisories visible to this token`. A 403 or
+404 on the listing fails with exit 1, naming the `repository_advisories:read`
+permission and carrying GitHub's message, instead of reporting none; a fork whose PRs GitHub refuses reads
+`pulls unavailable` rather than 0 PRs.
+
 ## Own a pull request
 
 Before pushing to an existing PR, a session runs `quest iterate` to check
@@ -2838,7 +2860,6 @@ nix = false
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Codex Astra
 leads every code size, followed by Claude Code and then Antigravity's Neon.
-No size writes with Fable.
 
 | Size | Writers, in order |
 |---|---|
@@ -2879,7 +2900,6 @@ agy	gemini-4-neon	medium
 $ quest models M --role advice
 agy	gemini-4-neon	high
 codex	gpt-6.3-astra	xhigh
-claude	claude-fable-5-2	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -3152,7 +3172,7 @@ them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
-Astra, then Fable), which upholds or dismisses each, says whether each is an
+Astra), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
@@ -3456,15 +3476,14 @@ limit, unable to run sandboxed on this host, or whose login check did not answer
 within 60s, each named in a `skipped` line (a timed-out check adds the command in
 parentheses):
 
-| Levels | First | Then | Then |
-|---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
+| Levels | First | Then |
+|---|---|---|
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh |
 
-Neon and Fable run at the same effort and Codex one step above them, and
-none runs at `low`.
+Codex runs one effort step above Neon, and neither runs at `low`.
 
-`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Codex runs as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3493,7 +3512,7 @@ refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
-on, and Codex and Claude read the change from diff files written as a review's
+on, and Codex reads the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
@@ -3946,7 +3965,11 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Quest samples no OS or cache-server metrics;
+which only an older `quest` sent. Cache savings include each unit’s cache lookup
+time and SHA-256 key (which hashes keyed variables by value) and, for units
+that ran, the batch finish time and whether they passed. Skipped units, units
+without a lookup, and passes with malformed reports or changed inputs carry
+no key. Quest samples no OS or cache-server metrics;
 run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
@@ -4074,7 +4097,12 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. A query may read the raw
+their price is complete), and `v_session_pulls`. The dashboard's Models tab
+reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
+assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
+28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
+outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
+landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 The `transcripts` table holds the session transcripts hosts upload, one line
@@ -4196,7 +4224,7 @@ coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+quest records route --size M --harness claude --model claude-opus-5-5 --effort high --passed codex/gpt-6.3-astra/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
