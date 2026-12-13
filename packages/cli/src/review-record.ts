@@ -718,8 +718,9 @@ export async function recordRounds(
 			else throw error;
 		}
 	}
-	const body = reviewed.body ?? reviewed.writerBody;
-	if (reviewed.writerBody !== undefined && !deps.selected && (await pull.body()) !== reviewed.writerBody)
+	const { moved } = reviewed;
+	const body = reviewed.body ?? moved?.body;
+	if (moved && !deps.selected && (await pull.body()) !== moved.body)
 		throw new Error("the PR body changed during acceptance; review it again");
 	await deps.selected?.verify(body);
 	const outcome = runOutcome(reviewed);
@@ -785,21 +786,31 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
+	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
+	const run = reviewRun(reviewed, {
+		...at,
+		base: pull.base,
+		mergeBase: moved?.mergeBase ?? mergeBase,
+		...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
+	});
+	const recorded = "id" in failed ? { status: failed.node } : {};
 	let upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
-		runs: [
-			{
-				...reviewRun(reviewed, {
-					...at,
-					base: pull.base,
-					mergeBase,
-					// An acceptance runs no reviewer, so it starts no session that could replace another.
-					...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
-				}),
-				// Readers use the interim status's node ID to check whether its post is stored.
-				...("id" in failed && { status: failed.node }),
-			},
-		],
+		runs: moved
+			? [
+					{
+						...at,
+						...recorded,
+						head: reviewed.head,
+						base: { ref: pull.base, sha: mergeBase },
+						outcome: "findings accepted",
+						rulesVersion: version,
+						rounds: [],
+						carried: { from: moved.head, reason: reviewed.accepted! },
+					},
+					run,
+				]
+			: [{ ...run, ...recorded }],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
@@ -1068,7 +1079,7 @@ export function reviewRun(
 	return {
 		repository: pull.repository,
 		number: pull.number,
-		head: reviewed.head,
+		head: reviewed.moved?.head ?? reviewed.head,
 		base: { ref: pull.base, sha: pull.mergeBase },
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,

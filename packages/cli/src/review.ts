@@ -729,8 +729,8 @@ export interface Reviewed {
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
-	/** A moved acceptance also binds a writer's body, without attesting a security pass. */
-	writerBody?: string;
+	/** The original diff of an acceptance applied to a new head, and the writer body it checked. */
+	moved?: { head: string; mergeBase: string; body: string };
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
@@ -4173,11 +4173,13 @@ async function reviewHead(
 				`the PR body changed since ${reviewedHead} was last reviewed; review it again before accepting its findings`,
 			);
 		const retry =
-			next > 1
-				? "repeat the same command replacing --accept <reason> with --responses <file> answering each open finding"
-				: "repeat the same command without --accept <reason>";
+			"review the same target again only if the user picks another round. Keep QUEST_USER_ASKED=1 only for that pick and " +
+			(next > 1
+				? "replace --accept <reason> with --responses <file> answering each open finding"
+				: "omit --accept <reason>");
+		let original: Reviewed["moved"];
 		if (moved) {
-			if (contributor)
+			if (!author?.writer)
 				throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
 			if (
 				accepting.some(
@@ -4187,7 +4189,9 @@ async function reviewHead(
 						old.writerBody !== given.writerBody,
 				)
 			)
-				throw new ReviewInputError(`the base instructions, REVIEW.md or PR body changed; ${retry}`);
+				throw new ReviewInputError(
+					`the review rules, diff settings, base instructions, REVIEW.md or PR body changed; ${retry}`,
+				);
 			// Quote paths to compare even non-UTF-8 names losslessly. Compare both modes and both full object IDs.
 			const raw = (base: string, tip: string) =>
 				git(root, [
@@ -4207,6 +4211,7 @@ async function reviewHead(
 				raw(from, reviewedHead) !== raw(mergeBase, head)
 			)
 				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
+			original = { head: reviewedHead, mergeBase: from, body: author.body };
 		}
 		const last = accepting.map((session) => session.last);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
@@ -4315,7 +4320,7 @@ async function reviewHead(
 			...(pull && { pull }),
 			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
-			...(moved && author?.writer && { writerBody: author.body }),
+			...(original && { moved: original }),
 			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
 			...(contributor && { body: contributor.body }),
 			outcomes,

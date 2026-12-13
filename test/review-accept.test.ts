@@ -106,13 +106,28 @@ for (const scenario of ["unchanged", "instructions", "rules", "body", "contribut
 					sha: head,
 					state: "success",
 				});
-				expect(writes.posts.at(-1)!.runs).toMatchObject([{ number: 7, head, outcome: "findings accepted" }]);
+				expect(writes.posts.at(-1)!.runs).toMatchObject([
+					{
+						number: 7,
+						head,
+						outcome: "findings accepted",
+						rounds: [],
+						carried: { from: reviewed, reason: "Fine." },
+					},
+					{
+						number: 7,
+						head: reviewed,
+						outcome: "findings accepted",
+						rounds: writes.posts[0]!.runs[0]!.rounds,
+					},
+				]);
 				expect(state.history).toMatchObject([
 					{ title: FINDING.title, disposition: "accepted", reason: "Fine." },
 				]);
 			} else {
 				expect(accepted.code, accepted.stdout).toBe(2);
-				expect(accepted.stderr).toContain("replacing --accept <reason> with --responses <file>");
+				expect(accepted.stderr).toContain("only if the user picks another round");
+				expect(accepted.stderr).toContain("--responses <file>");
 				expect(writes.statuses).toHaveLength(statuses);
 				expect(writes.posts).toHaveLength(posts);
 				expect(state.history ?? []).toEqual([]);

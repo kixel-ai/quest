@@ -3349,7 +3349,7 @@ reviewer that keeps a finding, or at a `next decide`. It needs the
 `QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
 a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
-the same head, base, and merge base, sets the `quest review` status to
+the last reviewed diff against this base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
@@ -3359,7 +3359,9 @@ round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
 hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
-After a base merge, `--accept` can attest the merged head directly. The last
+
+After a base merge, `--accept` can attest the merged head directly. The
+rounds stay on the reviewed commit and the merged head records their reuse. The last
 rounds must meet the current review level, and each changed path must have
 the same mode and object ID on both sides of the diff as before. The base
 instructions, `REVIEW.md` and PR body must also match. A contributor's new
