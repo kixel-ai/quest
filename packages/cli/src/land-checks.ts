@@ -7,7 +7,7 @@ import { classifyCheck } from "@kixel-ai/quest-core/github/status";
 export const CHECK_LOG = 20_000;
 
 /** A job log as GitHub serves it, without its byte-order mark or per-line timestamps, and with no token. */
-function cleanLog(text: string): string {
+export function cleanLog(text: string): string {
 	return redactTokens(text.replace(/^\uFEFF/, "").replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z /gm, ""));
 }
 
