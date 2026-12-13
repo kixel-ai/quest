@@ -2729,12 +2729,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"credential in the environment, since the host set them, and reviews on the stored login. A logged-out error names the profile it checked, " +
 				"CLAUDE_CONFIG_DIR or CODEX_HOME, or the default when unset, and any gateway or provider.\n\n" +
 				"Every turn reviews only the branch's own change, from the merge base of HEAD with the base's tip, so " +
-				"a branch behind its base draws no findings on the base's newer code. The first round runs the " +
-				"reviewer's own review (`codex exec review` with custom instructions, or Claude Code's " +
-				"`/code-review <effort> <merge-base>...HEAD` with text after it), given the range, Quest's shared review rules, the base's REVIEW.md, if " +
-				"any (which adds to them and takes precedence), and any responses up front, then resumes that session " +
-				"for one turn that reports the review in one " +
-				"JSON schema without reading anything again; a reply that breaks the schema gets one more turn quoting the " +
+				"a branch behind its base draws no findings on the base's newer code. The first round gives each reviewer " +
+				"the range, Quest's shared review rules, the base's REVIEW.md, if any (which adds to them and takes precedence), " +
+				"and any responses up front. `codex exec --output-schema` reads and reports in one turn. Claude Code runs " +
+				"`/code-review <effort> <merge-base>...HEAD` and reports in the same session without reading again. " +
+				"Both must confirm they reviewed this head. Missing or invalid confirmation, an explicit refusal, or zero " +
+				"with no findings fails without repair. Other malformed replies get one more turn quoting the " +
 				"error and schema, and fails the run if still invalid. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +

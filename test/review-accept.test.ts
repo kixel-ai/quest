@@ -186,11 +186,11 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, score: 9, rationale: "Unread.", findings: [] }));
 	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 	expect(unread.code).toBe(1);
-	expect(unread.stderr).toContain("did not review");
+	expect(unread.stderr).toContain("reviewed=false");
 	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Could not read the change." }));
 	const bare = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 	expect(bare.code).toBe(1);
-	expect(bare.stderr).toContain("did not review");
+	expect(bare.stderr).toContain("reviewed=false");
 	expect(repairs()).toHaveLength(4);
 	// A repair that still fails names both replies' errors.
 	stubEnv("FAKE_REPLY", reply([renamed]));
@@ -206,13 +206,19 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(codex.code, codex.stderr).toBe(0);
-	expect(other.calls().filter(({ stdin }) => stdin.includes("<validation-error>"))[0]!.argv).toContain("resume");
+	const repair = other.calls().find(({ stdin }) => stdin.includes("<validation-error>"))!;
+	expect(repair.argv.slice(-2)).toEqual(["thread-1", "-"]);
+	stubEnv("FAKE_REPAIR_SESSION", "different-thread");
+	const lost = await quest("--root", other.repo, "review", "--harness", "codex", "--new");
+	expect(lost.code).toBe(1);
+	expect(lost.stderr).toContain("codex gpt-6.3-astra repair turn");
+	expect(lost.stderr).toContain("session mismatch");
 });
 
 test("the verdict is checked field by field, settling each earlier finding once", () => {
 	const scored = { reviewed: true, score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
 	expect(() => verdict({ structured: { ...scored, reviewed: undefined, findings: [] } }, 0)).toThrow(
-		"did not review",
+		"missing reviewed",
 	);
 	expect(verdict({ structured: { ...scored, findings: [{ ...FINDING, line: null }] } }, 0)).toEqual({
 		score: 7,

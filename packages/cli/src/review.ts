@@ -1,11 +1,10 @@
 // `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
-// A branch's first round runs the reviewer CLI's own review, given the scope, the
-// base's REVIEW.md, and any responses up front, then resumes that session for one
-// turn that only reports the review in the schema, since neither CLI's built-in
-// review returns a schema itself. Later rounds start a fresh session with the new
-// head, the rules, the open findings, and the author's responses, checking only
+// The first round reviews the full range and reports findings in one Codex turn,
+// or Claude Code's /code-review followed by a report in that session.
+// Later rounds start a fresh session with the new head, the rules, the open
+// findings, and the author's responses, checking only
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
@@ -1104,10 +1103,10 @@ interface Asker {
 	reader(route?: CodexRoute): Reader;
 }
 
-/** A CLI that also reviews a change, resuming its session each round. */
+/** A reviewer can resume a session to report findings or repair their format. */
 interface Reviewer extends Asker {
-	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
-	review(context: Context, session: string, prompt: string): Turn;
+	/** A native review that needs a separate reporting turn in the same session. */
+	review?(context: Context, session: string, prompt: string): Turn;
 	resume(context: Context, session: string, prompt: string): Turn;
 }
 
@@ -1349,13 +1348,8 @@ const codex: Reviewer = {
 	codexRoute,
 	unauthorized: LOGINS.codex.unauthorized,
 	unreachable: /^Connection failed: /,
-	// Custom instructions replace `--base`, so the prompt names the range. Review mode ignores
-	// `--output-schema`, so the schema waits for the next turn.
-	review: (context, _session, prompt) => ({
-		argv: ["codex", "exec", "review", "--json", ...codexFlags(context), "-"],
-		stdin: prompt,
-		env: {},
-	}),
+	// `exec review` runs in a child but reports the parent thread ID, so resuming it loses the reads.
+	// Use `ask` for the whole review, with the schema in the very turn that reads the diff.
 	resume: (context, session, prompt) => ({
 		argv: [
 			"codex",
@@ -2627,8 +2621,8 @@ function failure(
 
 /** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
 export class UnreviewedError extends Error {
-	constructor() {
-		super("the reviewer did not review the head; no completed verdict");
+	constructor(reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings") {
+		super(`no completed verdict (${reason})`);
 	}
 }
 
@@ -2639,10 +2633,12 @@ export class UnreviewedError extends Error {
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// Checked before any other field, so no reply saying it did not review reaches a repair turn.
-	if (fields?.reviewed === false) throw new UnreviewedError();
+	if (fields?.reviewed === false) throw new UnreviewedError("reviewed=false");
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0)) throw new UnreviewedError();
+	if (fields!.reviewed !== true)
+		throw new UnreviewedError(fields!.reviewed === undefined ? "missing reviewed" : "invalid reviewed");
+	if (fields!.score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
 	const score = fields!.score;
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
@@ -3015,30 +3011,33 @@ function rulesParts(rules: Rules | null): string[] {
 	];
 }
 
-/**
- * A session's review turn, which the CLI's own review runs with everything the round needs up front: the
- * change, the base's REVIEW.md, and the findings and responses of an earlier session it answers.
- */
-export function reviewPrompt(
-	change: Change,
-	diff: string,
-	rules: Rules | null,
-	earlier: Finding[] = [],
-	responses?: string,
-	first = 1,
-	past: Past[] = [],
-	contributor: Contributor | null = null,
-): string {
+interface FullRound extends Change {
+	diff: string;
+	rules: Rules | null;
+	earlier: Finding[];
+	first?: number;
+	responses?: string;
+	past?: Past[];
+	contributor?: Contributor | null;
+}
+
+/** Review the full range, reporting either directly in the schema or via a native review command. */
+export function reviewPrompt(change: FullRound, format: "schema" | "native"): string {
+	const { diff, rules, earlier, first = 1, responses, past = [], contributor = null } = change;
 	return [
 		scope(change),
 		reading(diff),
 		...rulesParts(rules),
-		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in your review")] : []),
+		...(earlier.length > 0
+			? [earlierList(earlier, first), settling(format === "schema" ? "in `earlier`" : "in your review")]
+			: []),
 		...responseParts(responses),
 		...pastParts(past),
 		...(contributor === null ? [] : [contributorPrompt(contributor)]),
 		DEPENDENTS,
-		`${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
+		format === "schema"
+			? `Report as JSON matching the response schema every finding that holds at ${change.head}. ${REPORT}`
+			: `${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
 	].join("\n\n");
 }
 
@@ -3071,26 +3070,14 @@ export function repairPrompt(error: string, schema: object, earlier: number, fir
 }
 
 /** What a later round tells its fresh session, which checks only what changed since `previous` and the open findings. */
-export interface LaterRound extends Change {
-	/** The base's REVIEW.md, if any. */
-	rules: Rules | null;
+export interface LaterRound extends FullRound {
 	previous: string;
-	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
-	diff: string;
+	/** The file holding the diff from `previous`. */
 	since: string;
 	/** The 1-based round number in this session (2 for the first later round). */
 	round: number;
-	/** The findings of the review of `previous`. */
-	earlier: Finding[];
-	/** The number of the first of `earlier`; 1 unless another reviewer's findings come before them. */
-	first?: number;
-	responses?: string;
-	/** What the branch's earlier rounds settled without a fix. */
-	past?: Past[];
 	/** Low-severity notes earlier rounds left, so a fresh session does not repeat them. */
 	noted?: Finding[];
-	/** The PR author who cannot push to the base, with the body as it is now. */
-	contributor?: Contributor | null;
 }
 
 /**
@@ -4890,32 +4877,38 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
 	let session: string | undefined;
-	// One turn, its tokens counted in the round's usage under `phase`.
-	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
+	let phase: Usage["turn"] | "repair" = "findings";
+	// All turns must belong to the session that read the change. A repair counts as findings usage.
+	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
+		phase = name;
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
 		const done = await turn(cli, call, root, context.model, phase);
-		if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
+		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
+		if (session !== undefined && done.session !== session)
+			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+		session = done.session;
+		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
 		return done;
 	};
-	let reply: Reply;
 	let checked: Verdict;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
 		const whole = `${change.mergeBase}..${change.head}`;
 		const diff = write("change.patch", whole);
-		if (!same) {
-			const prompts = {
-				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past, shared.contributor),
-				report: reportPrompt(change.head, earlier, first),
-			};
-			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
-			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
-			session = opened.session;
-			if (!opened.text?.trim()) throw new Error(`${cli.harness} produced no review output`);
-			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
-		} else {
+		const full = {
+			...change,
+			rules,
+			diff,
+			earlier,
+			first,
+			responses: answered,
+			past: shared.past,
+			contributor: shared.contributor,
+		};
+		let prompt: string;
+		if (same) {
 			const since = `${previous!.head} ${change.head}`;
 			// Collect earlier low-severity notes from prior rounds (falling back to `last.notes` for older state files).
 			const seen = new Set<string>();
@@ -4925,24 +4918,26 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				seen.add(key);
 				return true;
 			});
-			const prompt = laterPrompt({
-				...change,
-				rules,
+			prompt = laterPrompt({
+				...full,
 				previous: previous!.head,
-				diff,
 				since: write("since.patch", since),
 				round: stored!.rounds.length + 1,
-				earlier,
-				first,
-				responses: answered,
-				past: shared.past,
 				noted,
-				contributor: shared.contributor,
 			});
-			reply = await step(reviewer.ask(context, randomUUID(), prompt), "findings");
-			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
-			session = reply.session;
+		} else if (reviewer.review) {
+			const opened = await step(reviewer.review(context, randomUUID(), reviewPrompt(full, "native")), "review");
+			if (!opened.text?.trim()) throw new Error(`${harness} ${context.model} review turn: no review output`);
+			prompt = reportPrompt(change.head, earlier, first);
+		} else {
+			prompt = reviewPrompt(full, "schema");
 		}
+		const reply = await step(
+			session === undefined
+				? reviewer.ask(context, randomUUID(), prompt)
+				: reviewer.resume(context, session, prompt),
+			"findings",
+		);
 		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
 		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
 		// review the head fails closed, since a reformat would only invent a verdict.
@@ -4950,10 +4945,10 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			checked = verdict(reply, earlier.length, first);
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
-			const prompt = repairPrompt(error.message, replySchema, earlier.length, first);
-			reply = await step(reviewer.resume(context, session, prompt), "findings");
+			const repair = repairPrompt(error.message, replySchema, earlier.length, first);
+			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
 			try {
-				checked = verdict(reply, earlier.length, first);
+				checked = verdict(repairedReply, earlier.length, first);
 			} catch (repaired) {
 				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
 				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
@@ -4962,6 +4957,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
+		if (error instanceof UnreviewedError)
+			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
 		throw error;
 	} finally {
 		if (session !== undefined)
