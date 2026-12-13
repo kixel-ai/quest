@@ -1445,7 +1445,7 @@ function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
  * PR, so it is queued again once one does, so that PR's cost and time count it; or a record in its tree was priced
  * incompletely, so it is queued again once a different token-max, whose rates may price it, is installed.
  */
-export interface Remembered {
+interface Remembered {
 	/** Its stop as last queued, with where that upload read PRs from, queued again under a new ID to resend it. */
 	pending: Pending;
 	/** Its transcript's files: once none is left, token-max lists it no more, so it is forgotten. */
@@ -1622,50 +1622,39 @@ async function resendsDue(
 	return due;
 }
 
-/** Each session remembered in any group, with the file it is kept in. */
-export function rememberedSessions(env: NodeJS.ProcessEnv): { path: string; kept: Remembered }[] {
-	const dir = join(stateDirectory(env), "remembered");
-	if (!existsSync(dir)) return [];
-	return readdirSync(dir).flatMap((group) =>
-		readdirSync(join(dir, group)).flatMap((name) =>
-			name.endsWith(".json")
-				? [{ path: join(dir, group, name), kept: readRemembered(join(dir, group, name)) }]
-				: [],
-		),
-	);
-}
-
-/**
- * Queue remembered `kept` again under a new ID, for this pass to send if it has not read the queue yet, else the next,
- * marked priced by `version` so a later pass under the same token-max leaves it be. One whose transcript is gone, so
- * token-max cannot price it again, is forgotten instead. Returns whether it was queued.
- */
-export function requeue(
-	env: NodeJS.ProcessEnv,
-	{ path, kept }: { path: string; kept: Remembered },
-	version: string,
-): boolean {
-	if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) {
-		rmSync(path, { force: true });
-		return false;
-	}
-	writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
-	// No flush is requested: the pass calling this, or the flush its caller starts, reads the queue next.
-	const queued = randomUUID();
-	writeObject(join(stateDirectory(env), "pending", `${queued}.json`), { ...kept.pending, queued } satisfies Pending);
-	return true;
-}
-
 /**
  * Queue again, once, each remembered session a token-max other than the one installed priced incompletely, so a
- * release with a model's rates prices it. Asks token-max nothing when none is remembered so.
+ * release with a model's rates prices it, for this pass to send, marked priced by the installed version so a later
+ * pass under it leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
+ * instead. Asks token-max nothing when none is remembered so.
  */
 function requeueRepriced(deps: SendDependencies): void {
-	const incomplete = rememberedSessions(deps.env).filter(({ kept }) => kept.incomplete !== undefined);
+	const dir = join(stateDirectory(deps.env), "remembered");
+	if (!existsSync(dir)) return;
+	const incomplete = readdirSync(dir)
+		.flatMap((group) =>
+			readdirSync(join(dir, group))
+				.filter((name) => name.endsWith(".json"))
+				.map((name) => join(dir, group, name)),
+		)
+		.map((path) => ({ path, kept: readRemembered(path) }))
+		.filter(({ kept }) => kept.incomplete !== undefined);
 	if (incomplete.length === 0) return;
 	const version = deps.tokenMaxVersion();
 	if (version === null) return;
-	for (const each of incomplete) if (each.kept.incomplete !== version) requeue(deps.env, each, version);
+	for (const { path, kept } of incomplete) {
+		if (kept.incomplete === version) continue;
+		if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) {
+			rmSync(path, { force: true });
+			continue;
+		}
+		writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
+		const queued = randomUUID();
+		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {
+			...kept.pending,
+			queued,
+		} satisfies Pending);
+	}
 }
 
 function readRemembered(path: string): Remembered {

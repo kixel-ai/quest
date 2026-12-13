@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
+import { repriceIncomplete } from "./reprice";
 import {
 	type SendDependencies,
 	flushRequest,
@@ -30,6 +31,32 @@ export const RECORDS_INTERVAL = 15 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
+const repricePath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "reprice");
+
+/**
+ * Ask the flush holding the lock, or the next to take it, to run `--reprice-incomplete` from `since` (epoch ms, or
+ * every stored record) as the first step of its next pass, which it starts at once.
+ */
+export function requestReprice(env: NodeJS.ProcessEnv, since: number | null): void {
+	mkdirSync(flushDirectory(env), { recursive: true, mode: 0o700 });
+	writeFileSync(repricePath(env), JSON.stringify({ since }));
+}
+
+/** Take up a reprice request: its cutoff, or undefined when none is asked for. */
+function takeReprice(env: NodeJS.ProcessEnv): number | null | undefined {
+	let text: string;
+	try {
+		text = readFileSync(repricePath(env), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	// Removed before it runs, so a failing backfill is not retried on every pass.
+	rmSync(repricePath(env), { force: true });
+	const { since } = JSON.parse(text) as { since: unknown };
+	if (since !== null && typeof since !== "number") throw new Error(`${repricePath(env)} holds no cutoff`);
+	return since;
+}
 
 /** What a flush reads, posts, locks, and waits with. */
 export interface FlushDependencies extends SendDependencies, Omit<QuotaDependencies, keyof SendDependencies> {
@@ -56,8 +83,8 @@ function nextPass(deps: FlushDependencies): number | null {
 	if (!existsSync(flushRequest(deps.env))) return null;
 	const now = deps.now();
 	const last = lastPass(deps.env);
-	// A clock set back never holds passes off for good.
-	return last === null || last > now ? now : last + RECORDS_INTERVAL;
+	// A clock set back never holds passes off for good, and a backfill asked for by hand waits for no interval.
+	return last === null || last > now || existsSync(repricePath(deps.env)) ? now : last + RECORDS_INTERVAL;
 }
 
 /**
@@ -109,7 +136,10 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 	}
 }
 
-/** One pass; each step's failure is logged and leaves the others to run. */
+/**
+ * One pass; each step's failure is logged and leaves the others to run. A reprice asked for runs first, so no other
+ * pass sends a session's newer record between its read and its resend, and the pass's own sends land after it.
+ */
 async function pass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	// Stamped at the start, so the stops of turns ending during the pass start no other.
 	writeFileSync(passedPath(deps.env), String(deps.now()));
@@ -122,6 +152,17 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 			log(error instanceof Error ? error.message : String(error));
 		}
 	};
+	await step(async () => {
+		const since = takeReprice(deps.env);
+		if (since === undefined) return [];
+		const done = await repriceIncomplete(deps, since);
+		if (done.unread.length > 0) ok = false;
+		return [
+			`${done.stored} incomplete session records are stored, ${done.local} with transcripts here: ` +
+				`sent ${done.sent} priced afresh, ${done.exact} now exact`,
+			...done.unread.map((line) => `left as stored: ${line}`),
+		];
+	});
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>
 			each.refused

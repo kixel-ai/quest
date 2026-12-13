@@ -3617,10 +3617,10 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
   the first pass after a different token-max version is installed.
   `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
-  older records: it asks the ingest server's `/api/query` (with the query token
-  `quest query` reads) for the incomplete records it stores, queues the
-  remembered ones again, and resends each other one whose transcript is on this
-  host as stored, with only these three fields priced afresh.
+  older records as the first step of a flush pass: it asks the ingest server's
+  `/api/query` (with the query token `quest query` reads) for the incomplete
+  records it stores, and resends each whose transcript is on this host as
+  stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
