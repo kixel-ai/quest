@@ -955,7 +955,9 @@ or a dangling quest link, the watcher tries a base merge with `quest resolve`
 and `quest check --fix`. It retries an unchanged head
 once per pick for runner setup failures or expired checks without a reported
 build failure. Other failures and unresolved conflicts go back to the author
-for `/quest-iterate`. Repairs use a leased push and must pass the review and
+for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
+can dispatch repairs and requeue a standing pick for up to two rounds before
+asking the maintainer. Repairs use a leased push and must pass the review and
 contributor checks before re-enqueue. The watcher records a successful
 requeue before announcing it. A refused announcement retries only the comment,
 so cancelling the pick still ends it. A failed publication on one PR leaves

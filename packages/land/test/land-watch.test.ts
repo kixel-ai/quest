@@ -1710,6 +1710,16 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 	}
 
+	test.each(["failure", "startup_failure"])("expired checks cannot hide a reported %s", async (conclusion) => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const run = failedRun(5, at(3), repo.main());
+		run.jobs[3].conclusion = conclusion;
+		const github = { ...world([dropped(5, head)], [run]), origin: repo.origin, now: Date.parse(at(6)) };
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 5");
+		expect(github.mutations).toEqual([]);
+	});
+
 	test.each(["CLEAN", "BLOCKED"])(
 		"a cancelled %s retry never requeues when its announcement resumes",
 		async (mergeState) => {

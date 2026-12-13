@@ -141,7 +141,9 @@ async function repair(
 	const conflict = removal.reason === "merge_conflict";
 	const base = conflict ? current : built;
 	// An expired run can be transient. Never retry a reported test or build failure on a guess.
-	const timeout = removal.reason === "checks_timed_out" && removal.jobs.every((job) => job.conclusion !== "failure");
+	const timeout =
+		removal.reason === "checks_timed_out" &&
+		removal.jobs.every((job) => job.conclusion !== "failure" && job.conclusion !== "startup_failure");
 	if (!conflict && (runner || timeout)) {
 		if (record.retried) throw new Handback("the unchanged retry also failed");
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };

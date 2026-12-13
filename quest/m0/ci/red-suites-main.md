@@ -2,7 +2,7 @@
 
 ## Goal
 
-When a scheduled workflow run on `main` fails a release-gating suite, have the `quest land` watcher daemon file a single quest under `quest/<first>/red/<suite>.md` (where `<first>` is the first top-level milestone in `comparePaths` sort order) through its trusted bot PR path, reconciling with existing open quests and updating only when the set of failing tests/causes changes — without waiting on [nightly-batch.md](/quest/m0/ci/nightly-batch.md) or [release-check-target.md](/quest/m0/ci/release-check-target.md).
+When a scheduled workflow run on `main` fails a release-gating suite, have `quest-land` file a single quest under `quest/<first>/red/<suite>.md` (where `<first>` is the first top-level milestone in `comparePaths` sort order) through its trusted bot PR path, reconciling with existing open quests and updating only when the set of failing tests/causes changes — without waiting on [nightly-batch.md](/quest/m0/ci/nightly-batch.md) or [release-check-target.md](/quest/m0/ci/release-check-target.md).
 
 Non-goals: filing `stable` merge-queue refusals or `nightly-batch` scoped `base..head` range and named-head callback attribution (left in [red-suites.md](/quest/m1/red-suites.md)), auto-deleting quests when a later run passes, turning `<first>` into a universal release gate (`#1394`), or filing signal-only / `weekly` suites outside release-gate membership.
 
@@ -10,12 +10,12 @@ Non-goals: filing `stable` merge-queue refusals or `nightly-batch` scoped `base.
 
 Decided 2026-12-13 (maintainer, `/quest-import` of [#1939](https://github.com/kixel-ai/quest/issues/1939), aligned with [moq-dev/moq#11473](https://github.com/moq-dev/moq/pull/11473)): ✅ split a thin `main`-only scheduled-run red-suite filer into `m0` so release-gating scheduled failures are filed automatically without waiting on warm nightly batches or `stable` promotion, keeping `stable` refusals and batch-range attribution in [m1/red-suites.md](/quest/m1/red-suites.md) (rejected: promoting the whole blocked `m1/red-suites.md` unchanged; leaving `red-suites` in `m1`).
 
-- **Package location:** implement in the `quest land` watcher (`packages/land` once [split-and-trim-land.md](/quest/m1/slim-quest/split-and-trim-land.md) merges, or `packages/cli/src/land-watch*` beforehand), reusing the trusted bot PR creation and queueing path already used by `land-watch-flaky.ts`.
+- **Package location:** Integrate [scheduled filing](https://github.com/kixel-ai/quest/pull/1989) in `packages/land` per the [watcher split](https://github.com/kixel-ai/quest/pull/1978#issuecomment-7677219460). Run on the merge branch using the watcher’s private checkout and App token, independent of `--fixer` or a generator. Verify filing and deduplication with neither configured.
 - **Explicit release-gate membership (not raw workflow name or job count):**
   - Determine whether a failed scheduled workflow/suite on `main` is release-gating for that failed revision using the parsed `quest.toml` task's `releaseGate` field (`packages/core/src/core/manifest.ts`, which already excludes `[setup]` steps, `weekly` tasks, and tasks with `release_gate = false`). File only for failed jobs that map to release-gating `quest.toml` tasks; other scheduled workflows on `main` (such as `release.yml` or `nix-cache.yml`), manual `workflow_dispatch`, and `weekly` runs file nothing. Never file from raw job counts or assume every job in a monolithic `nightly.yml` is release-gating.
 - **Filing and deduplication (`quest/<first>/red/<suite>.md`):**
   - Resolve `<first>` via pure `comparePaths` sort order (no hard-coding `m0`, per `#1394`).
-  - Create `quest/<first>/red/README.md` from a fixed template when absent (matching `land-watch-flaky.ts`'s `flaky/README.md`), deleted automatically with its last child as `quest check` requires.
+  - Create `quest/<first>/red/README.md` from a fixed template when absent, deleted automatically with its last child as `quest check` requires.
   - File one quest per suite (`quest/<first>/red/<suite>.md`) whose Goal is that the suite passes on `main` and whose Plan names the failing jobs/tests, the failing run URL, and the failing `main` SHA.
   - Reconcile across reruns, matrix legs, open filing PRs, and existing open quests in `quest/<first>/`: a repeated failure or another matrix leg with the same failing tests/cause opens nothing, and a new failing test/cause updates the single open quest or pending filing PR instead of opening a second PR.
   - Never auto-delete a quest when a later scheduled run turns green (green runs are evidence only; a PR or maintainer deletes the quest).

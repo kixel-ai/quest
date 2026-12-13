@@ -2,12 +2,14 @@
 
 ## Goal
 
-[The queue split](https://github.com/kixel-ai/quest/pull/1978) retired the model fixer. Update `CONTRIBUTING.md` to describe deterministic merges, regeneration, one unchanged retry for runner faults, and author handback via `/quest-iterate`. In the Contributors section of `assets/AGENTS.md`, name `quest-land` alongside `quest merge --land` and remove the retired fixer. Preserve the existing contributor clearance requirements. Check the rendered guide and run `just check`.
+Update `CONTRIBUTING.md` for deterministic merges and regeneration, one unchanged retry on recognized runner faults or expired checks, and author handback. In Contributors in `assets/AGENTS.md`, name `quest-land` alongside `quest merge --land` and remove the retired fixer. Preserve contributor clearance. Verify the rendered guide against the skills.
 
-Update `/quest-run` dispatch in `assets/skills/run.md` to remove the retired fixer branch. Route `landing-stopped` handbacks for `merge_conflict`, `failed_checks` and `unanswered_signal` to `/quest-iterate`. Keep same-head `unreviewed` on `/quest-review` and preserve contributor clearance and maintainer decision stops. Verify the rendered skill against the watcher's handback markers.
+## Plan
+
+[The maintainer approved the skills](https://github.com/kixel-ai/quest/pull/1978#issuecomment-7677219460). On `landing-stopped`, `/quest-run`, `/quest-afk` and `/quest-yolo` dispatch `/quest-iterate` for repairs and requeue standing picks for up to two rounds per pick. Same-head `unreviewed` goes to `/quest-review`. Keep decision stops.
 
 ## Waiting
 
-- Maintainer: Update the protected contributor instructions and `/quest-run` dispatch for the new watcher?
-  - Update both (Recommended) - agents receive actionable handbacks without waiting for a retired fixer.
-  - Wait for the host switch - keep the instructions aligned with the current service until rollout.
+- Maintainer: Update the protected contributor instructions for the new watcher?
+  - Update both files (Recommended) - align contributor guidance with the shipped skills.
+  - Wait for the host switch - keep describing the current service until rollout.
