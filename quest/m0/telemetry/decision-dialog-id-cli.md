@@ -14,7 +14,6 @@ Implementation notes:
 
 - Extend `Answer` in `packages/cli/src/transcript-parse.ts` to carry both `dialogId` (`tool_use_id` for Claude `AskUserQuestion`, `call_id` for Codex `request_user_input` / `request_user_input_async`, `null` only when a legacy transcript lacks one) and `askedAt` directly via the call matching already present in `packages/cli/src/transcript.ts:113-119,166-192`, eliminating the redundant transcript scan and timestamp lookup in `packages/cli/src/decisions.ts:44-49`.
 - Keep `askedAt` strictly local on `Answer` to compute `load.answerMs` in `sessionDecisions()` (`packages/cli/src/decisions.ts`), and emit only `dialogId` as the new wire field on asked `DecisionRecord`s (`null` for unasked `local-choice` entries).
-- Take `medianAnswerMs` in `packages/cli/src/decisions.ts` once per `dialogId` rather than per question, so a batched dialog's shared wait counts once there too (found in [kixel-ai/quest#1956](https://github.com/kixel-ai/quest/pull/1956)).
 - Remove `dialogId` from `Unsent` in `packages/server/test/wire.ts` and verify `server-skew` passes.
 
 Tests: unit and sender round-trip tests in `test/transcript-parse.test.ts` and `test/decisions.test.ts` verifying multi-question Claude and Codex batches emit distinct `ordinal`s sharing the exact same `dialogId`, while separate sequential dialogs emit distinct `dialogId`s.

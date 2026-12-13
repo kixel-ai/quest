@@ -15,7 +15,7 @@ The server ingest and schema changes already landed ([kixel-ai/quest#1507](https
 Implementation notes:
 
 - Wire `finding.body`, `round.notes`, and `disputes` (carrying peer refutations, tiebreaker rulings/models with `closed` populated unconditionally from `ruled()` in `packages/cli/src/tiebreak.ts:321-339`, and writer responses in `PostedDispute`) from `packages/cli/src/review.ts` through `reviewRun()` in `packages/cli/src/review-record.ts`, removing `"closed"` from `Unsent.reviews` in `packages/server/test/wire.ts` so every posted dispute carries `closed` from the first upload.
-- Ensure same-upload `"refuted"` outcomes and Round 1+ tiebreaker dismissals/upholds round-trip cleanly through ClickHouse's `ui_tiebreaker_escapes` / `review_runs` views.
+- Ensure same-upload `"refuted"` outcomes and Round 1+ tiebreaker dismissals/upholds round-trip cleanly through ClickHouse (`v_finding_outcomes` for refutations, `review_runs` for rulings and `ui_tiebreaker_escapes` for closed dismissals).
 
 Tests: unit and round-trip tests in `test/review-record.test.ts` and `test/review-tiebreak.test.ts` verifying `PostedDispute` entries (peer refutations, tiebreaker rulings/models with `closed: true` vs `closed: false`, writer responses), finding `body`, and round `notes` are emitted on `/reviews`, accepted by `packages/server`, and read back through ClickHouse with `quest query`.
 
