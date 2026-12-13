@@ -1,13 +1,16 @@
-// The Cost & Routing dashboard's routing view, seeded and read as Grafana's user: writer cells with their lifetime cost,
-// later fixes, and mature escapes; reviewer ROI by seat; A/B arms with their targets and ETAs; and PR coverage by host.
+// The Models tab's routing view, seeded and read as the dashboard's restricted reader: writer cells with their lifetime
+// cost, later fixes, and mature escapes; reviewer ROI by seat; A/B arms by assignment with their targets and ETAs; and
+// PR coverage by host.
 
 import { beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 
 import { COHORTS, preStartAdvice } from "../../cli/src/models";
-import { type QueryId, queries } from "../dashboards/queries";
+import { pages } from "../dashboards/pages";
+import { type QueryId, parameters, queries } from "../dashboards/queries";
+import { EXPERIMENTS, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { ALL, type Value, interpolate } from "./grafana";
 import { DAY, admit, breakage, finding, iso, pull, round, session, sha } from "./seed";
 
 const REPOSITORY = "routing/view";
@@ -15,18 +18,23 @@ const NOW = Date.now();
 const OPUS = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 const SOL = { harness: "codex", model: "gpt-6.2-sol", effort: "high" };
 const landed = { 1: NOW - 29.5 * DAY, 2: NOW - 19 * DAY, 3: NOW - 10 * DAY, 4: NOW - 3 * DAY, 8: NOW - 2 * DAY };
+const WRITER_COHORT = "m-backup-writer";
 
 let db: Connection;
-let grafana: Connection;
+let reader: Connection;
 
-/** A panel's rows for the seeded repository as Grafana's user reads them, `days` and `cell` set as given. */
-async function data(id: QueryId, variables: Record<string, Value> = {}) {
-	const sql = interpolate(queries[id].sql, { days: "30", repo: REPOSITORY, cell: ALL, ...variables });
-	return rows<Record<string, unknown>>(grafana, sql, {
+/** A report's rows for the seeded repository as the dashboard binds them, `days` and `cell` set as given. */
+async function data(id: QueryId, filters: Record<string, string> = {}) {
+	const params = parameters(new URLSearchParams({ days: "30", repo: REPOSITORY, ...filters }));
+	return rows<Record<string, unknown>>(reader, queries[id].sql, {
+		...params,
 		use_query_cache: "0",
 		output_format_json_quote_64bit_integers: "0",
 	});
 }
+
+/** A routing as a session's raw record keeps it, holding only what the view reads. */
+const routed = (routing: Record<string, unknown>) => JSON.stringify({ routing: { passed: [], ...routing } });
 
 const spend = (model: string, effort: string, cost: number) => ({
 	model,
@@ -51,21 +59,11 @@ const writer = (name: string, pull: number, cost: number, fields: Record<string,
 		...fields,
 	});
 
-/** Two M quest paths drawn into plan-advice's advised and control arms. */
-function advicePaths(): { advised: string; control: string } {
-	const paths = Array.from({ length: 64 }, (_, i) => `quest/m1/advice-${i}.md`);
-	return {
-		advised: paths.find((path) => preStartAdvice(path, "M", "code"))!,
-		control: paths.find((path) => !preStartAdvice(path, "M", "code"))!,
-	};
-}
-
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	grafana = clickhouse.grafana;
+	reader = clickhouse.reader;
 	db = clickhouse.db;
 	await admit(db, REPOSITORY);
-	const { advised, control } = advicePaths();
 	const merged = (number: number, fields: Record<string, unknown> = {}) =>
 		pull({
 			repository: REPOSITORY,
@@ -84,16 +82,17 @@ beforeAll(async () => {
 		merged(3),
 		merged(4),
 		merged(8),
-		pull({ repository: REPOSITORY, number: 6, size: "M", quest: advised, opened_at: iso(NOW - DAY) }),
-		pull({ repository: REPOSITORY, number: 7, size: "M", quest: control, opened_at: iso(NOW - DAY) }),
+		pull({ repository: REPOSITORY, number: 6, size: "M", quest: "quest/m1/six.md", opened_at: iso(NOW - DAY) }),
+		pull({ repository: REPOSITORY, number: 7, size: "M", quest: "quest/m1/seven.md", opened_at: iso(NOW - DAY) }),
+		pull({ repository: REPOSITORY, number: 9, size: "M", quest: "quest/m1/nine.md", opened_at: iso(NOW - DAY) }),
 	]);
 	await insert(db, "sessions", [
 		// PR 1's first writer fell past a routed entry and drew arm A; the iterate after it ran less on Sol from another
 		// host, which priced only a lower bound.
 		writer("w1", 1, 6, {
 			arm: "A",
-			cohort: "m-writer-effort",
-			raw: JSON.stringify({ routing: { passed: [{ ...SOL, reason: "limit" }] } }),
+			cohort: WRITER_COHORT,
+			raw: routed({ arm: "A", cohort: WRITER_COHORT, passed: [{ ...SOL, reason: "limited" }] }),
 		}),
 		writer("w1i", 1, 2, {
 			harness: "codex",
@@ -104,15 +103,20 @@ beforeAll(async () => {
 		}),
 		writer("w2", 2, 4),
 		writer("w3", 3, 2),
-		writer("w4", 4, 2, { arm: "A", cohort: "m-writer-effort" }),
+		writer("w4", 4, 2, { arm: "A", cohort: WRITER_COHORT }),
+		// PR 6 drew arm B and plan advice, but its entry fell back to Sonnet, which priced nothing; PR 7 drew no advice, and
+		// its plan-advice control arm counts it whichever writer ran. PR 9 started today with no assignment on record.
 		writer("w6", 6, 1, {
 			model: "claude-sonnet-5-5",
 			effort: "medium",
 			models: [],
 			arm: "B",
-			cohort: "m-writer-effort",
+			cohort: WRITER_COHORT,
+			raw: routed({ arm: "B", cohort: WRITER_COHORT, planAdvice: true }),
 		}),
-		writer("w7", 7, 1, { models: [spend("claude-haiku-5-5", "low", 1)] }),
+		writer("w7", 7, 1, { models: [spend("claude-haiku-5-5", "low", 1)], raw: routed({ planAdvice: false }) }),
+		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY), raw: routed({ planAdvice: true }) }),
+		writer("w9", 9, 1, { start: iso(NOW - DAY) }),
 		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
 		session({ repository: REPOSITORY, session: "rv3", harness: "codex", role: "reviewing", pulls: [3], cost: 1 }),
@@ -185,25 +189,29 @@ beforeAll(async () => {
 			reason: "carried",
 		},
 	]);
-	// PR 6 was handed back.
+	// PR 6's writer asked while its body held a wait, so it was handed back; PR 4's asked with none, and a reviewer's
+	// decision on PR 3 is no hand-back.
+	const decision = (number: number, session: string, role: string, waiting: number) => ({
+		repository: REPOSITORY,
+		number,
+		harness: "claude",
+		session,
+		surfaced: true,
+		ordinal: 1,
+		at: iso(NOW - DAY),
+		title: "Pick a schema",
+		role,
+		model: "claude-sonnet-5-5",
+		effort: "medium",
+		category: "scope",
+		prompts: 1,
+		waiting,
+		rules_version: "1",
+	});
 	await insert(db, "decisions", [
-		{
-			repository: REPOSITORY,
-			number: 6,
-			harness: "claude",
-			session: "w6",
-			surfaced: true,
-			ordinal: 1,
-			at: iso(NOW - DAY),
-			title: "Pick a schema",
-			role: "implementing",
-			model: "claude-sonnet-5-5",
-			effort: "medium",
-			category: "scope",
-			prompts: 1,
-			waiting: 1,
-			rules_version: "1",
-		},
+		decision(6, "w6", "implementing", 1),
+		decision(4, "w4", "implementing", 0),
+		decision(3, "rv3", "reviewing", 2),
 	]);
 });
 
@@ -237,8 +245,9 @@ test("a writer cell charges each merged PR its sessions and later fixes, and cou
 	const cells = await data("writers");
 	const opus = cells.find((row) => row.cell === "writer:M:claude:claude-opus-5-5:high")!;
 	// PR 1: its writers' 6 + 2, both reviewers' 3 + 5, and PR 2's 4 as its fix; then PRs 2, 3 (with a reviewer's 1), 4.
+	// PR 9 has not landed.
 	const expected = costs([20, 4, 3, 2]);
-	expect(opus).toMatchObject({ prs: 4, merged_prs: 4, median_usd: expected.median, mean_usd_complete: false });
+	expect(opus).toMatchObject({ prs: 5, merged_prs: 4, median_usd: expected.median, mean_usd_complete: false });
 	expect(opus.mean_usd).toBeCloseTo(expected.mean, 9);
 	expect(opus.mean_low_usd).toBeCloseTo(expected.low, 9);
 	expect(opus.mean_high_usd).toBeCloseTo(expected.high, 9);
@@ -248,10 +257,11 @@ test("a writer cell charges each merged PR its sessions and later fixes, and cou
 	expect(opus.escape_7d_pct).toBeCloseTo(sevenDay.pct, 9);
 	expect(opus.escape_7d_low_pct).toBeCloseTo(sevenDay.low, 9);
 	expect(opus.escape_7d_high_pct).toBeCloseTo(sevenDay.high, 9);
-	// PR 1's two seats raised 6 in round 1, the shadow left out; PR 3's one seat raised 1.
-	expect(opus).toMatchObject({ first_round_findings_per_pr: 3.5, rounds_per_pr: 1.5, fall_through_pct: 25 });
+	// PR 1's two seats raised 6 in round 1, the shadow left out; PR 3's one seat raised 1. PR 4's writer asked with no
+	// wait in its body, and a reviewer's ask on PR 3 is no hand-back.
+	expect(opus).toMatchObject({ first_round_findings_per_pr: 3.5, rounds_per_pr: 1.5, fall_through_pct: 20 });
 	expect(opus).toMatchObject({ hand_back_pct: 0, thin: true });
-	// PR 6's writer priced nothing, so its routed entry stands; it was handed back and has not landed.
+	// PR 6's writer priced nothing, so its routed entry stands; it was handed back and has not landed, so it has no rates.
 	expect(cells.find((row) => row.cell === "writer:M:claude:claude-sonnet-5-5:medium")).toMatchObject({
 		prs: 1,
 		merged_prs: 0,
@@ -259,14 +269,12 @@ test("a writer cell charges each merged PR its sessions and later fixes, and cou
 		hand_back_pct: 100,
 		merged_7d: 0,
 		escape_7d_pct: null,
+		escape_28d_pct: null,
 	});
-	// The XY charts plot the cells with a merged PR.
-	expect((await data("writerEscapes")).map((row) => row.cell)).toContain(opus.cell);
-	expect((await data("writerFindings")).find((row) => row.cell === opus.cell)).toMatchObject({ rounds_per_pr: 1.5 });
 	// A cell's PRs list behind it.
 	const behind = await data("cellPulls", { cell: String(opus.cell) });
-	expect(behind.map((row) => row.number)).toEqual([4, 3, 2, 1]);
-	expect(behind[3]).toMatchObject({ spend_usd: 20, pr_url: `https://github.com/${REPOSITORY}/pull/1` });
+	expect(behind.map((row) => row.number)).toEqual([9, 4, 3, 2, 1]);
+	expect(behind[4]).toMatchObject({ spend_usd: 20, pr_url: `https://github.com/${REPOSITORY}/pull/1` });
 });
 
 test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approaches, and missed escapes by seat", async () => {
@@ -295,6 +303,8 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	});
 	expect(pick.fixed_pct).toBeCloseTo(200 / 3, 9);
 	expect(pick.refuted_pct).toBeCloseTo(100 / 3, 9);
+	// Sol's subscription multiplier prices the pick's $4.
+	expect(pick.sub_spend_usd).toBeCloseTo(4 / 19.42, 9);
 	expect(seats.find((row) => row.seat === "second")).toMatchObject({
 		prs: 1,
 		spend_usd: 5,
@@ -304,63 +314,119 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 		unique_catches: 1,
 		missed_bugs: 1,
 	});
-	expect((await data("reviewerRoi")).find((row) => row.cell === pick.cell)).toMatchObject({ per_pr_usd: 2 });
-	expect((await data("cellPulls", { cell: String(pick.cell) })).map((row) => row.number)).toEqual([3, 1]);
+	// Its PRs list behind it by when they landed.
+	const behind = await data("cellPulls", { cell: String(pick.cell) });
+	expect(behind.map(({ number, landed_at }) => [number, landed_at !== null])).toEqual([
+		[3, true],
+		[1, true],
+	]);
 });
 
-test("A/B arms count by the writer that ran, with each arm's target and ETA at its recent merge rate", async () => {
+test("A/B arms count PRs by their assigned arm, unknown apart, with one design's targets and an ETA", async () => {
+	const before = Date.now();
 	const arms = await data("experiments");
-	const writerArm = (arm: string) => arms.find((row) => row.cohort === "m-writer-effort" && row.arm === arm)!;
-	// A 50/50 draw needs 686 mature merged PRs per arm to tell a 10% escape rate from 15%, the readout's ~685.
-	expect(writerArm("A")).toMatchObject({
-		model: OPUS.model,
-		effort: OPUS.effort,
-		prs: 2,
-		merged_prs: 2,
-		target_prs: 686,
+	const after = Date.now();
+	const arm = (cohort: string, name: string) => arms.find((row) => row.cohort === cohort && row.arm === name);
+	const design = targets(EXPERIMENTS.find((x) => x.cohort === WRITER_COHORT)!);
+	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
+	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
+	// One of them landed in the last 14 days, so the rest come at 1/14 a day, then mature for 7 days.
+	const eta = Date.parse(`${String(arm(WRITER_COHORT, "A")!.eta_at).replace(" ", "T")}Z`);
+	const wait = (design.A! - 2) * 14 * DAY + 7 * DAY;
+	expect(eta).toBeGreaterThanOrEqual(before + wait - 1000);
+	expect(eta).toBeLessThanOrEqual(after + wait + 1000);
+	// PR 6 fell back to Sonnet and stays in arm B, the model that ran listed apart; PR 9 has no arm on record.
+	expect(arm(WRITER_COHORT, "B")).toMatchObject({
+		prs: 1,
+		merged_prs: 0,
+		writers: ["claude-sonnet-5-5 medium ×1"],
+		target_prs: design.B,
+		eta_at: null,
 	});
-	// One of its PRs landed in the last 14 days: 684 more at 1/14 a day, then 7 days to mature.
-	const eta = Date.parse(`${String(writerArm("A").eta_at).replace(" ", "T")}Z`);
-	expect(Math.abs(eta - (NOW + 684 * 14 * DAY + 7 * DAY))).toBeLessThan(60_000);
-	expect(writerArm("B")).toMatchObject({ model: "claude-sonnet-5-5", prs: 1, merged_prs: 0, eta_at: null });
-	// Plan-advice draws each recent M quest PR by its path, as `quest` does.
+	expect(arm(WRITER_COHORT, "unknown")).toMatchObject({ prs: 1, target_prs: null, share: null, eta_at: null });
+	// Plan advice reads each PR's first recorded draw, never a missing one as control.
 	expect(
-		arms
-			.filter((row) => row.cohort === "plan-advice-M")
-			.map(({ arm, prs, model }) => ({ arm, prs, model }))
-			.sort((a, b) => String(a.arm).localeCompare(String(b.arm))),
+		arms.filter((row) => row.cohort === "plan-advice-M").map(({ arm, prs, cell }) => ({ arm, prs, cell })),
 	).toEqual([
-		{ arm: "advised", prs: 1, model: null },
-		{ arm: "control", prs: 1, model: null },
+		{ arm: "advised", prs: 1, cell: "arm:plan-advice-M:advised" },
+		{ arm: "control", prs: 1, cell: "arm:plan-advice-M:control" },
+		{ arm: "unknown", prs: 1, cell: "arm:plan-advice-M:unknown" },
 	]);
+	expect((await data("cellPulls", { cell: "arm:plan-advice-M:control" })).map((row) => row.number)).toEqual([7]);
+	// An ended cohort's arms leave the table.
+	await insert(db, "sessions", [
+		writer("ended", 10, 1, {
+			arm: "B",
+			cohort: "l-neon-writer",
+			raw: routed({ arm: "B", cohort: "l-neon-writer" }),
+		}),
+	]);
+	expect((await data("experiments")).filter((row) => row.cohort === "l-neon-writer")).toEqual([]);
 });
 
-test("each running writer cohort's arm shares are the ones `quest` draws with", async () => {
-	// Every cohort `quest` runs is in the view's map of arm B shares, as models.ts sets them.
-	const [view] = await rows<{ sql: string }>(
-		db,
-		"SELECT create_table_query AS sql FROM system.tables WHERE database = currentDatabase() AND name = 'ui_experiment_pulls'",
+test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
+	expect(targets({ cohort: "even", control: "A", arms: { A: 128, B: 128 }, sizes: ["M"] })).toEqual({
+		A: 686,
+		B: 686,
+	});
+	for (const experiment of EXPERIMENTS) {
+		const goal = targets(experiment);
+		const { control } = experiment;
+		const treated = Object.keys(experiment.arms).find((a) => a !== control)!;
+		const ratio = experiment.arms[treated]! / experiment.arms[control]!;
+		expect(Math.abs(goal[treated]! / goal[control]! - ratio)).toBeLessThan(0.01);
+	}
+});
+
+test("the running A/Bs and their shares are the ones `quest` draws with", () => {
+	const writers = EXPERIMENTS.filter((x) => !x.cohort.startsWith("plan-advice-"));
+	expect(writers).toEqual(
+		COHORTS.map(({ cohort, size, shareB }) => ({
+			cohort,
+			control: "A",
+			arms: { A: 256 - shareB, B: shareB },
+			sizes: [size],
+		})),
 	);
-	for (const { cohort, shareB } of COHORTS) expect(view!.sql).toContain(`'${cohort}', ${shareB}`);
-	const drawn = COHORTS.find((each) => each.cohort === "m-writer-effort")!.shareB;
-	expect(
-		await rows(
-			db,
-			`SELECT DISTINCT arm, share FROM ui_experiment_pulls WHERE repository = '${REPOSITORY}' AND cohort = 'm-writer-effort' ORDER BY arm`,
-		),
-	).toEqual([
-		{ arm: "A", share: 256 - drawn },
-		{ arm: "B", share: drawn },
-	]);
+	// Plan advice draws a code quest when `sha256('plan-advice:<path>')[0]` falls under its size's advised share.
+	const advice = EXPERIMENTS.filter((x) => x.cohort.startsWith("plan-advice-"));
+	for (const size of ["XS", "S", "M", "L", "XL"] as const) {
+		const experiment = advice.find((x) => x.sizes.includes(size));
+		for (let i = 0; i < 512; i++) {
+			const path = `quest/m1/draw-${i}.md`;
+			const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
+			expect(preStartAdvice(path, size, "code"), `${size} ${path}`).toBe(
+				experiment !== undefined && byte < experiment.arms.advised!,
+			);
+		}
+	}
 });
 
 test("merged PR coverage splits each host's measured PRs from those no session names", async () => {
+	const totals = { merged_prs: 5 };
 	expect(await data("prCoverage")).toEqual([
-		{ host: "(no sessions)", prs: 1, merged_pct: 20, complete_prs: 0, incomplete_prs: 1, sessions: 0 },
-		{ host: "workstation", prs: 4, merged_pct: 80, complete_prs: 4, incomplete_prs: 0, sessions: 7 },
-		{ host: "laptop", prs: 1, merged_pct: 20, complete_prs: 0, incomplete_prs: 1, sessions: 1 },
+		{ host: "(no sessions)", prs: 1, complete_prs: 0, incomplete_prs: 1, sessions: 0, ...totals, merged_pct: 20 },
+		{ host: "workstation", prs: 4, complete_prs: 4, incomplete_prs: 0, sessions: 7, ...totals, merged_pct: 80 },
+		{ host: "laptop", prs: 1, complete_prs: 0, incomplete_prs: 1, sessions: 1, ...totals, merged_pct: 20 },
 	]);
-	expect(await data("prCoverageTotals")).toEqual([{ merged_prs: 5, measured_pct: 80, complete_pct: 60 }]);
 	// The 7-day window holds only PRs 4 and 8.
-	expect((await data("prCoverageTotals", { days: "7" }))[0]).toMatchObject({ merged_prs: 2, measured_pct: 50 });
+	expect(
+		(await data("prCoverage", { days: "7" })).map(({ host, prs, merged_prs }) => [host, prs, merged_prs]),
+	).toEqual([
+		["(no sessions)", 1, 2],
+		["workstation", 1, 2],
+	]);
+});
+
+test("the Models tab reads the same cells across every repository", async () => {
+	const read = (sql: string) =>
+		rows<Record<string, unknown>>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
+	const [writers, reviewers, experiments] = await Promise.all([
+		read(pages.models.writers),
+		read(pages.models.reviewers),
+		read(pages.models.experiments),
+	]);
+	expect(writers).toEqual(await data("writers"));
+	expect(reviewers).toEqual(await data("reviewers"));
+	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
 });

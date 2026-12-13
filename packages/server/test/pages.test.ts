@@ -39,10 +39,10 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		for (const key of Object.keys(pages[name as keyof typeof pages]))
 			expect(Array.isArray(data[key]), key).toBe(true);
 		if (name === "models") {
-			expect(data.cohorts).toEqual([]);
-			const [coverage] = data.assignmentCoverage as { unknown: string; total: string }[];
-			expect(Number(coverage!.total)).toBeGreaterThan(0);
-			expect(coverage!.unknown).toBe(coverage!.total);
+			for (const key of ["writers", "reviewers", "coverage"]) expect(data[key]!.length, key).toBeGreaterThan(0);
+			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
+			for (const cell of ["arm:m-backup-writer:A", "arm:m-backup-writer:B", "arm:plan-advice-M:advised"])
+				expect(arms.has(cell), cell).toBe(true);
 		}
 		if (name === "overview") {
 			expect(data.releases).toMatchObject([

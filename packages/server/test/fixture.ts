@@ -47,7 +47,8 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, ${questsPerTree}) AS t, number % ${questsPerTree} AS q FROM numbers(${4 * treesPerRepoDay * days * questsPerTree}))
 		WHERE q < ${questsPerTree} - intDiv(t, 16)`,
-		// Every tenth session, an iterate on a PR, runs an m-writer-effort arm, and every thirteenth fell past a routed entry.
+		// Every tenth session, an iterate on a PR, runs an m-backup-writer arm and records a plan-advice draw, and every
+		// thirteenth fell past a routed entry.
 		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, arm, cohort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % ${questsPerTree}), '.md')),
@@ -55,12 +56,13 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
 			${pick("['low', 'medium', 'high']", "number")}, if(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), NULL),
-			if(number % 10 = 2, 'm-writer-effort', NULL), ${pick(BUILDS, "intDiv(number, 7)")},
+			if(number % 10 = 2, 'm-backup-writer', NULL), ${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
 			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
-			${pick(hosts, "number")}, if(number % 13 = 0, '{"routing":{"passed":[{"harness":"codex"}]}}', '{}'),
+			${pick(hosts, "number")}, multiIf(number % 13 = 0, '{"routing":{"passed":[{"harness":"codex"}]}}',
+				number % 10 = 2, concat('{"routing":{"planAdvice":', if(number % 20 = 2, 'true', 'false'), '}}'), '{}'),
 			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
 				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
 		FROM numbers(${sessions})`,
