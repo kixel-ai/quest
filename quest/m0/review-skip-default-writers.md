@@ -14,9 +14,8 @@ Currently `packages/cli/src/models.ts:66-111` defines `weaker(reviewer, writer)`
 
 Implementation notes:
 
-- Add a tiny helper (e.g., `needsWriters(options, reviews)` in `packages/cli/src/models.ts` or `review.ts`) that checks whether any candidate model in `REVIEWS` (across reachable levels) or `options.model` (canonicalized) can ever make `weaker(candidate, someOtherModel)` true.
-- In `packages/cli/src/review.ts:3937`, call `deps.writers` only when `(options.exclude ?? []).length === 0 && options.accept === undefined && needsWriters(options)`.
-- Keep `authored()` and `knownWriters()` intact so an explicit `--model claude-sonnet-5-5` (or any future weaker model added to `REVIEWS`) still triggers writer discovery and fails closed as before.
+- In `packages/cli/src/review.ts:3937`, call `deps.writers` only when `(options.exclude ?? []).length === 0 && options.accept === undefined && options.model !== undefined && weaker(canonicalModel(options.model), "")` (since `REVIEWS` policy explicitly excludes Sonnet and no default seat can be flagged by `weaker()`).
+- Keep `authored()` and `knownWriters()` intact so an explicit `--model claude-sonnet-5-5` still triggers writer discovery and rejects when a stronger writer authored the PR.
 
 Tests: unit tests in `test/review.test.ts` verifying default `quest review` never invokes `deps.writers`, while `--model claude-sonnet-5-5` still invokes `deps.writers` and rejects when a stronger writer authored the PR.
 

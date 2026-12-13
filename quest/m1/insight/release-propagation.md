@@ -14,14 +14,16 @@ Implementation notes:
 
 - **ClickHouse schema (`packages/server/migrations/`):**
   - `releases` (`ReplacingMergeTree(ingested_at)` keyed by `(repository_id, tag)`): `repository`, `repository_id`, `tag`, `target_commitish`, `commit_sha`, `prerelease`, `published_at`, `ingested_at`.
-  - `repo_pins` (`ReplacingMergeTree(ingested_at)` keyed by `(repository_id, input_name)`): `repository`, `repository_id`, `input_name`, `upstream_repository`, `locked_rev`, `locked_ref`, `commit_sha` (consumer `main` tip), `observed_at`, `ingested_at`.
-  - `ui_release_propagation`: joins each admitted repository's latest non-prerelease `releases` row against every consumer's `repo_pins` row whose `upstream_repository` matches, computing whether the pinned `locked_rev` matches the latest release's commit/tag and how long the consumer has lagged since `published_at`.
+  - Complete versioned pin snapshots mirroring `quest_trees` + `quest_snapshots` (`packages/server/src/shared/tree.ts:68-69`):
+    - `repo_pin_snapshots` (`ReplacingMergeTree(ingested_at)` keyed by `(repository_id, commit_sha)`): `repository`, `repository_id`, `commit_sha`, `pushed_at`, `pins UInt32` (recording `0` when `flake.lock` is absent or removed so deleted lockfiles clear prior pins), `ingested_at`.
+    - `repo_pins` (`ReplacingMergeTree(ingested_at)` keyed by `(repository_id, commit_sha, input_name)`): `repository`, `repository_id`, `commit_sha`, `pushed_at`, `input_name`, `upstream_repository`, `locked_rev`, `locked_ref`, `ingested_at`.
+  - `ui_release_propagation`: selects each admitted consumer's latest snapshot by `argMax(commit_sha, pushed_at)` from `repo_pin_snapshots FINAL` (so removed/renamed inputs and deleted lockfiles disappear immediately and delayed webhooks cannot overwrite newer pushes), then joins its `repo_pins` rows against each upstream repository's latest non-prerelease `releases` row to compute whether `locked_rev` matches and how long the consumer has lagged since `published_at`.
 - **Webhook & sync ingestion (`packages/server/src/shared/`):**
   - Handle `release` (`published`, `edited`, `deleted`) webhooks in `packages/server/src/shared/webhook.ts` (resolving tag commit SHA when the payload carries a branch `target_commitish` via the existing GitHub App client only on release publication).
-  - Extend the existing `main`-push tree sync (`onRef` / `sync-tree.ts`) to read root `flake.lock` (when present) alongside `quest/` and upsert each GitHub-backed input (`owner/repo`, `rev`, optional `ref`) into `repo_pins`; seed latest releases and `flake.lock` pins once during `sync-tree` bootstrap so existing repositories populate immediately without a cron.
+  - Extend the existing `main`-push tree sync (`onRef` / `sync-tree.ts`) to read root `flake.lock` alongside `quest/` and write the complete snapshot (`repo_pins` rows if any, followed by the `repo_pin_snapshots` row with `pins = rows.length`, including `0` when `flake.lock` is absent); seed latest releases and `flake.lock` snapshots once during `sync-tree` bootstrap so existing repositories populate immediately without a cron.
 - **Dashboard (`packages/server/dashboards/`):** add a compact Releases section (or Overview/Releases panel) querying `ui_release_propagation` to show each upstream's latest tag and every lagging consumer with lag age.
 
-Tests: unit and seeded ClickHouse tests in `packages/server/test/` covering `release` webhook verification/ingestion, `flake.lock` parsing (GitHub inputs, `follows` indirections ignored cleanly, missing `flake.lock` handled cleanly), `ui_release_propagation` up-to-date vs. lagging calculation, and dashboard query rendering.
+Tests: unit and seeded ClickHouse tests in `packages/server/test/` covering `release` webhook verification/ingestion, `flake.lock` snapshot parsing (GitHub inputs, `follows` indirections ignored cleanly, renamed/removed inputs and removed `flake.lock` writing an empty snapshot that clears prior pins, out-of-order delayed pushes not overwriting a newer `pushed_at`), `ui_release_propagation` up-to-date vs. lagging calculation, and dashboard query rendering.
 
 ## Related
 

@@ -23,4 +23,4 @@ Tests: shell-entry integration test (in a fresh temporary git worktree with no `
 
 ## Related
 
-- [Keep dev-shell drv cache keyed across worktrees](/quest/m0/ci/dev-shell-shared-worktree-key.md) - shared worktree dev-shell caching
+- [Share verified dev-shell derivation cache entries across repository worktrees](/quest/m0/ci/dev-shell-shared-worktree-key.md) - shared worktree dev-shell caching

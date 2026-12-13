@@ -12,8 +12,8 @@ Decided 2026-12-12 (maintainer): ✅ emit `dialogId` on asked `DecisionRecord`s 
 
 Implementation notes:
 
-- Extend `Answer` in `packages/cli/src/messages.ts` (or `transcript-parse.ts` if [delete-usage-and-messages.md](/quest/m1/slim-quest/delete-usage-and-messages.md) has landed) to carry the dialog's call ID (`tool_use_id` for Claude `AskUserQuestion`, `call_id` for Codex `request_user_input` / `request_user_input_async`), preserving `null` only when a legacy transcript lacks one.
-- Pass `dialogId` through `sessionAnswers()` and `sessionDecisions()` in `packages/cli/src/decisions.ts` onto asked `DecisionRecord`s (`null` for unasked `local-choice` entries).
+- Extend `Answer` in `packages/cli/src/messages.ts` (or `transcript-parse.ts` if [delete-usage-and-messages.md](/quest/m1/slim-quest/delete-usage-and-messages.md) has landed) to carry both `dialogId` (`tool_use_id` for Claude `AskUserQuestion`, `call_id` for Codex `request_user_input` / `request_user_input_async`, `null` only when a legacy transcript lacks one) and `askedAt` directly via the call matching already present in `packages/cli/src/transcript.ts:113-119,166-192`, eliminating the redundant transcript scan and timestamp lookup in `packages/cli/src/decisions.ts:44-49`.
+- Pass `dialogId` and `askedAt` through `sessionAnswers()` and `sessionDecisions()` in `packages/cli/src/decisions.ts` onto asked `DecisionRecord`s (`null` for unasked `local-choice` entries).
 - Remove `dialogId` from `Unsent` in `packages/server/test/wire.ts` and verify `server-skew` passes.
 
 Tests: unit and sender round-trip tests in `test/messages.test.ts` and `test/decisions.test.ts` verifying multi-question Claude and Codex batches emit distinct `ordinal`s sharing the exact same `dialogId`, while separate sequential dialogs emit distinct `dialogId`s.
