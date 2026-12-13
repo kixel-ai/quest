@@ -24,7 +24,6 @@ import {
 	runAgent,
 	runTurn,
 	runner,
-	savedAgySessions,
 	spawnDirectory,
 	strippedEnvironment,
 } from "../packages/cli/src/agent";
@@ -1433,12 +1432,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		cohort: null,
 		passed: [],
 	});
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 1000, cached: 400, output: 90 },
-		},
-	]);
 	const [first] = s.calls();
 	expect(first).toMatchObject({
 		argv: [
@@ -1469,12 +1462,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		"follow up",
 	);
 	expect(resumed).toEqual({ code: 0, stdout: "session conv-1\noutcome finished\n\nagy done\n", stderr: "" });
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
-		},
-	]);
 	expect(s.calls()[1]!.argv).toEqual([
 		"-p",
 		"",
@@ -1505,13 +1492,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 	const denied = await turn("agent", "start", ...flags(), s.worktree, "go");
 	expect(denied.code).toBe(1);
 	expect(denied.stdout).toContain("outcome failed");
-	// Failed turns with zero steps neither add nor overwrite saved token totals.
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
-		},
-	]);
 
 	// A finished agy turn queues its cumulative untracked spend for the record sender.
 	stubEnv("FAKE_MODE", "");

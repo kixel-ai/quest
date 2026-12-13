@@ -1,22 +1,22 @@
-# [S] Use token-max --session and --harness filters in implementer, sender, and usage
+# [S] Use token-max --session and --harness filters in implementer and sender
 
 ## Goal
 
-Pass targeted `--session` and pre-scan `--harness` filters to `token-max sessions` in `quest implementer`, `quest records flush`, and `quest usage` once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) ships, eliminating full-corpus transcript scans and multi-day CPU/RSS spikes on agent hosts while preserving session attribution and lineage completeness.
+Pass targeted `--session` and pre-scan `--harness` filters to `token-max sessions` in `quest implementer` and `quest records flush` once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) ships, eliminating full-corpus transcript scans and multi-day CPU/RSS spikes on agent hosts while preserving session attribution and lineage completeness.
 
 Non-goals: deduplicating multi-URL sender passes (handled independently in Deduplicate token-max runs across mixed URL buckets in quest records flush) or modifying `token-max` itself.
 
 ## Plan
 
-Verified in `packages/cli/src/implementer.ts:81-84`, `packages/cli/src/send.ts:802`, and `packages/cli/src/usage.ts:483-519`: all three callers scan every harness and every session since `since` even though `implementer` already knows its exact `(harness, session)`, `send` knows its queued stops' session IDs, and `parseSessions()` immediately discards harnesses Quest does not consume. On an agent host, `-7d`/`-30d` remembered resends full-parse 3,900-11,000 sessions (23 CPU-s, 600 MB-1.3 GB RSS) and read `opencode.db` on every run.
+Verified in `packages/cli/src/implementer.ts:81-84`, `packages/cli/src/send.ts:802`, and `packages/cli/src/sessions.ts`: both callers scan every harness and every session since `since` even though `implementer` already knows its exact `(harness, session)`, `send` knows its queued stops' session IDs, and `parseSessions()` immediately discards harnesses Quest does not consume. On an agent host, `-7d`/`-30d` remembered resends full-parse 3,900-11,000 sessions (23 CPU-s, 600 MB-1.3 GB RSS) and read `opencode.db` on every run.
 
 Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) lands and Quest updates its `flake.lock` `token-max` pin:
 
-1. **Shared consumed-harnesses list (`packages/cli/src/usage.ts`):** derive `runTokenMax()`'s repeatable `--harness` flags from the same canonical harness list that `parseSessions()` accepts, namely `TOKEN_MAX_HARNESSES`, which already maps token-max's `antigravity` to `agy`, so `--harness` stays in sync and never drops `agy` sessions.
+1. **Shared consumed-harnesses list (`packages/cli/src/sessions.ts`):** derive `runTokenMax()`'s repeatable `--harness` flags from the same canonical harness list that `parseSessions()` accepts, namely `TOKEN_MAX_HARNESSES`, which already maps token-max's `antigravity` to `agy`, so `--harness` stays in sync and never drops `agy` sessions.
 2. **`quest implementer` (`packages/cli/src/implementer.ts`):** pass `--harness <named.harness> --session <named.session>` instead of scanning all sessions since `firstTime`.
 3. **`quest records flush` (`packages/cli/src/send.ts`):** pass repeatable `--harness` and `--session <id>` for the queued stops in the pass (relying on `token-max`'s transitive join-graph closure for subagents, parents, and forks). Verify the `owners(exported, started)` fallback at `packages/cli/src/send.ts:886` for a deleted-checkout subagent whose own transcript and `started` record name no repository: confirm with synthetic tests whether the emitted session trees already supply its repository, and if any deleted-checkout case relies on an unrelated session sharing `cwd`, keep a narrow compatibility fallback rather than silently dropping or reassigning records.
 4. **Version/flag gating:** fail loudly and clearly if an older `token-max` binary on `PATH` rejects `--session` or repeatable `--harness`, without conflating an unsupported flag with a missing or unindexed session.
-5. **Verification:** add unit tests in `test/implementer.test.ts`, `test/send.test.ts`, and `test/usage.test.ts` comparing complete synthetic records from targeted export against the existing windowed export (including deleted-checkout `owners()` fallback, remembered retries, subagent/fork trees, and an unrelated session sharing `cwd`), and record before/after CPU and peak RSS on an agent host in PR `## Validation`.
+5. **Verification:** add unit tests in `test/implementer.test.ts`, `test/send.test.ts`, and `test/sessions.test.ts` comparing complete synthetic records from targeted export against the existing windowed export (including deleted-checkout `owners()` fallback, remembered retries, subagent/fork trees, and an unrelated session sharing `cwd`), and record before/after CPU and peak RSS on an agent host in PR `## Validation`.
 
 ## Waiting
 

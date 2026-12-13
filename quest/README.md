@@ -16,8 +16,8 @@ Decided 2026-11-23 (maintainer, `/quest-run`): "please stop doing evals",
 "we don't want to waste tokens on throw-away reviews/code". ✅ Delete
 `quest eval` and every quest step that runs it (rejected: keep the command
 and drop only the quests' eval steps; drop only `AGENTS.md`'s eval rule).
-Reviewer routing is judged from real PRs instead: `quest usage`'s per-reviewer
-findings, share fixed, and cost, and the `## Caused by` escapes it lists
+Reviewer routing is judged from real PRs instead: use `quest query` for per-reviewer
+findings, share fixed, cost and `## Caused by` escapes
 against each culprit's reviewers. On 2026-11-29 the maintainer dropped the broad PR audit and historical backfill. Future audits will be scoped from the review metrics.
 
 Decided 2026-11-22 (maintainer, `/quest-plan` in

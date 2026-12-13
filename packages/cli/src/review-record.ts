@@ -1,6 +1,5 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
-// branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote, which `quest usage`
-// still reads from merged PRs.
+// branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote.
 import {
 	type FindingOutcome,
 	REVIEW_MARK,
@@ -31,7 +30,7 @@ import {
 } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
-import type { Fork } from "./usage";
+import type { Fork } from "./sessions";
 import { contains } from "./land";
 import { pullRequest, remoteRepository, requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
@@ -58,7 +57,7 @@ export const HARNESSES: Record<Round["reviewer"], string> = {
 	agy: "Antigravity",
 };
 
-/** A tally's counts, as the record's `Rounds:` line and `quest usage` write them. */
+/** A tally's counts, as the record's `Rounds:` line writes them. */
 export interface Counts {
 	rounds: number;
 	/** The first round's findings, null when the tally began before rounds kept them. */

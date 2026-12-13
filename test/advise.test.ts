@@ -18,8 +18,6 @@ import {
 	parsePlanAdvice,
 	planAdviceLines,
 	priced,
-	keptSessions,
-	savedAdvice,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
@@ -35,7 +33,7 @@ import {
 	review,
 } from "../packages/cli/src/review";
 import { agyToken } from "../packages/cli/src/seatbelt";
-import { type Pull, sessionRecords } from "../packages/cli/src/usage";
+import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -183,11 +181,9 @@ test("an advising session is attributed to its pinned PR with the advising role"
 	const pull: Pull = {
 		number: 7,
 		url: "https://github.com/acme/proj/pull/7",
-		title: "t",
 		branch: "quest/m0/a",
 		repository: "acme/proj",
 		state: "open",
-		draft: false,
 		created: Date.parse("2026-11-06T09:00:00Z"),
 		closed: null,
 		body: "",
@@ -257,11 +253,6 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 			role: "advising",
 			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
 		}),
-	]);
-	const saved = keptSessions(s.repo, "acme/proj", 0, savedAdvice(join(s.repo, ".git")));
-	expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
-	expect(saved.sessions.map((each) => [each.harness, each.id, each.models[0]!.cacheRead])).toEqual([
-		["agy", "conversation-ask", 400],
 	]);
 });
 

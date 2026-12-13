@@ -3,8 +3,8 @@ import { isCommandName } from "./command";
 import { SIZES, type Size, storedSize } from "./doc";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
-// The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
-// `quest usage` prints. One session is one record: a resend under the same harness and session ID replaces it. A
+// The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape.
+// One session is one record: a resend under the same harness and session ID replaces it. A
 // host's one sender uploads a session's copies in order, so the latest upload is the newest copy.
 
 /** What a session did for its PRs. */
@@ -142,8 +142,8 @@ export interface SessionRecord {
 	/** `claude`, `codex`, or `agy`, the CLI that ran the session. */
 	harness: string;
 	/**
-	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none, which
-	 * `quest usage` still reports but no upload carries, since the store replaces a record by its ID.
+	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none.
+	 * Uploads require an ID since the store replaces a record by its ID.
 	 */
 	session: string | null;
 	/** The session that spawned it, or null. */

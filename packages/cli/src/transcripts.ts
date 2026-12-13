@@ -18,7 +18,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
 import { loginFor } from "./tokens";
-import type { Session } from "./usage";
+import type { Session } from "./sessions";
 import { digest, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
 

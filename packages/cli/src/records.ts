@@ -1,4 +1,4 @@
-// Each session's record, as `quest usage` prints it and the stop hook sends it: its PRs, role, spend, and waits.
+// Each session's record, as the stop hook sends it: its PRs, role, spend, and waits.
 import {
 	type GatedRun,
 	type Role,
@@ -10,7 +10,7 @@ import {
 import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
-import type { Pins, Pull, Session } from "./usage";
+import type { Pins, Pull, Session } from "./sessions";
 import type { LoggedWait } from "./waits";
 
 /** The role the first role-bearing quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
