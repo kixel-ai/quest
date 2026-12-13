@@ -4235,7 +4235,7 @@ quest agent start --harness claude --model claude-opus-5-5 --effort high --permi
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
-quest agent admit
+quest agent admit [--try]
 ```
 
 `start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
@@ -4294,6 +4294,12 @@ spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
 budgets and the head of its queue has no room beside the commands running, so
 builds already queued drain first; a queue waiting only for memory, with CPUs
 idle, does not hold agents back.
+
+`quest agent admit --try` claims one slot and exits 0 if there is room. Otherwise
+it prints `quest: busy (memory)` or `quest: busy (queue)` to stderr and exits 3
+without waiting. A coordinator can then run one blocking `quest agent admit` in
+the background. Both modes exit 128 plus the signal number when interrupted,
+2 for invalid arguments, and 1 for other failures.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.

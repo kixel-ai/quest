@@ -2047,7 +2047,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 	agent
 		.command("admit")
-		.summary("Wait until the host can carry one more agent")
+		.summary("Claim capacity for one more agent")
 		.description(
 			"Wait until this host can carry one more agent, for a coordinator to run before it starts or resumes " +
 				"an agent of its own, such as a sub-agent; start and resume do the same themselves. The host has room " +
@@ -2058,10 +2058,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"such agent, the next starts whatever memory vm_stat reports. With memory to spare, it also waits while " +
 				`quest gate's queued CPU charges exceed ${BACKLOG} CPU budgets and the head of its queue has no room ` +
 				"beside the commands running. Agents already running are never paused.\n\n" +
-				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
+				"Exits 0 once admitted, 3 with --try if busy (memory or queue on stderr), " +
+				"128 plus the signal number when interrupted, 2 for invalid arguments, and 1 otherwise.",
 		)
-		.action(() => {
-			pending = admitAgent(agentDependencies()).then((status) => status ?? 0, agentFailure);
+		.option("--try", "Claim a slot if available, otherwise exit immediately")
+		.action((options: { try?: boolean }) => {
+			pending = admitAgent(agentDependencies(), { tryOnly: options.try }).then(
+				(status) => status ?? 0,
+				agentFailure,
+			);
 		});
 	agent
 		.command("stop")
