@@ -392,6 +392,7 @@ export {
 	type CiTest,
 	type CiUpload,
 	type TestStatus,
+	ciMeasurements,
 	parseCi,
 } from "./ci";
 export {

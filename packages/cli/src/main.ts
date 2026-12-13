@@ -186,6 +186,7 @@ import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-bui
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 import { ciPost } from "./ci-post";
+import { ciRun } from "./ci-run";
 import { iterateEntry, knownWriters, readPullWriters } from "./writers";
 
 /** Where the command writes; the process streams, or a buffer under test. */
@@ -2333,10 +2334,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			});
 		});
 
-	program
-		.command("ci")
-		.summary("Report CI runs to the visibility server")
-		.command("post")
+	const ci = program.command("ci").summary("Measure and report CI runs to the visibility server");
+	ci.command("run")
+		.summary("Measure a job stage and return its command's exit status")
+		.description(
+			"Append one measurement to QUEST_CI_METRICS_DIR/stages.jsonl. Use -- before the command. Direct nix invocations use internal-json logging to count builds and substitutions.",
+		)
+		.requiredOption("--stage <name>", "Stage name, unique within the job")
+		.argument("<command...>", "Command and arguments to run")
+		.action((command: string[], options: { stage: string }) => {
+			settle(ciRun(options.stage, command, process.env), (status) => status);
+		});
+	ci.command("post")
 		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
 		.description(
 			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
@@ -2354,25 +2363,36 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it runs it with continue-on-error.",
 		)
 		.option("--report <dir>", "The directory quest test --report wrote")
+		.option("--stages <path>", "Measured stages as JSON, JSON Lines or TSV with a header")
 		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
 		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
 		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
 		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
-		.action((options: { report?: string; status: CiStatus; startedAt: string; endedAt?: string; job: string }) => {
-			settle(
-				ciPost(
-					{
-						report: options.report ?? null,
-						status: options.status,
-						startedAt: options.startedAt,
-						endedAt: options.endedAt ?? null,
-						job: options.job,
-					},
-					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
-				),
-				(line) => out.stdout(`${line}\n`),
-			);
-		});
+		.action(
+			(options: {
+				report?: string;
+				stages?: string;
+				status: CiStatus;
+				startedAt: string;
+				endedAt?: string;
+				job: string;
+			}) => {
+				settle(
+					ciPost(
+						{
+							report: options.report ?? null,
+							stages: options.stages,
+							status: options.status,
+							startedAt: options.startedAt,
+							endedAt: options.endedAt ?? null,
+							job: options.job,
+						},
+						{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
+					),
+					(line) => out.stdout(`${line}\n`),
+				);
+			},
+		);
 
 	program
 		.command("login")
