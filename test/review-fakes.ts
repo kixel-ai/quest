@@ -283,9 +283,15 @@ if (pid ? !fs.existsSync(pid) : ready) {
 	// handler and marker are in place, without relying on an empty write followed by EOF.
 	const fd = ready ? fs.openSync(ready, "w") : undefined;
 	if (pid) {
-		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 		fs.writeFileSync(pid, String(process.pid));
-		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
+		const published = process.env.FAKE_HANG_READY;
+		// A FIFO open blocks until its reader arrives. Keep SIGTERM's default action until then.
+		const receipt = published ? fs.openSync(published, "w") : undefined;
+		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+		if (receipt !== undefined) {
+			fs.writeSync(receipt, String(process.pid));
+			fs.closeSync(receipt);
+		}
 	}
 	if (fd !== undefined) {
 		event({ type: "thread.started", thread_id: "thread-1" });
