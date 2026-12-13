@@ -4092,6 +4092,11 @@ harness with the routing-capable Quest first on its `PATH` (see
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+A Codex call the hook did not rewrite fails, naming why: Quest's hooks missing
+or drifted from `hooks.json`, untrusted or modified since trusted (re-trust
+them with `/hooks`), or trust Codex could not report. `quest setup --status`
+reports the same, and `quest setup --status --probe` runs one short Codex turn
+to check that `SessionStart` and `PreToolUse` actually ran.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
@@ -4619,7 +4624,9 @@ the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with, as for the worktree
 hooks. Codex asks you to trust the hooks once, and after each upgrade that
-changes them, through `/hooks`; `quest review` runs Codex without your
+changes them, through `/hooks`; until then it silently skips them. `quest
+setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
+also checks they run in a fresh turn. `quest review` runs Codex without your
 config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,

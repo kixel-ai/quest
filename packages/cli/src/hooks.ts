@@ -279,6 +279,53 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	return changes;
 }
 
+/**
+ * Whether `target`'s file holds exactly the hooks this `quest` installs (`current`), none of them (`missing`), or
+ * others, as an older or newer `quest setup` wrote (`drifted`). Worktree hooks count when present. A malformed file
+ * throws, as `setup` does.
+ */
+export function hookState(target: Target): "current" | "missing" | "drifted" {
+	const { path } = target;
+	if (!existsSync(path)) return "missing";
+	let settings: unknown;
+	try {
+		settings = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		throw new Error(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (target.kind === "agy") {
+		if (settings[AGY_HOOK_NAME] === undefined) return "missing";
+		return withNamedHook(settings, target.hooks, path) === settings ? "current" : "drifted";
+	}
+	if (withHooks(settings, [], path) === settings) return "missing";
+	const entries =
+		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
+	// Only Quest's own handlers count, not where other tools' groups sit around them: Codex keys trust by a group's
+	// index, so advising a rewrite over another tool's appended group would invalidate trust that still holds.
+	const installed = Object.entries(settings.hooks as Json).flatMap(([event, groups]) =>
+		(groups as Json[]).flatMap((group) =>
+			(group.hooks as unknown[]).filter(isOurs).map((handler) => ({ event, matcher: group.matcher, handler })),
+		),
+	);
+	const wanted = entries.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
+		event,
+		matcher,
+		handler: { type: "command", command, ...extra },
+	}));
+	// A stable sort keeps each event's own order, which Codex's trust keys follow.
+	const key = (hooks: { event: string }[]) =>
+		canonical([...hooks].sort((a, b) => (a.event < b.event ? -1 : a.event > b.event ? 1 : 0)));
+	return key(installed) === key(wanted) ? "current" : "drifted";
+}
+
+/** `value` as JSON with each object's keys sorted, so a formatter's key order is no difference. */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_, v: unknown) =>
+		isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+	);
+}
+
 /** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */
 function write(path: string, settings: Json): void {
 	mkdirSync(dirname(path), { recursive: true });
