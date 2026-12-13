@@ -132,6 +132,7 @@ import {
 	pullMerged,
 	pullModels,
 	pullOn,
+	selectPull,
 	recordRounds,
 	requirePosting,
 } from "./review-record";
@@ -323,7 +324,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
 				"that lands PRs should set, the command starts past the queue and the CPU budget, waiting only for available memory " +
 				"of its working set, at most min(4 GiB, RAM/4), and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
-				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
+				"A command has 55 minutes from admission by default, or twice its longest successful run of the last 8 " +
+				"within a week, up to 4 hours, when that is longer. At the deadline or when the gate's parent exits, " +
 				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
 				"signal kills them all at once. Linux with a systemd 254+ user manager owns every descendant through " +
@@ -342,7 +344,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.option(
 			"--timeout <duration>",
-			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
 			gateTimeout,
 		)
 		.argument("<command>", "Executable to run")
@@ -464,7 +466,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
-				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. When none of " +
+				"these four variables is set, each run rereads them from $XDG_CONFIG_HOME/quest/task-cache.json " +
+				'(owner-only {"url", "fallback_url", "read_token", "write_token"}, only url required), so replacing the ' +
+				"file rotates tokens; mount its directory, not the file, into containers so replacements show. " +
 				"--no-cache bypasses all caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
 				"and uses the remote cache for reads only. " +
@@ -601,7 +606,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
 				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
 				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
-				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+				"both files and bind only on a trusted network such as Tailscale. Clients take the URL and tokens from " +
+				"QUEST_TASK_CACHE_URL, its token, and fallback variables or $XDG_CONFIG_HOME/quest/task-cache.json; " +
+				"see quest test --help.",
 		)
 		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
 		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
@@ -2674,7 +2681,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			error instanceof ReviewerUnavailableError ||
 			error instanceof ReviewOutageError ||
 			error instanceof TiebreakOutageError;
-		if (error instanceof ReviewInputError || outage) {
+		if (error instanceof ReviewInputError || error instanceof InputError || outage) {
 			out.stderr(`error: ${error.message}\n`);
 			return outage ? 3 : 2;
 		}
@@ -2685,7 +2692,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
-			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
+			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch and --carry, and with --accept creates no worktree. " +
+				"Reviewers are picked by review level, never one " +
 				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run (harness, model, effort): ${reviewers}. ` +
 				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except under --accept. When fewer than two reviewers can run, as a CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
@@ -2752,7 +2760,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repeats that round, marked unchanged, so on the same head only a reviewer with findings to settle runs. " +
 				"Every prompt lists the findings the branch's rounds refuted or the maintainer accepted, with their reasons, so " +
 				"no reviewer reports them again. " +
-				"--new starts new review sessions, keeping that list and continuing each reviewer's tally of its findings on the branch, less those it drops unsettled, unless the saved state is one this quest cannot read. Each reviewer's state is kept per branch in the clone's common Git directory, so any worktree of the clone continues it. " +
+				"--new starts new review sessions, keeping that list and continuing each reviewer's tally of its findings on the branch, less those it drops unsettled, unless the saved state is one this quest cannot read. Each reviewer's state is kept per PR (per branch before one opens) in the clone's common Git directory, so any worktree of the clone continues it. " +
 				"A checked-out branch with an upstream other than the base continues its upstream branch's session, so a " +
 				"temporary branch tracking the PR's head shares the head's rounds. " +
 				"--branch names the branch instead of the checked-out one, as a detached HEAD requires, such as a " +
@@ -2786,10 +2794,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
-				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
+				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
-				"After each run it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
+				"Without --pr it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
 				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description. " +
@@ -2826,7 +2834,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
 				"reviewers could run: <model> <effort> (<error>), ...`, the models out for the same reason sharing one.",
 		)
-		.option("--base <remote/branch>", "Base branch to review against (default: origin's default branch)")
+		.addOption(
+			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts([
+				"branch",
+				"carry",
+			]),
+		)
+		.option("--base <remote/branch>", "Base branch to review against (default: PR base or origin's default branch)")
 		.addOption(
 			new Option(
 				"--harness <name>",
@@ -2869,6 +2883,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
+				pr?: string;
 				base?: string;
 				branch?: string;
 				reason?: string;
@@ -2961,7 +2976,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						? undefined
 						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
 				if (options.reason !== undefined) throw new UsageError("--reason goes with --carry");
-				const github = claimDependencies();
 				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
 				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
@@ -2981,51 +2995,61 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					}
 					if (any) flushRecords();
 				};
-				// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
-				const own = runsFromCheckout(root(), out.entry);
-				// Check where the review can be recorded before a reviewer spends a round.
-				const posting = own
-					? undefined
-					: (dir: string, base: string, branch: string, baseSha: string) =>
-							requirePosting(dir, base, branch, baseSha, { ...forgeDependencies(), ...github });
-				const run = review(
-					{
-						...options,
-						root: root(),
-						exclude: options.excludeModel,
-						responses,
-						fresh: options.new,
-						accept,
-						own,
-					},
-					{
-						env: process.env,
-						models: (dir, base, branch) => pullModels(dir, base, branch, github),
-						writers: (pull, pullModels) =>
-							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
-								env: process.env,
-								home: homedir(),
-								fetch,
-								pullModels,
-								warn,
+				const run = async () => {
+					const deps = claimDependencies();
+					const selected =
+						options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
+					const github = { ...deps, selected };
+					// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
+					const own =
+						runsFromCheckout(root(), out.entry) ||
+						(selected !== undefined && runsFromHead(selected.head, out.entry));
+					// Check where the review can be recorded before a reviewer spends a round.
+					const posting = own
+						? undefined
+						: (dir: string, base: string, branch: string, baseSha: string) =>
+								requirePosting(dir, base, branch, baseSha, { ...forgeDependencies(), ...github });
+					const reviewed = await review(
+						{
+							...options,
+							selected,
+							root: root(),
+							exclude: options.excludeModel,
+							responses,
+							fresh: options.new,
+							accept,
+							own,
+						},
+						{
+							env: process.env,
+							models: (dir, base, branch) => pullModels(dir, base, branch, github),
+							writers: (pull, pullModels) =>
+								knownWriters(pull, invokingSession(process.env, options.claudeSession), {
+									env: process.env,
+									home: homedir(),
+									fetch,
+									pullModels,
+									warn,
+								}),
+							posting,
+							// Keep checkout-only runs possible without a forge login.
+							merged: own ? undefined : (pull) => pullMerged(pull, github),
+							// Only --pr requires a forge lookup for a checkout's own build.
+							contributor:
+								own && !selected
+									? undefined
+									: (dir, base, branch) => pullContributor(dir, base, branch, github),
+							...(own && {
+								identify: (dir: string, base: string, branch: string) =>
+									pullOn(dir, base, branch, github).catch(() => null),
 							}),
-						posting,
-						// A PR's own build reads no forge, so it takes no PR for merged.
-						merged: own ? undefined : (pull) => pullMerged(pull, github),
-						// A PR's own build reads no forge, so it can tell no contributor.
-						contributor: own
-							? undefined
-							: (dir, base, branch) => pullContributor(dir, base, branch, github),
-						// A build that posts nothing needs no forge login, so without one it tells PRs apart by their heads.
-						...(own && {
-							identify: (dir: string, base: string, branch: string) =>
-								pullOn(dir, base, branch, github).catch(() => null),
-						}),
-						queue: (session) => started.push(session),
-					},
-				);
-				pending = run.then(
-					async (reviewed) => {
+							queue: (session) => started.push(session),
+						},
+					);
+					return { reviewed, own, github };
+				};
+				pending = run().then(
+					async ({ reviewed, own, github }) => {
 						const { rounds, tallies, skipped } = reviewed;
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
 						let record: Recorded | undefined;
