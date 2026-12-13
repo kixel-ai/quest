@@ -25,6 +25,3 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 ## Closes
 
 - [#1713](https://github.com/kixel-ai/quest/issues/1713)
-
-## Related
-
