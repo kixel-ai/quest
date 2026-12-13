@@ -6,6 +6,7 @@ import { join, posix, relative, resolve, sep } from "node:path";
 
 import {
 	check,
+	comparePaths,
 	formatFinding,
 	isMilestone,
 	isQuest,
@@ -74,6 +75,7 @@ export async function moveQuests(root: string, args: readonly string[], deps: Cl
 		const path = relocateAll(doc.path, moves) ?? doc.path;
 		return { path, text: edited.texts.get(path) ?? doc.text };
 	});
+	after.sort((a, b) => comparePaths(a.path, b.path));
 	const holding = remove(after, () => false);
 	write(root, holding);
 	const warnings = edited.missed.map(
@@ -102,9 +104,10 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 	const into = exists(root, dest) && statSync(join(root, dest)).isDirectory();
 	if (args.length > 2 && !into)
 		throw new Error(`${destArg} must be an existing directory to move several paths into`);
+	const tracked = git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean);
 	const moves: (Move & { fromArg: string; toArg: string })[] = args.slice(0, -1).map((fromArg) => {
 		const from = treePath(root, fromArg);
-		const to = into ? (dest === "quest" ? "" : `${dest}/`) + posix.basename(from) : dest;
+		const to = into ? `${dest}/${posix.basename(from)}` : dest;
 		const toArg = into ? to : destArg;
 		if (!exists(root, from)) throw new Error(`${fromArg} does not exist`);
 		const directory = statSync(join(root, from)).isDirectory();
@@ -119,6 +122,10 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 			if (exists(root, parent) && !statSync(join(root, parent)).isDirectory()) {
 				throw new Error(`${toArg} cannot be created: ${parent} is a file`);
 			}
+		}
+		// git mv refuses an untracked source only once earlier moves have run, so refuse it first.
+		if (!tracked.some((path) => relocate(path, from, from) !== null)) {
+			throw new Error(`${fromArg} is not tracked by git; add it or move it by hand`);
 		}
 		if (!docs.some((doc) => relocate(doc.path, from, to) !== null))
 			throw new Error(`${fromArg} holds no quest documents`);

@@ -378,6 +378,12 @@ describe("quest mv", () => {
 		tree.accepts();
 	});
 
+	test("moves into the root epic, keeping the quest under quest/", async () => {
+		const tree = committed(Tree.baseline().write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n"));
+		const out = await quest(tree, "mv", "quest/m0/a.md", "quest");
+		expect(out.stdout).toBe("R quest/m0/a.md -> quest/a.md\n");
+	});
+
 	test("drops Required links a batch puts inside the requiring epic", async () => {
 		const tree = committed(
 			Tree.baseline()
@@ -421,6 +427,7 @@ describe("quest mv", () => {
 			[["quest/m0/a.md", "quest/m2/a.md", "quest/m1"], "would both move to quest/m1/a.md"],
 			[["quest/m0/a.md", "quest/m0/taken.md", "quest/m0/b.md"], "quest/m0/b.md must be an existing directory"],
 			[["quest/m0/a.md", "quest/m0/epic", "quest/m0/epic"], "cannot move quest/m0/epic inside itself"],
+			[["quest/m0/a.md", "quest/m0/draft.md", "quest/m1"], "quest/m0/draft.md is not tracked by git"],
 			[
 				["quest/m0/a.md", "quest/m0/taken.md/x.md"],
 				"quest/m0/taken.md/x.md cannot be created: quest/m0/taken.md is a file",
@@ -439,11 +446,12 @@ describe("quest mv", () => {
 						"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n",
 					),
 			);
+			tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nG.\n");
 			const before = tree.read("quest/m0/a.md");
 			const out = await quest(tree, "mv", ...args);
 			expect(out.code).toBe(1);
 			expect(out.stderr).toContain(message);
-			expect(staged(tree)).toEqual([]);
+			expect(staged(tree)).toEqual(["?? quest/m0/draft.md"]);
 			expect(tree.read("quest/m0/a.md")).toBe(before);
 		}
 	});
