@@ -24,7 +24,7 @@ What to check each milestone:
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
    - Compare pinned IDs (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
-   - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up quest if any provider lacks the new ID).
+   - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up issue if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**
    - Routine weekly/upgrade `just review-sandbox` runs are owned by [review-sandbox-schedule.md](/quest/m1/review-sandbox-schedule.md). Run `just review-sandbox` through `quest gate` here whenever bumping a pinned model ID or checking a new CLI (rechecking [openai/codex#49333](https://github.com/openai/codex/issues/49333), print-mode `statusLine`, and Codex worktree hooks).

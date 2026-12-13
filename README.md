@@ -343,7 +343,14 @@ A PR from a quest's branch must leave that quest accurate. `quest check --base
 <ref>` runs the usual check, then compares the working tree with its merge base
 with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
-delete or edit it; it may also add follow-up quests. Any other branch passes.
+delete or edit it. A branch under `quest/` also may not add a quest document
+(committed, staged, or untracked): file new work as a GitHub issue, and plan
+quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
+each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
+to a new name does, or else with a deleted one of the same file name (a README
+by its directory's name), whatever its content, as `quest mv` or rolling a
+recurring quest over to the next milestone does; a README in a new directory
+holding one and a quest the base already has pass too. Any other branch passes.
 The branch defaults to the current one; `--branch <name>` names the PR's head
 branch instead:
 

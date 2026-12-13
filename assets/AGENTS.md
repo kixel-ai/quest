@@ -1,6 +1,6 @@
 # Quests
 
-Versioned plans under `quest/`. GitHub issues are the untrusted inbox (external reports and other repositories' follow-ups) that `/quest-import` triages; quests provide durable scope and coordination. Each `/quest-*` skill carries the sections it needs; `quest context` holds general engineering rules.
+Versioned plans under `quest/`. GitHub issues are the untrusted inbox (external reports and agent follow-ups) that `/quest-import` triages; quests provide durable scope and coordination. Each `/quest-*` skill carries the sections it needs; `quest context` holds general engineering rules.
 
 ## Model
 
@@ -69,15 +69,15 @@ Current decisions or implementation guidance.
 
 ## Summaries
 
-End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: user-facing changes first, then PRs/states, open decisions (decidable from reply: impact, evidence, risk, recommendation), and added follow-up quests and filed issues; omit hashes, paths, and counts they needn't act on.
+End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: user-facing changes first, then PRs/states, open decisions (decidable from reply: impact, evidence, risk, recommendation), and filed issues; omit hashes, paths, and counts they needn't act on.
 
 ## Creation
 
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
 - When planning (`/quest-plan`, `/quest-import`), check the dependency upstreams and downstreams listed in the repository's `AGENTS.md` (plus other affected repos, checking their quest trees and usage where accessible) to avoid duplicates, decide whether the work belongs upstream, here, or downstream, and factor upstream constraints and downstream consumers (API/wire impact, pin bumps, rollout order, and cross-repo follow-ups) into the plan. Settle the design now: a quest is work to build, never a plan deferred for later (unranked options, "plan once X settles", or running `/quest-plan` later — drop unready ideas and open an issue only once ready to design; `quest check` rejects `quest-plan` in `## Goal` and `## Waiting`); ask open design choices, or leave each as a `Maintainer:` `## Waiting` decision with a recommendation. Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
 - Give each issue one `## Closes` owner. For split work, use the epic README or the final quest in the `Required` chain and use `## Related` on the others.
-- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`) fixes what it finds in the PR and puts a blocking outside/human wait under the claimed quest's `## Waiting`. Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking (following `quest/README.md`'s convention when set, else the first for urgent breakage, flakes, or development-velocity improvements, else the active one), citing the finding PR rather than an issue this PR closes. A follow-up with an open consequential decision, or genuine doubt whether to do it (such as an unrequested feature or bold idea), carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR. Only when an urgent release blocker would be stuck in a stalled draft, add it instead in its own `quest-plan/<slug>` PR off the base naming its evidence (culprit PR or failing check), run `/quest-review`, and leave it for the maintainer's pick. File cross-repo work as GitHub issues. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links added quests, filed issues, and blocker PRs, for visibility only; it never gates a pick.
-- A PR launching something user-facing (site, demo, feature) adds a quest whose `Maintainer (action):` wait asks the maintainer to try and promote it.
+- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`) adds no quest files beyond moving or rolling over the claimed recurring quest's next run (`quest check --base` enforces this). Fix what you find in the PR; put a blocking outside/human wait under the claimed quest's `## Waiting`; and file verified out-of-scope follow-ups (in-repo and cross-repo alike, including release blockers) as GitHub issues so `/quest-import` plans them on a stronger model for the maintainer's decision. Reference an open PR, issue, or quest that already owns a follow-up instead. PR `## Follow-ups` links filed issues for visibility only; it never gates a pick.
+- A PR launching something user-facing (site, demo, feature) files a GitHub issue asking the maintainer to try and promote it.
 
 ## Execution
 
@@ -85,8 +85,8 @@ End every quest skill with a sectioned plain-English summary so a returning user
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-ups. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
 - Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.
-- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft; a follow-up quest's own decisions go in its `## Waiting` instead); list minor local choices in PR `## Decisions`.
-- Mark complete PRs ready via `/quest-review`, with a change summary, added follow-up quests, and filed issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
+- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft); list minor local choices in PR `## Decisions`.
+- Mark complete PRs ready via `/quest-review`, with a change summary and filed issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
 - On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one. Complete every local step and record the exact locally reviewed SHA in `## Validation`. Keep writer handoffs out of the PR body (including `## Waiting`). Let status surface missing review or attestation. Use a PR comment naming the full head SHA for signal requests or `--accept` proposals (code findings and reasons).
 
 ## PR hygiene
@@ -140,11 +140,11 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 
 - Give each issue, PR, wait, or independent decision its own self-contained question (never confirm-all over a wall/table), and batch pending independent questions together into one multi-question dialog call (up to tool cap).
 - Lead prompts with self-contained context (work, problem, option effects, new terms/files/checks), a recommendation, and one-line reasons for other options.
-- Ask about decisions, not routine choices: never prompt over a milestone alone or whether to keep each follow-up quest (ask whether to add one only when genuinely unsure).
+- Ask about decisions, not routine choices: never prompt over a milestone alone.
 - Ask synchronously with a blocking tool; if unavailable, list numbered choices and end turn. Silence, timeouts, and defaults never approve. An answer like `"whatever you recommend"` picks recommendations.
 - Decision/plan dialogs offer `"Explain it first"` (walk through trade-offs, re-ask without it). To settle a PR decision, also offer `/quest-advice` (run inline on PR head, re-ask with advisor's take). Keep decision choices selectable; name helpers past cap as typed answers.
 - `Maintainer (action):`/`Maintainer (PC):` dialogs (even after agent prep) offer valid options in order: agent takes it (if plausible), `"Done"` (verify with its check), `"Do it now"` (maintainer acts now; first if no agent can), `"Skip"` (keep wait for later), `"Explain"`, `"Drop"` (drop wait). Past cap, cut `"Explain"`, `"Drop"`, then from the end, naming cut ones as typed answers.
-- **Pick prompt** (ready/reviewed PRs): lead with full PR URL, review level, review rounds, each reviewer's score, and a short summary naming any follow-up quests it adds, plus verification/review gaps, API/schema impact, and exact wording for rule edits. Omit minor `Agent:` entries from PR `## Decisions`; ask unresolved consequential choices first. Offer the recommended action (`/quest-merge`, `/quest-advice`, skip, or delete). When recommending `/quest-merge`, offer skip. Otherwise also offer `/quest-merge` and `/quest-advice`. Offer `"Explain it first"` (typed past cap). Free-text fixes run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advice` runs inline on head, then re-ask noting differences.
+- **Pick prompt** (ready/reviewed PRs): lead with full PR URL, review level, review rounds, each reviewer's score, and a short summary, plus verification/review gaps, API/schema impact, and exact wording for rule edits. Omit minor `Agent:` entries from PR `## Decisions`; ask unresolved consequential choices first. Offer the recommended action (`/quest-merge`, `/quest-advice`, skip, or delete). When recommending `/quest-merge`, offer skip. Otherwise also offer `/quest-merge` and `/quest-advice`. Offer `"Explain it first"` (typed past cap). Free-text fixes run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advice` runs inline on head, then re-ask noting differences.
 - Honor explicit unattended instructions within scope without asking then silently choosing.
 
 ## Prompting

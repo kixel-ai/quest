@@ -94,7 +94,10 @@ test("only import can waive the planning branch exclusion under the shared merge
 		expect(skill(name)!.body).not.toContain("**Auto-merge**");
 	}
 	expect(skill("import")!.body).toMatch(/explicitly picked every keeper.*`Agent:`/);
+	expect(skill("import")!.body).toContain("ask the maintainer on every remaining internal issue");
 	expect(skill("run")!.body).not.toContain("picked every keeper");
+	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
+	expect(guideSections(["Creation"])).toContain("adds no quest files beyond moving or rolling over");
 });
 
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
