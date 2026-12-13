@@ -396,7 +396,8 @@ describe("the watcher's own queue", () => {
 		await pass();
 		report(forge, null);
 		expect(await pass(29)).toEqual([]);
-		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
+		// A job still running at the timeout is a hang, never retried unchanged.
+		expect(await pass(30)).toEqual(["removed 1", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 	});
@@ -407,7 +408,8 @@ describe("the watcher's own queue", () => {
 		await pass();
 		expect(await pass(LOST_PUSH_GRACE - 1)).toEqual([]);
 		report(forge, null);
-		forge.repo.actionRuns![0].status = "queued";
+		const run = forge.repo.actionRuns![0];
+		run.status = run.jobs[0]!.status = "queued";
 		expect(await pass(29)).toEqual([]);
 		expect(readBuild(queue.state).lost).toBeUndefined();
 		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
@@ -475,7 +477,7 @@ describe("the watcher's own queue", () => {
 		report(forge, null);
 		expect(await pass(at + 121)).toEqual(["recovered 1"]);
 		expect(await pass(at + 150)).toEqual([]);
-		expect(await pass(at + 151)).toEqual(["removed 1", "requeued 1"]);
+		expect(await pass(at + 151)).toEqual(["removed 1", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 

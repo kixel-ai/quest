@@ -190,7 +190,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		report(forge, null);
 		expect(await pass(30)).toEqual(["bisecting 1,2", "building 1"]);
 		report(forge, null);
-		expect(await pass(60)).toEqual(["removed 1", "building 2", "requeued 1"]);
+		expect(await pass(60)).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
 	});

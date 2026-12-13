@@ -1710,13 +1710,56 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 	}
 
-	test.each(["failure", "startup_failure"])("expired checks cannot hide a reported %s", async (conclusion) => {
+	test.each(["failure", "startup_failure", "cancelled", "in_progress"])(
+		"expired checks cannot hide a %s job",
+		async (conclusion) => {
+			const { repo, state, context } = setup();
+			const head = repo.pull(5, { feature: "new" });
+			const run = failedRun(5, at(3), repo.main());
+			if (conclusion === "in_progress") Object.assign(run.jobs[3], { status: conclusion, conclusion: null });
+			else run.jobs[3].conclusion = conclusion;
+			const github = { ...world([dropped(5, head)], [run]), origin: repo.origin, now: Date.parse(at(6)) };
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 5");
+			expect(github.mutations).toEqual([]);
+		},
+	);
+
+	test("expired checks whose job never started retry unchanged once", async () => {
 		const { repo, state, context } = setup();
 		const head = repo.pull(5, { feature: "new" });
 		const run = failedRun(5, at(3), repo.main());
-		run.jobs[3].conclusion = conclusion;
+		Object.assign(run.jobs[3], { status: "queued", conclusion: null });
 		const github = { ...world([dropped(5, head)], [run]), origin: repo.origin, now: Date.parse(at(6)) };
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 5");
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("requeued 5 " + head);
+		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${head}`]);
+	});
+
+	test("recovery that keeps failing hands the PR back with its reason", async () => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const github = world([dropped(5, head, "failed_checks")]);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		const warnings: string[] = [];
+		const broken: Recovery = {
+			...context,
+			read: async () => {
+				throw new Error("fetch refused");
+			},
+		};
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, broken);
+		await watch();
+		for (let attempt = 2; attempt <= 3; attempt++) {
+			github.now += IDLE_DELAY;
+			await watch();
+		}
+		expect(warnings.at(-1)).toMatch(/set aside recovery for PR 5 after attempt 3/);
+		// The handback's comment has attempts of its own, starting on the next pass.
+		await watch();
+		const said = github.comments[5].at(-1)!.body;
+		expect(said).toContain("handed back to the author after 3 failed recovery attempts");
+		expect(EJECTED.exec(said)?.[1]).toBe("failed_checks");
 		expect(github.mutations).toEqual([]);
 	});
 
@@ -1814,7 +1857,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		expect(github.mutations).toEqual([]);
 	});
 
-	test("a runner that fails before a PR's code runs requeues it unfixed once, and hands back a second failure", async () => {
+	test("a runner that fails before a PR's code runs requeues it unfixed once, hands back a second failure, and pauses recovery when it fails another PR", async () => {
 		const { repo, state, context } = setup();
 		const base = repo.main();
 		const heads = [5, 6, 7].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
@@ -1856,6 +1899,19 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		drop(5, 20, "ci-1");
 		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
 		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
+		expect(warnings).toEqual([]);
+		// The same runner failing another PR pauses recovery, so no dropped PR goes back to it until the pause ends.
+		drop(6, 25, "ci-1");
+		const until = new Date(Date.parse(at(56))).toISOString();
+		expect(await watch()).toEqual(["removed 6 failed_checks fix", `paused ci-1 ${until}`]);
+		expect(warnings).toEqual([
+			`quest-land: runner ci-1 failed the builds of 5 and 6 before their code ran (Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum); paused taking dropped pull requests until ${until}`,
+		]);
+		drop(7, 30, "ci-2");
+		expect(await watch()).toEqual(["removed 7 failed_checks fix"]);
+		github.now = Date.parse(at(57));
+		expect(await watch()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
+		expect(warnings).toHaveLength(1);
 	});
 	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
 	const GENERATED = {
@@ -1917,7 +1973,11 @@ exec "$@"
 			await context.running?.done;
 			closeSync(pipe);
 		}
-		expect(await watch()).toContain("handback 5");
+		expect(await watch()).toContain("held 5");
+		// A hold ends the pick without a landing-stopped reason, which would ask the author to repair it.
+		const said = github.comments[5].at(-1)!.body;
+		expect(said).toContain("Another session holds this pull request");
+		expect(EJECTED.exec(said)).toBeNull();
 		expect(headOf(github, pull)).toBe(head);
 		expect(github.mutations).toHaveLength(1);
 	});

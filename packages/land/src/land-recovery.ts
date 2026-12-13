@@ -34,6 +34,8 @@ import type { Removal } from "./land-watch";
 
 class ReviewRefusal extends Handback {}
 class SignalRefusal extends Handback {}
+/** A hold ends the pick: it is said, but asks the author for nothing. */
+class HeldRefusal extends Handback {}
 
 interface Running {
 	number: number;
@@ -64,6 +66,58 @@ interface History {
 	paused?: string;
 }
 const historyPath = (state: string, number: number) => join(state, `retry-${number}.json`);
+
+/** How long two PRs' runner faults on one runner pause recovery, so no dropped PR goes back to a failing runner. */
+export const RUNNER_PAUSE = 30 * 60_000;
+
+/** The last runner fault on each runner, and the pause they called, if any. */
+interface RunnerHealth {
+	seen: Record<string, { number: number; event: string; at: string }>;
+	/** Faults from before the last pause began never renew it. */
+	paused?: { runner: string; since: string; until: string; numbers: number[]; failure: string };
+}
+const healthPath = (state: string) => join(state, "runner-health.json");
+function readHealth(state: string): RunnerHealth {
+	const path = healthPath(state);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunnerHealth) : { seen: {} };
+}
+
+/** Until when the runner pause lasts, if one is in force at `now`. */
+export function pausedUntil(state: string, now: number): string | undefined {
+	const until = readHealth(state).paused?.until;
+	return until !== undefined && Date.parse(until) > now ? until : undefined;
+}
+
+/**
+ * Record `removal`'s runner fault, pausing when the same runner failed a different PR within `RUNNER_PAUSE`: one PR's
+ * fault may be its own, two unrelated PRs' are the runner's. Returns the pause it called, if any.
+ */
+function noteRunner(state: string, removal: Removal, now: number): RunnerHealth["paused"] {
+	const name = removal.runner?.runner;
+	if (!name) return undefined;
+	const health = readHealth(state);
+	// Ephemeral runners' names are unique per job, so only recent ones are kept.
+	for (const [runner, seen] of Object.entries(health.seen))
+		if (now - Date.parse(seen.at) > RUNNER_PAUSE) delete health.seen[runner];
+	const seen = health.seen[name];
+	const repeated =
+		seen !== undefined &&
+		seen.number !== removal.number &&
+		seen.event !== removal.event &&
+		removal.at > (health.paused?.since ?? "") &&
+		Math.abs(Date.parse(removal.at) - Date.parse(seen.at)) <= RUNNER_PAUSE;
+	health.seen[name] = { number: removal.number, event: removal.event, at: removal.at };
+	if (repeated)
+		health.paused = {
+			runner: name,
+			since: new Date(now).toISOString(),
+			until: new Date(now + RUNNER_PAUSE).toISOString(),
+			numbers: [seen.number, removal.number],
+			failure: removal.runner!.failure,
+		};
+	save(healthPath(state), health);
+	return repeated ? health.paused : undefined;
+}
 export function requeuedHeads(state: string, number: number): History | undefined {
 	const path = historyPath(state, number);
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as History) : undefined;
@@ -121,6 +175,8 @@ function resolves(root: string, tree: string): boolean {
 }
 
 const MERGER = "quest land watch";
+/** A job's status while it waits for a runner, which `failingJobs` reports as its conclusion. */
+const NOT_STARTED = ["queued", "waiting", "pending", "requested"];
 type Base = { ref: string; sha: string };
 
 async function repair(
@@ -140,10 +196,10 @@ async function repair(
 	} = removal.failure!.plan;
 	const conflict = removal.reason === "merge_conflict";
 	const base = conflict ? current : built;
-	// An expired run can be transient. Never retry a reported test or build failure on a guess.
+	// Only jobs that never started leave an expired run transient. A job that ran out of time, still running or
+	// cancelled at its limit, is a hang as much as a reported failure is, so it is never retried on a guess.
 	const timeout =
-		removal.reason === "checks_timed_out" &&
-		removal.jobs.every((job) => job.conclusion !== "failure" && job.conclusion !== "startup_failure");
+		removal.reason === "checks_timed_out" && removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
 	if (!conflict && (runner || timeout)) {
 		if (record.retried) throw new Handback("the unchanged retry also failed");
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
@@ -261,6 +317,8 @@ export async function advanceRemovals(
 		}
 		const { plan } = removal.failure;
 		const [entry] = plan.queue;
+		// A runner pause takes no dropped PR, so none goes back to a failing runner. One already requeuing finishes.
+		if (!removal.taken && !removal.requeuing && pausedUntil(state, deps.now())) continue;
 		try {
 			if (!removal.taken) {
 				await recover(removal, removal.failure, path);
@@ -275,7 +333,7 @@ export async function advanceRemovals(
 					plan,
 					entry,
 					text,
-					`${removal.taken === "handback" ? "handback" : "requeued"} ${removal.event}`,
+					`${removal.taken === "handback" ? "handback" : removal.taken === "ended" ? "held" : "requeued"} ${removal.event}`,
 					MERGER,
 					reason,
 				);
@@ -287,10 +345,16 @@ export async function advanceRemovals(
 			const attempts = (removal.failed?.attempts ?? 0) + 1;
 			removal.failed = { attempts, at: deps.now() };
 			const exhausted = attempts >= COLLECTION_ATTEMPTS;
-			if (exhausted) {
-				removal.taken ??= "ended";
-				delete removal.announcement;
-			}
+			if (exhausted && !removal.taken) {
+				// Recovery itself kept failing: hand back, giving the comment attempts of its own.
+				endPick(state, number, entry.enabledAt);
+				removal.taken = "handback";
+				removal.announcement = {
+					text: `quest-land: handed back to the author after ${attempts} failed recovery attempts. ${quoted(String(error))}. Resolve it with /quest-iterate before requesting another merge.`,
+					reason: removal.failure.reason,
+				};
+				delete removal.failed;
+			} else if (exhausted) delete removal.announcement;
 			save(path, removal);
 			deps.warn(
 				`quest-land: ${exhausted ? "set aside" : "will retry"} recovery for PR ${number} after attempt ${attempts}: ${String(error)}`,
@@ -319,7 +383,7 @@ export async function advanceRemovals(
 				removal.taken = "ended";
 				return;
 			}
-			if (isHeld(pull)) throw new Handback(HELD);
+			if (isHeld(pull)) throw new HeldRefusal(HELD);
 			if (!removal.repair) {
 				const running = context.running;
 				if (running?.number === number && running.event === removal.event) {
@@ -328,6 +392,14 @@ export async function advanceRemovals(
 					if ("error" in running.result) throw running.result.error;
 					removal.repair = running.result.repair;
 				} else {
+					const paused = removal.reason !== "merge_conflict" && noteRunner(state, removal, deps.now());
+					if (paused) {
+						deps.warn(
+							`quest-land: runner ${paused.runner} failed the builds of ${paused.numbers.join(" and ")} before their code ran (${paused.failure}); paused taking dropped pull requests until ${paused.until}`,
+						);
+						lines.push(`paused ${paused.runner} ${paused.until}`);
+						return;
+					}
 					removal.repair = await repair(github, context, state, removal, current, record);
 					if (!removal.repair) return;
 				}
@@ -339,12 +411,12 @@ export async function advanceRemovals(
 				live.state !== "OPEN" ||
 				live.baseRefName !== current.ref ||
 				(live.headRefOid !== entry.head && live.headRefOid !== head) ||
-				isHeld(live) ||
 				(!removal.requeuing && queued(live, removal.at))
 			) {
 				removal.taken = "ended";
 				return;
 			}
+			if (isHeld(live)) throw new HeldRefusal(HELD);
 			if (!record.heads.includes(head)) record.heads.push(head);
 			if (kind === "retry") record.retried = true;
 			save(historyPath(state, number), record);
@@ -371,6 +443,13 @@ export async function advanceRemovals(
 			}
 		} catch (error) {
 			if (!(error instanceof Handback || error instanceof GenerateRefusal)) throw error;
+			if (error instanceof HeldRefusal) {
+				endPick(state, number, pick);
+				removal.taken = "ended";
+				removal.announcement = { text: `quest-land: ${HELD}` };
+				lines.push(`held ${number}`);
+				return;
+			}
 			if (error instanceof ReviewRefusal && removal.repair)
 				save(historyPath(state, number), { ...record, paused: removal.repair.head });
 			else endPick(state, number, pick);
@@ -408,7 +487,7 @@ async function requeue(
 	if (string(pull.baseRefName) !== base) throw new Handback(`retargeted from ${base} before it was re-enqueued`);
 	if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
 	if (pull.state === "MERGED") return "merged";
-	if (!queued(pull, dropped) && isHeld(pull)) throw new Handback(HELD);
+	if (!queued(pull, dropped) && isHeld(pull)) throw new HeldRefusal(HELD);
 	// A finding or decision that arrived while the watcher worked holds the head as it would a writer's pick, even one a
 	// workflow already queued. The watcher's own commit, which read neither, answers none on the pick it replaces.
 	const [owner, repo] = string(object(pull.repository).nameWithOwner).split("/");

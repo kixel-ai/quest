@@ -1,8 +1,7 @@
 // A sandbox receives a disposable checkout and the base's argv. Only the watcher can write the published tree.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
+import { spawnPiped } from "../../cli/src/program";
 import { BOT, mergeBase } from "./land";
 import { join } from "node:path";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
@@ -109,14 +108,20 @@ export async function regenerate(
 		git(root, ["init", "--quiet", checkout]);
 		git(checkout, ["fetch", "--quiet", "--no-tags", root, pass.merge]);
 		git(checkout, ["checkout", "--quiet", "--detach", pass.merge]);
-		const child = spawn(sandbox, pass.generated.command, {
+		// Bun can emit node:child_process's close before spawn returns, so await Bun's retained exit instead, discarding
+		// the output unread.
+		const child = spawnPiped([sandbox, ...pass.generated.command], {
 			cwd: checkout,
 			env: commandEnvironment(),
-			stdio: "ignore",
+			stdin: "ignore",
+			detached: false,
 		});
-		await once(child, "close");
-		if (child.exitCode !== 0)
-			throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? child.exitCode}`);
+		const [code] = await Promise.all([
+			child.exited,
+			child.stdout.pipeTo(new WritableStream()),
+			child.stderr.pipeTo(new WritableStream()),
+		]);
+		if (code !== 0) throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? code}`);
 		// Never use the sandbox's Git metadata, objects, index or config. Preserve the trusted merge outside declared paths.
 		const index = (...args: string[]) =>
 			git(root, ["--literal-pathspecs", `--work-tree=${checkout}`, ...args], {
@@ -128,7 +133,9 @@ export async function regenerate(
 		);
 		if (paths.length) index("add", "--all", "--force", "--", ...paths);
 		const tree = index("write-tree");
-		if (!conflict && tree === git(root, ["rev-parse", `${pass.merge}^{tree}`])) return undefined;
+		// Only a conflict's two-parent merge is a change with no tree change of its own.
+		if (!(conflict && pass.parents.length > 1) && tree === git(root, ["rev-parse", `${pass.merge}^{tree}`]))
+			return undefined;
 		const changed = git(root, [
 			"diff-tree",
 			"-r",
