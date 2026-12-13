@@ -19,7 +19,3 @@ Implementation notes:
 - Extend `logHostRun` in `packages/cli/src/host-runs.ts` to emit the optional `waited: { load, memory, queue }` object (whole milliseconds) that https://github.com/kixel-ai/quest/pull/1838 added to `HostGateRun`, and remove `waited` from `Unsent` in `packages/server/test/wire.ts`.
 - Aggregate the split by reason in the `ui_host_waits` dashboard view (a new migration), keeping `wait_reason` and `wait_ms` for rows without one.
 - Add unit and ingest round-trip tests in `test/gate.test.ts`, `test/wait.test.ts`, and `packages/server` verifying that the sum of attributed wait durations matches wall wait for both admitted and cancelled runs and passes `server-skew`.
-
-## Required
-
-- [Verify server accepts per-reason gate wait telemetry before CLI emits it](/quest/m1/gate-wait-telemetry-rollout.md) - ensures the deployed server accepts the new `HostGateRun` duration fields before CLI emission (`server-skew`)

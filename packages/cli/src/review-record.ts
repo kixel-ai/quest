@@ -15,10 +15,10 @@ import {
 	reviewSection,
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
-import { type ClaimDependencies, same, upstream } from "./claims";
+import { type ClaimDependencies, type Upstream, same, upstream } from "./claims";
 import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
-import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
+import { authorOf, pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Attested,
 	REVIEW_CONTEXT,
@@ -33,7 +33,7 @@ import { git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./usage";
 import { contains } from "./land";
-import { requireRemote } from "./github";
+import { pullRequest, remoteRepository, requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
@@ -46,6 +46,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	ReviewInputError,
 	openFindings,
 	parseBase,
 } from "./review";
@@ -278,6 +279,114 @@ type Superseded = { superseded: string };
 /** Why a status was not set, or null when it was. */
 const unattested = (status: Unattested | { id: number }): Unattested | null => ("id" in status ? null : status);
 
+/** A single PR to size, review and attest, regardless of how it was selected. */
+type ReviewPull = {
+	url: string;
+	/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
+	repository: string;
+	/** The base repository's GitHub ID. */
+	repositoryId: number;
+	number: number;
+	/** The PR's base branch. */
+	base: string;
+	/** Whether the PR is the head fork's own, found there when its upstream has none. */
+	fork: boolean;
+	/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
+	canPush: boolean | null;
+	/** GitHub on the person's token, for the land gate's own reads. */
+	reader: GitHub;
+	/** The PR's body as it is now. */
+	body(): Promise<string>;
+	/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
+	baseTip(): Promise<string | null>;
+	/** The merge base GitHub finds for `head` with the PR's base, as the land gate binds the status to; null when it cannot compare them. */
+	mergeBase(head: string): Promise<string | null>;
+	/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
+	author(): Promise<{ login: string; writer: boolean; body: string }>;
+	/** Set the `quest review` status on `head`, for its diff from the merge base `from`, returning its id, or say why not. */
+	attest(status: {
+		head: string;
+		from: string;
+		state: "success" | "failure";
+		description: string;
+		/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
+		resend?: () => Promise<void>;
+		/** This very write, found stored after a failure that may have hidden it; null when it is not. */
+		landed?: (started: number) => Promise<ReviewStatus | null>;
+	}): Promise<Unattested | { id: number; node: string }>;
+	/** The id of the newest `quest review` status GitHub lists on `head` for its diff from the merge base `from`; null when it lists none. */
+	newest(head: string, from: string): Promise<number | null>;
+	/** The newest `quest review` status GitHub lists on `head` for any diff, which the one context shows; null when it lists none. */
+	latest(head: string): Promise<ReviewStatus | null>;
+};
+
+type GitHubRemote = NonNullable<Upstream["github"]>;
+
+/** Resolve --pr from one GitHub snapshot, without looking for a branch the checkout holds. */
+export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
+	const top = git(root, ["rev-parse", "--show-toplevel"]);
+	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
+	const numeric = /^[1-9]\d*$/.test(value);
+	const named = numeric ? undefined : pullRequest(value, top);
+	const number = named?.number ?? Number(value);
+	if (!Number.isSafeInteger(number)) throw new ReviewInputError("invalid --pr number");
+	const host = async (name: string) => {
+		const { github } = await upstream(top, requireRemote(top, name), deps, { fresh: true });
+		if (!github) throw new ReviewInputError(`${name} is not on GitHub`);
+		return github;
+	};
+	const initial = named === undefined ? await host(base?.remote ?? "origin") : undefined;
+	const repository = named ?? initial!.repository;
+	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
+	const matches = (remote: string) => {
+		const repo = remoteRepository(requireRemote(top, remote)).repository;
+		return repo !== null && same(repo, repository);
+	};
+	const remote = base?.remote ?? git(top, ["remote"]).split("\n").filter(Boolean).find(matches);
+	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
+	const github = initial ?? (await host(remote));
+	const fork = !same(github.repository, repository);
+	if (fork && !same(github.head, repository)) throw new ReviewInputError(`--base does not target ${name}`);
+	const url = `https://github.com/${name}/pull/${number}`;
+	const snapshot = async () => {
+		const data = object(
+			await (await github.client.request(`${repositoryPath(repository)}/pulls/${number}`)).json(),
+		);
+		if (data.state !== "open") throw new ReviewInputError(`${url} is not open`);
+		const target = object(data.base);
+		if (data.number !== number || string(object(target.repo).full_name).toLowerCase() !== name)
+			throw new Error(`GitHub returned a different PR for ${url}`);
+		const head = object(data.head);
+		const sha = string(head.sha);
+		if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`invalid head SHA for ${url}`);
+		return { data, branch: string(head.ref), head: sha, base: string(target.ref) };
+	};
+	const selected = await snapshot();
+	if (parseBase(top, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
+		throw new ReviewInputError(`--base must target ${name}'s ${selected.base} branch`);
+	const author = await authorOf(github.client, repository, selected.data);
+	const pull = reviewPull(github, { url, number }, selected.base, fork);
+	return {
+		...pull,
+		ref: `${remote}/${selected.base}`,
+		branch: selected.branch,
+		head: selected.head,
+		author: async () => author,
+		body: async () => author.body,
+		async verify(body: string | undefined) {
+			const now = await snapshot();
+			if (now.head !== selected.head || now.base !== selected.base)
+				throw new Error(`${url} changed head or base during review; review it again`);
+			if (body !== undefined && (now.data.body ?? "") !== body)
+				throw new Error(
+					`the contributor's PR body changed since this run read it, so ${url} needs a review that reads it`,
+				);
+		},
+	};
+}
+
+type ReviewSource = ClaimDependencies & { selected?: Awaited<ReturnType<typeof selectPull>> };
+
 /**
  * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository
  * the base's remote pushes to, else the only one from any repository whose head `HEAD` contains, as a maintainer's
@@ -287,49 +396,9 @@ async function openPull(
 	root: string,
 	baseRef: string,
 	branch: string,
-	deps: ClaimDependencies,
-): Promise<
-	| {
-			url: string;
-			/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
-			repository: string;
-			/** The base repository's GitHub ID. */
-			repositoryId: number;
-			number: number;
-			/** The PR's base branch. */
-			base: string;
-			/** Whether the PR is the head fork's own, found there when its upstream has none. */
-			fork: boolean;
-			/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
-			canPush: boolean | null;
-			/** GitHub on the person's token, for the land gate's own reads. */
-			reader: GitHub;
-			/** The PR's body as it is now. */
-			body(): Promise<string>;
-			/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
-			baseTip(): Promise<string | null>;
-			/** The merge base GitHub finds for `head` with the PR's base, as the land gate binds the status to; null when it cannot compare them. */
-			mergeBase(head: string): Promise<string | null>;
-			/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
-			author(): Promise<{ login: string; writer: boolean; body: string }>;
-			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, returning its id, or say why not. */
-			attest(status: {
-				head: string;
-				from: string;
-				state: "success" | "failure";
-				description: string;
-				/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
-				resend?: () => Promise<void>;
-				/** This very write, found stored after a failure that may have hidden it; null when it is not. */
-				landed?: (started: number) => Promise<ReviewStatus | null>;
-			}): Promise<Unattested | { id: number; node: string }>;
-			/** The id of the newest `quest review` status GitHub lists on `head` for its diff from the merge base `from`; null when it lists none. */
-			newest(head: string, from: string): Promise<number | null>;
-			/** The newest `quest review` status GitHub lists on `head` for any diff, which the one context shows; null when it lists none. */
-			latest(head: string): Promise<ReviewStatus | null>;
-	  }
-	| { skipped: string; canPush: boolean | null }
-> {
+	deps: ReviewSource,
+): Promise<ReviewPull | { skipped: string; canPush: boolean | null }> {
+	if (deps.selected) return deps.selected;
 	// The checkout's top level: a subdirectory would look for the quest tree below it.
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { remote, branch: base } = parseBase(top, baseRef);
@@ -338,7 +407,7 @@ async function openPull(
 	const github = up.github;
 	if (github === null) return { skipped: `${remote} is not on GitHub`, canPush: null };
 	const { head } = github;
-	let repository = github.repository;
+	const repository = github.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
 	const candidates = pullsFrom((await (await github.forge()).pulls(repository)).value, branch).filter(
 		(each) => each.base === base,
@@ -358,7 +427,6 @@ async function openPull(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
 		if (pull !== undefined) {
-			repository = head;
 			fork = true;
 		}
 	}
@@ -378,6 +446,16 @@ async function openPull(
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 			canPush: github.push,
 		};
+	return reviewPull(github, pull, base, fork);
+}
+
+function reviewPull(
+	github: GitHubRemote,
+	pull: { url: string; number: number },
+	base: string,
+	fork: boolean,
+): ReviewPull {
+	const repository = fork ? github.head : github.repository;
 	// GitHub lists statuses newest first, across all contexts and diffs. Stop at the first matching status.
 	const latest = async (sha: string, target?: string): Promise<ReviewStatus | null> => {
 		for (
@@ -480,7 +558,7 @@ export async function pullModels(
 	root: string,
 	baseRef: string,
 	branch: string,
-	deps: ClaimDependencies,
+	deps: ReviewSource,
 ): Promise<PullModels | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
@@ -492,7 +570,7 @@ export async function pullOn(
 	root: string,
 	baseRef: string,
 	branch: string,
-	deps: ClaimDependencies,
+	deps: ReviewSource,
 ): Promise<IdentifiedPull | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull
@@ -508,7 +586,7 @@ export async function pullContributor(
 	root: string,
 	baseRef: string,
 	branch: string,
-	deps: ClaimDependencies,
+	deps: ReviewSource,
 ): Promise<Contributor | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
@@ -553,7 +631,7 @@ export async function requirePosting(
 	baseRef: string,
 	branch: string,
 	baseSha: string,
-	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+	deps: ReviewSource & Omit<ForgeDependencies, "warn">,
 ): Promise<PostingCheck | null> {
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
@@ -608,7 +686,7 @@ export async function requirePosting(
 export async function recordRounds(
 	root: string,
 	reviewed: Reviewed,
-	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+	deps: ReviewSource & Omit<ForgeDependencies, "warn">,
 ): Promise<Recorded> {
 	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
 	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
@@ -647,6 +725,7 @@ export async function recordRounds(
 			else throw error;
 		}
 	}
+	await deps.selected?.verify(reviewed.body);
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
@@ -733,12 +812,17 @@ export async function recordRounds(
 	// pass that reads it.
 	let waited = false;
 	const superseded = async () => {
-		const moved = waited
-			? ((await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps)) ??
-				(await edited(pull, reviewed.body)))
-			: null;
+		if (waited) {
+			if (deps.selected) await deps.selected.verify(reviewed.body);
+			else {
+				const moved =
+					(await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps)) ??
+					(await edited(pull, reviewed.body));
+				if (moved !== null) return moved;
+			}
+		}
 		waited = true;
-		if (moved !== null || !("id" in failed)) return moved;
+		if (!("id" in failed)) return null;
 		return newerReview(reviewed.head, await pull.newest(reviewed.head, mergeBase), failed.id);
 	};
 	let sending: { superseded: string } | null;
@@ -921,7 +1005,7 @@ class NewerStatus extends Error {}
  * Returns why no success was set, or null once it is. Never throws for a newer status, as the post is already stored.
  */
 async function attestPass(
-	pull: Pick<Extract<Awaited<ReturnType<typeof openPull>>, { url: string }>, "attest" | "latest" | "repository">,
+	pull: Pick<ReviewPull, "attest" | "latest" | "repository">,
 	{ head, from, failure, description }: { head: string; from: string; failure: number; description: string },
 ): Promise<Unattested | Superseded | null> {
 	const [owner, repo] = pull.repository.split("/") as [string, string];
