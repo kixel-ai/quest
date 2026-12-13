@@ -517,6 +517,26 @@ describe("the watcher's own queue", () => {
 		expect(members(forge)).toEqual([2]);
 	});
 
+	test("a pick withdrawn during the workflow lookup never lands", async () => {
+		const { forge, pass, intercept } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		const run = forge.repo.actionRuns![0]!;
+		run.status = "in_progress";
+		run.conclusion = null;
+		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued", conclusion: null });
+		intercept.push((url) => {
+			if (!url.includes("/actions/runs/1/jobs?")) return;
+			one.landing = false;
+			delete one.autoMerge;
+		});
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.main()).toBe(base);
+		expect(one.merged).toBeFalsy();
+	});
+
 	test.each([true, false])("clearing a candidate spares post only when build finished (%s)", async (finished) => {
 		const { forge, queue, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });

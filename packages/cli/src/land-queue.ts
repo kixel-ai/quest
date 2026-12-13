@@ -743,6 +743,19 @@ class Queue {
 	 */
 	async land(runs: ObjectValue[]): Promise<void> {
 		const active = this.data.active!;
+		// Actions may wait for quota. Revalidate the picks after that wait, just before pushing.
+		const workflows: number[] = [];
+		for (const run of runs) {
+			if (typeof run.workflow_id !== "number") continue;
+			if (run.conclusion === "success") workflows.push(run.workflow_id);
+			else if (run.status !== "completed") {
+				// The required check can pass long before the telemetry runner starts.
+				const jobs = await this.jobs(run);
+				const build = jobs.filter((job) => job.name !== "post");
+				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
+					workflows.push(run.workflow_id);
+			}
+		}
 		for (const { entry } of active.members) {
 			const pull = await readPull(this.github, entry.id);
 			const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
@@ -759,18 +772,6 @@ class Queue {
 			this.lines.push(`refused ${entry.number}`);
 			this.settled = true;
 			return this.abandon();
-		}
-		const workflows: number[] = [];
-		for (const run of runs) {
-			if (typeof run.workflow_id !== "number") continue;
-			if (run.conclusion === "success") workflows.push(run.workflow_id);
-			else if (run.status !== "completed") {
-				// The required check can pass long before the telemetry runner starts.
-				const jobs = await this.jobs(run);
-				const build = jobs.filter((job) => job.name !== "post");
-				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
-					workflows.push(run.workflow_id);
-			}
 		}
 		active.landing = { settled: [], workflows };
 		this.save();

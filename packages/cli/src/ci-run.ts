@@ -1,4 +1,5 @@
 // Measure one step of a job without granting it any upload credentials.
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -88,22 +89,31 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 		if (scoped) {
 			const unit = `quest-ci-${randomUUID()}.scope`;
 			const slice = ciSlice(unit)!;
-			({ status } = await measuredRun(unit, process.cwd(), argv, {
-				env,
-				cancel,
-				slice,
-				resources: (group) => {
-					// A gate's own scope is a sibling. The slice survives until this holder exits.
-					const parent = dirname(group);
-					if (basename(parent) !== slice) throw new Error("unexpected CI slice");
-					resources = ciResources(cgroupMetrics(parent));
-				},
-				stderr: nix
-					? (stream) => {
-							drained = log(stream);
-						}
-					: undefined,
-			}));
+			try {
+				({ status } = await measuredRun(unit, process.cwd(), argv, {
+					env,
+					cancel,
+					slice,
+					resources: (group) => {
+						// A gate's own scope is a sibling. Read their shared slice while the holder is alive.
+						const parent = dirname(group);
+						if (basename(parent) !== slice) throw new Error("unexpected CI slice");
+						resources = ciResources(cgroupMetrics(parent));
+					},
+					stderr: nix
+						? (stream) => {
+								drained = log(stream);
+							}
+						: undefined,
+				}));
+			} finally {
+				// --collect releases the scope, but its implicitly created parent slice can stay active.
+				const stop = spawnSync("systemctl", ["--user", "stop", "--no-block", slice], { env, stdio: "inherit" });
+				if (stop.status !== 0)
+					process.stderr.write(
+						`quest ci run: cannot stop ${slice}: ${stop.error ?? stop.status ?? stop.signal}\n`,
+					);
+			}
 		} else {
 			const before = counters();
 			const child = Bun.spawn(argv, {
