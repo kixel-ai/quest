@@ -54,6 +54,7 @@ export function onGitHub(
 	lagging: number;
 	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
 	pushAccess: Record<string, boolean>;
+	privateFork: boolean;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
@@ -79,6 +80,7 @@ export function onGitHub(
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
 		lagging: 0,
+		privateFork: false,
 		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
@@ -105,6 +107,7 @@ export function onGitHub(
 	stubEnv("GH_TOKEN", "token");
 	stubEnv("QUEST_FORGE", "github");
 	const objects = gitRoutes(repo, "acme/widget");
+	const baseTip = git(repo, "rev-parse", "origin/main");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
@@ -127,7 +130,10 @@ export function onGitHub(
 		if (listed && (listed[1] === owner || fork)) {
 			expect(url.searchParams.get("state")).toBe("open");
 			const at = listed[1]!;
-			if (at === owner) writes.listing?.(++writes.upstreamLists);
+			if (at === owner) {
+				writes.upstreamLists++;
+				writes.listing?.(writes.upstreamLists);
+			}
 			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const row = ({ head, sha, author: _, base: __, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
@@ -156,8 +162,6 @@ export function onGitHub(
 		}
 		// GitHub's merge base for a fork PR's head, by default the checkout's own; `forkMergeBase` stands in for a fork
 		// whose base moved past what the checkout fetched.
-		if (url.pathname === "/repos/acme/widget/branches/main" && fork)
-			return json({ commit: { sha: writes.forkBaseTip ?? git(repo, "rev-parse", "origin/main") } });
 		const compared = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
 		if (compared && fork)
 			return json({
@@ -208,6 +212,51 @@ export function onGitHub(
 			const { query, variables } = JSON.parse(String(init?.body));
 			if (query.includes("collaborators("))
 				return collaborator(variables.login, writes.permissions[variables.login] ?? 403);
+			if (query.includes("query ReviewPreflight(")) {
+				const { owner: login, number, pull, branch } = variables;
+				const data = info(login, fork && login === "acme" ? "upstream" : null);
+				const pr = (login === owner ? upstreamPulls : forkPulls).find((p) => p.number === number);
+				if (pull && !pr)
+					return json({
+						errors: [{ type: "NOT_FOUND", message: "missing PR" }],
+					});
+				const tip = {
+					target: {
+						oid: writes.forkBaseTip ?? baseTip,
+					},
+				};
+				return json({
+					data: {
+						repository: {
+							owner: data.owner,
+							name: data.name,
+							databaseId: data.id,
+							isFork: data.fork,
+							isPrivate: login === "acme" && writes.privateFork,
+							parent: data.parent ? { ...data.parent, isPrivate: false } : null,
+							viewerPermission: data.permissions ? (data.permissions.push ? "WRITE" : "READ") : null,
+							ref: branch ? tip : null,
+							pullRequest:
+								pull && pr
+									? {
+											number,
+											state: "OPEN",
+											body: pr.body,
+											baseRef: tip,
+											baseRefName: pr.base ?? "main",
+											headRefName: pr.branch ?? "feature",
+											headRefOid: pr.sha,
+											author: {
+												__typename: "User",
+												login: pr.author?.login ?? "acme",
+											},
+											authorAssociation: pr.author?.association ?? "OWNER",
+										}
+									: null,
+						},
+					},
+				});
+			}
 			if (query.includes("query ReviewStatuses(")) {
 				const newest = new Map<string, Record<string, unknown>>();
 				writes.statuses.forEach((status, i) =>

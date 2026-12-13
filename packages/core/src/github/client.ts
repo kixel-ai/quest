@@ -2,7 +2,7 @@
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { type LandingReceipt, type Method, Refusal, type Repository } from "../core";
+import { type History, type LandingReceipt, type Method, Refusal, type Repository } from "../core";
 import { enabledHead } from "./activity";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
 import { pinned } from "./land";
@@ -28,6 +28,8 @@ export interface GitHubReadDependencies {
 	quota: "wait" | "fail";
 	/** Where GET answers are kept to revalidate by ETag, so an unchanged read costs no quota; none when absent. */
 	cache?: ResponseCache;
+	/** Optional checkout reads, with GitHub as the authority on misses. */
+	localHistory?: (remote: History, base: string, baseSha?: string) => History;
 }
 
 /**
@@ -50,6 +52,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		sleep: (milliseconds) => deps.sleep(milliseconds),
 		warn: (message) => deps.warn(message),
 		readToken: deps.token,
+		localHistory: deps.localHistory,
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};
@@ -150,7 +153,7 @@ export interface RequestOptions {
 	 */
 	read?: "text" | "digest";
 	/**
-	 * How long a cached answer serves without asking GitHub, in milliseconds; only for advisory reads such as
+	 * How long a cached answer serves without asking GitHub, in milliseconds; only for immutable objects or advisory reads such as
 	 * {@link METADATA_TTL}'s, never for one that authorizes, which must see a revocation at once.
 	 */
 	ttl?: number;
@@ -163,6 +166,9 @@ export interface RequestOptions {
  * on those, such as recording a review or landing, revalidates instead.
  */
 export const METADATA_TTL = 15 * 60_000;
+
+/** Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. */
+export const RENAME_TTL = 24 * 60 * 60_000;
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
 function limited(response: Response, body: string): boolean {
@@ -185,6 +191,8 @@ export type ReadOptions = Pick<RequestOptions, "allow" | "accept" | "ttl">;
 export class GitHubReader {
 	/** The longest X-Poll-Interval GitHub asked for since the caller last set this, in milliseconds. */
 	pollInterval = 0;
+	/** The host's optional checkout overlay. */
+	readonly localHistory: GitHubReadDependencies["localHistory"];
 	/** The response cache, dropped after its first failure. */
 	private cache: ResponseCache | undefined;
 
@@ -193,6 +201,7 @@ export class GitHubReader {
 		protected readonly deadline = Infinity,
 	) {
 		this.cache = deps.cache;
+		this.localHistory = deps.localHistory;
 	}
 
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */
@@ -206,7 +215,7 @@ export class GitHubReader {
 	 * renamed repository's former name answers; null when it serves none there, or the read token cannot see it.
 	 */
 	async currentName(repository: Repository): Promise<string | null> {
-		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: METADATA_TTL });
+		const response = await this.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: RENAME_TTL });
 		if (!response.ok) return null;
 		const body = object(await response.json());
 		return `${string(object(body.owner).login)}/${string(body.name)}`.toLowerCase();

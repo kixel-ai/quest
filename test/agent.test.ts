@@ -17,14 +17,13 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import { delimiter, join } from "node:path";
 import { beforeEach, expect, test, vi } from "bun:test";
 
-import { admission } from "../packages/cli/src/admission";
+import { admission, admit as realAdmit } from "../packages/cli/src/admission";
 import {
 	agentHeld,
 	boundedLines,
 	runAgent,
 	runTurn,
 	runner,
-	savedAgySessions,
 	spawnDirectory,
 	strippedEnvironment,
 } from "../packages/cli/src/agent";
@@ -54,7 +53,7 @@ function runInProcess(...args: Parameters<typeof runTurn>): void {
 	);
 }
 beforeEach(() => {
-	vi.spyOn(admission, "admit").mockResolvedValue();
+	vi.spyOn(admission, "admit").mockResolvedValue(true);
 	// The suite itself runs inside a quest gate.
 	vi.spyOn(runner, "enclosed").mockReturnValue(false);
 	vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
@@ -602,12 +601,13 @@ test("an account at its usage limit exits 3, and the session resumes once it res
 
 test("a launch waits for admission before it claims the worktree", async () => {
 	const s = setup();
-	vi.spyOn(admission, "admit").mockImplementation(async (deps, signal, held) => {
+	vi.spyOn(admission, "admit").mockImplementation(async (deps, signal, { held } = {}) => {
 		expect([held, signal.aborted]).toEqual([process.pid, false]);
 		// Nothing holds the worktree while the launch waits.
 		const state = join(s.runtime, "quest", "agent");
 		expect(readdirSync(join(state, readdirSync(state)[0], "agents"))).toEqual([]);
 		deps.notice("waiting for free memory before starting an agent");
+		return true;
 	});
 	const started = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(started).toMatchObject({
@@ -616,11 +616,23 @@ test("a launch waits for admission before it claims the worktree", async () => {
 	});
 });
 
+test("agent admit --try exits 3 with the busy reason", async () => {
+	vi.spyOn(admission, "admit").mockImplementation(async (deps, signal, options) => {
+		deps.gate = { ...deps.gate, idleFloor: true, memory: () => 0 };
+		deps.agents.ledger = () => ({ version: 0, admissions: [] });
+		deps.agents.sleep = async () => {
+			throw new Error("unexpected wait");
+		};
+		return realAdmit(deps, signal, options);
+	});
+	expect(await quest("agent", "admit", "--try")).toEqual({ code: 3, stdout: "", stderr: "quest: busy (memory)\n" });
+});
+
 test("agent admit exits 0 once admitted", async () => {
-	const admit = vi.spyOn(admission, "admit").mockResolvedValue();
+	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
 	expect(await quest("agent", "admit")).toEqual({ code: 0, stdout: "", stderr: "" });
 	// No process runs a coordinator's own sub-agent, so nothing holds its admission.
-	expect(admit.mock.calls[0][2]).toBeUndefined();
+	expect(admit.mock.calls[0][2]?.held).toBeUndefined();
 });
 
 test("a spent free usage allowance exits 3 as limited", async () => {
@@ -906,7 +918,7 @@ posix("the detached run is quest's own command in a process group of its own, it
 		base: s.runtime,
 		stdout: () => {},
 		stderr: () => {},
-		admit: async () => {},
+		admit: async () => true,
 		entry: [script, process.execPath],
 	});
 	// writeFileSync creates the file before it writes, so wait for the content, not the path.
@@ -1107,6 +1119,7 @@ posix("a launcher replaced during the admission wait runs as the new target", as
 		fake(bin, "claude-next", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "v2");\n${FAKES.claude}`);
 		renameSync(join(bin, "claude-next"), join(bin, "claude"));
 		rmSync(v1);
+		return true;
 	});
 	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
@@ -1433,12 +1446,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		cohort: null,
 		passed: [],
 	});
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 1000, cached: 400, output: 90 },
-		},
-	]);
 	const [first] = s.calls();
 	expect(first).toMatchObject({
 		argv: [
@@ -1469,12 +1476,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		"follow up",
 	);
 	expect(resumed).toEqual({ code: 0, stdout: "session conv-1\noutcome finished\n\nagy done\n", stderr: "" });
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
-		},
-	]);
 	expect(s.calls()[1]!.argv).toEqual([
 		"-p",
 		"",
@@ -1505,13 +1506,6 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 	const denied = await turn("agent", "start", ...flags(), s.worktree, "go");
 	expect(denied.code).toBe(1);
 	expect(denied.stdout).toContain("outcome failed");
-	// Failed turns with zero steps neither add nor overwrite saved token totals.
-	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
-		{
-			session: "conv-1",
-			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
-		},
-	]);
 
 	// A finished agy turn queues its cumulative untracked spend for the record sender.
 	stubEnv("FAKE_MODE", "");
@@ -1533,7 +1527,7 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 				base: join(s.runtime, "quest", "agent"),
 				stdout: () => {},
 				stderr: () => {},
-				admit: async () => {},
+				admit: async () => true,
 				queue: (stopped) => queued.push(stopped),
 				flush: () => flushes++,
 			},

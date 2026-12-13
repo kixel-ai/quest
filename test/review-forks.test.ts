@@ -17,6 +17,22 @@ afterEach(() => {
 const codex = <T extends { harness?: string }>(outcomes: readonly T[] = []) =>
 	outcomes.filter((each) => each.harness === "codex");
 
+fakes("a private fork of a public repository reviews only its own PR", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 11, body: "Public" }], true, [{ number: 12, body: "Private" }]);
+	writes.privateFork = true;
+	writes.pushAccess["acme/widget"] = true;
+	try {
+		const result = await quest("--root", repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(writes.upstreamLists).toBe(0);
+		expect(writes.attestedIn).toEqual(["acme/widget"]);
+		expect(writes.posts).toHaveLength(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("a review from a subdirectory of a fork records on the upstream PR", async () => {
 	const s = setup();
 	const pull = { number: 11, body: "Body." };
@@ -270,6 +286,14 @@ fakes(
 				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
 			);
 			expect(writes.attestedIn).toHaveLength(2);
+
+			writes.privateFork = true;
+			const before = writes.upstreamLists;
+			const isolated = await quest("--root", s.repo, "review");
+			expect(isolated.code, isolated.stderr).toBe(0);
+			expect(isolated.stdout).toContain("pass a base on a remote that fetches from it");
+			expect(writes.upstreamLists).toBe(before);
+			expect(writes.attestedIn).toEqual(["acme/widget", "acme/widget"]);
 		} finally {
 			unstubAllGlobals();
 		}
@@ -810,13 +834,12 @@ fakes("a status GitHub refuses fails the run, unless the token cannot push, wher
 		const pull = { number: 9, body: "" };
 		const writes = onGitHub(s.repo, [pull]);
 		const head = git(s.repo, "rev-parse", "HEAD");
+		writes.pushAccess["acme/widget"] = push;
 		const fetch = globalThis.fetch;
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const path = new URL(input).pathname;
 			if (path.includes("/statuses/")) return new Response(JSON.stringify({ message }), { status });
-			const response = await fetch(input, init);
-			if (path !== "/repos/acme/widget") return response;
-			return new Response(JSON.stringify({ ...((await response.json()) as object), permissions: { push } }));
+			return fetch(input, init);
 		});
 		try {
 			const result = await quest("--root", s.repo, "review");

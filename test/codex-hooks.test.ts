@@ -34,7 +34,8 @@ function installed(): { env: NodeJS.ProcessEnv; target: Target } {
 	writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [{ hooks: [user] }] } }));
 	const target: Target = { kind: "codex", name: "Codex", path, hooks: CODEX_HOOKS };
 	setup(target);
-	return { env: { HOME: tempDir(), CODEX_HOME: home }, target };
+	const profile = tempDir();
+	return { env: { HOME: profile, USERPROFILE: profile, CODEX_HOME: home }, target };
 }
 
 /** Codex's `hooks/list` for `path` as installed: the user's hook first, then Quest's, each trusted. */
@@ -175,7 +176,7 @@ test("an unintercepted Codex routing call names why the hook did not run", async
 	);
 	hooks[2]!.trustStatus = "modified";
 	expect(await unrouted(env, "/", async () => hooks)).toContain("(modified); review and trust them with /hooks");
-	expect(await unrouted({ HOME: tempDir(), CODEX_HOME: join(tempDir(), "none") }, "/", never)).toContain(
+	expect(await unrouted({ ...env, CODEX_HOME: join(tempDir(), "none") }, "/", never)).toContain(
 		"does not exist here",
 	);
 });
