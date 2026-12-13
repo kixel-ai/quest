@@ -3538,12 +3538,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"keeps preferences as they are unless given flags. Host metrics, the gated command runs, agent admission " +
 				"waits, and cache savings this host logs, are host-wide, and disabling them clears queued metrics and logs. " +
 				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
-				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), " +
-				"it is per ingest origin instead, saved in config.json with the instant of the opt-in: only sessions started from then on " +
-				"upload their transcripts, sub-agents' included, to that origin, and a changed origin uploads nothing until a new opt-in. " +
-				"A transcript holds everything a session saw; every quest_ro token for that server reads it, stored rows never expire, " +
-				"and opting out deletes nothing already stored. --decisions alone governs decision records under ingest. --no-transcripts " +
-				"declines every store and drops pending transcript uploads. To enable transcripts " +
+				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
@@ -3565,11 +3560,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
 		.option(
 			"--transcripts",
-			"Opt in to transcript uploads for the ingest origin when configured, else for this Kixel Quest origin with the decision records read from them",
+			"Opt in to transcript uploads, and the decision records read from them, for this Kixel Quest origin",
 		)
 		.option(
 			"--no-transcripts",
-			"Stop transcript uploads to every store, and the decision records read from them, dropping pending ones",
+			"Stop transcript uploads, and the decision records read from them, for this Kixel Quest origin",
 		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
