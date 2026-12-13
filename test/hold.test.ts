@@ -1,6 +1,5 @@
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
-import { createHash } from "node:crypto";
 import { describe, expect, mock, test } from "bun:test";
 
 import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
@@ -89,8 +88,6 @@ class FakePull {
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
 	beforeEnqueue?: () => { message: string; type?: string } | undefined;
 	reads = 0;
-	/** The base's RISK.md, absent when null. */
-	risk: string | null = null;
 	/** The paths the PR changes, as GitHub's compare lists them. */
 	files: string[] = [];
 	/** Each commit's diff from the base, by SHA; its SHA by default, so no two commits share one. */
@@ -253,7 +250,7 @@ class FakePull {
 			}
 			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
-		if (query.includes("query ReviewTiers"))
+		if (query.includes("query ReviewStatuses"))
 			return {
 				data: {
 					repository: {
@@ -268,12 +265,6 @@ class FakePull {
 					},
 				},
 			};
-		if (query.includes("query BaseRisk")) {
-			if (variables.expression !== "refs/heads/main:RISK.md") throw new Error("read RISK.md off another ref");
-			const risk = this.risk;
-			const found = risk === null ? null : { oid: blobId(risk), text: risk, isBinary: false, isTruncated: false };
-			return { data: { repository: { object: found } } };
-		}
 		if (query.includes("query ReviewStatus")) {
 			const status = this.statuses[String(variables.sha)];
 			return {
@@ -1364,82 +1355,53 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 	}
 });
 
-/** A blob's SHA as Git names it. */
-const blobId = (text: string) =>
-	createHash("sha1")
-		.update(`blob ${Buffer.byteLength(text)}\0${text}`)
-		.digest("hex");
-
-describe("merge --land of a high head", () => {
+describe("merge --land of a head changing a protected path", () => {
 	const OLD = "c".repeat(40);
-	/** The passing status a maintainer's round of `head` at `tier` sets on it. */
+	const WORKFLOW = ".github/workflows/ci.yml";
+	const WHY = "it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets";
+	/** The passing status a maintainer's round of `head` sets on it. */
 	let clock = 0;
-	const review = (pull: FakePull, head: string, tier: string) => {
-		// Classified against the base's risk file as it is now.
-		const file = pull.risk === null ? "none" : blobId(pull.risk).slice(0, 12);
+	const review = (pull: FakePull, head: string, description = "Review: passed") => {
 		pull.statuses[head] = {
 			state: "SUCCESS",
-			description: `Risk ${tier}, risk file ${file}: passed`,
+			description,
 			targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, head),
 			createdAt: new Date(Date.UTC(2026, 10, 1) + clock++ * 60_000).toISOString(),
 			creator: { __typename: "User", login: "maintainer" },
 		};
 	};
+	/** A PR whose head changes a workflow. */
+	const guarded = () => {
+		const pull = new FakePull();
+		pull.files = [WORKFLOW];
+		return pull;
+	};
 	const land_ = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 
-	test("lands one a review status covers, whatever its tier", async () => {
-		const pull = new FakePull();
-		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		pull.files = ["assets/a.md"];
-		review(pull, HEAD, "high");
-		await land_(pull);
-		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	test("lands one a review status covers, an older quest's naming its risk tier included", async () => {
+		for (const description of ["Review: passed", "Risk high, risk file none: passed", "Risk low: passed"]) {
+			const pull = guarded();
+			review(pull, HEAD, description);
+			await land_(pull);
+			expect(pull.writes, description).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		}
 	});
 
-	test("lands one whose review predates the risk file line, where the base has no RISK.md", async () => {
-		const pull = new FakePull();
-		pull.risk = null;
-		review(pull, HEAD, "high");
-		pull.body = pull.body.replace("- Risk file: none\n", "");
-		pull.statuses[HEAD]!.description = "Risk high: passed";
-		await land_(pull);
-		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
-	});
-
-	test("refuses one a review covers once the base's RISK.md changed, until it touches no high path", async () => {
-		const pull = new FakePull();
-		pull.risk = "# Risk\n";
-		pull.files = ["assets/a.md"];
-		review(pull, HEAD, "low");
-		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		const reason = await refused(land_(pull));
-		expect(reason).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
-		expect(reason).toMatch(
-			new RegExp(
-				`the quest review status on ${HEAD} was set against risk file [0-9a-f]{12}, but main's is [0-9a-f]{12} now`,
-			),
-		);
-		// The same review of a head with the same diff covers it no more.
-		pull.risk = "# Risk\n";
-		review(pull, OLD, "high");
-		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
-		pull.risk = "# Risk\n\n## High\n\n- `docs/` - published\n";
-		expect(await refused(land_(pull))).toContain(`since the quest review status on ${OLD} rates it high`);
-		expect(pull.writes).toEqual([]);
-		// A low record and no high path still lands, as with no review at all.
-		review(pull, OLD, "low");
-		pull.risk = null;
-		pull.files = ["src/a.ts"];
-		await land_(pull);
-		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	test("lands an unreviewed head that changes no protected path, RISK.md included", async () => {
+		for (const files of [["src/a.ts"], ["RISK.md"], [".github/dependabot.yml"]]) {
+			const pull = new FakePull();
+			pull.files = files;
+			await land_(pull);
+			expect(pull.writes, files.join()).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		}
 	});
 
 	describe("a contributor's head", () => {
 		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
 			pull.author = { login: "stranger", association: "NONE" };
-			review(pull, HEAD, "low");
+			review(pull, HEAD);
 			pull.statuses[HEAD]!.state = "FAILURE";
-			pull.statuses[HEAD]!.description = attestation({ tier: "low", riskFile: "none" }, "findings open", false, {
+			pull.statuses[HEAD]!.description = attestation("findings open", false, {
 				body: await bodyDigest(body),
 				pass,
 			});
@@ -1466,7 +1428,7 @@ describe("merge --land of a high head", () => {
 			// A status from before passes were attested, and one on an earlier commit with the head's diff, clear nothing.
 			const old = new FakePull();
 			old.author = { login: "stranger", association: "NONE" };
-			review(old, HEAD, "low");
+			review(old, HEAD);
 			expect(await refused(land_(old))).toContain(`the security pass on ${HEAD} is missing`);
 			const carried = new FakePull();
 			await contributor(carried, "clear");
@@ -1512,37 +1474,33 @@ describe("merge --land of a high head", () => {
 		});
 	});
 
-	test("refuses one pushed after the review that rated it high", async () => {
-		const pull = new FakePull();
-		review(pull, OLD, "high");
+	test("refuses one pushed after its review", async () => {
+		const pull = guarded();
+		review(pull, OLD);
 		expect(await refused(land_(pull))).toBe(
-			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (the quest review status on ${OLD} covers another diff than ${HEAD}'s); run quest review on it, then land it again`,
+			`${URL_} head ${HEAD} needs a review of its own, since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (the quest review status on ${OLD} covers another diff than ${HEAD}'s); run quest review on it, then land it again`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
 
 	test.each(["passed", "passed with no local reviewer", "findings accepted"])(
-		"holds a head rated high by an unrecorded review (%s)",
+		"holds a head whose review is unrecorded (%s)",
 		async (outcome) => {
-			const pull = new FakePull();
-			pull.risk = null;
-			pull.files = ["src/a.ts"];
-			review(pull, HEAD, "high");
+			const pull = guarded();
+			review(pull, HEAD);
 			pull.statuses[HEAD] = {
 				...pull.statuses[HEAD]!,
 				state: "FAILURE",
-				description: `Risk high, risk file none: ${outcome}, unrecorded`,
+				description: `Review: ${outcome}, unrecorded`,
 			};
 			expect(await refused(land_(pull))).toContain(
-				`the quest review status on ${HEAD} rates it high, and the quest review status on ${HEAD}, the newest on its diff, is failure: Risk high, risk file none: ${outcome}, unrecorded`,
+				`since ${WHY}, and the quest review status on ${HEAD}, the newest on its diff, is failure: Review: ${outcome}, unrecorded`,
 			);
-			// The saved acceptance no longer applies when the base's risk file changes.
-			if (outcome === "findings accepted") pull.risk = "# Risk\n";
 			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
 			const refusal = await refused(land_(pull));
 			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
 			if (outcome === "findings accepted") {
-				expect(refusal).toContain("if the saved review still applies to the current diff and risk file");
+				expect(refusal).toContain("if the saved review still applies to the current diff");
 				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
 			} else {
 				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
@@ -1551,49 +1509,44 @@ describe("merge --land of a high head", () => {
 		},
 	);
 
-	test("refuses an unreviewed head whose change touches a path the base's RISK.md holds high, on either side of a rename", async () => {
+	test("refuses an unreviewed head that changes a workflow or an action", async () => {
 		const pull = new FakePull();
-		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		review(pull, OLD, "low");
-		pull.files = ["src/a.ts", "assets/b.md"];
+		review(pull, OLD);
+		pull.files = ["src/a.ts", ".github/actions/setup/action.yml"];
 		expect(await refused(land_(pull))).toContain(
-			`head ${HEAD} is high, since it changes assets/b.md, which is always high: every agent loads it,`,
+			`head ${HEAD} needs a review of its own, since it changes .github/actions/setup/action.yml, which is protected: actions run in workflows with the repository's secrets,`,
 		);
-		// RISK.md itself is high even where the base has none.
-		pull.risk = null;
-		pull.files = ["RISK.md"];
-		expect(await refused(land_(pull))).toContain("since it changes RISK.md, which is always high");
 		expect(pull.writes).toEqual([]);
 	});
 
-	test("refuses a high head whose status attests another diff, or was set by no writer", async () => {
-		const pull = new FakePull();
-		review(pull, HEAD, "high");
+	test("refuses a protected head whose status attests another diff, or was set by no writer", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
 		pull.statuses[HEAD]!.targetUrl = reviewTarget({ owner: "example", repo: "project" }, "d".repeat(40), HEAD);
 		let reason = await refused(land_(pull));
-		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(`head ${HEAD} needs a review of its own, since ${WHY}`);
 		expect(reason).toContain(
 			`no quest review status covers it (the quest review status on ${HEAD} attests another diff`,
 		);
-		review(pull, HEAD, "high");
+		review(pull, HEAD);
 		pull.statuses[HEAD]!.creator = { __typename: "Bot", login: "helper" };
 		reason = await refused(land_(pull));
-		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(`head ${HEAD} needs a review of its own`);
 		expect(reason).toContain(`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`);
 		expect(pull.writes).toEqual([]);
 	});
 
-	test("lands a head whose diff is the one a high review covers, as after a clean base merge", async () => {
-		const pull = new FakePull();
+	test("lands a head whose diff is the one a review covers, as after a clean base merge", async () => {
+		const pull = guarded();
 		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
-		review(pull, OLD, "high");
-		expect(await refused(land_(pull))).toContain("is high");
+		review(pull, OLD);
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
 		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
 		// A writer's failed round on the head itself since outweighs the earlier pass.
-		review(pull, HEAD, "high");
-		const failed = { ...pull.statuses[HEAD]!, state: "FAILURE", description: "Risk high: findings open" };
+		review(pull, HEAD);
+		const failed = { ...pull.statuses[HEAD]!, state: "FAILURE", description: "Review: findings open" };
 		pull.statuses[HEAD] = failed;
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
 		// Anyone else's status on it says nothing, failed or bound to another diff.
 		pull.statuses[HEAD] = { ...failed, creator: { __typename: "Bot", login: "helper" } };
 		await land_(pull);
@@ -1604,13 +1557,13 @@ describe("merge --land of a high head", () => {
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
-	test("lands a high head carried across a merge whose only conflict the quest driver resolved", async () => {
+	test("lands a protected head carried across a merge whose only conflict the quest driver resolved", async () => {
 		const quest = (related: string[]) =>
 			`# [S] Example\n\n## Goal\n\nDo it.\n\n## Related\n\n${related.map((name) => `- [${name}](/quest/${name}.md)`).join("\n")}\n`;
 		const dir = repository();
 		commit(dir, { ".gitattributes": "quest/** merge=quest\n", "quest/x.md": quest(["a", "b", "c"]) });
 		git(dir, "switch", "-q", "-c", "pr");
-		const reviewed = commit(dir, { "quest/x.md": quest(["a", "b", "x", "c"]) });
+		const reviewed = commit(dir, { "quest/x.md": quest(["a", "b", "x", "c"]), [WORKFLOW]: "on: push\n" });
 		git(dir, "switch", "-q", "main");
 		commit(dir, { "quest/x.md": quest(["a", "c"]) });
 		git(dir, "switch", "-q", "pr");
@@ -1619,70 +1572,68 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		pull.git = gitRoutes(dir);
 		pull.head = merged;
-		pull.files = ["quest/x.md"];
-		review(pull, reviewed, "high");
+		pull.files = ["quest/x.md", WORKFLOW];
+		review(pull, reviewed);
 		pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
 		const landing = (sha: string) => land(PR, { sha, method: "merge", check: clean }, pull.deps());
 		await landing(merged);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${merged} MERGE`]);
 		// A push of the PR's own after the merge needs a new round.
 		pull.head = commit(dir, { "quest/x.md": quest(["a", "x", "c", "y"]) });
-		expect(await refused(landing(pull.head))).toContain(
-			`since the quest review status on ${reviewed} rates it high`,
-		);
+		expect(await refused(landing(pull.head))).toContain(`${pull.head} needs a review of its own, since ${WHY}`);
 	});
 
 	test("says why when reading the head's merges of the base failed", async () => {
-		const pull = new FakePull();
-		review(pull, OLD, "high");
+		const pull = guarded();
+		review(pull, OLD);
 		pull.git = async (url) =>
 			url.pathname.includes("/git/commits/")
 				? Response.json({ message: "Not Found" }, { status: 404 })
 				: undefined;
 		expect(await refused(land_(pull))).toContain(
-			`since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
+			`since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
 		);
 	});
 
 	test("lets the most recently set status of the head's diff decide, whatever commit carries it", async () => {
-		const pull = new FakePull();
+		const pull = guarded();
 		const MID = "e".repeat(40);
 		pull.diffs = { [OLD]: "diff", [MID]: "diff", [HEAD]: "diff" };
 		// The older commit's failed round was set after the newer one's pass, as from an older checkout.
-		review(pull, OLD, "high");
-		review(pull, MID, "high");
+		review(pull, OLD);
+		review(pull, MID);
 		pull.statuses[OLD] = {
 			...pull.statuses[OLD]!,
 			state: "FAILURE",
-			description: "Risk high: findings open",
+			description: "Review: findings open",
 			createdAt: new Date(Date.UTC(2026, 11, 1)).toISOString(),
 		};
 		expect(await refused(land_(pull))).toContain(
-			`the quest review status on ${OLD}, the newest on its diff, is failure: Risk high: findings open`,
+			`the quest review status on ${OLD}, the newest on its diff, is failure: Review: findings open`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
 
-	test("refuses a high head whose pass a newer writer's uncomparable failure may supersede", async () => {
-		const pull = new FakePull();
-		review(pull, HEAD, "high");
-		review(pull, OLD, "high");
-		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Risk high: findings open" };
+	test("refuses a protected head whose pass a newer writer's uncomparable failure may supersede", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		review(pull, OLD);
+		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Review: findings open" };
 		pull.unrenderable.add(HEAD);
 		expect(await refused(land_(pull))).toContain(
-			`the quest review status on ${HEAD}, success: Risk high, risk file none: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
+			`the quest review status on ${HEAD}, success: Review: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
 
-	test("refuses a high head whose newer uncomparable failure came from an account whose permission is unreadable", async () => {
-		const pull = new FakePull();
-		review(pull, HEAD, "high");
-		review(pull, OLD, "high");
+	test("refuses a protected head whose newer uncomparable failure came from an account whose permission is unreadable", async () => {
+		const pull = guarded();
+		review(pull, HEAD);
+		review(pull, OLD);
 		pull.statuses[OLD] = {
 			...pull.statuses[OLD]!,
 			state: "FAILURE",
-			description: "Risk high: findings open",
+			description: "Review: findings open",
 			creator: { __typename: "User", login: "other" },
 		};
 		pull.unrenderable.add(HEAD);
@@ -1693,25 +1644,8 @@ describe("merge --land of a high head", () => {
 		pull.autoMerge = null;
 		// Unreadable, it may be a writer's, so the pass is in doubt.
 		pull.forbidden.add("other");
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain("needs a review of its own");
 		expect(pull.writes).toEqual([]);
-	});
-
-	test("refuses a head an earlier commit's status rates high", async () => {
-		const pull = new FakePull();
-		review(pull, OLD, "high");
-		expect(await refused(land_(pull))).toContain(
-			`head ${HEAD} is high, since the quest review status on ${OLD} rates it high`,
-		);
-	});
-
-	test("lands a head pushed after a low review that touches no high path", async () => {
-		const pull = new FakePull();
-		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		review(pull, OLD, "low");
-		pull.files = ["src/a.ts"];
-		await land_(pull);
-		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 });
 

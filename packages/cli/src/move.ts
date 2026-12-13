@@ -6,15 +6,19 @@ import { join, posix, relative, resolve, sep } from "node:path";
 
 import {
 	check,
+	comparePaths,
 	formatFinding,
 	isMilestone,
 	isQuest,
+	type Move,
+	type Source,
 	move,
 	normalize,
 	permanent,
 	promote,
 	questBranch,
 	relocate,
+	relocateAll,
 	remove,
 } from "@kixel-ai/quest-core/core";
 import { type ClaimDependencies, claims } from "./claims";
@@ -32,32 +36,20 @@ export interface Report {
 }
 
 /**
- * Move a quest, or an epic directory and everything under it, and rewrite
- * every root-absolute link to it. Refuses while a moved quest is claimed,
- * since its branch would no longer name it.
+ * Move quests, or epic directories and everything under them, and rewrite every
+ * root-absolute link to them in one pass. As with `git mv`, `args` ends with the
+ * destination: with more than one source it must be an existing directory each
+ * moves into, and with one it receives the source when it is an existing
+ * directory and is otherwise the source's new path. Plans and checks every move
+ * and claim against one snapshot of the tree before changing anything, so a bad
+ * entry or a claimed quest leaves the working tree and index untouched.
  */
-export async function moveQuest(
-	root: string,
-	fromArg: string,
-	toArg: string,
-	deps: ClaimDependencies,
-): Promise<Report> {
+export async function moveQuests(root: string, args: readonly string[], deps: ClaimDependencies): Promise<Report> {
 	workTree(root);
-	const from = treePath(root, fromArg);
-	const to = treePath(root, toArg);
-	if (!exists(root, from)) throw new Error(`${fromArg} does not exist`);
-	const directory = statSync(join(root, from)).isDirectory();
-	if (from === "quest" || permanent(directory ? `${from}/README.md` : from)) {
-		throw new Error(`${fromArg} is permanent; the root epic and milestones never move`);
-	}
-	if (!directory && !isQuest(from)) throw new Error(`${fromArg} is not a quest document`);
-	if (!directory && !isQuest(to)) throw new Error(`${toArg} must name a Markdown quest document`);
-	if (exists(root, to)) throw new Error(`${toArg} already exists`);
-	if (relocate(to, from, from) !== null) throw new Error(`cannot move ${fromArg} inside itself`);
-
+	if (args.length < 2) throw new Error("quest mv needs a source and a destination");
 	const docs = sources(root);
-	const moving = docs.filter((doc) => relocate(doc.path, from, to) !== null);
-	if (moving.length === 0) throw new Error(`${fromArg} holds no quest documents`);
+	const moves = plan(root, args, docs);
+	const moving = docs.filter((doc) => relocateAll(doc.path, moves) !== null);
 	const held = await claims(
 		root,
 		"origin",
@@ -71,22 +63,91 @@ export async function moveQuest(
 		);
 	}
 
-	const edited = move(docs, from, to);
-	mkdirSync(join(root, posix.dirname(to)), { recursive: true });
-	git(root, ["mv", "--", from, to]);
+	const edited = move(docs, moves);
+	for (const { from, to } of moves) {
+		mkdirSync(join(root, posix.dirname(to)), { recursive: true });
+		git(root, ["mv", "--", from, to]);
+	}
 	write(root, edited.texts);
-	// The move can put a required quest inside the epic requiring it, which then holds it.
-	const holding = remove(sources(root), () => false);
+	// A move can put a required quest inside the epic requiring it, which then holds it.
+	// The tree after the move is the snapshot relocated and edited, so it needs no second read.
+	const after = docs.map((doc) => {
+		const path = relocateAll(doc.path, moves) ?? doc.path;
+		return { path, text: edited.texts.get(path) ?? doc.text };
+	});
+	after.sort((a, b) => comparePaths(a.path, b.path));
+	const holding = remove(after, () => false);
 	write(root, holding);
 	const warnings = edited.missed.map(
-		(link) =>
-			`${relocate(link.path, from, to) ?? link.path}:${link.line}: links ${link.target} in a form mv cannot rewrite; update it by hand`,
+		(link) => `${link.path}:${link.line}: links ${link.target} in a form mv cannot rewrite; update it by hand`,
 	);
 	return {
-		changes: [`R ${from} -> ${to}`, ...modified(new Map([...edited.texts, ...holding]))],
-		warnings: [...warnings, ...mentions(root, from)],
+		changes: [
+			...moves.map(({ from, to }) => `R ${from} -> ${to}`),
+			...modified(new Map([...edited.texts, ...holding])),
+		],
+		warnings: [
+			...warnings,
+			...mentions(
+				root,
+				moves.map(({ from }) => from),
+			),
+		],
 		findings: findings(root),
 	};
+}
+
+/** Every move `args` names, checked against the tree `docs` holds, refusing the batch on any bad entry. */
+function plan(root: string, args: readonly string[], docs: readonly Source[]): Move[] {
+	const destArg = args[args.length - 1];
+	const dest = treePath(root, destArg);
+	const into = exists(root, dest) && statSync(join(root, dest)).isDirectory();
+	if (args.length > 2 && !into)
+		throw new Error(`${destArg} must be an existing directory to move several paths into`);
+	const tracked = git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean);
+	const moves: (Move & { fromArg: string; toArg: string })[] = args.slice(0, -1).map((fromArg) => {
+		const from = treePath(root, fromArg);
+		const to = into ? `${dest}/${posix.basename(from)}` : dest;
+		const toArg = into ? to : destArg;
+		if (!exists(root, from)) throw new Error(`${fromArg} does not exist`);
+		const directory = statSync(join(root, from)).isDirectory();
+		if (from === "quest" || permanent(directory ? `${from}/README.md` : from)) {
+			throw new Error(`${fromArg} is permanent; the root epic and milestones never move`);
+		}
+		if (!directory && !isQuest(from)) throw new Error(`${fromArg} is not a quest document`);
+		if (!directory && !isQuest(to)) throw new Error(`${toArg} must name a Markdown quest document`);
+		if (relocate(to, from, from) !== null) throw new Error(`cannot move ${fromArg} inside itself`);
+		if (exists(root, to)) throw new Error(`${toArg} already exists`);
+		for (let parent = posix.dirname(to); parent !== "."; parent = posix.dirname(parent)) {
+			if (exists(root, parent) && !statSync(join(root, parent)).isDirectory()) {
+				throw new Error(`${toArg} cannot be created: ${parent} is a file`);
+			}
+		}
+		// git mv refuses an untracked source only once earlier moves have run, so refuse it first.
+		if (!tracked.some((path) => relocate(path, from, from) !== null)) {
+			throw new Error(`${fromArg} is not tracked by git; add it or move it by hand`);
+		}
+		if (!docs.some((doc) => relocate(doc.path, from, to) !== null))
+			throw new Error(`${fromArg} holds no quest documents`);
+		return { from, to, fromArg, toArg };
+	});
+	// Each moved path must be apart from every other entry's, or the moves' order would decide the result.
+	const nested = (a: string, b: string) => relocate(a, b, b) !== null || relocate(b, a, a) !== null;
+	for (const [i, a] of moves.entries()) {
+		for (const b of moves.slice(i + 1)) {
+			if (nested(a.from, b.from)) throw new Error(`${a.fromArg} and ${b.fromArg} overlap; move each path once`);
+			if (nested(a.to, b.to))
+				throw new Error(
+					`${a.fromArg} and ${b.fromArg} would both move to ${a.to === b.to ? a.toArg : `overlapping paths ${a.toArg} and ${b.toArg}`}`,
+				);
+		}
+		for (const b of moves) {
+			if (b !== a && relocate(a.to, b.from, b.from) !== null) {
+				throw new Error(`cannot move ${a.fromArg} into ${b.fromArg}, which moves too`);
+			}
+		}
+	}
+	return moves.map(({ from, to }) => ({ from, to }));
 }
 
 /**
@@ -181,7 +242,7 @@ export async function removeQuest(
 	);
 	return {
 		changes: [...removed.map((path) => `D ${path}`), ...modified(edited)],
-		warnings: [...keptDrafts, ...kept, ...mentions(root, milestone ?? (whole ? epic! : target))],
+		warnings: [...keptDrafts, ...kept, ...mentions(root, [milestone ?? (whole ? epic! : target)])],
 		findings: findings(root),
 	};
 }
@@ -290,27 +351,41 @@ function modified(texts: Map<string, string>): string[] {
 }
 
 /**
- * Every line in a tracked or unignored untracked file that still names
- * `path`, or a path under it, which no
- * edit could safely change. A longer sibling name, such as `drain.md` or
- * `drain-2` for `drain`, is not a mention; a trailing full stop is.
+ * Every line in a tracked or unignored untracked file that still names one of
+ * `paths`, or a path under it, which no edit could safely change, found in one
+ * `git grep`. A longer sibling name, such as `drain.md` or `drain-2` for
+ * `drain`, is not a mention; a trailing full stop is.
  */
-function mentions(root: string, path: string): string[] {
-	const pattern = `${path.replace(/[.[\]()*+?{}|^$\\]/g, "\\$&")}\\.*([^A-Za-z0-9_.-]|$)`;
+function mentions(root: string, paths: readonly string[]): string[] {
+	const patterns = paths.map((path) => `${path.replace(/[.[\]()*+?{}|^$\\]/g, "\\$&")}\\.*([^A-Za-z0-9_.-]|$)`);
 	let out: string;
 	try {
-		out = git(root, ["grep", "--untracked", "--exclude-standard", "-n", "-I", "-E", "-e", pattern]);
+		out = git(root, [
+			"grep",
+			"--untracked",
+			"--exclude-standard",
+			"-z",
+			"-n",
+			"-I",
+			"-E",
+			...patterns.flatMap((pattern) => ["-e", pattern]),
+		]);
 	} catch (error) {
 		// git grep exits 1 when nothing matches.
 		if (error instanceof GitError && error.status === 1) return [];
 		throw error;
 	}
+	const regexes = patterns.map((pattern) => new RegExp(pattern));
+	// With -z each match is `file\0line\0text`, so a file name may hold a colon.
 	return out
 		.split("\n")
 		.filter((line) => line !== "")
-		.map((line) => {
-			const [file, number] = line.split(":", 2);
-			return `${file}:${number}: mentions ${path}; update it by hand`;
+		.flatMap((line) => {
+			const [file, number, ...rest] = line.split("\0");
+			const text = rest.join("\0");
+			return paths
+				.filter((_, i) => regexes[i].test(text))
+				.map((path) => `${file}:${number}: mentions ${path}; update it by hand`);
 		});
 }
 

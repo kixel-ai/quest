@@ -69,18 +69,22 @@ describe("quest land", () => {
 		// Its approval or its required checks are still to come: it stays queued, keeping its auto-merge, and sits out batches.
 		expect(plan.waiting).toEqual([
 			{
-				number: 3,
-				url: "https://github.com/upstream/project/pull/3",
-				enabledAt: "2026-10-26T00:00:03Z",
-				head: unreviewed.head,
+				entry: expect.objectContaining({
+					number: 3,
+					url: "https://github.com/upstream/project/pull/3",
+					enabledAt: "2026-10-26T00:00:03Z",
+					head: unreviewed.head,
+				}),
 				pending: [],
 				approval: true,
 			},
 			{
-				number: 5,
-				url: "https://github.com/upstream/project/pull/5",
-				enabledAt: "2026-10-26T00:00:05Z",
-				head: running.head,
+				entry: expect.objectContaining({
+					number: 5,
+					url: "https://github.com/upstream/project/pull/5",
+					enabledAt: "2026-10-26T00:00:05Z",
+					head: running.head,
+				}),
 				pending: ["test"],
 				approval: false,
 			},
@@ -121,7 +125,7 @@ describe("quest land", () => {
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "failed_checks"]]);
-		expect(plan.waiting?.map(({ number }) => number)).toEqual([3]);
+		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([3]);
 	});
 
 	test("drops a cancelled check once a newer run of its workflow exists, even one with no checks yet", async () => {
@@ -165,7 +169,7 @@ describe("quest land", () => {
 		]);
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([3]);
-		expect(plan.waiting?.map(({ number }) => number)).toEqual([1]);
+		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([1]);
 		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "failed_checks"]]);
 	});
 
@@ -248,7 +252,7 @@ describe("quest land", () => {
 			});
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
-		expect(plan.waiting?.map(({ number, pending }) => [number, pending])).toEqual([
+		expect(plan.waiting?.map(({ entry, pending }) => [entry.number, pending])).toEqual([
 			[2, [`upstream/project:${CI}`]],
 			[3, [`upstream/project:${CI}`]],
 			[5, [`upstream/project:${CI}`]],
@@ -282,7 +286,7 @@ describe("quest land", () => {
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.eject).toEqual([]);
-		expect(plan.waiting?.map(({ number }) => number)).toEqual([2, 3]);
+		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([2, 3]);
 	});
 
 	test("counts only a required check's latest run from its app", async () => {
@@ -376,7 +380,7 @@ describe("quest land", () => {
 		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
 			[3, "unresolved_conversations"],
 		]);
-		expect(plan.waiting?.map(({ number }) => number)).toEqual([2, 4]);
+		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([2, 4]);
 	});
 
 	test("ejects a pick whose head draws an unanswered finding from a reviewer the base requires", async () => {

@@ -23,7 +23,7 @@
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
-import { amzDate, answer, client, discard, ENDPOINT, each, errorCode, retrying } from "./b2";
+import { amzDate, answer, client, discard, ENDPOINT, each, errorCode, resend, retrying } from "./b2";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import { json, logError } from "./response";
@@ -167,8 +167,10 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		const url = objectUrl(source, key);
 		let response: Response;
 		try {
-			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403.
-			response = await b2.fetch(url);
+			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403. Only this
+			// first read resends B2's brief refusals, which would otherwise answer Nix a 503 that soon disables the cache:
+			// an edge fill has no one waiting, and a broken body has its own resumes.
+			response = await resend(`GET ${url}`, () => b2.fetch(url));
 		} catch (error) {
 			logError(`Nix cache read unavailable: ${source.name}/${key}`, error);
 			failed = true;
@@ -229,8 +231,8 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		return span === null ? new Response(readable, { headers }) : partial(readable, headers, span, size);
 	}
 
-	// A miss only once every bucket answered: Nix keeps a 404 for an hour whatever the headers say, so a bucket it could
-	// not ask is a 503, which it retries and then skips the cache for briefly.
+	// A miss only once every bucket answered: Nix keeps a 404 for an hour whatever the headers say, so a bucket that
+	// refused every resend, which may hold the path, is a 503, which Nix retries and then skips the cache for briefly.
 	if (failed) {
 		// Nix falls back to building, so report the outage here.
 		access.lost(new Error(`no bucket that may hold ${key} could be read`));

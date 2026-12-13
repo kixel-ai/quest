@@ -3,7 +3,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "commander";
@@ -22,12 +22,8 @@ import {
 	hosts,
 	label,
 	lookup,
-	parseRiskFile,
 	questBranch,
 	ready,
-	RISK_FILE,
-	TIERS,
-	type Tier,
 	renderBlocker,
 	FINDERS,
 	type Finder,
@@ -101,13 +97,12 @@ import { requestRegate } from "./land-bump";
 import { tryGit } from "./land";
 import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
+import { type Report, fixHeadings, fixLinks, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
 	armEntry,
 	type Arm,
-	CLASSIFIERS,
 	COHORTS,
 	DEFAULT_SIZE,
 	MODEL_ROLES,
@@ -153,10 +148,12 @@ import {
 	WORKTREE_HOOKS,
 	checkPin,
 	hook as handleHook,
+	hookState,
 	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
+import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
@@ -186,6 +183,7 @@ import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-bui
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 import { ciPost } from "./ci-post";
+import { ciRun } from "./ci-run";
 import { iterateEntry, knownWriters, readPullWriters } from "./writers";
 
 /** Where the command writes; the process streams, or a buffer under test. */
@@ -396,7 +394,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"task it runs after, runs directly in the dev shell's environment, captured with nix develop " +
 				"--command env -0 and kept for every checkout of the shell that it names nowhere, from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
-				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI unless the task sets ci = false, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
@@ -420,8 +418,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
-				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
-				"another task runs after or that a change reaches through a task it runs after. Cached passes cover " +
+				"Cargo.toml takes every crate, as does a task " +
+				"another task runs after or that a change reaches through a task it runs after. A Cargo.lock change selects the crates whose resolved packages it changes, with their dependents, or every crate where its base or format is unknown or it disagrees with cargo metadata. " +
+				"Cached passes cover " +
 				"the complete selection. A miss for any crate runs the full selection with its unified Cargo " +
 				"features. The task gets QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
@@ -432,7 +431,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
 				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
-				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
+				"it alone, and a bun.lock change selects the packages whose locked closure it changes against the base's bun.lock, or every package where the base has none or they differ outside packages and workspaces. Each digest reads its directory and those of the " +
 				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
 				"sources those import, and the bun.lock packages its closure resolves to. Each miss runs at once in a " +
 				"run of its own, with QUEST_UNITS naming it and QUEST_BUN_FILTERS holding its --filter=<package>, " +
@@ -445,7 +444,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"user. Quest caches verified shell derivations per repository, shared by its worktrees, under $XDG_CACHE_HOME/quest/dev-shell-drv " +
 				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
 				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
@@ -684,9 +683,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
-				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
-				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
-				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
+				"check below, since the PR's quest.toml may use a format that binary predates. " +
 				"It also reads the repository's quest.toml, if any, as quest test does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
@@ -728,15 +725,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists);
 			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
-			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
+			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
 			const own = questRoot(resolve(root())) === resolve(root());
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
-			const risk = join(root(), RISK_FILE);
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
-				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
 				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
 				...(own ? pinProblems(root(), remoteTag) : []),
 			];
@@ -1233,21 +1228,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
 				"The review that counts, through Kixel Quest or from GitHub alike, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
-				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github), " +
-				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; " +
+				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github); " +
 				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
-				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear or exempt); risk gives the review's risk " +
-				"tier, the same state for its head, the tier its classifier set, and the " +
-				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
+				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
@@ -2116,7 +2108,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
 				"); review (all listed seats run together: " +
 				reviewLevels +
-				"); advice (used by quest advise and thinking/planning quests: " +
+				"); advice (used by quest advise, thinking/planning quests, and the review tiebreaker: " +
 				advisorLevels +
 				"). A spawn starts a quest on the first entry of its role (code or advice) that can run, as quest unblocked --json lists them, and an " +
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
@@ -2226,13 +2218,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code, Codex, or Antigravity session gets the record quest records " +
-				"flush would send for it. A reviewer or classifier session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
+				"flush would send for it. A reviewer session the window's posted review runs name on exactly one PR belongs to that PR in that role; any other belongs to the PR whose head branch it last names or, for Codex or Antigravity, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
 				"this one; a session " +
 				"on no such branch belongs to its parent's PRs unless its own repository is known to be another, else, as a coordinator, to every PR its sub-agents worked on, " +
-				"its cost counting equally toward each. Its role is classifying when a PR's posted review runs, else its ## Review record, name it as the risk classifier, reviewing when they name it " +
+				"its cost counting equally toward each. Its role is reviewing when a PR's posted review runs, else its ## Review record, name it " +
 				"as a reviewer or Codex marks it a review, else the one the first quest skill it ran gives (planning, implementing, iterating, " +
 				"reviewing, merging, or coordinating), else its parent's unless that is coordinating, else coordinating for a session on its sub-agents' " +
 				"PRs only, planning on a quest-plan, quest-recurring, or quest-import branch, implementing when its " +
@@ -2243,10 +2235,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"this host's transcripts, no prompt or reply text read out. A session found on several hosts counts once, at its " +
 				"costliest copy, and the report says how many copies it folded from which hosts; a session with a request " +
 				"token-max could not price or a line it could not read is listed, its cost a lower bound. A host that fails fails the report. " +
-				"Each PR also shows its ## Models size, its risk tier and whether a reviewer raised it, its implementers, and as unread each Implementer line and ## Review record it cannot read, " +
+				"Each PR also shows its ## Models size, its implementers, and as unread each Implementer line and ## Review record it cannot read, " +
 				"each reviewer seat, with its latest round and score and its tally of findings across every round and in its first, marked when it is the shadow, second, or third. " +
-				"The tier, seats, and reviewer and classifier sessions come from the runs and finding outcomes quest review posted to Kixel Quest, read with quest query's token, without which the report fails; " +
-				"a posted tally leaves out findings a later round superseded, settles those the maintainer accepted, and keeps open those with no recorded outcome; it holds only its own PR's rounds, so each PR counts, where branch records count once per branch, and a tier it changed from the classifier's counts as changed by a reviewer or the maintainer, since posts do not say which. " +
+				"The seats and reviewer sessions come from the runs and finding outcomes quest review posted to Kixel Quest, read with quest query's token, without which the report fails; " +
+				"a posted tally leaves out findings a later round superseded, settles those the maintainer accepted, and keeps open those with no recorded outcome; it holds only its own PR's rounds, so each PR counts, where branch records count once per branch. " +
 				"A PR reviewed before runs were posted reads its ## Review record instead, " +
 				"where a merged PR whose last round left only low findings open counts them settled, since the author fixes or refutes those before merge, " +
 				"the later merged PRs whose ## Caused by bullets open with its reference, and each online reviewer's record from GitHub: whether it " +
@@ -2256,7 +2248,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies (each posted PR's) but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
 				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by the review level each posted run names (none for older runs and ## Review records), harness, model, and effort that ran each round, whatever seated it, and seat, with their " +
-				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier and the breakage's severity beside it, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"tallies, first-round findings, fixes per PR, unique findings (fixed ones on a head another seat reviewed that no other seat raised on the same file within 3 lines), 7-day escapes, and reviewing cost per PR, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: the breakage's severity, the culprit's size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token, and QUEST_QUERY_TOKEN or query.json as quest query does. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -2290,7 +2282,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	program
 		.command("sync-tree <repository>")
 		.description(
-			"Seed ClickHouse with a repository's quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its GitHub App and ClickHouse environment.",
+			"Seed ClickHouse with the latest release, flake pins, open issues, the quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its ClickHouse environment and GitHub App with Issues read access.",
 		)
 		.action((repository: string) => {
 			settle(
@@ -2306,7 +2298,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
-				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
+				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds, v_pr_review_coverage) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",
@@ -2332,10 +2324,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			});
 		});
 
-	program
-		.command("ci")
-		.summary("Report CI runs to the visibility server")
-		.command("post")
+	const ci = program.command("ci").summary("Measure and report CI runs to the visibility server");
+	ci.command("run")
+		.summary("Measure a job stage and return its command's exit status")
+		.description(
+			"Append one measurement to QUEST_CI_METRICS_DIR/stages.jsonl. Use -- before the command. Direct nix invocations use internal-json logging to count builds and substitutions.",
+		)
+		.requiredOption("--stage <name>", "Stage name, unique within the job")
+		.argument("<command...>", "Command and arguments to run")
+		.action((command: string[], options: { stage: string }) => {
+			settle(ciRun(options.stage, command, process.env), (status) => status);
+		});
+	ci.command("post")
 		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
 		.description(
 			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
@@ -2353,25 +2353,36 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it runs it with continue-on-error.",
 		)
 		.option("--report <dir>", "The directory quest test --report wrote")
+		.option("--stages <path>", "Measured stages as JSON, JSON Lines or TSV with a header")
 		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
 		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
 		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
 		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
-		.action((options: { report?: string; status: CiStatus; startedAt: string; endedAt?: string; job: string }) => {
-			settle(
-				ciPost(
-					{
-						report: options.report ?? null,
-						status: options.status,
-						startedAt: options.startedAt,
-						endedAt: options.endedAt ?? null,
-						job: options.job,
-					},
-					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
-				),
-				(line) => out.stdout(`${line}\n`),
-			);
-		});
+		.action(
+			(options: {
+				report?: string;
+				stages?: string;
+				status: CiStatus;
+				startedAt: string;
+				endedAt?: string;
+				job: string;
+			}) => {
+				settle(
+					ciPost(
+						{
+							report: options.report ?? null,
+							stages: options.stages,
+							status: options.status,
+							startedAt: options.startedAt,
+							endedAt: options.endedAt ?? null,
+							job: options.job,
+						},
+						{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
+					),
+					(line) => out.stdout(`${line}\n`),
+				);
+			},
+		);
 
 	program
 		.command("login")
@@ -2436,10 +2447,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action((options: RouteOptions & { claudeSession?: string }) => {
-			if (options.harness === "codex")
-				throw new UsageError(
-					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+			if (options.harness === "codex") {
+				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
+				settle(
+					unrouted(process.env, process.cwd()).then((reason) => {
+						throw new InputError(
+							`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`,
+						);
+					}),
+					() => {},
 				);
+				return;
+			}
 			if (options.harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
 				if (!conversation) throw new UsageError("the environment names no agy conversation");
@@ -2559,7 +2578,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}, ` +
 				'or to an ingest server\'s /ingest/records as {"repositoryId", "records": [], "breakages": [...]}, naming its repository\'s GitHub ID. ' +
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
-				"its culprit, whose tier, size, writers, and local reviewers are read from its PR body, or name it on the " +
+				"its culprit, whose size, writers, and local reviewers are read from its PR body, or name it on the " +
 				"culprit's ## Caused by line of the fix at merge, as (incident <id>), whose record then replaces it; for a fix already merged, use --pr. It posts at once " +
 				"and retries nothing, for a deploy or alert to call.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
@@ -2648,8 +2667,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
-	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
-	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
+	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
 		const outage =
 			error instanceof ReviewerUnavailableError ||
@@ -2667,22 +2685,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the models that wrote it, each of which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XS to XL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
-				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
 				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				"so writers are read only when --model names Sonnet; they are every model the implementing and iterating sessions spent on, as " +
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
 				"If /api/query returns HTTP 5xx or is unreachable, the review warns and uses the PR's ## Models Implementer entries plus the local transcript. " +
 				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
-				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
+				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.3-astra, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
+				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Without --accept, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
@@ -2711,12 +2729,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"credential in the environment, since the host set them, and reviews on the stored login. A logged-out error names the profile it checked, " +
 				"CLAUDE_CONFIG_DIR or CODEX_HOME, or the default when unset, and any gateway or provider.\n\n" +
 				"Every turn reviews only the branch's own change, from the merge base of HEAD with the base's tip, so " +
-				"a branch behind its base draws no findings on the base's newer code. The first round runs the " +
-				"reviewer's own review (`codex exec review` with custom instructions, or Claude Code's " +
-				"`/code-review <effort> <merge-base>...HEAD` with text after it), given the range, Quest's shared review rules, the base's REVIEW.md, if " +
-				"any (which adds to them and takes precedence), and any responses up front, then resumes that session " +
-				"for one turn that reports the review in one " +
-				"JSON schema without reading anything again. Each finding is high, medium, or low, its body ending with the " +
+				"a branch behind its base draws no findings on the base's newer code. The first round gives each reviewer " +
+				"the range, Quest's shared review rules, the base's REVIEW.md, if any (which adds to them and takes precedence), " +
+				"and any responses up front. `codex exec --output-schema` reads and reports in one turn. Claude Code runs " +
+				"`/code-review <effort> <merge-base>...HEAD` and reports in the same session without reading again. " +
+				"Both must confirm they reviewed this head. Quest rejects empty output and JSON verdicts with missing, " +
+				"invalid or negative confirmation or a zero score without findings. Nonempty prose and other schema errors " +
+				"get one repair turn in the same session under the same confirmation rule. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
 				"the last round's findings, required while that round reported any; the reply settles each of those " +
@@ -2748,31 +2767,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding. " +
 				"Its quest review status then names the body's digest and the pass: security clear when no `Security pass:` finding is open, " +
 				"whatever else is, and security failed otherwise, which --accept never clears.\n\n" +
-				"Before the reviewers run, the head gets a risk tier, low, medium, or high, from its change alone, never " +
-				"from who wrote it: who is hurt if it is wrong, and whether anything catches it first. A changed path, " +
-				"either side of a rename, that a pattern holds makes it high: RISK.md, .github/workflows/, .github/actions/, and each pattern the `## High` list of the base's " +
-				"RISK.md names, read from the base's tip so a change cannot lower its own tier. Each item of that list is a " +
-				"backticked path from the repository's root, where `*` and `?` stay within one segment and a whole `**` " +
-				"segment spans any number, then ` - ` and why its change is high; a RISK.md that cannot be read is a usage " +
-				"error. Otherwise a classifier, " +
-				`${classifiers}, reads the diff and the base's RISK.md, if any, which says what is customer-facing, ` +
-				"in one read-only turn and replies with a tier and its reason. One that is logged out, whose login the " +
-				"API rejects, or at its usage limit passes the turn to the next; when none is left, the run fails on the " +
-				"limit that resets first if every one whose CLI is installed hit its own, else as an outage naming why each failed when none could run, and otherwise as a usage error. A later round on the same head, base " +
-				"RISK.md, and built-in defaults reuses the tier unless --new. Reviewers never judge it. " +
-				"A change that adds or changes a line under quest/, a new quest or a move included, is at least medium whatever " +
-				"RISK.md says, since agents start that work unattended, as is any change to agent instructions (AGENTS.md, " +
-				"AGENTS.override.md, CLAUDE.md, REVIEW.md, or SKILL.md at any depth, .claude/settings.json or " +
-				".claude/settings.local.json at any depth, or a .claude/ or .agents/ rules, repo-rules, skills, agents, or " +
-				"commands directory), a deletion or rename included: the classifier may answer only medium or high. " +
-				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
+				"Each seat past the first is its own session, which reviews every head. " +
 				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
-				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
-				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
-				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
-				"an overridden line with the tier the maintainer overrode, " +
-				"how it was set (model or paths), and reason, and for a model a classifier line (harness, model, " +
-				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line, -1 or +1, when the PR's draw moved its level a rung, then for each reviewer its harness, model, and " +
+				"\n\n" +
+				"Prints the size and where it came from, base, and head, a level line, ending in held when an earlier run's level holds it above this head's, an explored line, -1 or +1, when the PR's draw moved its level a rung, then for each reviewer its harness, model, and " +
 				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
@@ -2782,38 +2780,38 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
 				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
-				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, Neon then Fable at high effort from L and medium below, which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
+				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder (Neon, then Astra, then Fable), which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
 				"After each run it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
-				"its description the head's risk tier and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
+				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
-				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier and who set it, " +
+				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, " +
 				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings with their file, line, and severity. " +
 				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
-				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
+				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
+				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
-				"--carry <reviewed-sha> with --reason carries only a high review: a passing high review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer or classifier and taking none of the flags that run, reset, or settle a round. " +
-				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff set against the base's current risk file, " +
-				"and that review's tier is high, since only high heads are held at landing and nothing ranks above high. " +
-				"It sets the quest review status on HEAD with that review's risk and outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
-				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, a `risk <tier>, <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `risk`, `outcome`, `record`, and `next`.\n\n" +
+				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer and taking none of the flags that run, reset, or settle a round. " +
+				"Only a head whose diff from its merge base changes a protected path (.github/workflows/ or .github/actions/, either side of a rename) needs one, since the land gate holds no other head for a review of its own, and none of those paths may differ between <reviewed-sha> and HEAD. " +
+				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, and the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff. " +
+				"It sets the quest review status on HEAD with that review's outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
+				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, an `outcome <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `outcome`, `record`, and `next`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
-				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
+				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
 				"if it still is not stored, the run fails, keeping its rounds in their sessions and its outcomes for the branch's next post. " +
@@ -2857,16 +2855,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
 		)
-		.addOption(
-			new Option(
-				"--override <tier>",
-				"The maintainer's tier for the branch, in place of the reviewed one until its change grows riskier",
-			).choices(TIERS),
-		)
-		.option(
-			"--reason <text>",
-			"Why the maintainer overrode the tier, which --override requires, or why the edits --carry passes over are trivial",
-		)
+		.option("--reason <text>", "Why the edits --carry passes over are trivial, which --carry requires")
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
@@ -2881,7 +2870,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(options: {
 				base?: string;
 				branch?: string;
-				override?: Tier;
 				reason?: string;
 				carry?: string;
 				harness?: ReviewHarness;
@@ -2899,7 +2887,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
 					if (
 						(options.responses ??
-							options.override ??
 							options.harness ??
 							options.model ??
 							options.effort ??
@@ -2909,7 +2896,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							options.accept) !== undefined
 					)
 						throw new UsageError(
-							"--carry runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
+							"--carry runs no reviewer, so it takes no --responses, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
 						);
 					const why = options.reason?.replace(/\s+/g, " ").trim();
 					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
@@ -2940,7 +2927,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								print(
 									JSON.stringify({
 										carried: { from: carried.from, head: carried.head, reason: why },
-										risk: { tier: carried.attested.tier, riskFile: carried.attested.riskFile },
 										outcome: carried.attested.outcome,
 										record: { url: carried.url, ...(status !== undefined && { status }) },
 										next,
@@ -2948,7 +2934,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								);
 							else {
 								print(`carried ${carried.from} to ${carried.head}: ${why}`);
-								print(`risk ${carried.attested.tier}, ${carried.attested.outcome}`);
+								print(`outcome ${carried.attested.outcome}`);
 								print(`record ${carried.url}${unset}`);
 								print(next);
 							}
@@ -2963,26 +2949,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
 				if (
 					accept !== undefined &&
-					(options.responses ??
-						options.override ??
-						options.harness ??
-						options.model ??
-						options.effort ??
-						options.new) !== undefined
+					(options.responses ?? options.harness ?? options.model ?? options.effort ?? options.new) !==
+						undefined
 				)
 					throw new UsageError(
-						"--accept runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, or --new",
+						"--accept runs no reviewer, so it takes no --responses, --harness, --model, --effort, or --new",
 					);
 				const responses =
 					options.responses === undefined
 						? undefined
 						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
-				if ((options.override === undefined) !== (options.reason === undefined))
-					throw new UsageError("--override and --reason go together");
-				const reason = options.reason?.replace(/\s+/g, " ").trim();
-				if (reason === "") throw new UsageError("--reason needs the maintainer's reason");
-				const override =
-					options.override === undefined ? undefined : { tier: options.override, reason: reason! };
+				if (options.reason !== undefined) throw new UsageError("--reason goes with --carry");
 				const github = claimDependencies();
 				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
@@ -3017,7 +2994,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						exclude: options.excludeModel,
 						responses,
 						fresh: options.new,
-						override,
 						accept,
 						own,
 					},
@@ -3049,7 +3025,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 				pending = run.then(
 					async (reviewed) => {
-						const { rounds, tallies, risk, skipped } = reviewed;
+						const { rounds, tallies, skipped } = reviewed;
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
 						let record: Recorded | undefined;
 						let failure: unknown;
@@ -3073,16 +3049,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								record !== undefined && "url" in record && record.post !== undefined,
 								record !== undefined && "url" in record ? (record.left ?? []) : [],
 							);
+						const step = nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak);
 						const next =
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own &&
-										nextStep(rounds, reviewed.checkpoint, true, reviewed.tiebreak).startsWith(
-											"next done",
-										)
-										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak)
+									? reviewed.partial && step.startsWith("next done")
+										? "next stop: run quest review without --harness to complete the level's seats"
+										: own && step.startsWith("next done")
+											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+											: step
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
@@ -3093,7 +3069,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								JSON.stringify({
 									rounds,
 									tallies,
-									risk,
 									level: reviewed.level,
 									explored: reviewed.explored,
 									skipped,
@@ -3148,7 +3123,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --quest <path>, the advisor reads the quest and its epic README from the base branch against the base tree and returns verdict proceed, revise, or drop, " +
 				"whether it challenges a settled decision, concrete risks with code evidence, and proposed plan changes.\n\n" +
 				"The advisor is the first model that can run on the PR's review level (or the quest's size with --quest), as quest review holds it, or the " +
-				"level its size gives at medium risk until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests and oversized diffs included: " +
+				"level its size gives until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests and oversized diffs included: " +
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
@@ -3156,9 +3131,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head (or base with --quest) and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
-				"rules case-sensitively, so on macOS it also runs under a Seatbelt profile that lets it read only that " +
-				"directory, the system's libraries, and its own install (under Nix, its store closure), state, and " +
-				"configuration, whatever spelling a path uses, start only its install, a confined scutil for proxy settings, and its keychain helper, and connect only to port 443 and local ports, and passes it over while " +
+				"rules case-sensitively, so on macOS it also runs on a home of its own in that directory, holding only its " +
+				"login's scope and a link to the keychains, so none of the user's agy state or configuration reaches it, under a " +
+				"Seatbelt profile that lets it read only that directory, the system's libraries, and its own install (under Nix, " +
+				"its store closure), whatever spelling a path uses, write only that home, start only its install, a confined scutil for proxy settings, and its keychain helper, and connect only to port 443 and local ports, and passes it over while " +
 				"its login is kept in a file rather than the keychain; another host whose path to that directory matches " +
 				"names case-insensitively passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
@@ -3310,23 +3286,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("mv")
-		.summary("Move a quest or epic and rewrite the links to it")
+		.summary("Move quests or epics and rewrite the links to them")
 		.description(
-			"Move a quest, or an epic directory and everything under it, with git mv, and rewrite every " +
-				"root-absolute link to it under quest/. The change is staged, except edits to untracked drafts.\n\n" +
-				"Refuses the root epic and milestones, which are permanent. Refuses outside a git work tree, when " +
-				"the destination exists, and while a moved quest has a claim branch or open PR on origin, or on " +
-				"the upstream that holds origin's claims (see quest start), since the old branch would no longer name it. A " +
-				"quest belongs to the epic whose directory holds it, so moving it into another directory moves it " +
-				"into that epic.\n\n" +
-				"Prints R for the move and M for each edited document. Mentions of the old path that are not links, " +
-				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
-				"exits 1 if it fails.",
+			"Move quests, or epic directories and everything under them, with git mv, and rewrite every " +
+				"root-absolute link to them under quest/ in one pass. As with git mv, the last path is the " +
+				"destination: with several sources it must be an existing directory they all move into; with one, " +
+				"an existing directory receives the source, and any other path is its new name. The change is " +
+				"staged, except edits to untracked drafts.\n\n" +
+				"Checks every move first and changes nothing if any is refused. Refuses the root epic and " +
+				"milestones, which are permanent. Refuses outside a git work tree, when a destination exists, when " +
+				"two moves overlap or one moves into another's source, and while a moved quest has a claim branch or " +
+				"open PR on origin, or on the upstream that holds origin's claims (see quest start), since the old " +
+				"branch would no longer name it. A quest belongs to the epic whose directory holds it, so moving it " +
+				"into another directory moves it into that epic.\n\n" +
+				"Prints R for each move and M for each edited document. Mentions of the old paths that are not links, " +
+				"or are outside quest/, are reported on stderr and left alone. Runs quest check once on the result " +
+				"and exits 1 if it fails.",
 		)
-		.argument("<from>", "Quest file or epic directory, as /quest/..., quest/..., or a filesystem path")
-		.argument("<to>", "Its new path, which must not exist")
-		.action((from: string, to: string) => {
-			pending = moveQuest(root(), from, to, claimDependencies()).then(report, (error: unknown) => {
+		.argument(
+			"<paths...>",
+			"Quest files or epic directories, then the destination, as /quest/..., quest/..., or filesystem paths",
+		)
+		.action((paths: string[]) => {
+			pending = moveQuests(root(), paths, claimDependencies()).then(report, (error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
@@ -3475,13 +3457,59 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	const listed = (hooks: readonly HookEntry[]) =>
 		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
+	type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
+		remove?: boolean;
+		worktrees?: boolean;
+		status?: boolean;
+		probe?: boolean;
+	};
+	// Report each agent's hooks; for Codex, whether it trusts them, and with `probe`, whether they ran in a fresh turn.
+	const setupStatus = async (wantProbe: boolean): Promise<boolean> => {
+		let ok = true;
+		const found = targets();
+		const codex = found.find((target) => target.kind === "codex");
+		if (wantProbe && codex === undefined)
+			throw new UsageError("--probe needs Codex's home directory ($CODEX_HOME, else ~/.codex)");
+		for (const target of found) {
+			if (target.kind === "codex") {
+				const hooks = await codexHooks(target, () => listHooks(process.env, process.cwd()));
+				print(`${target.name}: ${describe(hooks)}`);
+				if (hooks.kind !== "trusted") ok = false;
+				continue;
+			}
+			let state: ReturnType<typeof hookState>;
+			try {
+				state = hookState(target);
+			} catch (error) {
+				print(`${target.name}: ${error instanceof Error ? error.message : String(error)}`);
+				ok = false;
+				continue;
+			}
+			if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
+			else {
+				print(
+					`${target.name}: ${target.path} ${state === "missing" ? "lacks Quest's hooks" : `holds Quest hooks other than quest ${version} installs`}; run \`quest setup\``,
+				);
+				ok = false;
+			}
+		}
+		if (wantProbe && codex !== undefined) {
+			const observed = await probe(process.env, codex.path);
+			print(`Codex probe: ${describeObservation("SessionStart", observed.sessionStart)}`);
+			print(`Codex probe: ${describeObservation("PreToolUse", observed.preToolUse)}`);
+			if (!probeOk(observed)) ok = false;
+		}
+		return ok;
+	};
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
 		.description(
 			"Configure your own Claude Code settings for quest work, in $CLAUDE_CONFIG_DIR/settings.json or else " +
 				"~/.claude/settings.json, Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
-				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json when that directory exists, " +
+				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json and each T3 Code Antigravity profile's " +
+				"$T3CODE_HOME/userdata/providers/antigravity/<profile>/config/hooks.json (T3CODE_HOME defaulting to ~/.t3) " +
+				"where that config directory exists, " +
 				"keeping every other setting and hook. ~ is $HOME, or %USERPROFILE% on Windows; with it unset, setup " +
 				"fails rather than guess. Touches no repository.\n\n" +
 				`Sets Claude Code's env.BASH_MAX_TIMEOUT_MS and env.BASH_DEFAULT_TIMEOUT_MS to ${BASH_MAX_TIMEOUT_MS}, so a ` +
@@ -3495,8 +3523,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"calls there that break a rule a program can check: a push without an " +
 				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
-				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
+				"or `quest wait` it started runs in the background, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
 				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
@@ -3521,7 +3549,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
-				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",
+				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.\n\n" +
+				"With --status, setup changes nothing and reports whether each settings file holds this quest's hooks, " +
+				"and, from Codex's own `codex app-server` hooks/list, whether Codex trusts them: Codex silently skips a " +
+				"hook it has not trusted or whose trusted hash a later setup invalidated, until it is trusted again " +
+				"through /hooks. Trust that cannot be read is reported unknown, never trusted. --probe also runs one " +
+				"short, ephemeral, read-only Codex turn in an empty directory and reports whether Quest's SessionStart " +
+				"and PreToolUse hooks ran in it. Exits 1 unless every hook is current, trusted, and, with --probe, ran.",
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
@@ -3539,7 +3573,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
-		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
+		.option(
+			"--status",
+			"Change nothing; report whether each agent has Quest's current hooks, and whether Codex trusts them",
+		)
+		.option(
+			"--probe",
+			"With --status, run one short Codex turn and report whether its SessionStart and PreToolUse hooks ran",
+		)
+		.action((options: SetupOptions) => {
+			if (options.probe && !options.status) throw new UsageError("--probe needs --status");
+			if (options.status) {
+				const { status: _, probe: wantProbe, ...rest } = options;
+				if (Object.values(rest).some((value) => value !== undefined))
+					throw new UsageError("--status changes nothing; give it no other option but --probe");
+				return settle(setupStatus(wantProbe === true), (ok) => (ok ? 0 : 1));
+			}
 			const hooks = () => {
 				for (const target of targets()) {
 					const changes = setup(target, options);
@@ -3590,7 +3639,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
 				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +

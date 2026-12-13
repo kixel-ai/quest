@@ -15,7 +15,7 @@ import { sendReviews } from "../../cli/src/review-record";
 import { postTranscript } from "../../cli/src/ingest-transcripts";
 import { postIngest } from "../../cli/src/send";
 import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
-import { ingestTokens, tokenDigests } from "../src/auth";
+import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { type Endpoint, PATHS } from "../src/wire";
@@ -53,6 +53,7 @@ beforeAll(async () => {
 				db,
 				tokens: ingestTokens(`kixelated:1@laptop=${digest(INGEST_SECRET)}`),
 				taskCacheTokens: tokenDigests(digest(CACHE_SECRET)),
+				queueSenders: queueSenders("kixelated@laptop"),
 				oidc: null,
 				now: () => NOW,
 			},
@@ -123,7 +124,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	report!(9, "9".repeat(40), "landed");
 	expect(await answered.promise).toEqual({
 		status: 200,
-		body: { rows: { queue_events: 1 } },
+		body: { rows: { queue_events: 1, queue_landings: 1 } },
 	});
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
 	const direct = ["decisions", "quota", "heartbeats", "ci", "queue", "host-metrics"] as const;
@@ -167,6 +168,9 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	]);
 	expect(await read("SELECT run_id, status FROM ci_runs")).toEqual([{ run_id: 1, status: "success" }]);
 	expect(await read("SELECT test, status FROM junit_results")).toEqual([{ test: "x", status: "failed" }]);
+	expect(await read("SELECT base, length(entries) AS depth FROM queue_snapshots")).toEqual([
+		{ base: "main", depth: 1 },
+	]);
 	expect(await read("SELECT number, state FROM queue_events ORDER BY number")).toEqual([
 		{ number: 7, state: "landed" },
 		{ number: 9, state: "landed" },
