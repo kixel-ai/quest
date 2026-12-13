@@ -2136,11 +2136,15 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 shell before reusing its derivation in every worktree of the same clone;
 other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-For relative path inputs rooted in the checkout, Quest includes the tracked
-working files, including edits inside a submodule. If the filtered copy can't
-reproduce a shell with a path input, Quest keeps evaluating it live. External
-paths, inputs Git cannot identify, missing lockfiles and custom existence
-probes also keep evaluation live.
+For relative path inputs rooted in the checkout, such as `path:./sub` naming a
+submodule, Quest keys and copies the input's whole tracked working tree, so
+existence checks of literal relative paths inside it are covered. Nix reads a
+submodule's working tree only while the checkout's own tracked files differ
+from its commit, so a clean checkout leaves the lookup to Nix's evaluation
+cache. If the filtered copy can't reproduce a shell with a path input, Quest
+keeps evaluating it live. External paths, nested or uninitialized submodules,
+links out of an input, missing lockfiles and other custom existence probes also
+keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
