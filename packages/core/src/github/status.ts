@@ -23,8 +23,6 @@ import {
 	type Signal,
 	type Status,
 	type Thread,
-	RISK_FILE,
-	riskFileId,
 } from "../core";
 import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { eachPull } from "./batch";
@@ -47,7 +45,6 @@ function stateOf(number: string, paged: boolean): string {
 	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
 	return `{
 	url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
-	baseRef { target { ... on Commit { tree { entries { name oid } } } } }
 	baseRepository { id }
 	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
@@ -217,7 +214,6 @@ export async function pullRequestStatus(
 	status.author = await access;
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
 	const pull = { ...pr, base: baseRef };
-	const open = first!.state === "OPEN";
 	const reading = { report: true, merged: first!.state === "MERGED" };
 	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
 	const { counted, skipped } = await countedReview(github, pull, head, reviews, reading);
@@ -230,25 +226,12 @@ export async function pullRequestStatus(
 			status.unrecorded = { oid: counted.oid, outcome, status: string(counted.status.id), stored: null };
 		else deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
 	}
-	if (counted?.passed) {
-		// The tier set how much review the head got, so a review classified against a risk file the base no longer has
-		// covers it no longer; only an open PR can still land, and a closed one's base may be gone.
-		const moved = open ? riskFileMoved(counted.attested.riskFile, baseRiskFile(first!)) : null;
-		if (moved !== null) deps.warn(`${where}'s quest review status on ${counted.oid} ${moved}`);
-		const state = moved === null ? counted.state : "stale";
+	if (counted?.passed)
 		status.reviewRecord = {
-			state,
+			state: counted.state,
 			head: counted.oid,
 			localReview: counted.attested.outcome !== "passed with no local reviewer",
 		};
-		// The status carries the final tier, after any reviewer raised it, but not the classifier's own or its reason.
-		status.risk = {
-			tier: counted.attested.tier,
-			reason: null,
-			classified: null,
-			state,
-		};
-	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
 	if (status.author?.access !== "write") {
@@ -333,31 +316,6 @@ function sharedRequirements(
 		required?.set(key, read);
 	}
 	return read;
-}
-
-/** The blob of the risk file at the tip of a PR node's base, or null where it has none. */
-function baseRiskFile(pull: ObjectValue): string | null {
-	// An open PR's base exists: GitHub closes the PR when its base branch is deleted. The root tree's entry, since
-	// `Commit.file` errors on a missing path rather than returning null; its oid is a symlink's own blob, as Git reads it.
-	const tree = object(object(object(pull.baseRef).target).tree);
-	const file = array(tree.entries).find((entry) => object(entry).name === RISK_FILE);
-	return file === undefined ? null : string(object(file).oid);
-}
-
-/**
- * Why a review classified against the risk file `reviewed`, as {@link riskFileId} names it, was classified against
- * another than `riskFile`, the blob at the base's tip, which may no longer hold its tier or offer its class, or null
- * when it was not.
- */
-function riskFileMoved(reviewed: string, riskFile: string | null): string | null {
-	const now = riskFileId(riskFile);
-	if (reviewed === now) return null;
-	const was =
-		reviewed === "none"
-			? "was classified when the base had no RISK.md"
-			: `was classified against RISK.md ${reviewed}`;
-	const is = now === "none" ? "the base has none" : `the base's is ${now}`;
-	return `${was}, but ${is}, so it covers the head no longer: run quest review again`;
 }
 
 /** The checks and workflow files a base requires of a PR head. */
@@ -535,7 +493,6 @@ function summarize(
 		reviews: [...latest.values()],
 		checkpoints: checkpoints(head, submitted),
 		reviewRecord: null,
-		risk: null,
 		unrecorded: null,
 		securityPass: null,
 		securityPassExempt: false,

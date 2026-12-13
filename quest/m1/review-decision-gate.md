@@ -22,8 +22,8 @@ Implementation notes:
    - Keep the union of every decision flagged on the branch in its review state; it stays set until the maintainer's pick (`assets/skills/run.md` already ends auto-merge at the first `Ask first` exclusion). Show later rounds that list, as `notedParts` does for notes, so they report only new ones.
    - Tighten the bar in `assets/REVIEW.md` and `reviewPrompt`/`laterPrompt`: flag only the `assets/CONTEXT.md` `## Decisions` categories, never a minor local choice or anything the base quest Plan or a write-access comment settles. Quest drift (missing the quest Goal, contradicting its Plan, unrelated scope) stays a blocking finding, not a decision. Pass the seats the base quest text the tiebreaker already loads, so "beyond the Plan" is checkable.
 2. **Commit status attestation, carry-forward, and `quest status` (`packages/core/src/github/review-trust.ts`, `packages/core/src/github/status.ts`, `packages/core/src/core/forge.ts`, `packages/cli/src/status.ts`, `packages/cli/src/review.ts`):**
-   - Write the `, decisions` flag from `attestation()` on passing statuses, verifying the worst-case length (contributor security pass, `carried from`, `unrecorded`) stays within 140 characters in tests. Readers accept it from [the parser quest](/quest/m1/review-decisions-parser.md), shipped first as decided 2026-12-10 (maintainer, after `quest review` round 2): an older `ATTESTED` cannot match a suffixed status, so `statusHigh` would stop seeing its high rating and an uncovered high-risk head could land.
-   - `quest review --carry` preserves `, decisions` so trivial post-review edits cannot drop the hold; `unreviewedHigh` and `quest land` accept passing statuses carrying it.
+   - Write the `, decisions` flag from `attestation()` on passing statuses, verifying the worst-case length (contributor security pass, `carried from`, `unrecorded`) stays within 140 characters in tests. Readers accept it since [kixel-ai/quest#1976](https://github.com/kixel-ai/quest/pull/1976) (`Attested.decisions`), shipped first as decided 2026-12-10 (maintainer, after `quest review` round 2): an older `ATTESTED` cannot match a suffixed status, so older readers would see no review on the head.
+   - `quest review --carry` preserves `, decisions` so trivial post-review edits cannot drop the hold; `quest land` accepts passing statuses carrying it.
    - Add an optional `decisions` field (`pending` or `clear`) to `Status`, read from the counted `quest review` status via `countedReview`. A Worker older than the field sends none, which `/quest-run` already reads as unknown (`assets/skills/run.md`), so only an explicit `clear` permits auto-merge.
 3. **Skills & docs (`assets/skills/review.md`, `assets/skills/run.md`, `README.md`):**
    - In `assets/skills/review.md`, record reviewer-flagged decisions, with the seats that flagged each, under PR `## Review` (before the final round on a contributor PR, whose pass binds its body) so the pick prompt has their text.
@@ -31,16 +31,12 @@ Implementation notes:
    - Update `README.md`'s `quest review` and `quest status` output to match.
 4. **Tests** in the existing review, review-trust, status, and skills suites covering: schema parsing, the sticky union across rounds, attestation max length, `--carry` preservation of `, decisions`, `quest status` plain/`--json` output, and the `/quest-run` auto-merge exclusion wording.
 
-## Required
-
-- [Parse a decisions marker on quest review statuses](/quest/m1/review-decisions-parser.md) - readers must accept the marker before this quest writes it
-
 ## Waiting
 
-- Maintainer (action): once the parser quest merges, update every land-watcher host (and the legacy Worker only if [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) has not already deleted `packages/web`) to a build that includes it, then delete this item; verify with `quest --version` on each host before this quest emits `, decisions`
+- Maintainer (action): once the parser PR ([kixel-ai/quest#1976](https://github.com/kixel-ai/quest/pull/1976)) merges, update every land-watcher host (and the legacy Worker only if [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) has not already deleted `packages/web`) to a build that includes it, then delete this item; verify with `quest --version` on each host before this quest emits `, decisions`
 
 ## Related
 
-- [Split /quest-import out of /quest-run into its own loop](/quest/m1/separate-quest-import-loop.md) - moves `Auto-merge` / `Ask first` into `assets/AGENTS.md`
+- [Turn /quest-import into its own orchestrated loop](/quest/m1/separate-quest-import-loop.md) - moves `Auto-merge` / `Ask first` into `assets/AGENTS.md`
 - [Commit and push decision-blocked draft checkpoints before prompting](/quest/m1/decision-checkpoint-push.md) - handles writer-recognized decisions during start/iterate
 - [Tiebreaker v3 audit](/quest/m1/tiebreaker-v3-audit.md) - measures dismissal safety; revisit filtering decisions only if it holds and flags prove noisy

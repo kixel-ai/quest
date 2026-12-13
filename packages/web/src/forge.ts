@@ -2,7 +2,7 @@ import { recordedSize } from "@kixel-ai/quest-core/core";
 
 export { recordedSize };
 
-import { addsPlans, branchQuest, type ChangedFile, changedPaths, recordedRisk } from "@kixel-ai/quest-core/core";
+import { branchQuest } from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
 import { failedOnItsOwn, unfinished } from "./jobs";
@@ -11,6 +11,7 @@ import * as milestones from "./milestones";
 import * as online from "./online";
 import type * as raw from "./raw";
 import { type LocalReview, localReviews } from "./review";
+import { addsPlans, type ChangedFile, changedPaths, recordedRisk } from "./risk-file";
 import { asD1, type Db, METRIC_VIEWS } from "./store";
 
 // What the record store adds from GitHub alone: each PR's facts once it closes, and each Actions run with its runner

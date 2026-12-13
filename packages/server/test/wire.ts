@@ -12,28 +12,16 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// Every sender stopped posting the decision fields; the strict parser drops them once every host has upgraded.
+// Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
+// `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
 // `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
+// quest classifies no risk tier, so no run carries one.
 // `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
-	// The CI and land senders switch to these fields after the visibility server deploys.
-	ci:
-		| "stages"
-		| "cpuMs"
-		| "peakMemoryBytes"
-		| "ioReadBytes"
-		| "ioWriteBytes"
-		| "psiCpuMs"
-		| "psiMemoryMs"
-		| "psiIoMs"
-		| "nixBuiltPaths"
-		| "nixSubstitutedPaths"
-		| "nixDownloadedBytes";
-	queue: "snapshot";
 	records: "breakerVerdict";
-	reviews: "closed";
-	decisions: "outcome" | "disputes";
+	reviews: "risk" | "closed";
+	decisions: "outcome" | "disputes" | "dialogId";
 	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
@@ -45,12 +33,15 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	ci: `stages.status=${string}`;
-	queue: `snapshot.entries.state=${string}`;
 	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
-	records: "records.role=breaking" | `records.breakerVerdict=${string}`;
-	// The parser refuses a note above low severity.
-	reviews: "runs.rounds.notes.severity=medium" | "runs.rounds.notes.severity=high";
+	// quest reads no culprit's tier.
+	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
+	// The parser refuses a note above low severity. quest classifies no risk tier.
+	reviews:
+		| "runs.rounds.notes.severity=medium"
+		| "runs.rounds.notes.severity=high"
+		| `runs.risk.tier=${string}`
+		| `runs.risk.classified=${string}`;
 	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
 	decisions:
 		| `decisions.outcome=${string}`
@@ -65,7 +56,8 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = "transcripts";
+// The dotfiles sender posts subscription quota samples once this server has deployed.
+type Unposted = "transcripts" | "subscription-quota";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -152,6 +144,26 @@ const command = {
 	psiMemMs: 12,
 	psiIoMs: 13,
 };
+
+/** A job posting reports alone, also used for missing-data coverage. */
+export const legacyCi = {
+	run: {
+		repository: REPOSITORY,
+		runId: 1,
+		attempt: 1,
+		workflow: "ci",
+		job: "test",
+		event: "push",
+		branch: "main",
+		commit: sha(1),
+		number: 7,
+		status: "success",
+		startedAt: iso(NOW - 10 * MINUTE),
+		endedAt: iso(NOW - MINUTE),
+	},
+	tests: [{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" }],
+	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
+} satisfies Body<"ci">;
 
 /** Each endpoint's canonical bodies: one with every optional field, then any without them. */
 export const CANONICAL = {
@@ -297,13 +309,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: "touches the wire",
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [
 						{
@@ -354,6 +359,7 @@ export const CANONICAL = {
 				},
 			],
 		},
+		// An older quest's low run: only a run its tier marks low passes with no local reviewer.
 		{
 			repositoryId: REPOSITORY_ID,
 			runs: [
@@ -388,13 +394,6 @@ export const CANONICAL = {
 					number: 7,
 					head: sha(4),
 					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: `carried from ${sha(1)}`,
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
 					outcome: "findings accepted",
 					rounds: [],
 					carried: { from: sha(1), reason: "a typo" },
@@ -465,29 +464,34 @@ export const CANONICAL = {
 	heartbeats: [{ ended: [{ repository: REPOSITORY, harness: "claude", session: "s1" }] }],
 	ci: [
 		{
+			...legacyCi,
 			run: {
-				repository: REPOSITORY,
-				runId: 1,
-				attempt: 1,
-				workflow: "ci",
-				job: "test",
-				event: "push",
-				branch: "main",
-				commit: sha(1),
-				number: 7,
-				status: "success",
-				startedAt: iso(NOW - 10 * MINUTE),
-				endedAt: iso(NOW - MINUTE),
+				...legacyCi.run,
+				cpuMs: 1.5,
+				peakMemoryBytes: 100,
+				ioReadBytes: 3,
+				ioWriteBytes: 4,
+				psiCpuMs: 5,
+				psiMemoryMs: 6,
+				psiIoMs: 7,
+				nixBuiltPaths: 0,
+				nixSubstitutedPaths: 1,
+				nixDownloadedBytes: 50,
 			},
-			tests: [
-				{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" },
+			stages: [
+				{ name: "build", status: "success", wallMs: 10, cpuMs: 1.5, peakMemoryBytes: 100, nixBuiltPaths: 0 },
 			],
-			benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 		},
 	],
 	queue: [
 		{
 			repositoryId: REPOSITORY_ID,
+			snapshot: {
+				repository: REPOSITORY,
+				base: "main",
+				at: iso(NOW),
+				entries: [{ number: 8, state: "queued", enqueuedAt: iso(NOW - MINUTE) }],
+			},
 			events: [
 				{
 					repository: REPOSITORY,
@@ -706,6 +710,7 @@ export const CANONICAL = {
 		},
 	],
 	transcripts: [],
+	"subscription-quota": [],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -746,7 +751,6 @@ const ENUMS = {
 			pull: null,
 		},
 		"breakages.culprit.size": SIZES,
-		"breakages.culprit.tier": TIERS,
 		// Only a reviewer finder names its reviewer, as the first does.
 		"breakages.found": {
 			canary: unfound,
@@ -760,15 +764,13 @@ const ENUMS = {
 	},
 	reviews: {
 		"runs.level": SIZES,
-		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at low risk.
+		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
 			"findings open": null,
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
-		"runs.risk.classified": TIERS,
-		"runs.risk.tier": TIERS,
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
@@ -792,10 +794,26 @@ const ENUMS = {
 	quota: { "samples.resource": { core: null, graphql: null } },
 	heartbeats: {},
 	ci: {
+		"stages.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"run.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"tests.status": { failed: null, flaky: null, passed: null, skipped: null },
 	},
-	queue: { "events.state": { dropped: null, landed: null, queued: null, testing: null } },
+	queue: {
+		"snapshot.entries.state": {
+			queued: null,
+			testing: {
+				repositoryId: REPOSITORY_ID,
+				events: [],
+				snapshot: {
+					repository: REPOSITORY,
+					base: "main",
+					at: iso(NOW),
+					entries: [{ number: 8, state: "testing", enqueuedAt: iso(NOW - MINUTE), testingSince: iso(NOW) }],
+				},
+			},
+		},
+		"events.state": { dropped: null, landed: null, queued: null, testing: null },
+	},
 	"host-metrics": {
 		"gateRuns.kind": { gate: null },
 		"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
@@ -813,6 +831,7 @@ const ENUMS = {
 	},
 	"task-cache": {},
 	transcripts: {},
+	"subscription-quota": {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

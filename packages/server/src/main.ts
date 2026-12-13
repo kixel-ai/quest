@@ -1,12 +1,10 @@
 // The kixel.quest visibility server migrates ClickHouse, then serves queries, ingest posts and GitHub webhooks, and
-// proxies every other route to local Grafana for humans Cloudflare Access signed in.
+// serves the first-party dashboard behind Cloudflare Access.
 //
 // Environment:
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
 // - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
-// - CLICKHOUSE_GRAFANA_PASSWORD: the password migrations give Grafana's read-only `quest_grafana` user; unset, each start
-//   resets that user to accept no password
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` and
 //   `/api/health` accept
 // - QUEST_EXPECTED_HOSTS: comma-separated always-on hosts whose stale or missing heartbeat degrades `/api/health`;
@@ -17,13 +15,15 @@
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: both or neither, the Access team name and application audience
-// - GRAFANA_URL: Grafana's local origin (such as http://127.0.0.1:3000), which needs both Access settings; unset, every
-//   route but the server's own answers 404
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
+// - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
+//   host_gate_runs, cache_savings) this deployment never receives; `/api/health` and the dashboard report them disabled,
+//   and a disabled queue_snapshots never degrades it. queue_snapshots is disabled without a QUEST_QUEUE_SENDER, since
+//   only a queue sender may post one
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
@@ -37,14 +37,22 @@ import { snapshot } from "./shared/sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
 import { ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { type Connection } from "./shared/clickhouse";
-import { type HealthConfig, STALE_MINUTES, expectedHosts, handleHealth, handleHealthz, staleMinutes } from "./health";
+import {
+	type HealthConfig,
+	STALE_MINUTES,
+	disabledStreams,
+	expectedHosts,
+	handleHealth,
+	handleHealthz,
+	staleMinutes,
+} from "./health";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "./migrate";
+import { DATABASE, READONLY_USER, migrate } from "./migrate";
 import { verifier } from "./oidc";
 import { type QueryConfig, handleQuery } from "./query";
 
-import { access } from "./access";
-import { type ProxyConfig, type Tunnel, proxy, tunnel, upstream } from "./proxy";
+import { access, type Verify } from "./access";
+import { dashboard } from "../dashboards/server";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -59,22 +67,22 @@ export interface Config {
 	health?: HealthConfig;
 	webhook?: Webhook;
 	ingest: IngestConfig;
-	/** Where every other route goes; unset, they answer 404. */
-	grafana?: ProxyConfig;
+	/** Cloudflare Access verifier. Without it there is no dashboard. */
+	verifyAccess?: Verify;
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
 
-/** The server's routes and the WebSocket handler proxied upgrades use, as `Bun.serve` takes them. */
+/** HTTP routes for Bun. */
 export function routes(config: Config) {
-	const grafana = config.grafana && proxy(config.grafana);
 	const health: HealthConfig = config.health ?? {
 		expectedHosts: [],
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
+	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
 	return {
-		fetch: async (request: Request, server: Bun.Server<Tunnel>): Promise<Response | undefined> => {
+		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
 			if (path === "/healthz") return handleHealthz(request, config.query.readonly);
 			if (path === "/api/health") return handleHealth(request, config.query, health);
@@ -82,9 +90,8 @@ export function routes(config: Config) {
 				return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
 			if (isIngest(path)) return handleIngest(request, path, config.ingest);
-			return grafana ? grafana(request, server) : notFound();
+			return site ? site(request) : notFound();
 		},
-		websocket: tunnel,
 	};
 }
 
@@ -123,15 +130,12 @@ if (import.meta.main) {
 		? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES)
 		: undefined;
 	if (stall === null) throw new Error("QUEST_QUEUE_STALL_MINUTES is not whole minutes from 1 to 10080");
+	const disabled = disabledStreams(process.env.QUEST_DISABLED_STREAMS ?? "");
+	if (senders.size === 0 && !disabled.includes("queue_snapshots")) disabled.push("queue_snapshots");
 	const verifyAccess =
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
 			: access(required("CF_ACCESS_TEAM"), required("CF_ACCESS_AUD"));
-	// Grafana trusts the user header the proxy sets, so it is never reachable without Access in front.
-	const grafanaUrl = process.env.GRAFANA_URL || undefined;
-	if (grafanaUrl && !verifyAccess) throw new Error("GRAFANA_URL needs CF_ACCESS_TEAM and CF_ACCESS_AUD");
-	const grafana: ProxyConfig | undefined =
-		grafanaUrl && verifyAccess ? { verify: verifyAccess, upstream: upstream(grafanaUrl) } : undefined;
 	const db = { ...admin, database: DATABASE };
 	// Optional as a whole, so the server deploys before the App's credentials are provisioned.
 	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "QUEST_INTERNAL_OWNERS"];
@@ -153,6 +157,7 @@ if (import.meta.main) {
 					db,
 					seed: repositories.seed,
 					resolve: gh.resolve,
+					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
@@ -160,7 +165,6 @@ if (import.meta.main) {
 				}
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
-	await setPassword(db, GRAFANA_USER, process.env.CLICKHOUSE_GRAFANA_PASSWORD || null);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",
@@ -170,12 +174,13 @@ if (import.meta.main) {
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
-			grafana,
+			verifyAccess,
 			webhook,
 			health: {
 				expectedHosts: expected,
 				staleMinutes: stale,
 				queueStallMinutes: stall,
+				disabledStreams: disabled,
 				redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
 			},
 			query: {

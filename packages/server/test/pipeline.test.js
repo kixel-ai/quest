@@ -1,0 +1,27 @@
+import { expect, test } from "bun:test";
+import { classifyPulls, queueCovered } from "../dashboards/ui/pipeline.js";
+
+const pr = { r: "org/repo", base: "main", n: 5, head_sha: "abc", d: false };
+const event = { r: pr.r, base: pr.base, n: 5, candidate: "abc", s: "testing", x: 5 };
+const poll = { r: pr.r, base: pr.base, members: [5], testing: [false], x: 6 };
+const fresh = (x) => x >= 4;
+test("a fresh empty poll means zero, absence or stale evidence leaves coverage unknown", () => {
+	const read = (polls) => {
+		const pulls = classifyPulls([pr], [event], polls, fresh);
+		return [pulls[0].s, queueCovered(pulls, polls, fresh)];
+	};
+	expect(read([])).toEqual(["merging", false]);
+	expect(read([{ ...poll, x: 2 }])).toEqual(["merging", false]);
+	expect(read([{ ...poll, members: [] }])).toEqual(["pr", true]);
+	expect(read([poll])).toEqual(["merging", true]);
+	expect(read([{ ...poll, members: [5, 6] }])).toEqual(["merging", false]);
+});
+test("drafts, different heads and old events cannot put a PR into the queue", () => {
+	for (const change of [{ candidate: "other" }, { x: 2 }, { base: "other" }, { r: "other/repo" }, { n: 6 }])
+		expect(classifyPulls([pr], [{ ...event, ...change }], [], fresh)[0].s).toBe("pr");
+	const dropped = { ...event, s: "dropped", x: 7 };
+	const pulls = classifyPulls([pr], [dropped, event], [poll], fresh);
+	expect(pulls[0]).toMatchObject({ s: "pr", dropped: true });
+	expect(queueCovered(pulls, [poll], fresh)).toBe(false);
+	expect(classifyPulls([{ ...pr, d: true }], [event], [poll], fresh)[0]).toMatchObject({ s: "draft", last: null });
+});
