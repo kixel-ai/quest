@@ -3692,9 +3692,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"checkout, which a Codex rollout never records. With --codex, the event is Codex's. PreToolUse denies a " +
 				"shell call or question dialog that breaks a checked rule, naming the rule: a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, `pkill` or `killall`, " +
-				"`stress` or `stress-ng`, or a question dialog " +
+				"`stress` or `stress-ng`, `gh run view --job` with `--log` or `--log-failed`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
-				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
+				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push, rebase, or single job log the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
