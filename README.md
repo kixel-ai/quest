@@ -3953,8 +3953,8 @@ table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree, open issues, open PRs, and upstream claim refs that did not land. Enable Issues read permission
-and issue events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
+tree and root `flake.lock` pins, latest stable release, open issues, open PRs, and upstream claim refs that did
+not land. Enable Issues read permission and issue and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
 import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
 
 ### Engineering dashboard
