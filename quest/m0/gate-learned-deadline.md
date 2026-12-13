@@ -2,13 +2,13 @@
 
 ## Goal
 
-When `quest gate` runs an outermost command without `--timeout`, size its execution deadline from the command's recent successful runs in `$XDG_CACHE_HOME/quest/gate/runs/<host>/` (keeping the 55-minute cold default, a bounded ceiling, and explicit `--timeout` overrides) so commands known to run longer than 55 minutes on a host are not cancelled mid-run while failures and timeouts never inflate future deadlines.
+When `quest gate` runs an outermost command without `--timeout`, size its execution deadline from the command's recent successful runs in `$XDG_CACHE_HOME/quest/gate/runs/<host>/` (learning 2× drift headroom from runs under 55 minutes and longer deadlines from runs that succeeded with an explicit `--timeout`, while keeping the 55-minute cold default, a bounded ceiling, and explicit `--timeout` overrides) so commands known to succeed longer than 55 minutes on a host are not cancelled mid-run while failures and timeouts never inflate future deadlines.
 
 Non-goals: changing how the admission ledger charges CPU or memory (which keeps recording long failures and cancellations), changing `--timeout` parsing, or raising harness foreground command caps (tracked in [gate backlog](/quest/m0/gate-backlog/README.md)).
 
 ## Plan
 
-- **Record run outcome in `packages/cli/src/gate-runs.ts`:** add an `ok: boolean` field to `Usage`/`Run` (pre-production: change the on-disk record shape directly; `readRuns` already treats legacy entries missing `ok` as invalid/cold, or treats `ok` as optional boolean where missing is not counted as a proven success). Keep `gate.ts`'s recording rule (`(result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS`) so long failures and cancellations still record `cpu` and `memory` for admission charging, setting `ok: result === 0 && !cancel.signal.aborted`.
+- **Record run outcome in `packages/cli/src/gate-runs.ts`:** add an optional `ok?: boolean` field to `Usage`/`Run` (`readRuns` keeps accepting legacy entries lacking `ok` so existing CPU/memory history is preserved for admission and light-lane charging, treating a missing `ok` as not a proven success for deadline sizing). Keep `gate.ts`'s recording rule (`(result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS`) so long failures and cancellations still record `cpu` and `memory` for admission charging, setting `ok: result === 0 && !cancel.signal.aborted`.
 - **Compute bounded learned default deadline:** in `packages/cli/src/gate.ts` (and `gate-lifetime.ts`), add a pure helper (e.g. `defaultTimeout(recent)`):
   - Filter `recent` to non-stale runs with `ok === true`.
   - If none exist, return `DEFAULT_TIMEOUT` (55 minutes).

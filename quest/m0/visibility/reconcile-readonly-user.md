@@ -9,7 +9,7 @@ Non-goals: editing applied migration files (`0007_readonly.sql`, `0023_ui_views.
 ## Plan
 
 - **Separate reader bootstrap from one-time schema migrations (`packages/server/src/migrate.ts`):**
-  - Keep `schema_migrations` verification and pending migration execution untouched (preserving every applied migration's checksum).
+  - Make startup reconciliation in `migrate.ts` the sole authoritative owner of `quest_reader` and `quest_ro` going forward (future changes to the reader profile, role, or grants go in `migrate.ts`, never in new SQL migrations). Keep `schema_migrations` verification and pending migration execution untouched (preserving every applied migration's checksum).
   - After applying pending migrations, replace the bare `ALTER USER quest_ro IDENTIFIED WITH sha256_hash BY '${hash}'` at the end of `migrate()` with an idempotent reconciliation sequence that enforces the exact current reader definition (matching `0007_readonly.sql` + `0023_ui_views.sql`):
     1. `CREATE SETTINGS PROFILE OR REPLACE quest_reader SETTINGS readonly = 1 CONST, max_execution_time = 10 CONST, max_memory_usage = 1000000000 CONST, max_result_rows = 100000 CONST, max_result_bytes = 67108864 CONST, result_overflow_mode = 'throw' CONST, final = 1 CONST, join_algorithm = 'hash' CONST`
     2. `CREATE ROLE OR REPLACE quest_reader`

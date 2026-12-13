@@ -20,3 +20,8 @@ Non-goals: running this warming workflow on self-hosted merge-queue runners (kee
 ## Closes
 
 - [#1943](https://github.com/kixel-ai/quest/issues/1943)
+
+## Related
+
+- [Verify cold Nix cache publishes after the B2 retry repair](/quest/m1/nix-cold-publish.md) - tracks known transient B2 push/refresh failures on ARM legs
+- [Measure isolated B2 self-copy latency for huge nix-public-ci NARs](/quest/m1/cache-refresh-524.md) - tracks known `/push/refresh` `524` timeouts on large NARs
