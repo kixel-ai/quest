@@ -3,19 +3,7 @@
 // keeping what failed for the next flush, and queues a sent session again once a PR opens on a branch its record could
 // not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -52,7 +40,7 @@ import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { eachLine } from "./messages";
+import { eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
@@ -76,7 +64,7 @@ import {
 	sessionRecords,
 	unheaded,
 	updatedPulls,
-} from "./usage";
+} from "./sessions";
 import { decisionsEnabled } from "./telemetry-config";
 import {
 	ingestTarget,
@@ -708,13 +696,20 @@ async function prepare(
 				if (gone !== null) notes.push(gone);
 				continue;
 			}
+			const previous = fork ? null : readServed(deps.env, id);
+			const served = previous && ownerRepo(previous);
 			const {
 				repository,
 				id: repositoryId,
 				fixed,
 			} = fork && current
 				? { repository: ownerRepo(current), id: fork.id, fixed: true }
-				: await destination(client, { owner, repo }, prefix);
+				: await destination(
+						client,
+						{ owner, repo },
+						prefix,
+						served && (await kixel.serves(served)) ? served : undefined,
+					);
 			if (await kixel.serves(repository)) {
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
@@ -760,7 +755,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
-	const current = currentNamer(client);
+	const current = currentNamer(client, groups.values());
 	const waits = deps.waits(since);
 	for (const [id, { repository, id: repositoryId, group }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
@@ -1028,7 +1023,7 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 	const incomplete = new Map<Session, Session>();
 	for (const session of emit) {
 		if (incomplete.has(session)) continue;
-		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
+		if (session.skippedLines === 0 && session.deferredBytes === 0) continue;
 		for (
 			let s: Session | undefined = session;
 			s && emit.has(s) && !incomplete.has(s);
@@ -1037,24 +1032,6 @@ function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Se
 			incomplete.set(s, session);
 	}
 	return incomplete;
-}
-
-/** token-max omits an unterminated last line from skippedLines. */
-function unfinished(path: string): boolean {
-	try {
-		const fd = openSync(path, "r");
-		try {
-			const { size } = fstatSync(fd);
-			if (size === 0) return false;
-			const last = Buffer.alloc(1);
-			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-		} finally {
-			closeSync(fd);
-		}
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
 }
 
 function failureText(failures: Pass["failures"], now: number): string {

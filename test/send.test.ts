@@ -26,6 +26,7 @@ import {
 	parseUpload,
 	parseWorkerUpload,
 } from "../packages/core/src/core";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
 import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
@@ -42,7 +43,7 @@ import {
 } from "../packages/cli/src/send";
 import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
-import type { Session } from "../packages/cli/src/usage";
+import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
@@ -128,6 +129,7 @@ const session = (id: string, branch: string, extra: Partial<Session> = {}): Sess
 	cost: 2,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files: [],
 	...extra,
 });
@@ -287,9 +289,11 @@ const CULPRIT = {
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 
 test.each([
-	{ skippedLines: 1, tail: "{broken\n", problem: "a skipped line" },
-	{ skippedLines: 0, tail: '{"type":"assistant"', problem: "an unfinished last line" },
-])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, tail }) => {
+	{ skippedLines: 1, deferredBytes: 0, tail: "{broken\n", problem: "a skipped line" },
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"', problem: "an unfinished last line" },
+	// The writer finished the line between token-max's snapshot and quest's look, so the file ends whole.
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"}\n', problem: "a line finished after the scan" },
+])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, deferredBytes, tail }) => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -303,6 +307,7 @@ test.each([
 		files: [file],
 		complete: false,
 		skippedLines,
+		deferredBytes,
 	});
 	const first = sender(env, 200, [parent, child]);
 	const before = pending(env);
@@ -313,7 +318,13 @@ test.each([
 	expect(pending(env)).toEqual(before);
 
 	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
-	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
+	const full = {
+		...child,
+		complete: true,
+		skippedLines: 0,
+		deferredBytes: 0,
+		models: [{ ...child.models[0]!, input: 8 }],
+	};
 	const next = sender(env, 200, [parent, full]);
 	await sendPass(next.deps);
 	expect(
@@ -654,6 +665,40 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 		),
 	);
 	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
+});
+
+test.each([true, false])("flush reuses resolved destinations with disk cache %p", async (disk) => {
+	const env = home();
+	const root = checkout();
+	const served = ["acme/proj"];
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
+	const github = deps.github();
+	const cache = diskResponseCache(tempDir());
+	let clock = 0;
+	let reads = 0;
+	deps.github = () => ({
+		...github,
+		...(disk ? { cache } : {}),
+		now: () => clock,
+		fetch: (async (input, init) => {
+			const response = await github.fetch(input, init);
+			if (new URL(String(input)).pathname === "/repos/acme/proj") response.headers.set("etag", `"${++reads}"`);
+			return response;
+		}) as typeof fetch,
+	});
+	for (clock of [0, 23 * 60 * 60_000]) {
+		queue(stopped(root), env);
+		await sendPass(deps);
+	}
+	expect(uploads).toHaveLength(2);
+	// Without disk caching the destination is resolved once per pass, never again for session naming.
+	expect(reads).toBe(disk ? 1 : 2);
+	// Check fresh before dropping a stop, even inside the rename window.
+	served.length = 0;
+	queue(stopped(root), env);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(reads).toBe(disk ? 2 : 3);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a session that recorded a transferred repository's former name is sent on the PR its branch heads now", async () => {
@@ -2793,7 +2838,7 @@ test("a migrated stop retried for its unfinished transcript waits, as the cutove
 	env.QUEST_INGEST_TOKEN = "static";
 	const file = transcript();
 	appendFileSync(file, '{"type":"assistant"');
-	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false });
+	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false, deferredBytes: 19 });
 	const { deps } = sender(env, 200, [s1]);
 	const tokens: (string | null)[] = [];
 	deps.fetch = (async (input, init) => {

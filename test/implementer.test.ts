@@ -10,7 +10,7 @@ import {
 	sessionWriter,
 } from "../packages/cli/src/implementer";
 import { saveRouting } from "../packages/cli/src/routing";
-import type { Session, Spent } from "../packages/cli/src/usage";
+import type { Session, Spent } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 
 const line = (value: object) => `${JSON.stringify(value)}\n`;
@@ -42,6 +42,7 @@ const session = (harness: string, id: string, files: string[], extra: Partial<Se
 	cost: 1,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files,
 	...extra,
 });
@@ -228,7 +229,7 @@ describe("sessionWriter", () => {
 		// Without the hook's identity, a Claude Code sub-agent cannot be told from its parent.
 		fails(undefined, [], /hook did not name this Claude Code session/, { CLAUDE_CODE_SESSION_ID: "c1" });
 		fails("c2", [], /no transcript on this host of claude session c2/);
-		fails("c1", null, /token-max is not installed/);
+		fails("c1", null, /token-max is not installed.*0\.2\.0 or newer.*cargo install --locked token-max/);
 		fails("c1", [], /token-max lists no claude session c1/);
 		fails(
 			"c1",

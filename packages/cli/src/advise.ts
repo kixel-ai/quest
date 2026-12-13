@@ -1,9 +1,8 @@
 // `quest advise`: asks a stronger model, read-only, about a PR decision, a stuck branch, or (with `--quest`) a quest
 // plan on the base before implementation starts. The first runnable model in `ADVICE` answers, and nothing it says is
-// applied automatically; every call is kept under the clone's common Git directory, so `quest usage` and the record
-// sender count it as advising.
+// applied automatically; every call is kept under the clone's common Git directory, and the sender queues it as advising.
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 
 import { type Size, branchQuest, parse, questBranch, size } from "@kixel-ai/quest-core/core";
@@ -30,7 +29,7 @@ import {
 	sessionBranch,
 	skipLine,
 } from "./review";
-import type { Fork, Pins, Session, Spent } from "./usage";
+import type { Fork, Session, Spent } from "./sessions";
 import { save } from "./worktree";
 
 /** The advisor's recommended disposition for the PR. */
@@ -640,7 +639,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		});
 		const dir = join(common, "quest", "advise", "schema");
 		mkdirSync(dir, { recursive: true });
-		// The diff files a Codex or Claude advisor reads, kept out of the checkout.
+		// The diff files the Codex advisor reads, kept out of the checkout.
 		const scratch = mkdtempSync(join(dir, "diffs-"));
 		try {
 			return await runAdvice({
@@ -731,7 +730,7 @@ export async function adviseQuest(options: AdviseQuestOptions, deps: AdviseQuest
 			size: level,
 			...(question !== undefined && { question }),
 		});
-		// Ensure non-agy fallback advisors (Claude/Codex) read the exact pinned base commit, not a dirty or diverged checkout.
+		// Codex needs a clean checkout of the pinned base commit.
 		const atBase =
 			git(root, ["rev-parse", "HEAD"]) === base.sha && git(root, ["status", "--porcelain"]).trim() === "";
 		let baseTree: string | undefined;
@@ -827,7 +826,7 @@ export function priced(tokens: Untracked): Spent {
 	};
 }
 
-/** A session token-max lists no transcript for, as `quest usage` and the sender count it, from the tokens its turn reported. */
+/** A session token-max lists no transcript for, as the sender counts it, from the tokens its turn reported. */
 export function untrackedSession(input: {
 	harness: string;
 	session: string;
@@ -851,86 +850,18 @@ export function untrackedSession(input: {
 		cost: spent.cost,
 		complete: spent.complete,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files: [],
 	};
 }
 
 /**
  * The `untracked` sessions `listed` lacks: token-max's record of a session, priced from its whole transcript, outranks
- * the tokens its turns reported, so neither report nor sender counts it twice.
+ * the tokens its turns reported, so the sender never counts it twice.
  */
 export function unlisted(untracked: Session[], listed: Session[]): Session[] {
 	const ids = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
 	return untracked.filter((s) => !ids.has(`${s.harness}\0${s.id}`));
-}
-
-/** A session a quest command started and kept on the branch, which `quest usage` counts in its role. */
-export interface KeptSession extends AdviseSession {
-	role: "reviewing" | "advising";
-	branch: string;
-	/** The branch's open PR then, or null. */
-	pull: string | null;
-	/** When its turn started and ended, ISO 8601 UTC. */
-	start: string;
-	end: string;
-}
-
-/** The sessions of the advise calls saved in the clone whose common Git directory is `common`. */
-export function savedAdvice(common: string): KeptSession[] {
-	const dir = join(common, "quest", "advise");
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	return names.flatMap((name) =>
-		loadState(join(dir, name), "").calls.flatMap((call) =>
-			call.sessions.map((session): KeptSession => ({
-				...session,
-				role: "advising",
-				branch: call.branch,
-				pull: call.pull,
-				start: call.start,
-				end: call.end,
-			})),
-		),
-	);
-}
-
-/**
- * The kept sessions that ended since `since`, epoch ms, each once however many sources keep it: a pin fixing its role,
- * branch, and PR, and, for an agy turn, a session priced from the tokens it reported, for where token-max lists none.
- */
-export function keptSessions(
-	root: string,
-	origin: string,
-	since: number,
-	kept: KeptSession[],
-): { pins: Pins; sessions: Session[] } {
-	const pins: Pins = new Map();
-	const sessions = new Map<string, Session>();
-	for (const each of kept) {
-		const end = Date.parse(each.end);
-		if (end < since) continue;
-		const key = `${each.harness}\0${each.session}`;
-		// The first source to keep a session gives both its pin and its price.
-		if (pins.has(key)) continue;
-		pins.set(key, { pull: each.pull, branch: each.branch, role: each.role, origin });
-		if (each.harness === "agy")
-			sessions.set(
-				key,
-				untrackedSession({
-					harness: each.harness,
-					session: each.session,
-					cwd: root,
-					start: Date.parse(each.start),
-					untracked: untracked(each, end),
-				}),
-			);
-	}
-	return { pins, sessions: [...sessions.values()] };
 }
 
 /** Pre-start plan advice as `quest advise --quest` prints it. */

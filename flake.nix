@@ -33,7 +33,7 @@
       url = "github:kixel-ai/quest";
       flake = false;
     };
-    # token-max, which reads and prices `quest usage`'s sessions; the lock pins it so its JSON stays what the
+    # token-max, which reads and prices agent sessions; the lock pins it so its JSON stays what the
     # parser reads. Its own quest input follows this flake, so the lock never chains older quest pins.
     token-max = {
       url = "github:kixel-ai/token-max";
@@ -137,7 +137,7 @@
               # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
               # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
               nodejs_24
-              # Exports and prices `quest usage`'s sessions.
+              # Exports and prices agent sessions.
               token-max.packages.${system}.default
               # GNU time, which the gate's cancellation tests put between Bash and their leaf.
               time

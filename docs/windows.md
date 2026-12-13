@@ -95,12 +95,12 @@ own native toolchain. A repository requiring Nix or Linux-only checks still need
 its supported environment; installing Quest does not port the repository.
 Parallel spawn depends on the foreground agent's subagent support.
 
-`quest review` and `quest advise` can run Claude Code on native Windows. Quest
+`quest review` can run Claude Code on native Windows. Quest
 starts its native executable or resolves supported npm and pnpm command shims to
 the installed executable or Node script. Base instructions are passed to Claude
 Code in a file, including instructions with percent signs or multiple lines.
 
-Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
+Quest runs Codex reviewers and advisors in Codex's MXC sandbox, read-only and offline with
 user configuration disabled. Before a review, it checks that the sandbox starts
 a command and denies it a write. Where it cannot, as in a non-interactive
 session such as one over SSH, the review passes over Codex. Antigravity
@@ -120,8 +120,13 @@ upgrading run `quest records uninstall` with that release, or delete the task wi
 SID.
 
 For mise, update or remove the Quest entry where you installed it, in the
-repository or in the global mise config. For an archive install, stop active
-Quest processes and replace `quest.exe` with a verified newer archive.
+repository or in the global mise config. For a ZIP install, run `quest upgrade --check`
+to see the latest release. Run `quest upgrade` to install it or
+`quest upgrade --version <tag>` to select a release. Quest verifies the ZIP
+against `SHA256SUMS`, extracts it with Windows’ `tar.exe`, and moves the
+running executable aside before installing the new one. Windows may keep the old image locked
+until exit. The next upgrade cleans up unlocked `.quest-upgrade-*.old` files.
+For older versions without this command, repeat the verified ZIP installation.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes

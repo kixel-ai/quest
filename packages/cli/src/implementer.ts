@@ -6,10 +6,10 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { HarnessName } from "./agent";
-import { claudeLogs, eachLine, parseLine } from "./messages";
+import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 import { HARNESSES } from "./review-record";
 import { readRouting } from "./routing";
-import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./usage";
+import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./sessions";
 import type { EnvSession } from "./waits";
 
 /** One model at one effort. */
@@ -89,7 +89,7 @@ export function sessionWriter(named: TranscriptSession | null, deps: WriterDepen
 	const sessions = deps.sessions(since, named);
 	if (sessions === null)
 		throw new Error(
-			`token-max is not installed, so quest cannot price the session; install it with ${TOKEN_MAX_SESSION_INSTALL}`,
+			`token-max is not installed, so quest cannot price the session; install ${TOKEN_MAX_SESSION_INSTALL}`,
 		);
 	const session = sessions.find((s) => s.host === null && s.harness === named.harness && s.id === named.session);
 	if (!session) throw new Error(`token-max lists no ${name} since ${since.toISOString()}`);

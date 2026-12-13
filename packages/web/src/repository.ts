@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+	afkUnsure,
 	branchQuest,
 	forgeJson,
 	handBackWaits,
@@ -2990,7 +2991,8 @@ export class Repository extends DurableObject<Env> {
 		const counted = head.status;
 		// The tier of the review that counts.
 		const { risk } = head;
-		const held = pull.labels.some((label) => isHoldLabel(label.name));
+		// An unsettled `AFK (unsure)` decision holds it for /quest-back as a session's label does, so no card or tap lands it.
+		const held = pull.labels.some((label) => isHoldLabel(label.name)) || afkUnsure(body) > 0;
 		const fork = pull.head.repo?.id !== info.id;
 		const merges =
 			!pull.draft && !held && !fork && unmergeable(head) === null ? await this.#merges(info, client, pull, head) : null;

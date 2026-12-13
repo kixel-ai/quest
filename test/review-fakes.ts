@@ -142,7 +142,9 @@ const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] :
 const readable = extra && Object.fromEntries(fs.readdirSync(extra).map((name) => [name, fs.readFileSync(require("node:path").join(extra, name), "utf8")]));
 const promptFile = argv[argv.indexOf("--append-system-prompt-file") + 1];
 const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileSync(promptFile, "utf8") : undefined;
-logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions });
+// The checkout's src/lib.ts, so a test sees which head the turn read.
+const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
+logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
 // FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
@@ -277,10 +279,18 @@ if (pid ? !fs.existsSync(pid) : ready) {
 	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
 	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 	if (pid) {
+		const published = process.env.FAKE_HANG_READY;
 		if (ready) fs.readFileSync(ready + ".waiting");
-		else slowExit();
+		else if (!published) slowExit();
 		fs.writeFileSync(pid, String(process.pid));
-		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
+		if (published) {
+			// Its open blocks until the test reads, so the handler comes after it: a SIGTERM then, as from a test that
+			// timed out, still ends it.
+			const fd = fs.openSync(published, "w");
+			if (!ready) slowExit();
+			fs.writeSync(fd, String(process.pid));
+			fs.closeSync(fd);
+		}
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
@@ -475,6 +485,8 @@ export interface Call {
 	instructions?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
+	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */
+	lib?: string;
 	/** The files of an Antigravity turn's directory, beside and in its working directory, as it ran. */
 	workspace?: Record<string, string> | null;
 }
@@ -649,14 +661,20 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env.QUEST_USER_ASKED;
-	process.env.QUEST_USER_ASKED = "1";
+/** Run the CLI as `quest` does, prefixed with `<name>=1`. */
+async function prefixed(name: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env[name];
+	process.env[name] = "1";
 	try {
 		return await quest(...args);
 	} finally {
-		if (before === undefined) delete process.env.QUEST_USER_ASKED;
-		else process.env.QUEST_USER_ASKED = before;
+		if (before === undefined) delete process.env[name];
+		else process.env[name] = before;
 	}
 }
+
+/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export const asked = (...args: string[]) => prefixed("QUEST_USER_ASKED", args);
+
+/** Run the CLI prefixed with `QUEST_AFK_UNLOCK=1`, as an unattended `/quest-afk` session unlocks a checkpoint. */
+export const afk = (...args: string[]) => prefixed("QUEST_AFK_UNLOCK", args);

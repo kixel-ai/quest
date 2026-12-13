@@ -17,14 +17,12 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
-// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
+// `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
-	records: "breakerVerdict";
+	records: "breakerVerdict" | "planAdvice";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes" | "dialogId";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
 /**
@@ -601,6 +599,7 @@ export const CANONICAL = {
 					admitted: iso(NOW - 19 * MINUTE),
 					end: iso(NOW - 18 * MINUTE),
 					waitReason: "load",
+					waited: { load: 10000, memory: 20000, queue: 30000 },
 					exit: 0,
 					cancelled: false,
 					...command,
@@ -633,6 +632,10 @@ export const CANONICAL = {
 							task: "test",
 							crate: "quest-cli",
 							outcome: "hit-remote",
+							digest: "a".repeat(64),
+							lookedUpAt: iso(NOW - 19 * MINUTE),
+							passed: null,
+							finishedAt: null,
 							baselineProvenance: "remote",
 							seconds: 1,
 							cpuMs: 2,
@@ -756,6 +759,14 @@ const [records, unfound] = CANONICAL.records;
 const [record] = records.records;
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
+const [metrics] = CANONICAL["host-metrics"];
+const ran = {
+	...metrics,
+	cacheSavings: metrics.cacheSavings.map((run) => ({
+		...run,
+		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
+	})),
+};
 const [reviews, unreviewed] = CANONICAL.reviews;
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
 const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
@@ -872,7 +883,7 @@ const ENUMS = {
 		"cacheSavings.kind": { run: null },
 		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null, weekly: null },
 		"cacheSavings.units.baselineProvenance": { local: null, remote: null },
-		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran: null, "skipped-diff": null },
+		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran, "skipped-diff": null },
 		"cacheScrapes.kind": { scrape: null },
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
