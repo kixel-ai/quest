@@ -128,7 +128,8 @@ export type Waited = Record<Waiting, number>;
 
 /**
  * How often a waiting caller reads the ledger again when nothing publishes, which bounds how long freed memory, or room
- * a dead caller held, stays unused. A publish, such as a release, wakes waiting callers at once (see `fileHost`).
+ * a dead caller held, stays unused. A publish, such as a release, wakes callers waiting in the queue at once (see
+ * `wake`); callers waiting for memory still read every POLL_MS.
  */
 export const POLL_MS = 250;
 
