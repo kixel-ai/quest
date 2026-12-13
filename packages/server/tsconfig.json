@@ -3,5 +3,6 @@
 	"compilerOptions": {
 		"types": ["bun"]
 	},
+	"exclude": ["../cli/src/bun-ffi.d.ts"],
 	"include": ["src", "dashboards", "scripts", "test", "../cli/src", "../core/src"]
 }

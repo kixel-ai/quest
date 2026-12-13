@@ -13,6 +13,7 @@ export const ROLES = [
 	"implementing",
 	"iterating",
 	"reviewing",
+	// Only an older quest sends this, from its risk classifier.
 	"classifying",
 	"advising",
 	"auditing",

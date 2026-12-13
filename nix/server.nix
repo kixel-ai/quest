@@ -1,6 +1,5 @@
 # The kixel.quest visibility server and its local commands run from source on Bun. The server reads its migrations from
-# disk beside the code, which a bundle would move. The build writes the Grafana dashboards the host provisions to
-# share/kixel-quest/dashboards.
+# disk beside the code, which a bundle would move.
 {
   lib,
   stdenvNoCC,
@@ -30,6 +29,7 @@ stdenvNoCC.mkDerivation {
       ../packages/server/package.json
       ../packages/server/tsconfig.json
       ../packages/server/src
+      ../design/theme/logo.svg
       ../packages/server/dashboards
       ../packages/server/migrations
       ../packages/core
@@ -44,13 +44,7 @@ stdenvNoCC.mkDerivation {
     runHook postConfigure
   '';
 
-  # Written to the source root, so the install's copy puts them at share/kixel-quest/dashboards.
-  buildPhase = ''
-    runHook preBuild
-    export HOME=$TMPDIR
-    ${lib.getExe bun} --no-env-file packages/server/dashboards/build.ts dashboards
-    runHook postBuild
-  '';
+  dontBuild = true;
 
   # bunfig.toml's text loader for Markdown and its refusal of `.env` files apply from any working directory, and git,
   # which push webhooks fetch quest trees with, is on the PATH even where a service's lacks it.

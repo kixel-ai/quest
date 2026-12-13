@@ -1,77 +1,208 @@
 import { beforeAll, expect, test } from "bun:test";
-
-import { PR_DETAIL, dashboards } from "../dashboards/dashboards";
-import { type Connection, rows } from "../src/shared/clickhouse";
-import { concurrent, sharedClickHouse } from "./clickhouse";
+import { pages } from "../dashboards/pages";
+import { queries } from "../dashboards/queries";
+import { dashboard } from "../dashboards/server";
+import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate } from "./fixture";
-import { ALL, type Value, interpolate } from "./grafana";
+import { seedIssues, issueEvent } from "../src/shared/issues";
+import { admit, iso, pull, repositoryId, reviewRun, round, session } from "./seed";
+import { insert, rows, type Connection } from "../src/shared/clickhouse";
 
-let grafana: Connection;
-
+let db: Connection;
+let at = Date.now();
+let site: ReturnType<typeof dashboard>;
+const repository = "kixel-ai/quest";
+const id = repositoryId(repository);
 beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
-	await populate(clickhouse.db, 0.25, 16);
-	grafana = clickhouse.grafana;
+	db = clickhouse.db;
+	await populate(db, 0.25, 16);
+	site = dashboard(
+		async () => "user",
+		clickhouse.reader,
+		{ expectedHosts: ["absent"], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }) },
+		() => at,
+	);
+});
+async function get<Row = { cpu_hours: number }>(path: string) {
+	const res = await site(new Request("http://dashboard" + path));
+	expect(res.status, path).toBe(200);
+	return (await res.json()) as {
+		data: Record<string, unknown[]> & { repositories: { seeded: unknown }[] };
+		more: boolean;
+		rows: Row[];
+	};
+}
+test("every tab reads a populated store as the restricted reader", async () => {
+	for (const name of Object.keys(pages)) {
+		const { data } = await get("/dashboard/" + name);
+		for (const key of Object.keys(pages[name as keyof typeof pages]))
+			expect(Array.isArray(data[key]), key).toBe(true);
+		if (name === "models") {
+			expect(data.cohorts).toEqual([]);
+			const [coverage] = data.assignmentCoverage as { unknown: string; total: string }[];
+			expect(Number(coverage!.total)).toBeGreaterThan(0);
+			expect(coverage!.unknown).toBe(coverage!.total);
+		}
+		if (name === "overview") {
+			expect(data.releases).toMatchObject([
+				{ upstream_repository: repository, tag: "v1", repository: "moq-dev/moq", current: false },
+				{ upstream_repository: repository, tag: "v1", repository: "kixel-ai/site", current: true },
+			]);
+			expect(data.expected).toEqual(["absent"]);
+			expect(data.repositories).toHaveLength(4);
+			expect(data.quests.length).toBeGreaterThan(0);
+			expect(data.prs.length).toBeGreaterThan(0);
+			expect(data.polls.length).toBeGreaterThan(0);
+			expect(data.prices.length).toBeGreaterThan(0);
+			expect(data.repositories.every((r: { seeded: unknown }) => r.seeded === null)).toBe(true);
+		}
+	}
+});
+test("every report accepts its named filters and the default window", async () => {
+	await concurrent(Object.keys(queries), 3, async (name) => {
+		const filter = queries[name as keyof typeof queries].sql.includes("{pr:") ? "?repo=kixel-ai%2Fquest&pr=1" : "";
+		const result = await get("/reports/" + name + filter);
+		expect(result.rows.length).toBeLessThanOrEqual(100);
+	});
+	const result = await get("/reports/hostCommands?days=7");
+	const source = await rows<{ hours: number }>(
+		db,
+		"SELECT sum(cpu_ms)/3600000 hours FROM host_gate_runs FINAL WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)",
+	);
+	expect(source[0]!.hours).toBeGreaterThan(0);
+	expect(result.rows.reduce((n: number, x: { cpu_hours: number }) => n + x.cpu_hours, 0)).toBeCloseTo(
+		source[0]!.hours,
+	);
+	expect((await get("/reports/pulls?repo=" + encodeURIComponent("x' OR 1=1 --"))).rows).toEqual([]);
+});
+test("an empty listing, issue edits, late webhooks and PRs remain distinct across refreshes", async () => {
+	const start = new Date(at).toISOString();
+	const base = { title: "one", number: 5, labels: [], state: "open", updated_at: start };
+	const event = (issue: object) => issueEvent(db, { repository: { id, full_name: repository }, issue });
+	await seedIssues(db, id, start, [
+		{ ...base, pull_request: {} },
+		{ ...base, number: 1 },
+	]);
+	await event({ ...base, labels: [{ name: "Quest" }], updated_at: new Date(at + 2000).toISOString() });
+	await event({ ...base, state: "closed" });
+	const current = () => get("/dashboard/overview").then((r) => r.data);
+	at += 60_000;
+	expect((await current()).issues).toEqual([
+		{ r: repository, n: 5, t: "one", imported: true, bug: false },
+		{ r: repository, n: 1, t: "one", imported: false, bug: false },
+	]);
+	await seedIssues(db, id, new Date(at).toISOString(), []);
+	expect((await current()).issues.length).toBe(2);
+	at += 60_000;
+	const refreshed = await current();
+	expect(refreshed.issues).toEqual([]);
+	expect(refreshed.repositories.filter((r: { seeded: unknown }) => r.seeded)).toHaveLength(1);
 });
 
-const reads = new Map<string, Promise<Record<string, unknown>[]>>();
-
-/**
- * Run `sql` as Grafana's user with the data source's timeout, past the query cache so each read runs, once per distinct
- * statement: a panel that ignores a variable interpolates to the same SQL for each of its options, and those repeats
- * were over a third of the test's reads, each costing up to a few hundred ms of ClickHouse CPU.
- */
-function read(sql: string) {
-	let result = reads.get(sql);
-	if (!result) {
-		result = rows(grafana, sql, { max_execution_time: "10", use_query_cache: "0" });
-		reads.set(sql, result);
-	}
-	return result;
-}
-
-// Every dashboard's variables list their options, and every panel's query runs as Grafana's user against a populated
-// store, as Grafana would send it: with All, and with each variable set to an option its own query lists (the populated
-// repositories and hosts, and their milestones and PRs) or Unattributed. Every panel but PR Detail's, whose PRs the fixture
-// gives no disputes or breakages, shows rows for some setting. Wall-clock latency varies with host load, so `pages.ts`
-// measures it instead of the gate. One test per dashboard, so a test's reads stay one dashboard's however many are added.
-for (const dashboard of dashboards) {
-	test(`${dashboard.uid}: every variable and panel reads the populated store as Grafana's user`, async () => {
-		const selected: Record<string, Value> = {};
-		const options: Record<string, string[]> = {};
-		for (const variable of dashboard.templating.list) {
-			if (variable.type === "custom") {
-				options[variable.name] = variable.options.map((o) => o.value).filter((v) => v !== ALL);
-				selected[variable.name] = variable.current.value;
-				continue;
-			}
-			const listed = (await read(interpolate(variable.query, selected))).map((row) =>
-				String(Object.values(row)[0]),
-			);
-			expect(listed.length, `${dashboard.uid}: ${variable.name}`).toBeGreaterThan(0);
-			options[variable.name] = variable.name === "repo" ? [...listed, "Unattributed"] : listed;
-			selected[variable.name] = variable.includeAll ? ALL : listed[0]!;
-		}
-		const settings = [
-			selected,
-			...Object.entries(options).flatMap(([name, values]) =>
-				values.slice(0, 3).map((value) => ({ ...selected, [name]: value })),
-			),
-		];
-		const tasks = dashboard.panels.flatMap((panel) =>
-			panel.targets ? settings.map((variables) => ({ panel, variables })) : [],
-		);
-		const filled = new Set<string>();
-		await concurrent(tasks, 4, async ({ panel, variables }) => {
-			const result = await read(interpolate(panel.targets![0]!.rawSql, variables)).catch((error: unknown) => {
-				throw new Error(`${dashboard.uid}: ${panel.title} with ${JSON.stringify(variables)}: ${error}`);
-			});
-			if (result.length > 0) filled.add(panel.title);
+test("PR detail merges overlapping seats and pages only this PR's events across a rename", async () => {
+	const repository = "timeline/old";
+	const repo = "timeline/current";
+	const key = { repository, number: 42 };
+	await admit(db, repository);
+	const time = (ms: number) => iso(Date.UTC(2026, 0, 1) + ms);
+	await insert(db, "repository_names", [
+		{ repository_id: repositoryId(repository), name: repo, at: time(1000), source: "seed" },
+	]);
+	await insert(db, "pulls", [pull(key)]);
+	const seats = [
+		[10, 40],
+		[20, 50],
+		[22, 25],
+		[80, 90],
+		[95, 92],
+	] as const;
+	await insert(
+		db,
+		"sessions",
+		seats.map(([start, end], i) =>
+			session({
+				repository,
+				session: "timeline-" + i,
+				harness: "codex",
+				role: "reviewing",
+				pulls: i ? [] : [42],
+				start: time(start),
+				end: time(end),
+			}),
+		),
+	);
+	await insert(
+		db,
+		"review_rounds",
+		seats.map((_, i) => round({ ...key, session: "timeline-" + i, seat: i ? "second" : "pick", findings: 2 })),
+	);
+	await insert(db, "review_runs", [reviewRun(key)]);
+	await insert(db, "host_gate_runs", [
+		{
+			session: "timeline-0",
+			harness: "codex",
+			start: time(11),
+			admitted: time(12),
+			end: time(15),
+			command: "just test",
+		},
+		{ session: "timeline-0", harness: "codex", repository: "another/repo", start: time(13), end: time(16) },
+	]);
+	await insert(db, "decisions", [
+		{ ...key, at: time(55), surfaced: true, answer_ms: 5, title: "Pick" },
+		{ ...key, at: time(56), surfaced: false, title: "Local" },
+	]);
+	await insert(
+		db,
+		"ci_runs",
+		[42, 43, null].map((number, i) => ({
+			repository,
+			number,
+			branch: "shared",
+			run_id: i,
+			started_at: time(60),
+			ended_at: time(65),
+			status: "success",
+		})),
+	);
+	await insert(db, "queue_events", [{ ...key, state: "dropped", reason: "conflict", at: time(100) }]);
+	await insert(db, "pull_events", [
+		...Array.from({ length: 101 }, (_, i) => ({ ...key, action: "opened", at: time(110 + i) })),
+		{ ...key, repository: "other/repo", at: time(1) },
+		{ ...key, number: 43, at: time(2) },
+	]);
+	const report = (name: string) => "/reports/" + name + "?repo=" + repo + "&pr=42";
+	for (const name of ["prLifecycle", "prWaits"])
+		expect((await get(report(name))).rows[0]).toMatchObject({
+			review_ms: 85,
+			review_active_ms: 50,
+			review_session_ms: 73,
+			review_gap_ms: 35,
 		});
-		if (dashboard.uid !== PR_DETAIL) {
-			for (const panel of dashboard.panels) {
-				if (panel.targets) expect(filled.has(panel.title), `${dashboard.uid}: ${panel.title}`).toBe(true);
-			}
-		}
-	});
-}
+	type Event = { kind: string; detail: string; at: string };
+	const first = await get<Event>(report("prTimeline"));
+	expect(first.rows).toHaveLength(100);
+	expect(first.more).toBe(true);
+	const last = await get<Event>(report("prTimeline") + "&offset=100");
+	expect(last.more).toBe(false);
+	const events = [...first.rows, ...last.rows];
+	expect(events.map((x) => x.kind)).toEqual([
+		"session",
+		"gate",
+		"session",
+		"session",
+		"decision",
+		"decision",
+		"ci",
+		"session",
+		"session",
+		"queue",
+		...Array(101).fill("pull"),
+	]);
+	expect(events[0]!.detail).toContain("passed");
+	expect(events[0]!.detail).toContain("2 findings");
+	expect(events[1]!.detail).toContain("1 ms");
+	expect(events[9]!.detail).toContain("conflict");
+	expect(new Set(events.map((x) => x.at)).size).toBe(events.length);
+});

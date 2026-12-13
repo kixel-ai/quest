@@ -1,8 +1,16 @@
 // The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which `quest usage`
 // still reads from merged PRs' bodies; tests build those bodies with it.
-import { PATHS, REVIEW_MARK, codeSpan, riskFileId } from "../packages/core/src/core";
-import { type Reviewed, type Risk, SEVERITIES, type Tally, located, sameSeat } from "../packages/cli/src/review";
+import { REVIEW_MARK } from "../packages/core/src/core";
+import { type Reviewed, SEVERITIES, type Tally, located, sameSeat } from "../packages/cli/src/review";
 import { type Counts, HARNESSES, findingsText, passed } from "../packages/cli/src/review-record";
+
+/** One-line `text` as an inline code span that renders it whole, whatever backticks it holds. */
+function codeSpan(text: string): string {
+	const fence = "`".repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+	// Markdown strips one space from each edge of a span that has one at both and is not all spaces.
+	const pad = /^`|`$/.test(text) || (/^ [^]* $/.test(text) && /[^ ]/.test(text)) ? " " : "";
+	return `${fence}${pad}${text}${pad}${fence}`;
+}
 
 /**
  * Model text as one inline code span, so a mention, issue reference, or Markdown in it renders as text.
@@ -31,26 +39,18 @@ const counted = ({ first, ...tally }: Tally): Counts => ({
 	open: SEVERITIES.reduce((sum, severity) => sum + tally.findings[severity], 0) - tally.fixed - tally.refuted,
 });
 
-/** How the record names what set the classifier's tier, as `recordedRisk` reads it back. */
-function classifiedBy({ by }: Risk["classified"]): string {
-	if (by.kind === "paths") return PATHS;
-	return `${HARNESSES[by.harness]}, ${by.model}, ${by.effort} effort, session ${code(by.session)}`;
-}
-
 /**
- * The `## Review` section's text for a run's `rounds` of the same head, without its heading: the head's risk and each
- * reviewer the run skipped since it could not run, then every tally on the branch, each round's reviewer's beside its
+ * The `## Review` section's text for a run's `rounds` of the same head, without its heading: each reviewer the run skipped since it could not run, then every tally on the branch, each round's reviewer's beside its
  * round, and a reviewer the run left out on its own.
  */
 export function reviewRecord({
 	rounds,
 	tallies,
-	risk,
 	skipped,
 	head,
 	base,
 	accepted,
-}: Pick<Reviewed, "rounds" | "tallies" | "risk" | "skipped" | "head" | "base" | "accepted">): string {
+}: Pick<Reviewed, "rounds" | "tallies" | "skipped" | "head" | "base" | "accepted">): string {
 	const clean = passed({ rounds, tallies, accepted });
 	const lines = [
 		REVIEW_MARK,
@@ -58,12 +58,6 @@ export function reviewRecord({
 		// `quest status` counts a full SHA here as a review of that head, which an open finding has not passed.
 		`- Head: ${clean ? head : `${head.slice(0, 12)}, named in full once no reviewer reports a finding`}`,
 		`- Base: ${base.ref} at ${base.sha.slice(0, 12)}`,
-		`- Risk: ${risk.tier}, ${code(risk.reason)}`,
-		...(risk.overridden ? [`- Overridden: from ${risk.overridden} by the maintainer`] : []),
-		`- Classified: ${risk.classified.tier} by ${classifiedBy(risk.classified)}`,
-		// By 12 characters, since `quest status` reads the section's last full SHA as the reviewed head.
-		`- Risk file: ${riskFileId(risk.classified.riskFile)}`,
-		...(rounds.length === 0 ? [`- Local review: none, since the head is low risk`] : []),
 		...(accepted === undefined ? [] : [`- Accepted by the maintainer: ${code(accepted)}`]),
 		// Outside the Reviewer blocks, which `parseReview` reads as reviewers that ran.
 		...skipped.map(

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { authenticatedRead } from "../packages/cli/src/land-git";
-import { enqueue } from "../packages/cli/src/land";
+import { enqueue, MergeWorktree } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
 import { gitAuthentication } from "../packages/core/src/github/git-auth";
 import {
@@ -20,7 +20,7 @@ import {
 	stopRule,
 } from "../packages/cli/src/land-fixer";
 import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../packages/cli/src/land-queue";
-import { QUEUE_CHECK } from "../packages/core/src/github/land";
+import { pin, QUEUE_CHECK } from "../packages/core/src/github/land";
 import { memoryResponseCache } from "../packages/cli/src/land-daemon";
 import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
@@ -262,6 +262,7 @@ describe("the watcher's own queue", () => {
 		const { forge, queue, pass } = setup();
 		const events: string[] = [];
 		const candidates: string[] = [];
+		const snapshots: string[][] = [];
 		const warnings: string[] = [];
 		queue.report = queueReporter(
 			"upstream/project",
@@ -272,7 +273,18 @@ describe("the watcher's own queue", () => {
 				now: Date.now,
 				warn: (line) => warnings.push(line),
 				fetch: (async (_input, init) => {
-					const [event] = JSON.parse(String(init?.body)).events;
+					const {
+						events: [event],
+						snapshot,
+					} = JSON.parse(String(init?.body));
+					if (snapshot) {
+						snapshots.push(
+							snapshot.entries.map(
+								(entry: { number: number; state: string }) => `${entry.number} ${entry.state}`,
+							),
+						);
+						return Response.json({});
+					}
 					events.push(event.state);
 					candidates.push(`${event.number} ${event.state} ${event.candidate}`);
 					throw new Error("offline");
@@ -321,6 +333,8 @@ describe("the watcher's own queue", () => {
 		// Two landed by moving its branch to the landed commit, a new head, but its events name the head it was tested at.
 		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
 		expect(warnings.length).toBe(events.length);
+		expect(snapshots[0]).toEqual(["1 testing", "2 queued"]);
+		expect(snapshots.at(-1)).toEqual([]);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 
@@ -503,6 +517,42 @@ describe("the watcher's own queue", () => {
 		expect(members(forge)).toEqual([2]);
 	});
 
+	test("a pick withdrawn during the workflow lookup never lands", async () => {
+		const { forge, pass, intercept } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		const run = forge.repo.actionRuns![0]!;
+		run.status = "in_progress";
+		run.conclusion = null;
+		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued", conclusion: null });
+		intercept.push((url) => {
+			if (!url.includes("/actions/runs/1/jobs?")) return;
+			one.landing = false;
+			delete one.autoMerge;
+		});
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.main()).toBe(base);
+		expect(one.merged).toBeFalsy();
+	});
+
+	test.each([true, false])("clearing a candidate spares post only when build finished (%s)", async (finished) => {
+		const { forge, queue, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		report(forge, null);
+		const run = forge.repo.actionRuns![0]!;
+		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued" });
+		run.workflow_id = 42;
+		if (finished) Object.assign(run.jobs[0]!, { status: "completed", conclusion: "success" });
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(run.conclusion).toBe(finished ? null : "cancelled");
+		const { lastGreen } = JSON.parse(readFileSync(join(queue.state, "base-parking.json"), "utf8"));
+		expect(lastGreen.workflows).toEqual(finished ? [42, 1] : [1]);
+	});
+
 	test("a build past its timeout is dropped, and its runs cancelled", async () => {
 		const { forge, queue, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });
@@ -647,6 +697,115 @@ describe("the watcher's own queue", () => {
 		await pass();
 		expect(summary()).toContain("the required check or workflow `test` to pass.");
 		expect(summary()).not.toContain("approving review");
+	});
+
+	test("a pick missing its required checks because it conflicts with the base is dropped, once", async () => {
+		const { forge, queue, pass } = setup();
+		// GitHub runs no PR workflow on a conflicting head, so its required check never reports.
+		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		expect(forge.comment(1)).toContain("because it conflicts with");
+		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue" });
+		expect(await pass()).toEqual([]);
+		expect(queued(forge)).toBeNull();
+	});
+
+	test.each([
+		["closed", (pull: Pull) => void (pull.closed = true)],
+		["disarmed", (pull: Pull) => void delete pull.autoMerge],
+		["re-armed", (pull: Pull) => void (pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:01:00Z" })],
+		[
+			"pushed",
+			(pull: Pull, origin: string) => {
+				const tip = git(origin, "commit-tree", `${pull.head}^{tree}`, "-p", pull.head!, "-m", "fix");
+				git(origin, "update-ref", `refs/heads/${pull.branch}`, tip);
+			},
+		],
+		["held", (pull: Pull) => void (pull.labels = ["quest:active"])],
+	] as const)("a conflicting waiting pick %s after the queue read it is not dropped", async (_, change) => {
+		const { forge, queue, pass, intercept } = setup();
+		const pick = forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		// Withdrawn between the queue's read of its picks and the triage's live read of this one.
+		let read = false;
+		intercept.push((url, real) => {
+			if (read || !url.endsWith("/graphql")) return;
+			return real().then(async (response) => {
+				if ((await response.clone().text()).includes('"queue"')) {
+					read = true;
+					change(pick, forge.origin);
+				}
+				return response;
+			});
+		});
+		await pass();
+		expect(read).toBe(true);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		expect(forge.comment(1)).toBeUndefined();
+	});
+
+	test.each([
+		["a fork's", {}],
+		["an uncleared contributor's", { security: undefined }],
+	] as const)("%s conflicting waiting pick is left for its author, not dropped", async (_, options) => {
+		const { forge, queue, pass } = setup();
+		forge.pull(
+			"Clash",
+			{ "code.txt": "one\nII\nthree\n" },
+			{ contributor: "outside", edits: true, pull: { ...options, runs: [] } },
+		);
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		expect(await pass()).toEqual([]);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
+	});
+
+	test("a pick missing its required checks that merges cleanly is logged once per head and base, and never built", async () => {
+		const { forge, queue, pass } = setup();
+		const pick = forge.pull("Quiet", { "one.txt": "1\n" }, { pull: { runs: [] } });
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(await pass()).toEqual([]);
+		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
+		expect(queued(forge)).toBeNull();
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// The base moving checks it again.
+		forge.advance({ "other.txt": "moved\n" });
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(await pass()).toEqual([]);
+		// So does a new head, armed again at its pin.
+		const again = git(forge.origin, "commit-tree", `${pick.head}^{tree}`, "-p", pick.head!, "-m", "again");
+		git(forge.origin, "update-ref", `refs/heads/${pick.branch}`, again);
+		pick.autoMerge = { enabledAt: "2026-10-26T00:01:00Z", commitBody: pin(again) };
+		expect(await pass()).toEqual(["waiting 1"]);
+		expect(pick.merged).toBeFalsy();
+	});
+
+	test("a waiting pick that conflicts only with a pick ahead of it, not the base, keeps waiting", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("Ahead", { "code.txt": "one\nII\nthree\n" });
+		forge.pull("Behind", { "code.txt": "one\n2\nthree\n" }, { pull: { runs: [] } });
+		expect(await pass()).toEqual(["building 1", "waiting 2"]);
+		expect(readRemoval(queue.state, 2)).toBeUndefined();
+		expect(shown(forge)[2]).toBe("queued Waiting");
+	});
+
+	test("a merge git itself fails is an error, not a conflict", () => {
+		const { queue } = setup();
+		const orphan = git(
+			queue.root,
+			"commit-tree",
+			git(queue.root, "hash-object", "-t", "tree", "-w", "/dev/null"),
+			"-m",
+			"orphan",
+		);
+		const worktree = new MergeWorktree(queue.root, git(queue.root, "rev-parse", "HEAD"));
+		try {
+			expect(() => worktree.merge(orphan, git(queue.root, "rev-parse", "HEAD"))).toThrow("failed");
+		} finally {
+			worktree.close();
+		}
 	});
 
 	test("a held pick keeps its place unbuilt, and stale queue branches and their runs are cleared on the first pass", async () => {
