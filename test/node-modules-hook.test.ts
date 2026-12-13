@@ -13,7 +13,10 @@ import { tempDir } from "./fixture";
 const posix = process.platform !== "win32";
 const HOOK = fileURLToPath(new URL("../nix/node-modules-hook.sh", import.meta.url));
 
-/** A quest checkout with no node_modules, and a PATH directory whose `bun` logs and installs, or fails on $BUN_FAIL. */
+/**
+ * A quest checkout with no node_modules, and a PATH directory whose `bun` logs and installs, or fails on $BUN_FAIL, or
+ * offline on $BUN_UNCACHED.
+ */
 function setup() {
 	const root = tempDir();
 	writeFileSync(join(root, "bun.lock"), "{ lock: 1 }\n");
@@ -27,6 +30,8 @@ function setup() {
 			"#!/bin/sh",
 			`echo "$* in $PWD" >> '${log}'`,
 			'if [ -n "$BUN_FAIL" ]; then exit 1; fi',
+			// A cache missing some package, which only the network fills.
+			'case "$*" in *--offline*) if [ -n "$BUN_UNCACHED" ]; then exit 1; fi ;; esac',
 			"mkdir -p node_modules/commander",
 			// Bun's progress, which must not reach the hook's stdout.
 			"echo installed",
@@ -55,7 +60,7 @@ test.if(posix)("installs once for each bun.lock, keeping stdout clean and leakin
 	const first = enter(env, join(root, "packages"));
 	expect(first.stdout).toBe("status 0\n");
 	expect(first.stderr).toContain("installed");
-	expect(installs()).toEqual([`install --frozen-lockfile in ${root}`]);
+	expect(installs()).toEqual([`install --frozen-lockfile --offline in ${root}`]);
 
 	// The same lock: no install.
 	expect(enter(env, root).stdout).toBe("status 0\n");
@@ -77,9 +82,24 @@ test.if(posix)("a failed install warns without failing the shell and retries on 
 	const failed = enter({ ...env, BUN_FAIL: "1" }, root);
 	expect(failed.stdout).toBe("status 0\n");
 	expect(failed.stderr).toContain("bun install --frozen-lockfile failed");
-	expect(existsSync(join(root, "node_modules/.quest-bun-lock-sha256"))).toBe(false);
+	expect(existsSync(join(root, "node_modules/.quest-bun.lock"))).toBe(false);
+	expect(installs()).toEqual([
+		`install --frozen-lockfile --offline in ${root}`,
+		`install --frozen-lockfile in ${root}`,
+	]);
 	enter(env, root);
-	expect(installs()).toHaveLength(2);
+	expect(installs()).toHaveLength(3);
+	enter(env, root);
+	expect(installs()).toHaveLength(3);
+});
+
+test.if(posix)("an install Bun's cache cannot complete falls back to the network", () => {
+	const { root, env, installs } = setup();
+	expect(enter({ ...env, BUN_UNCACHED: "1" }, root).stdout).toBe("status 0\n");
+	expect(installs()).toEqual([
+		`install --frozen-lockfile --offline in ${root}`,
+		`install --frozen-lockfile in ${root}`,
+	]);
 	enter(env, root);
 	expect(installs()).toHaveLength(2);
 });
