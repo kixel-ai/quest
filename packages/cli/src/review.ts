@@ -4028,8 +4028,8 @@ async function reviewHead(
 	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
 	// An exact repeat already holds the planned floor. A moved head must meet today's full sizing rules.
 	// Keep the actual reviewed head even after posting, so retrying a failed attestation checks the same rounds.
-	const reviewed = options.accept === undefined ? head : (prior?.floor.head ?? head);
-	const moved = reviewed !== head;
+	const reviewedHead = options.accept === undefined ? head : (prior?.floor.head ?? head);
+	const moved = reviewedHead !== head;
 	const resize = options.accept === undefined || moved;
 	if (moved) requireAttrSource();
 	const sized = resize ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
@@ -4125,7 +4125,7 @@ async function reviewHead(
 		...(tiebreaks.length > 0 && { tiebreaks }),
 		floor: {
 			level: levelAt(sized.size),
-			head: reviewed,
+			head: reviewedHead,
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
@@ -4134,7 +4134,7 @@ async function reviewHead(
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs.
 		const accepting = sessions.filter(
-			(session) => session.last.head === reviewed && session.last.base.ref === baseRef,
+			(session) => session.last.head === reviewedHead && session.last.base.ref === baseRef,
 		);
 		const from = accepting[0]?.rounds.at(-1)?.mergeBase;
 		if (
@@ -4147,7 +4147,7 @@ async function reviewHead(
 			);
 		if (accepting.some((session) => session.given.body !== given.body))
 			throw new ReviewInputError(
-				`the PR body changed since ${reviewed} was last reviewed; review it again before accepting its findings`,
+				`the PR body changed since ${reviewedHead} was last reviewed; review it again before accepting its findings`,
 			);
 		const retry =
 			next > 1
@@ -4178,7 +4178,11 @@ async function reviewHead(
 					base,
 					tip,
 				]);
-			if (!present(root, reviewed) || !present(root, from) || raw(from, reviewed) !== raw(mergeBase, head))
+			if (
+				!present(root, reviewedHead) ||
+				!present(root, from) ||
+				raw(from, reviewedHead) !== raw(mergeBase, head)
+			)
 				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
 		}
 		const last = accepting.map((session) => session.last);
@@ -4215,7 +4219,7 @@ async function reviewHead(
 			);
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewed, from));
+		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewedHead, from));
 		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
