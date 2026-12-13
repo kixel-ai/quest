@@ -3510,7 +3510,7 @@ git commit -qm 'disable render_timeout'`;
 		fix.round(8, flakyScript);
 		// Each hold the watcher sees ends the pick, and its comment is best-effort: GitHub refuses 5's here,
 		// and 7's below, and neither is retried once the hold clears.
-		github.refuse = ["Another session holds"];
+		github.refuse = ["A hold keeps this pull request"];
 		// Three fixer slots: 9 waits.
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 			expect.stringMatching(/^quest land watch: hold comment on 5 not posted: /),
@@ -3544,7 +3544,7 @@ git commit -qm 'disable render_timeout'`;
 		};
 		pulls[3].labels = ["quest:active"];
 		pulls[4].labels = ["quest:active"];
-		github.refuse = ["#7 quest land watch: Another session holds"];
+		github.refuse = ["#7 quest land watch: A hold keeps this pull request"];
 		github.now = Date.parse(at(7));
 		expect((await watchPass(REPOSITORY, { state }, deps(github), context)).sort()).toEqual([
 			"dropped 6 held",

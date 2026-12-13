@@ -5127,7 +5127,7 @@ export function nextStep(
 	tiebreak?: Tiebreak,
 ): string {
 	const locked = enforced
-		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds"
+		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
 		: "";
 	if (tiebreak?.decide === true) {
 		const why = [

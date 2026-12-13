@@ -915,7 +915,8 @@ export class Pass {
 			let wait: string | null = null;
 			if (node.labels.nodes.some((label) => isHoldLabel(label.name))) wait = "a session holds it";
 			// Settled by /quest-back rewriting the line, so it waits rather than drops.
-			else if (afkUnsure(node.body) > 0) wait = "an `AFK (unsure)` decision in `## Decisions`, which /quest-back settles";
+			else if (afkUnsure(node.body) > 0)
+				wait = "an `AFK (unsure)` decision in `## Decisions`, which /quest-back settles";
 			else if (node.reviewDecision === "CHANGES_REQUESTED") {
 				await this.#drop(entry, "changes_requested", "a reviewer requested changes");
 				continue;
