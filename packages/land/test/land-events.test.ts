@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-core/core";
 import type { GitHub } from "@kixel-ai/quest-core/github/client";
-import { queueReporter } from "../packages/cli/src/land-events";
-import { observeQueue } from "../packages/cli/src/land-watch";
+import { queueReporter } from "../src/land-events";
+import { observeQueue } from "../src/land-watch";
 
 /** Let the reporter's posts, which wait on the repository's ID, reach `fetch`. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));

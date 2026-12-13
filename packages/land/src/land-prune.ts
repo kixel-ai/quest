@@ -1,38 +1,18 @@
+import type { Removal } from "./land-watch";
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 
 /** How long a finished log stays, so a person can still read what a recent comment cites. */
 export const LOG_RETENTION = 7 * 24 * 3_600_000;
 
 /** Every log the watcher writes to its state directory's top level, by whole name. */
-const LOG =
-	/^(?:removal-\d+-[0-9TZ]+|conflict-\d+-[0-9a-f]+|fixer-input-\d+-[0-9a-z]+|watch-job-[^/]+\.json)\.log$|^watch-job-[^/]+\.json\.error$/;
-/** The watcher's job records a later pass reads a log from; each also owns `<record>.log` and `<record>.error`. */
-const JOB = /^watch-job-[^/]+\.json$/;
-const REMOVAL = /^removal-(\d+)\.json$/;
-
-/** The logs a record in `state` still reads: a job's, or a removal's waiting for a fixer slot. */
+const LOG = /^removal-\d+-[0-9TZ]+\.log$/;
 function inUse(state: string, names: string[]): Set<string> {
 	const used = new Set<string>();
-	const cite = (path: unknown) => {
-		if (typeof path === "string" && path && resolve(state, dirname(path)) === resolve(state))
-			used.add(basename(path));
-	};
-	const read = (name: string) => JSON.parse(readFileSync(join(state, name), "utf8")) as Record<string, unknown>;
 	for (const name of names) {
-		if (JOB.test(name)) {
-			used.add(`${name}.log`);
-			used.add(`${name}.error`);
-			cite(read(name).log);
-		} else {
-			const removal = REMOVAL.exec(name);
-			if (!removal) continue;
-			const record = read(name);
-			if (!record.failure || record.taken !== undefined) continue;
-			cite(record.log);
-			if (typeof record.unmerged === "string")
-				used.add(`conflict-${removal[1]}-${record.unmerged.slice(0, 12)}.log`);
-		}
+		if (!/^removal-\d+\.json$/.test(name)) continue;
+		const record = JSON.parse(readFileSync(join(state, name), "utf8")) as Removal;
+		if (record.failure && record.taken === undefined) used.add(basename(record.log));
 	}
 	return used;
 }

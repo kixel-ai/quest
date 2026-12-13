@@ -5,11 +5,12 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { ACTIONS_APP, type Pull } from "./github";
-import { commandEnvironment, UPHELD, mergeBase, resolveQueue } from "../packages/cli/src/land";
-import { pin } from "../packages/core/src/github/land";
-import { GitHub, requirements } from "../packages/core/src/github/client";
-import type {} from "../packages/cli/src/land-watch-fix";
+import { ACTIONS_APP, type Pull } from "../../../test/github";
+import { commandEnvironment } from "../../cli/src/land";
+import { UPHELD, mergeBase, resolveQueue } from "../src/land";
+
+import { pin } from "../../core/src/github/land";
+import { GitHub, requirements } from "../../core/src/github/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
@@ -27,10 +28,10 @@ import {
 	type RateLimit,
 	recordRateLimit,
 	startDaemon,
-} from "../packages/cli/src/land-daemon";
+} from "../src/land-daemon";
 import { generateKeyPairSync } from "node:crypto";
-import { tempDir } from "./fixture";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+import { tempDir } from "../../../test/fixture";
+import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
 import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-shared";
 
 questOnPath();
@@ -655,7 +656,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		expect(long.startsWith("…&amp;")).toBe(true);
 	});
 
-	test("does not pass credentials or home configuration to fixer commands", () => {
+	test("does not pass credentials or home configuration to generator commands", () => {
 		expect(Object.keys(commandEnvironment()).sort()).toEqual(["LANG", "PATH"]);
 	});
 

@@ -1,7 +1,7 @@
-// Trusted publication. Sandboxes and fixers never receive this repository or state.
+// Trusted publication. Generators never receive this repository or state.
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import type { GitHub } from "@kixel-ai/quest-core/github/client";
-import { git, type RemoteRead, tryGit } from "./land";
+import { git, type RemoteRead, tryGit } from "../../cli/src/land";
 
 /** What `push` sends where, and the credential it sends it with. */
 export interface Push {

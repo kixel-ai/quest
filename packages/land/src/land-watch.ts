@@ -15,12 +15,12 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import { type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
-import type { GenerateOutcome } from "./land-generated";
-import { COLLECTION_ATTEMPTS, carriedOf, fixerText, post } from "./land-fixer";
+import { COLLECTION_ATTEMPTS, carriedOf, quoted, post } from "./land-publish";
+import { runnerFailure, type RunnerFailure } from "./land-watch-flaky";
 import {
 	activePollDelay,
 	apiDependencies,
@@ -34,35 +34,21 @@ import {
 	EXCERPT,
 	excerpt,
 	installationToken,
-	installations,
 	privateRepository,
 	save,
 	startDaemon,
 } from "./land-daemon";
 import {
-	activeFixes,
-	advanceFixes,
+	advanceRemovals,
 	endPick,
-	type FixContext,
 	HELD,
-	readyFixes,
 	readRemoval,
 	requeuedHeads,
-	type RunnerFailure,
-	runnerFailure,
-} from "./land-watch-fix";
+	type Recovery,
+	type Repair,
+} from "./land-recovery";
 import { queueReporter, type QueueReporter } from "./land-events";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
-import {
-	BUMP_PERMISSIONS,
-	type BumpConnection,
-	type BumpContext,
-	bumpPass,
-	freeSpace,
-	checkTools,
-	hostTools,
-	latestRelease,
-} from "./land-bump";
 import { pruneLogs } from "./land-prune";
 import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
@@ -76,20 +62,7 @@ export interface WatchOptions {
 	/** Empty for the default, `defaultState`. */
 	state: string;
 	appId: string;
-	/** The credential-free fixer wrapper; without one, removals are only recorded. */
-	fixer?: string;
-	/** The most fixer jobs that run at once. */
-	fixerJobs: number;
-	/** The fixer's `--effort`, `low` to `xhigh`. */
-	fixerEffort: string;
-	/** Patterns of tags fetched from GitHub into each fixer checkout. */
-	fixerTag: string[];
-	/** Patterns of GitHub branches mirrored into each fixer checkout as `origin/<branch>`. */
-	fixerBranch: string[];
-	/** Bump every repository the App is installed on whose flake input locks this repository, to this repository's base. */
-	bump?: boolean;
-	/** The credential-free launcher that runs an ungated bump target's landed pre-push hook on the bump. */
-	gate?: string;
+	generator?: string;
 	/** On the own queue, eject fork picks before pushing their build, so a fork's code never reaches a private runner. */
 	refuseForks?: boolean;
 	/** On the own queue, the most picks one candidate builds and lands together. */
@@ -97,7 +70,7 @@ export interface WatchOptions {
 }
 
 /**
- * What a removal means for its pick: the fixer's to take (`fix`), or the end of the pick, left alone
+ * What a removal means for its pick: the watcher's to take (`fix`), or the end of the pick, left alone
  * until a writer enqueues the PR again: a push since the queue dropped it (`pushed`), a person's
  * removal (`removed`), a hold label another session keeps on it (`held`), or a reason the watcher
  * does not know (`unrecognized`).
@@ -116,7 +89,7 @@ export interface FailedJob {
 	step?: string;
 }
 
-/** A writer's enqueue, which starts a pick, and its time, which keys the pick's fixer history. */
+/** A writer's enqueue, which starts a pick, and its time, which keys the pick's retry history. */
 export interface QueuePick {
 	by: string;
 	at: string;
@@ -141,22 +114,15 @@ export interface Removal {
 	jobs: FailedJob[];
 	/** The full log the comment quotes the tail of. */
 	log: string;
-	/** For a `fix` verdict: the fixer's input, the dropped head as the pick's one entry on the base it was built on. */
+	/** For a `fix` verdict: the watcher's input, the dropped head as the pick's one entry on the base it was built on. */
 	failure?: QueueFailure;
-	/** What the fixer step made of a `fix` verdict; unset while it waits for one. */
 	taken?: string;
-	/**
-	 * The base whose merge left a conflict, or a failed build's dangling link, for the fixer: the quest merge driver
-	 * could not merge it, or merged it dropping no link. Retried only once the base moves.
-	 */
-	unmerged?: string;
-	/** The base whose `[land.generated]` pass did not settle it, and how, so the fixer takes it until the base moves. */
-	generated?: { base: string; outcome: GenerateOutcome };
-	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
+	repair?: Repair;
+	requeuing?: boolean;
 	runner?: RunnerFailure;
 }
 
-/** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */
+/** A dropped PR's failure for the watcher. The merge queue applies its own method, so its plan names none. */
 interface QueueFailure {
 	/** The dropped head as the pick's one entry, on the base it was built on. */
 	plan: Omit<Plan, "method">;
@@ -187,7 +153,7 @@ export const SETTLE = 10 * 60_000;
 const LOOKBACK = 24 * 60 * 60_000;
 /** Conclusions of a run or job that failed its build. */
 const FAILED = ["failure", "timed_out", "startup_failure"];
-/** GitHub's removal reasons that a fixer can act on. */
+/** GitHub's removal reasons that the watcher can act on. */
 const FIXABLE = ["failed_checks", "checks_timed_out", "merge_conflict"];
 /** Merge states of a PR GitHub can enqueue now: its required checks passed and it does not conflict. */
 const READY = ["CLEAN", "HAS_HOOKS", "UNSTABLE"];
@@ -264,7 +230,7 @@ async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Pro
  * workflow enqueues Dependabot's PRs with its token, except one continuing the watcher's own pick: an
  * App enqueue since that pick began, of a head the watcher put back in the queue for it
  * (`requeuedHeads`), which is the watcher's re-enqueue, GitHub's auto-merge of it, or such a workflow
- * picking the fixer's push, or, once an `unreviewed` handback paused the pick, anyone's enqueue.
+ * picking the watcher's push, or, once an `unreviewed` handback paused the pick, anyone's enqueue.
  */
 async function pickOf(
 	github: GitHub,
@@ -633,17 +599,17 @@ export function because(reason: string, actor: string, base: string, build = "`m
 		case "checks_timed_out":
 			return `its ${build} checks timed out`;
 		case "merge_conflict":
-			return `it conflicts with ${fixerText(base)}`;
+			return `it conflicts with ${quoted(base)}`;
 		case "manual":
-			return `${fixerText(actor)} removed it`;
+			return `${quoted(actor)} removed it`;
 		default:
-			return `of ${fixerText(reason)}`;
+			return `of ${quoted(reason)}`;
 	}
 }
 
 /**
  * Write a removal's full log, `removal-<number>-<at>.log` in `state`: `summary`, then each failing job's
- * log, which the land fixer reads. Returns its path.
+ * log, which the watcher reads. Returns its path.
  */
 export function removalLog(
 	state: string,
@@ -666,7 +632,7 @@ export function jobBlocks(jobs: (FailedJob & { log: string })[]): string[] {
 	const share = Math.floor(EXCERPT / Math.max(1, jobs.length));
 	return jobs.map(
 		(job) =>
-			`\n\n${fixerText(`${job.workflow} / ${job.name}`)} ([job](${job.url})) ${job.conclusion}${job.step ? ` at step ${fixerText(job.step)}` : ""}${job.log ? `:\n\n<pre>${excerpt(job.log.trimEnd(), share)}</pre>` : "."}`,
+			`\n\n${quoted(`${job.workflow} / ${job.name}`)} ([job](${job.url})) ${job.conclusion}${job.step ? ` at step ${quoted(job.step)}` : ""}${job.log ? `:\n\n<pre>${excerpt(job.log.trimEnd(), share)}</pre>` : "."}`,
 	);
 }
 
@@ -686,16 +652,12 @@ export function jobsSection(blocks: string[], room: number): string {
 	return text;
 }
 
-/** What the watcher does about it, if anything it needs to say; `fixing` when a land fixer is configured. */
-export const AFTER: Record<Verdict, (current: string, fixing: boolean, runner?: RunnerFailure) => string> = {
-	fix: (_, fixing, runner) =>
-		fixing && runner
-			? `\n\nIts runner failed before any of its code ran (${fixerText(runner.failure)}), so the watcher re-enqueues it unchanged without the land fixer, once per pick, and hands it back if the runner fails it again.`
-			: fixing
-				? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
-				: "",
+/** What happens to the dropped pick. */
+export const AFTER: Record<Verdict, (current: string) => string> = {
+	fix: () =>
+		"\n\nThe watcher checks for a deterministic repair or a transient runner failure. Otherwise the author must resolve the failure and request another merge.",
 	pushed: (current) =>
-		`\n\nIts head has moved to ${current} since, and a push by anyone but the land fixer ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
+		`\n\nIts head has moved to ${current} since, and a push ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
 	removed: () =>
 		"\n\nA person's removal ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.",
 	held: () => `\n\n${HELD}`,
@@ -714,7 +676,7 @@ const UNLISTED = SETTLE - 2 * 60_000;
 
 /**
  * Handle one removal: classify it, fetch a failed build's logs, comment on the PR once (a retry
- * finds the marker and posts nothing), and record it for the fixer. A merge, and the App's own
+ * finds the marker and posts nothing), and record it for the watcher. A merge, and the App's own
  * removal, need neither. Returns what it did.
  */
 async function handle(
@@ -723,7 +685,6 @@ async function handle(
 	base: { ref: string; sha: string },
 	state: string,
 	app: string,
-	fixing: boolean,
 	pull: ObjectValue,
 	event: ObjectValue,
 	note: (text: string) => void,
@@ -741,7 +702,7 @@ async function handle(
 	const first = await pickOf(github, string(pull.id), event, current, app, own);
 	const enqueued = first.queued ?? first.pick.at;
 	const known = await headBefore(github, pull, Date.parse(enqueued), `the head ${number} was enqueued at`, note);
-	// An unknown head never authorizes the fixer: wait for GitHub to list the push, then end the pick.
+	// An unknown head never authorizes the watcher: wait for GitHub to list the push, then end the pick.
 	if (known === null && now - Date.parse(at) < UNLISTED) return null;
 	const head = known ?? current;
 	// A hold recorded for this removal, as before a crash, ends the pick even once it clears.
@@ -826,14 +787,14 @@ async function handle(
 	// GitHub showed late never replaces the record of a newer one.
 	if ((prior?.at ?? "") <= at) {
 		save(join(state, `removal-${number}.json`), removal);
-		// Any other verdict ends the pick: its fixer history goes, so a later enqueue starts afresh.
+		// Any other verdict ends the pick: its retry history goes, so a later enqueue starts afresh.
 		if (verdict !== "fix") endPick(state, number, pick.at);
 	}
 	const said = post(
 		github,
 		{ repository },
 		{ number, enabledAt: pick.at },
-		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing, runner)}${missing}`,
+		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current)}${missing}`,
 		`removed ${string(event.id)}`,
 		"quest land watch",
 		undefined,
@@ -860,13 +821,13 @@ export interface WatchPassResult {
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
  * first pass starts `SETTLE` before it. A PR closed before a pass reads its removal is not read.
- * Then it enqueues each armed pick GitHub left out of the queue. With a fixer, `fix` then starts it on the PRs the queue dropped and collects its rounds.
+ * Then it enqueues each armed pick GitHub left out of the queue. Finally process pending drops.
  */
 export async function watchPass(
 	repository: Repository,
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
-	fix?: FixContext,
+	recovery?: Recovery,
 	observe?: (pulls: ObjectValue[], github: GitHub) => void,
 ): Promise<WatchPassResult> {
 	const github = new GitHub(deps);
@@ -920,7 +881,6 @@ export async function watchPass(
 				{ ref, sha: sha! },
 				options.state,
 				app,
-				fix !== undefined,
 				pull,
 				event,
 				(text) => output.push(text),
@@ -954,17 +914,15 @@ export async function watchPass(
 	}
 	progress.since = started;
 	save(path, progress);
-	let fixed: string[] = [];
-	if (fix) {
-		fixed = await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" });
-		output.push(...fixed);
-	}
+	const fixed = recovery
+		? await advanceRemovals(name, { ref, sha: sha! }, options.state, recovery, deps, { kind: "github" })
+		: [];
+	output.push(...fixed);
 	const inQueue =
 		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
 		enqueued.queued ||
-		fixed.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "));
-	const passState: PassState =
-		inQueue || (fix !== undefined && activeFixes(options.state, deps.now())) ? "active" : "idle";
+		fixed.some((line) => line.startsWith("requeued "));
+	const passState: PassState = inQueue ? "active" : "idle";
 	return { lines: output, state: passState, inQueue };
 }
 
@@ -1035,25 +993,12 @@ export async function ownQueue(github: GitHub, repository: Repository, base: str
 
 type Permissions = Record<string, "read" | "write">;
 
-/**
- * The installation token permissions the watcher asks for. On GitHub's merge queue, `api` reads the
- * queue's events, comments, and the `merge_group` logs (`actions: read`), and enqueues the armed picks
- * GitHub left out of the queue, which `enqueuePullRequest` needs `merge_queues: write` for, reads a head's checks
- * (`checks: read` and `statuses: read`) to tell whether a finding's reviewer is one the base requires, and disarms a
- * signaled PR's auto-merge, which needs `contents: write`; with a fixer it also re-enqueues, edits the PR body's Review,
- * and reads the PR's own checks for the fixer. The `own` queue
- * also disarms and arms auto-merge, cancels a build's runs (`actions: write`), posts each pick's queue
- * check (`checks: write`). `push` lease-pushes a fix, a merge, a candidate, a landing, or a landed PR's branch, and
- * `pushWorkflows` one that carries a workflow change; `read` fetches.
- */
-export function watchPermissions(
-	fixing: boolean,
-	own = false,
-): {
+/** Token grants for a single repository. Workflow writes are minted separately for pushes that need them. */
+export function watchPermissions(own = false): {
 	api: Permissions;
-	push?: Permissions;
-	pushWorkflows?: Permissions;
-	read?: Permissions;
+	push: Permissions;
+	pushWorkflows: Permissions;
+	read: Permissions;
 } {
 	const push: Permissions = { contents: "write", pull_requests: "write" };
 	if (own)
@@ -1079,7 +1024,7 @@ export function watchPermissions(
 		checks: "read",
 		statuses: "read",
 	};
-	if (!fixing) return { api };
+
 	return {
 		api,
 		push,
@@ -1097,89 +1042,49 @@ export interface WatchIterationContext {
 	deps: GitHubDependencies;
 	ownDeps: GitHubDependencies;
 	queue: OwnQueue;
-	fix?: FixContext;
+
 	observe?: (pulls: ObjectValue[], github: GitHub) => void;
-	bump?: BumpContext;
+
 	warn: (text: string) => void;
 }
 
-/**
- * Build the stateful daemon tick function: while an own-queue build is in flight, poll its check status via
- * conditional REST GETs between full passes, waking immediately on check change, fixer readiness, or the 60s
- * safety-net cadence; while only local fixer jobs are in flight, check their exit state locally until one finishes
- * or 60s elapses.
- */
+/** Revalidate active candidate checks between full passes. */
 export function createWatchIteration(ctx: WatchIterationContext): () => Promise<PassState> {
 	let lastFullPassAt = -Infinity;
-	let lastBumpAt = -Infinity;
-	let lastState: PassState = "idle";
-	let mode: "own" | "github" | undefined;
 	let pendingBuild: ActiveBuild | undefined;
-	let githubInQueue = false;
 	return async () => {
 		const now = ctx.deps.now();
-		const sinceFull = now - lastFullPassAt;
-		if (lastState === "active" && sinceFull >= 0 && sinceFull < IDLE_DELAY) {
-			const fixerReady = ctx.fix !== undefined && readyFixes(ctx.state, now);
-			if (mode === "own") {
-				if (pendingBuild && !fixerReady) {
-					if (!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps)))
-						return "active";
-				} else if (!pendingBuild && ctx.fix !== undefined && activeFixes(ctx.state, now) && !fixerReady) {
-					return "active";
-				}
-			} else if (
-				mode === "github" &&
-				!githubInQueue &&
-				ctx.fix !== undefined &&
-				activeFixes(ctx.state, now) &&
-				!fixerReady
-			) {
-				return "active";
-			}
-		}
-		lastState = "idle";
+		const since = now - lastFullPassAt;
+		if (
+			pendingBuild &&
+			since >= 0 &&
+			since < IDLE_DELAY &&
+			!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps))
+		)
+			return "active";
 		pendingBuild = undefined;
 		pruneLogs(ctx.state, now, ctx.deps.warn);
 		const api = new GitHub(ctx.probe);
 		const isOwn = await ownQueue(api, ctx.repository, ctx.base);
-		mode = isOwn ? "own" : "github";
 		let passState: PassState;
 		if (isOwn) {
-			githubInQueue = false;
-			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, ctx.fix);
+			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps);
 			for (const line of pass.lines) ctx.warn(line);
 			pendingBuild = pass.activeBuild;
 			passState = pass.state;
 		} else {
-			for (const line of await leaveOwnQueue(
-				ctx.repository,
-				ctx.base,
-				ctx.queue,
-				ctx.ownDeps,
-				ctx.fix !== undefined,
-			))
-				ctx.warn(line);
+			for (const line of await leaveOwnQueue(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps)) ctx.warn(line);
 			const pass = await watchPass(
 				ctx.repository,
 				{ base: ctx.base, state: ctx.state },
 				ctx.deps,
-				ctx.fix,
+				ctx.queue,
 				ctx.observe,
 			);
 			for (const line of pass.lines) ctx.warn(line);
-			githubInQueue = pass.inQueue;
 			passState = pass.state;
 		}
-		lastState = passState;
 		lastFullPassAt = ctx.deps.now();
-		const sinceBump = lastFullPassAt - lastBumpAt;
-		if (ctx.bump && (sinceBump < 0 || sinceBump >= IDLE_DELAY)) {
-			// Before the first release there is nothing to bump to.
-			const release = await latestRelease(api, ctx.repository);
-			if (release) for (const line of await bumpPass(ctx.bump, release)) ctx.warn(line);
-			lastBumpAt = ctx.deps.now();
-		}
 		return passState;
 	};
 }
@@ -1187,8 +1092,7 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 /**
  * Watch the queue of `repository`'s base until the process stops: GitHub's merge queue where the base's rules have
  * one, otherwise the watcher's own, each full pass deciding from the rules. Sleeps 0 ms on immediate follow-up work,
- * adapts between 5-10s (backing off on low quota) while a build or fixer is active, and sleeps 60s when idle.
- * With a fixer, the PRs a queue drops are fixed from the daemon's private repository in the state directory.
+ * adapts between 5-10s (backing off on low quota) while a build is active, and sleeps 60s when idle.
  */
 export async function watch(
 	root: string,
@@ -1196,25 +1100,10 @@ export async function watch(
 	options: WatchOptions,
 	warn: (text: string) => void,
 ): Promise<void> {
-	// The wrapper runs in the fixer's checkout, where a relative path would name the PR's own file.
-	if (options.fixer) {
-		options.fixer = resolve(options.fixer);
-		accessSync(options.fixer, constants.X_OK);
-		// Validating a fix reads `git merge-tree -z`'s structured conflict messages, which Git 2.39 added.
-		const version = git(root, ["version"]);
-		const [major, minor] = (/(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
-		if (major === undefined || minor === undefined || major < 2 || (major === 2 && minor < 39))
-			throw new Error(
-				`--fixer needs Git 2.39 or later, whose merge-tree -z structures its messages; ${version} is installed`,
-			);
+	if (options.generator !== undefined) {
+		options.generator = resolve(options.generator);
+		accessSync(options.generator, constants.X_OK);
 	}
-	if (options.gate) {
-		if (!options.bump) throw new Error("--gate gates bumps, so it needs --bump");
-		// The launcher runs in the gate's checkout, where a relative path would name the target's own file.
-		options.gate = resolve(options.gate);
-		accessSync(options.gate, constants.X_OK);
-	}
-	if (options.bump) checkTools();
 	const now = { fetch, now: Date.now };
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
@@ -1230,9 +1119,8 @@ export async function watch(
 	const unlock = await startDaemon(root, repository, options, () => defaultBranch(new GitHub(probe), repository));
 	const base = options.base!;
 	try {
-		const fixing = options.fixer !== undefined;
-		const github = watchPermissions(fixing);
-		const own = watchPermissions(fixing, true);
+		const github = watchPermissions();
+		const own = watchPermissions(true);
 		const deps = apiDependencies(
 			() => mint(github.api),
 			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
@@ -1243,22 +1131,9 @@ export async function watch(
 			{ ...now, sleep, warn, quota, cache: memoryResponseCache() },
 			limits,
 		);
-		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows! : own.push!);
-		const read = authenticatedRead(() => mint(own.read!));
+		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
+		const read = authenticatedRead(() => mint(own.read));
 		const trusted = privateRepository(options.state);
-		const fix: FixContext | undefined = options.fixer
-			? {
-					root: trusted,
-					fixer: options.fixer,
-					jobs: options.fixerJobs,
-					effort: options.fixerEffort,
-					tags: options.fixerTag,
-					branches: options.fixerBranch,
-					timeout: 60,
-					token,
-					read,
-				}
-			: undefined;
 		const report = queueReporter(
 			`${repository.owner}/${repository.repo}`,
 			() => repositoryId(new GitHub(probe), repository),
@@ -1270,6 +1145,7 @@ export async function watch(
 		const queue: OwnQueue = {
 			report,
 			root: trusted,
+			generator: options.generator,
 			state: options.state,
 			method: options.method,
 			batch: options.batchSize,
@@ -1278,43 +1154,6 @@ export async function watch(
 			token,
 			read,
 		};
-		const connections = new Map<string, BumpConnection>();
-		const bump: BumpContext | undefined = !options.bump
-			? undefined
-			: {
-					source: repository,
-					installations: async () =>
-						(await installations(options, now)).map((mintAll) =>
-							apiDependencies(() => mintAll({ contents: "read", metadata: "read" }), {
-								...now,
-								sleep,
-								warn,
-								quota,
-							}),
-						),
-					state: options.state,
-					reader: () => mint({ contents: "read" }),
-					tools: hostTools(repository, options.state),
-					now: now.now,
-					gate: options.gate,
-					free: freeSpace,
-					connect: (target) => {
-						const key = `${target.owner}/${target.repo}`;
-						let connection = connections.get(key);
-						if (connection === undefined) {
-							const scoped = (wanted: Permissions) => installationToken(target, options, wanted, now);
-							const push: Permissions = { contents: "write", pull_requests: "write" };
-							connection = {
-								remote: `https://github.com/${key}.git`,
-								deps: apiDependencies(() => scoped(BUMP_PERMISSIONS), { ...now, sleep, warn, quota }),
-								token: (workflows) => scoped(workflows ? { ...push, workflows: "write" } : push),
-								read: authenticatedRead(() => scoped({ contents: "read" })),
-							};
-							connections.set(key, connection);
-						}
-						return connection;
-					},
-				};
 		await daemonLoop(
 			createWatchIteration({
 				repository,
@@ -1324,9 +1163,7 @@ export async function watch(
 				deps,
 				ownDeps,
 				queue,
-				fix,
 				observe,
-				bump,
 				warn,
 			}),
 			deps,

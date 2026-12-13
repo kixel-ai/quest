@@ -57,6 +57,14 @@
         "smol-toml": "1.9.1",
       },
     },
+    "packages/land": {
+      "name": "@kixel-ai/quest-land",
+      "dependencies": {
+        "@kixel-ai/quest-cli": "workspace:*",
+        "@kixel-ai/quest-core": "workspace:*",
+        "commander": "15.1.0",
+      },
+    },
     "packages/protocol": {
       "name": "@kixel-ai/quest-protocol",
     },
@@ -265,6 +273,8 @@
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
+
+    "@kixel-ai/quest-land": ["@kixel-ai/quest-land@workspace:packages/land"],
 
     "@kixel-ai/quest-protocol": ["@kixel-ai/quest-protocol@workspace:packages/protocol"],
 

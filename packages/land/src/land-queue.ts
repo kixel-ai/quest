@@ -17,31 +17,29 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { landedComment } from "@kixel-ai/quest-core/github/claims";
 import type { Repository } from "@kixel-ai/quest-core/core";
+import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
 	BOT,
 	causedByRefusal,
-	contains,
 	eject,
 	ejection,
 	type Ejection,
 	type Entry,
-	git,
 	isHeld,
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
 	type Waiting,
 	readPull,
-	type RemoteRead,
 	requiredChecks,
 	resolveQueue,
 	SETTLE_RETRIES,
-	tryGit,
 	unclearedPick,
 } from "./land";
+
 import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
-import { carriedBy, fixerText, post } from "./land-fixer";
+import { carriedBy, post } from "./land-publish";
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { push, remoteHead } from "./land-head";
 import {
@@ -59,17 +57,8 @@ import {
 	removalLog,
 } from "./land-watch";
 import { type PassState, save } from "./land-daemon";
-import {
-	activeFixes,
-	advanceFixes,
-	endPick,
-	type FixContext,
-	parkedPicks,
-	readRemoval,
-	requeuedHeads,
-	runnerFailure,
-} from "./land-watch-fix";
-import { noteGreenBase } from "./land-watch-base";
+import { advanceRemovals, endPick, type Recovery, readRemoval, requeuedHeads } from "./land-recovery";
+import { runnerFailure } from "./land-watch-flaky";
 
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
 const queuePrefix = (base: string) => `quest-queue/${base}/`;
@@ -83,17 +72,15 @@ export const LOST_PUSH_GRACE = 5;
 export const LOST_PUSH_RETRIES = 2;
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
-export interface OwnQueue {
+export interface OwnQueue extends Recovery {
 	report?: import("./land-events").QueueReporter;
-	root: string;
 	state: string;
 	method: LandMethod;
 	/** Most picks one candidate holds; above 1 only with `squash`. */
 	batch: number;
 	/** Minutes a candidate may build before it fails as timed out. */
 	timeout: number;
-	token: (workflows: boolean) => Promise<string>;
-	read: RemoteRead;
+
 	/** Eject picks whose head is outside the repository before their build is pushed, for a private queue runner. */
 	refuseForks?: boolean;
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
@@ -114,7 +101,7 @@ interface Author {
 interface Member {
 	/** The pick as the queue resolved it when the candidate was made; `approved` is the head under test. */
 	entry: Entry;
-	/** The pick it belongs to, which a drop hands the fixer. */
+	/** The pick it belongs to, which a retry preserves. */
 	pick: QueuePick;
 	author: Author;
 	/** The message of its commit, for a re-push with a fresh timestamp. */
@@ -137,14 +124,11 @@ interface Candidate {
 	lost?: { pushes: number; stalled: boolean };
 	/** Whether it was already pushed again, intact, after a runner failed before its code ran. */
 	infraRetried?: true;
-	/**
-	 * Recorded before the base's fast-forward, so a restart finishes it: the members settled so far, and the workflows
-	 * that passed on the tip, for the green base the land fixer bounds culprits with.
-	 */
-	landing?: { settled: number[]; workflows: number[] };
+	/** Record progress before the fast-forward, so a restart can finish the landing. */
+	landing?: { settled: number[] };
 }
 
-/** A drop being recorded, so a restart finishes it: the fixer's removal, and the PR's comment and its jobs. */
+/** A drop being recorded, so a restart finishes it: the watcher's removal, and the PR's comment and its jobs. */
 interface Drop {
 	entry: Entry;
 	removal: Removal;
@@ -332,7 +316,6 @@ class Queue {
 		readonly queue: OwnQueue,
 		readonly deps: GitHubDependencies,
 		readonly app: string,
-		readonly fixing: boolean,
 	) {
 		this.github = new GitHub(deps);
 		this.name = `${repository.owner}/${repository.repo}`;
@@ -544,7 +527,7 @@ class Queue {
 	/**
 	 * Make a candidate of `picks` on `plan`'s base: merge each pick's head onto the one before it with the quest merge
 	 * driver and commit it as one squash commit, or under `merge` as one merge commit of the pick on the base. A pick
-	 * that conflicts with the base itself is dropped for the land fixer; one that conflicts only with picks ahead of it
+	 * that conflicts with the base itself is dropped for the watcher; one that conflicts only with picks ahead of it
 	 * ends the candidate before it, to build in a later one. Nothing when every pick conflicts.
 	 */
 	async assemble(plan: Plan, picks: Entry[]): Promise<Candidate | undefined> {
@@ -592,7 +575,7 @@ class Queue {
 	/**
 	 * Check each pick waiting on required checks against the base, once per head and base. GitHub runs no PR workflow
 	 * on a head that conflicts with its base, so its checks never report and it would wait unseen: a conflict drops it
-	 * for the land fixer, as {@link assemble} does, and a clean merge logs what it waits on and leaves it unbuilt.
+	 * for the watcher, as {@link assemble} does, and a clean merge logs what it waits on and leaves it unbuilt.
 	 */
 	async triage(plan: Plan, waits: Waiting[]): Promise<void> {
 		const { root, read } = this.queue;
@@ -634,7 +617,7 @@ class Queue {
 	/**
 	 * Whether `entry` is still the live pick, so {@link triage} may drop it: open, at its pinned head, armed by the same
 	 * request, and unheld (another session holding it may be fixing it). A fork or uncleared contributor's head is left
-	 * alone, since the land fixer would refuse it.
+	 * alone, since the watcher would refuse it.
 	 */
 	private async stands(entry: Entry): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
@@ -687,7 +670,7 @@ class Queue {
 	}
 
 	/**
-	 * Drop `entry`'s pick, as GitHub's queue removes a PR: record it for the land fixer, disarm its auto-merge, and say
+	 * Drop `entry`'s pick, as GitHub's queue removes a PR: record it for the watcher, disarm its auto-merge, and say
 	 * why on the PR. The drop is recorded first, so a restart finishes it.
 	 */
 	async drop(
@@ -734,7 +717,7 @@ class Queue {
 			jobs.length === 0 && reason !== "merge_conflict"
 				? "\n\nThe watcher found no failing job in the queue build's runs."
 				: "";
-		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing, runner)}${missing}`;
+		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head)}${missing}`;
 		this.data.drop = { entry, removal, comment, blocks };
 		this.data.suspects = this.data.suspects.filter((suspect) => suspect.number !== number);
 		this.ended.add(number);
@@ -746,7 +729,7 @@ class Queue {
 	async finishDrop(): Promise<void> {
 		const { entry, removal, comment, blocks } = this.data.drop!;
 		const number = removal.number;
-		// A newer removal's record, as one the fixer took since, stays.
+		// A newer removal's record, as one the watcher took since, stays.
 		if ((readRemoval(this.queue.state, number)?.at ?? "") <= removal.at)
 			save(join(this.queue.state, `removal-${number}.json`), removal);
 		const pull = await readPull(this.github, entry.id);
@@ -778,7 +761,7 @@ class Queue {
 	}
 
 	/**
-	 * Settle a failed or timed-out candidate. One pick alone is the culprit, dropped for the land fixer. A larger one is
+	 * Settle a failed or timed-out candidate. One pick alone is the culprit, dropped for the watcher. A larger one is
 	 * pushed again intact, once, when its runner failed before its code ran, and is otherwise bisected: its members
 	 * become the suspects, whose first half builds next, at no cost to any of them.
 	 */
@@ -805,21 +788,9 @@ class Queue {
 	 * fast-forward the base to the tested tip in one leased push, so every member lands, as exactly the tested tree, or
 	 * none does. A member that no longer stands gives the candidate up at no cost to the rest.
 	 */
-	async land(runs: ObjectValue[]): Promise<void> {
+	async land(): Promise<void> {
 		const active = this.data.active!;
 		// Actions may wait for quota. Revalidate the picks after that wait, just before pushing.
-		const workflows: number[] = [];
-		for (const run of runs) {
-			if (typeof run.workflow_id !== "number") continue;
-			if (run.conclusion === "success") workflows.push(run.workflow_id);
-			else if (run.status !== "completed") {
-				// The required check can pass long before the telemetry runner starts.
-				const jobs = await this.jobs(run);
-				const build = jobs.filter((job) => job.name !== "post");
-				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
-					workflows.push(run.workflow_id);
-			}
-		}
 		for (const { entry } of active.members) {
 			const pull = await readPull(this.github, entry.id);
 			const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
@@ -837,7 +808,7 @@ class Queue {
 			this.settled = true;
 			return this.abandon();
 		}
-		active.landing = { settled: [], workflows };
+		active.landing = { settled: [] };
 		this.save();
 		const { root, read, token } = this.queue;
 		const touches = touchesWorkflows(root, active.base, active.tip);
@@ -904,7 +875,7 @@ class Queue {
 			this.save();
 			this.lines.push(`landed ${number} ${member.commit}`);
 		}
-		noteGreenBase(this.queue.state, active.tip, landing.workflows);
+
 		const landed = new Set(active.members.map(({ entry }) => entry.number));
 		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
 		this.settled = true;
@@ -1044,19 +1015,17 @@ function building(base: string, active: Candidate, bisecting: boolean, waits: st
  * One pass of the own queue over `base`: finish a drop or a landing a restart interrupted, eject picks GitHub's own
  * records rule out, advance the candidate in progress (land it once its required checks pass on its tip, bisect or
  * drop it once one fails or it runs past its timeout, give it up on a moved base or a departed member), make the next
- * candidate when none builds, and show each pick its place. With a fixer, it then advances the fixer's rounds, which
- * put fixed picks back by arming auto-merge.
+ * candidate when none builds, and show each pick its place. Then attempt deterministic recovery of pending drops.
  */
 export async function ownPass(
 	repository: Repository,
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
-	fix?: FixContext,
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
-	const own = new Queue(repository, base, queue, deps, app, fix !== undefined);
+	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
 	let again = false;
 	let probeDigest: string | undefined;
@@ -1188,7 +1157,7 @@ export async function ownPass(
 					await own.publish({ ...own.recommit(active), lost: { pushes: pushes + 1, stalled: false } });
 					probeDigest = undefined;
 				} else if (lost) {
-					// No run to time out, so nothing for the land fixer: hold the candidate and say why.
+					// No run to time out, so nothing for the watcher: hold the candidate and say why.
 					const detail = `GitHub Actions created no workflow run for \`${branch}\` at ${active.tip} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
 					if (!active.lost?.stalled) {
 						deps.warn(`queue stalled on ${numbers(active.members)}: ${detail}`);
@@ -1213,7 +1182,7 @@ export async function ownPass(
 						await own.show(entry.number, entry.head, building(base, active, bisecting, waits, url));
 				}
 			} else {
-				await own.land(status.runs);
+				await own.land();
 				again = true;
 			}
 		}
@@ -1309,31 +1278,14 @@ export async function ownPass(
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
 		});
 	}
-	let fixedLines: string[] = [];
-	if (fix) {
-		fixedLines = await advanceFixes(own.name, plan.base, state, fix, deps, { kind: "own", method: queue.method });
-		own.lines.push(...fixedLines);
-		for (const line of fixedLines) if (line.startsWith("requeued ")) open.add(Number(line.split(" ")[1]));
-		for (const { entry, base: broken, failure, culprit } of parkedPicks(state, base)) {
-			if (open.has(entry.number)) continue;
-			const sha = broken.slice(0, 12);
-			const range = culprit ? ` Likely culprit commits: ${culprit.from.slice(0, 12)}..${sha}.` : "";
-			const moved = plan.base.sha !== broken;
-			open.add(entry.number);
-			await own.show(entry.number, entry.head, {
-				status: "queued",
-				title: moved ? "Re-enqueue pending" : `Waiting for ${base} to move`,
-				summary: `Parked because ${fixerText(failure)} fails on ${fixerText(base)} at ${sha}.${range} ${moved ? `${base} has advanced and the watcher will re-enqueue this pull request.` : `Waiting for ${base} to advance past ${sha} before re-enqueuing.`}`,
-			});
-		}
-	}
+	const fixedLines = await advanceRemovals(own.name, plan.base, state, queue, deps, {
+		kind: "own",
+		method: queue.method,
+	});
+	own.lines.push(...fixedLines);
+	for (const line of fixedLines) if (line.startsWith("requeued ")) open.add(Number(line.split(" ")[1]));
 	await own.leave(open, "The pick ended: its auto-merge was disabled, or it closed.");
-	if (
-		!current &&
-		!own.settled &&
-		fixedLines.some((line) => line.startsWith("requeued ") || line.startsWith("disabled "))
-	)
-		again = true;
+	if (!current && !own.settled && fixedLines.some((line) => line.startsWith("requeued "))) again = true;
 	const checkStatuses = required.some((need) => need.app === null);
 	const activeBuild: ActiveBuild | undefined =
 		!again && current && !current.lost?.stalled
@@ -1343,11 +1295,7 @@ export async function ownPass(
 					digest: probeDigest ?? (await commitChecksDigest(github, repository, current.tip, checkStatuses)),
 				}
 			: undefined;
-	const passState: PassState = again
-		? "immediate"
-		: activeBuild !== undefined || (fix !== undefined && activeFixes(state, deps.now()))
-			? "active"
-			: "idle";
+	const passState: PassState = again ? "immediate" : activeBuild !== undefined ? "active" : "idle";
 	return { lines: own.lines, state: passState, ...(activeBuild ? { activeBuild } : {}) };
 }
 
@@ -1360,12 +1308,11 @@ export async function leaveOwnQueue(
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
-	fixing: boolean,
 ): Promise<string[]> {
 	if (!existsSync(statePath(queue.state)) && !existsSync(shownPath(queue.state))) return [];
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
-	const own = new Queue(repository, base, queue, deps, app, fixing);
+	const own = new Queue(repository, base, queue, deps, app);
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();

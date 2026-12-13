@@ -1,0 +1,667 @@
+import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli/src/land";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+
+import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
+import {
+	GitHub,
+	type GitHubDependencies,
+	object,
+	type ObjectValue,
+	type RequiredCheck,
+	array,
+	currentChecks,
+	requirements,
+	type Requirements,
+	string,
+	repositoryPath,
+} from "@kixel-ai/quest-core/github/client";
+import type { WorkflowRun } from "@kixel-ai/quest-core/github/checks";
+import { appOf } from "@kixel-ai/quest-core/github/checks";
+import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github/status";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+
+import { committedSources } from "../../cli/src/tree";
+import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
+import { isolated } from "../../cli/src/resolve";
+const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
+	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
+	labels(first: 100) { nodes { name } }
+	headRepository { nameWithOwner }
+} } }`;
+
+/** Read the live pull request fields used by the landing watcher. */
+export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
+	return object((await github.graphql(PULL, { id })).node);
+}
+
+/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
+export const isHeld = (pull: ObjectValue): boolean =>
+	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+
+/** Why the live PR description blocks landing, or null if it passes. */
+export function causedByRefusal(pull: ObjectValue): string | null {
+	const body = pull.body;
+	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	return refused(body);
+}
+
+/**
+ * Why `entry`'s pinned head may not build on the runner or land through the watcher's own queue, or null when it may,
+ * as {@link contributorClearance} decides.
+ */
+export async function unclearedPick(
+	github: GitHub,
+	repository: Repository,
+	base: string,
+	entry: Pick<Entry, "number" | "approved">,
+): Promise<string | null> {
+	const clearance = await contributorClearance(github, { ...repository, number: entry.number, base }, entry.approved);
+	return clearance.trusted ? null : clearance.uncleared;
+}
+
+/** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
+export type LandMethod = "squash" | "merge";
+
+/**
+ * How many times the gate retries while GitHub catches up on a push, 15.5 s of backoff in all. A
+ * merge still unsettled after them throws, and the next round rebuilds the queue as GitHub then shows it.
+ */
+export const SETTLE_RETRIES = 5;
+/** Which base a queue is read for, and how its PRs land. */
+export interface Target {
+	/** The base branch; the repository's default when absent. */
+	base?: string;
+	method: LandMethod;
+}
+
+/** A queued PR, as the queue resolved it. */
+export interface Entry {
+	/** GraphQL node ID. */
+	id: string;
+	number: number;
+	url: string;
+	title: string;
+	/** When auto-merge was enabled: the queue order, and how a later ejection tells a re-queued PR apart. */
+	enabledAt: string;
+	/** The pinned head, which the chain builds and the merge API must match. */
+	head: string;
+	approved: string;
+	repository: string;
+	branch: string;
+	maintainerCanModify: boolean;
+}
+
+export interface Ejection {
+	id: string;
+	number: number;
+	url: string;
+	enabledAt: string;
+	reason: Reason;
+	/** Why, for the PR's comment. */
+	detail: string;
+}
+
+/** A snapshot of the base, approved queue, and pending ejections. */
+export interface Plan {
+	/** `owner/name`. */
+	repository: string;
+	/** How the gate lands each PR. */
+	method: LandMethod;
+	base: { ref: string; sha: string };
+	/** Queued PRs in enqueue order. */
+	queue: Entry[];
+	eject: Ejection[];
+	/**
+	 * Queued PRs whose required checks have not finished or that still need a required approval: they stay
+	 * queued, unbuilt, until both are in.
+	 */
+	waiting?: Waiting[];
+}
+
+/** A queued PR waiting on required checks that have not reported, or on an approving review. */
+export interface Waiting {
+	/** The pick as resolved, so the queue can still check it against the base and drop it. */
+	entry: Entry;
+	/** The required checks, and required workflows as `owner/name:path`, still pending on its head. */
+	pending: string[];
+	/** It still needs an approving review its base requires, which an automated reviewer may give. */
+	approval: boolean;
+}
+
+/** A page of a commit's check runs and commit statuses, with the app behind each run. */
+const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified: String!, $after: String) {
+	repository(owner: $owner, name: $name) {
+		ref(qualifiedName: $qualified) { target { oid } }
+		queue:pullRequests(states: OPEN, baseRefName: $base, first: 100, after: $after) {
+			pageInfo { hasNextPage endCursor }
+			nodes {
+				id number url title isDraft headRefOid headRefName reviewDecision
+				headRepository { nameWithOwner }
+				maintainerCanModify
+				autoMergeRequest { enabledAt commitBody }
+				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } } } }
+			}
+		}
+	}
+}`;
+
+/** The pages of a commit's checks after the first. */
+/**
+ * The ruleset rule types the gate upholds although its merge bypasses them, and how: each PR's
+ * review decision, review threads, and required checks are its own to enforce, and the rest its
+ * merge satisfies.
+ */
+export const UPHELD: Record<string, string> = {
+	creation: "the gate never creates the base",
+	deletion: "the gate never deletes the base",
+	non_fast_forward: "GitHub merges each PR onto the current base",
+	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
+	pull_request:
+		"each PR's review decision must not block it, and its review threads must be resolved if the rule says so",
+	required_status_checks: "each required check must pass on each PR's head, from the app the rule names",
+	workflows: "each job of each required workflow must pass on each PR's head, which waits until the workflow reports",
+	copilot_code_review: "it requests a review and blocks nothing",
+};
+
+/** What `rule` sets that the gate, landing with `method`, does not uphold, or null when it upholds all of it. */
+function unheld(rule: ObjectValue, method: LandMethod): string | null {
+	const type = string(rule.type);
+	if (!(type in UPHELD)) return type;
+	if (type === "required_linear_history") return method === "merge" ? `${type} (with merge commits)` : null;
+	if (type !== "pull_request") return null;
+	// The review decision covers approvals, code owners, and stale reviews, but not these.
+	const parameters = rule.parameters == null ? {} : object(rule.parameters);
+	const methods = parameters.allowed_merge_methods;
+	const reviewers = parameters.required_reviewers;
+	const settings = [
+		parameters.require_last_push_approval === true && "require_last_push_approval",
+		Array.isArray(methods) && !methods.includes(method) && `allowed_merge_methods without ${method}`,
+		Array.isArray(reviewers) && reviewers.length > 0 && "required_reviewers",
+	].filter((setting) => setting !== false);
+	return settings.length > 0 ? `${type} (${settings.join(", ")})` : null;
+}
+
+/** The ruleset rule types that refuse a direct push, which the queue's fast-forward of the base must bypass. */
+const BLOCKS_PUSH = ["pull_request", "required_status_checks", "workflows"];
+
+/**
+ * Refuse a base the queue's fast-forward cannot land on: classic protection, which no App bypasses, and a ruleset
+ * refusing a direct push that the App cannot bypass. `exempt` skips the rules altogether, which fast-forwards as well.
+ */
+async function fastForwards(github: GitHub, repository: Repository, ref: string, needs: Requirements): Promise<void> {
+	const name = `${repository.owner}/${repository.repo}`;
+	if (needs.classic)
+		throw new Error(
+			`${name}'s ${ref} has classic branch protection, which the queue's fast-forward of ${ref} cannot bypass; move it to a ruleset the App can bypass`,
+		);
+	const rulesets = new Set(
+		needs.rules.filter((rule) => BLOCKS_PUSH.includes(string(rule.type))).map((rule) => Number(rule.ruleset_id)),
+	);
+	for (const id of rulesets) {
+		const ruleset = object(await (await github.request(`${repositoryPath(repository)}/rulesets/${id}`)).json());
+		const bypass = ruleset.current_user_can_bypass;
+		if (bypass !== "always" && bypass !== "exempt")
+			throw new Error(
+				`${name}'s ${ref} has ruleset ${String(ruleset.name)}, which the App cannot bypass (current_user_can_bypass ${String(bypass)}), so the queue cannot fast-forward ${ref}`,
+			);
+	}
+}
+
+/** A page of a PR's review threads, by its node ID. */
+const THREADS = `query($id: ID!, $after: String) {
+	node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } }
+}`;
+
+/** How many of a PR's review threads are unresolved. */
+async function unresolved(github: GitHub, id: string): Promise<number> {
+	let count = 0;
+	for (let after: string | null = null; ;) {
+		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
+		count += array(threads.nodes).filter((thread) => thread.isResolved !== true).length;
+		const info = object(threads.pageInfo);
+		if (info.hasNextPage !== true) return count;
+		after = string(info.endCursor);
+	}
+}
+
+/**
+ * What a landing PR's head carries unread: a head the gate merged the base into after its pin carries the pin's
+ * signals since the pick, and whatever the retry history carries for the pin or the head.
+ */
+function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carried | undefined {
+	const request = object(node.autoMergeRequest);
+	const head = string(node.headRefOid);
+	const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+	const fixed = carried?.(Number(node.number), approved ?? head);
+	if (approved === null || approved === head) return fixed;
+	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
+}
+
+/** How `resolveQueue` reads its picks beyond what GitHub says. */
+export interface QueueOptions {
+	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
+	carried?: (number: number, head: string) => Carried | undefined;
+}
+
+/**
+ * Read the queue: open PRs to `base` with auto-merge enabled, in the order it
+ * was enabled. A PR is queued while its auto-merge commit body pins its current
+ * head; one whose required checks are still running, or that still needs a
+ * required approval, waits, and the rest of the auto-merging PRs are ejected
+ * with a reason. A base the own queue's fast-forward cannot land on, or whose
+ * rules it does not uphold, is refused.
+ */
+export async function resolveQueue(
+	repository: Repository,
+	target: Target,
+	deps: GitHubDependencies,
+	options: QueueOptions = {},
+): Promise<Plan> {
+	const { carried } = options;
+	const github = new GitHub(deps);
+	const name = `${repository.owner}/${repository.repo}`;
+	const settings = object(await (await github.request(repositoryPath(repository))).json());
+	const ref = target.base ?? string(settings.default_branch);
+	// A setting hidden from the token counts as allowed, leaving GitHub to refuse.
+	if (settings[ALLOWS[target.method]] === false) {
+		throw new Error(
+			`${name} does not allow ${METHOD_NAMES[target.method]}, so GitHub would refuse every merge the gate checks`,
+		);
+	}
+	const needs = await requirements(github, repository, ref);
+	if (!needs.checks.some((check) => check.name === LAND_CHECK)) {
+		throw new Error(
+			`${name}'s ${ref} does not require the ${LAND_CHECK} check, so GitHub could merge a queued PR around the gate`,
+		);
+	}
+	const refused = needs.rules.flatMap((rule) => {
+		const what = unheld(rule, target.method);
+		return what === null ? [] : [`${what} from ruleset ${String(rule.ruleset_id)}`];
+	});
+	if (refused.length > 0) {
+		throw new Error(
+			`${name}'s ${ref} has ruleset rules the gate does not uphold, and its merge bypasses them: ${refused.join("; ")}. It upholds only ${Object.keys(UPHELD).join(", ")}`,
+		);
+	}
+	// A workflow from a repository the token cannot read is named by id, which no job can match.
+	const unreadable = needs.workflows.filter((key) => key.startsWith("repository "));
+	if (unreadable.length > 0) {
+		throw new Error(
+			`${name}'s ${ref} requires workflows from repositories the gate cannot read, so no job can satisfy them: ${unreadable.join(", ")}`,
+		);
+	}
+	await fastForwards(github, repository, ref, needs);
+	const resolution = needs.rules.some(
+		(rule) =>
+			rule.type === "pull_request" &&
+			rule.parameters != null &&
+			object(rule.parameters).required_review_thread_resolution === true,
+	);
+	const required: Needs = {
+		checks: needs.checks.filter((check) => check.name !== LAND_CHECK),
+		workflows: needs.workflows,
+	};
+
+	let sha: string | undefined;
+	const nodes: ObjectValue[] = [];
+	let after: string | null = null;
+	do {
+		const data = await github.graphql(QUEUE, {
+			owner: repository.owner,
+			name: repository.repo,
+			base: ref,
+			qualified: `refs/heads/${ref}`,
+			after,
+		});
+		if (data.repository === null) throw new Error(`cannot read ${name}; check the repository and token`);
+		const repo = object(data.repository);
+		if (repo.ref === null) throw new Error(`${name} has no branch ${ref}`);
+		sha ??= string(object(object(repo.ref).target).oid);
+		const page = object(repo.queue);
+		nodes.push(...array(page.nodes));
+		const info = object(page.pageInfo);
+		after = info.hasNextPage === true ? string(info.endCursor) : null;
+	} while (after !== null);
+
+	const plan: Plan = {
+		repository: name,
+		method: target.method,
+		base: { ref, sha: sha! },
+		queue: [],
+		eject: [],
+		waiting: [],
+	};
+	const landing = nodes.filter((node) => node.autoMergeRequest !== null && node.isDraft !== true);
+	const order = (node: ObjectValue) => string(object(node.autoMergeRequest).enabledAt);
+	landing.sort((a, b) => order(a).localeCompare(order(b)) || Number(a.number) - Number(b.number));
+	const held = await readSignals(
+		github,
+		repository,
+		landing.map((node) => Number(node.number)),
+		new Map(
+			landing.flatMap((node) => {
+				const carry = carriedFrom(node, carried);
+				return carry ? [[Number(node.number), carry] as const] : [];
+			}),
+		),
+	);
+	for (const node of landing) {
+		const request = object(node.autoMergeRequest);
+		const head = string(node.headRefOid);
+		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+		const entry: Entry = {
+			id: string(node.id),
+			number: Number(node.number),
+			url: string(node.url),
+			title: string(node.title),
+			enabledAt: string(request.enabledAt),
+			head,
+			approved: approved ?? head,
+			maintainerCanModify: node.maintainerCanModify === true,
+			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
+			branch: string(node.headRefName),
+		};
+		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
+		if (approved === null) {
+			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
+		} else if (approved !== head) {
+			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
+		} else if (node.reviewDecision === "CHANGES_REQUESTED") {
+			eject("changes_requested", "a reviewer requested changes");
+		} else if (resolution && (await unresolved(github, entry.id)) > 0) {
+			eject("unresolved_conversations", "it has unresolved review threads; resolve them and land it again");
+		} else if (held.get(entry.number)?.head === head && held.get(entry.number)!.signals.length > 0) {
+			eject(
+				"unanswered_signal",
+				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
+			);
+		} else {
+			// The queue's first page holds the head's checks, unless the head moved from the pin since.
+			const commit = object(object(array(object(node.commits).nodes)[0]).commit);
+			const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
+			const found = await contexts(github, repository, approved, rollup);
+			const current = await currentChecks(github, repository, approved, found);
+			const unmet = checks(current.checks, required, current.runs, found);
+			// An approval can still arrive on the pinned head, such as an automated reviewer's, so it waits like a check.
+			const approval = node.reviewDecision === "REVIEW_REQUIRED";
+			if (unmet.failing.length > 0) {
+				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
+			} else if (unmet.pending.length > 0 || approval) {
+				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
+				plan.waiting!.push({ entry, pending: unmet.pending, approval });
+			} else {
+				plan.queue.push(entry);
+			}
+		}
+	}
+	return plan;
+}
+
+/**
+ * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
+ * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ */
+export async function requiredChecks(
+	github: GitHub,
+	repository: Repository,
+	sha: string,
+	required: RequiredCheck[],
+): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
+	const reported = current.some((context) => {
+		const name = classifyCheck(context).check.name;
+		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
+	});
+	return { ...checks(current, { checks: required, workflows: [] }), reported };
+}
+
+/**
+ * The required checks a head failed, and those pending or not yet reported, each from its app, and the
+ * required workflows any job of which failed, or that nothing reports, or whose run, or a run of the same
+ * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest status`
+ * reads only the jobs. Only the head's current checks count, from {@link currentChecks}: each check's latest run, as
+ * for GitHub's mergeability, so a rerun supersedes a cancelled or failed run, without a cancelled run a newer
+ * one replaced.
+ */
+function checks(
+	latest: ObjectValue[],
+	required: Needs,
+	runs: WorkflowRun[] = [],
+	all: ObjectValue[] = latest,
+): { failing: string[]; pending: string[] } {
+	const failing: string[] = [];
+	const pending: string[] = [];
+	for (const key of required.workflows) {
+		const jobs = latest.filter((context) => reported(context).workflow === key);
+		const suites = new Set(
+			all
+				.filter((context) => reported(context).workflow === key && context.checkSuite != null)
+				.map((context) => Number(object(context.checkSuite).databaseId)),
+		);
+		const replaced = new Set(runs.filter((run) => suites.has(run.check_suite_id)).map((run) => run.workflow_id));
+		const failed = jobs.filter((context) => classifyCheck(context).outcome === "failing");
+		// A finished job does not finish its run, which may still create jobs, and a run replacing a cancelled one may have none yet.
+		const going =
+			jobs.length === 0 ||
+			jobs.some(
+				(context) =>
+					classifyCheck(context).outcome === "pending" ||
+					(context.checkSuite != null && object(context.checkSuite).status !== "COMPLETED"),
+			) ||
+			// A run's REST repository and path name where it runs, not its workflow file, so a replacement is
+			// matched by workflow id to a run whose check suite reported one of this workflow's jobs.
+			runs.some((run) => run.status !== "completed" && replaced.has(run.workflow_id));
+		if (failed.length > 0)
+			failing.push(`${key} (${failed.map((context) => classifyCheck(context).check.name).join(", ")})`);
+		else if (going) pending.push(key);
+	}
+	for (const need of required.checks) {
+		let result: "passed" | "failing" | "pending" = "pending";
+		let reported = false;
+		for (const context of latest) {
+			const { check, outcome } = classifyCheck(context);
+			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
+			// A name reported by more than one app, or as both a run and a status, counts only once every report passes.
+			if (!reported || result === "passed") result = outcome;
+			reported = true;
+		}
+		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
+		if (result === "failing") failing.push(name);
+		else if (result === "pending") pending.push(name);
+	}
+	return { failing: failing.sort(), pending: pending.sort() };
+}
+
+/**
+ * Finish a clean merge of `head` into `HEAD`, staged in the index, by dropping each list entry
+ * that links to a quest `HEAD` finished since `head` branched, as `quest rm` drops links to a
+ * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
+ * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
+ * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
+ * changed.
+ */
+function prune(dir: string, head: string): string[] {
+	// `head...HEAD` diffs from their merge base.
+	const finished = new Set(
+		git(dir, [
+			"diff",
+			"--no-ext-diff",
+			"--find-renames",
+			"--diff-filter=D",
+			"--name-only",
+			"-z",
+			`${head}...HEAD`,
+			"--",
+			"quest",
+		])
+			.split("\0")
+			.filter(isQuest),
+	);
+	if (finished.size === 0) return [];
+	let tree: ReturnType<typeof committedSources>;
+	try {
+		tree = committedSources(dir, git(dir, ["write-tree"]), null);
+	} catch {
+		// A tree `quest check` cannot read is its finding to report, not this edit's.
+		return [];
+	}
+	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	const texts = remove(tree.sources, (path) => finished.has(path) && !tree.exists(path));
+	for (const [path, text] of texts) {
+		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
+	}
+	return [...texts.keys()];
+}
+
+/**
+ * A scratch worktree of `root` with the trusted quest merge driver, where PR heads are merged one after another, so a
+ * candidate of many picks probes `quest` and sets up the worktree once. Close it when done.
+ */
+export class MergeWorktree {
+	readonly dir: string;
+	private readonly root: string;
+	private readonly driver: string;
+	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
+	private at: string | null;
+	/** Whether the last merge conflicted, which may leave untracked files behind. */
+	private dirty = false;
+	private closed = false;
+
+	constructor(root: string, start: string) {
+		const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
+		if (probe.status !== 0) {
+			throw new Error("quest land merges quest files with `quest resolve`, so `quest` must be on PATH");
+		}
+		this.root = root;
+		this.dir = resolve(root, git(root, ["rev-parse", "--git-path", "quest-land"]));
+		// The driver runs from the git directory, not the chain's worktree, where a
+		// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
+		const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		this.driver =
+			`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
+			`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
+		// A crashed run can leave its worktree registered.
+		tryGit(root, ["worktree", "remove", "--force", this.dir]);
+		git(root, ["worktree", "prune"]);
+		git(root, ["worktree", "add", "--quiet", "--detach", this.dir, start]);
+		this.at = start;
+	}
+
+	/**
+	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
+	 * `settle`, given a conflicted merge, may resolve every conflict in the worktree and return true to keep it.
+	 */
+	merge(
+		head: string,
+		onto: string,
+		settle?: (dir: string) => boolean,
+	): { tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
+		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
+		this.at = null;
+		// The driver orders the base's inserts before the PR's.
+		const result = tryGit(this.dir, [
+			"-c",
+			`merge.quest.driver=${this.driver}`,
+			"merge",
+			"--no-ff",
+			"--no-commit",
+			head,
+		]);
+		this.dirty = result.status !== 0;
+		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
+		if (result.status !== 0 && result.status !== 1)
+			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
+		if (result.status !== 0 && !settle?.(this.dir))
+			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
+		const pruned = prune(this.dir, head);
+		return { tree: git(this.dir, ["write-tree"]), pruned };
+	}
+
+	/**
+	 * Remove the worktree; later calls do nothing. A failure is left for the next setup's cleanup rather than thrown
+	 * over the error that may be unwinding.
+	 */
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		tryGit(this.root, ["worktree", "remove", "--force", this.dir]);
+	}
+}
+
+/**
+ * A merge whose first parent remains the approved PR head; no PR hooks or config run. `settle`, given the worktree a
+ * conflicted merge left, may resolve every conflict there and return true to commit it anyway.
+ */
+export function mergeBase(
+	root: string,
+	head: string,
+	base: string,
+	settle?: (dir: string) => boolean,
+): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+	const worktree = new MergeWorktree(root, base);
+	try {
+		const merged = worktree.merge(head, base, settle);
+		if ("reason" in merged) return merged;
+		const message = merged.pruned.length
+			? `quest land: merge tested base\n\nDrop links to quests the base finished from ${merged.pruned.join(", ")}.\n`
+			: "quest land: merge tested base\n";
+		const commit = git(root, ["commit-tree", merged.tree, "-p", head, "-p", base], { input: message, env: BOT });
+		return { head: commit, ...merged };
+	} finally {
+		worktree.close();
+	}
+}
+
+/** The identity the land daemons author and commit as. */
+export const BOT = {
+	GIT_AUTHOR_NAME: "moq-bot",
+	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
+	GIT_COMMITTER_NAME: "moq-bot",
+	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
+};
+
+/** Remove `entry` from the queue for `reason`. */
+export function ejection(entry: Entry, reason: Reason, detail: string): Ejection {
+	return { id: entry.id, number: entry.number, url: entry.url, enabledAt: entry.enabledAt, reason, detail };
+}
+
+/**
+ * Remove `ejection` from the queue: disable its auto-merge and comment with the
+ * reason. A PR whose auto-merge was enabled again since the queue was read is a
+ * new entry and is left alone. Returns whether it ejected.
+ */
+export async function eject(github: GitHub, plan: Plan, ejection: Ejection): Promise<boolean> {
+	const data = await github.graphql(
+		"query($id: ID!) { node(id: $id) { ... on PullRequest { state autoMergeRequest { enabledAt } } } }",
+		{ id: ejection.id },
+	);
+	const pull = object(data.node);
+	if (pull.state !== "OPEN") return false;
+	const request = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	if (request !== null && string(request.enabledAt) !== ejection.enabledAt) return false;
+	if (request !== null) {
+		await github.graphql(
+			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+			{ id: ejection.id },
+		);
+	}
+	const [owner, repo] = plan.repository.split("/");
+	const issue = `${repositoryPath({ owner, repo })}/issues/${ejection.number}`;
+	await github.request(`${issue}/comments`, {
+		body: {
+			body: `quest land removed this pull request from the queue: ${ejection.detail}.\n\n<!-- quest land: ${ejection.reason} -->`,
+		},
+	});
+	return true;
+}
+
+/** The repository from which approved heads and the base are fetched. */
+export function baseRemote(plan: Pick<Plan, "repository">): string {
+	return `https://github.com/${plan.repository}.git`;
+}

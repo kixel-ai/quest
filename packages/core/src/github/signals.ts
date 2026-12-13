@@ -50,7 +50,7 @@ export type Found = Signal & { poster?: string | null; commit?: string };
  * or a `[P<n>]` line of that pass's body that no writer's later comment links. A
  * decision is a writer's comment opening with {@link DECISION}, posted after the head was committed, that no writer's
  * later comment links: a head committed before a decision cannot have applied it. A bot is never a writer.
- * `carried` names heads a writer picked that a commit since carries forward unread, such as the land fixer's: findings on
+ * `carried` names heads a writer picked that a commit since carries forward unread, such as the queue's: findings on
  * them hold too, and so does a decision posted after its pick.
  */
 export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: Carried): Found[] {

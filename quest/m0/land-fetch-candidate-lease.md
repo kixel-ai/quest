@@ -23,7 +23,3 @@ Implementation:
 ## Closes
 
 - [#1904](https://github.com/kixel-ai/quest/issues/1904)
-
-## Related
-
-- [Split quest land into an internal package and delete land-fix and land-bump](/quest/m1/slim-quest/split-and-trim-land.md) - moves `land-queue.ts` and `land-head.ts` into `packages/land`

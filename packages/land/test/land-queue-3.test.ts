@@ -1,13 +1,15 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 // The own queue's batch-and-bisect landing, against the shared fake GitHub and local git repositories standing in for
 // github.com (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
 
-import { GitHub } from "../packages/core/src/github/client";
-import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
-import { readRemoval } from "../packages/cli/src/land-watch-fix";
-import { run } from "./fixture";
-import { type Pull } from "./github";
+import { GitHub } from "../../core/src/github/client";
+import { ownQueue, watchPermissions } from "../src/land-watch";
+import { readRemoval } from "../src/land-recovery";
+import { run } from "../../../test/fixture";
+import { type Pull } from "../../../test/github";
 import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 
 questOnPath();
@@ -186,7 +188,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		report(forge, null);
 		expect(await pass(30)).toEqual(["bisecting 1,2", "building 1"]);
 		report(forge, null);
-		expect(await pass(60)).toEqual(["removed 1", "building 2"]);
+		expect(await pass(60)).toEqual(["removed 1", "building 2", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
 	});
@@ -198,7 +200,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		forge.pull("Ours", { "code.txt": "one\n2\n3\n" });
 		forge.pull("Theirs", { "code.txt": "one\n2\nthird\n" });
 		forge.pull("After", { "after.txt": "a\n" });
-		expect(await pass()).toEqual(["removed 1", "building 2"]);
+		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
 		// #3 conflicts with #2 only, so the candidate ends before it with no blame.
 		expect(members(forge)).toEqual([2]);
@@ -206,7 +208,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(readRemoval(queue.state, 3)).toBeUndefined();
 		// On the base #2 landed on, #3 conflicts with the base itself.
-		expect(await pass()).toEqual(["removed 3", "building 4"]);
+		expect(await pass()).toEqual(["removed 3", "building 4", "handback 3"]);
 		expect(readRemoval(queue.state, 3)!.reason).toBe("merge_conflict");
 	});
 
@@ -258,15 +260,26 @@ describe("the watcher's own batch-and-bisect queue", () => {
 	});
 });
 
-describe("quest land watch --batch-size", () => {
+describe("quest-land --batch-size", () => {
+	const land = (...args: string[]) => {
+		const { status, stdout, stderr } = spawnSync(
+			process.execPath,
+			[fileURLToPath(new URL("../src/bin.ts", import.meta.url)), ...args],
+			{ encoding: "utf8" },
+		);
+		return { code: status, stdout, stderr };
+	};
+	test("the public CLI no longer has a land command", () => {
+		expect(run("land", "watch").stderr).toContain("unknown command");
+	});
 	test("takes a positive integer, and above 1 only with --method squash", () => {
-		const merge = run("land", "watch", "--app-id", "1", "--batch-size", "2", "--method", "merge");
+		const merge = land("--app-id", "1", "--batch-size", "2", "--method", "merge");
 		expect([merge.code, merge.stderr]).toEqual([2, "error: --batch-size above 1 needs --method squash\n"]);
-		const zero = run("land", "watch", "--app-id", "1", "--batch-size", "0");
+		const zero = land("--app-id", "1", "--batch-size", "0");
 		expect(zero.code).toBe(2);
 		expect(zero.stderr).toContain("batch-size must be a positive safe integer");
 		// --method merge defaults to 1, and --method squash to 8.
-		expect(run("land", "watch", "--help").stdout.replace(/\s+/g, " ")).toContain(
+		expect(land("--help").stdout.replace(/\s+/g, " ")).toContain(
 			"(default: 8 with --method squash, 1 with --method merge)",
 		);
 	});
@@ -278,7 +291,7 @@ test("the watcher picks its queue from the base's rules each pass", async () => 
 	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(true);
 	forge.repo.rules = [{ type: "merge_queue", parameters: {} }];
 	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(false);
-	expect(watchPermissions(false, true).api).toMatchObject({ checks: "write", actions: "write" });
-	expect(watchPermissions(false, true).api).not.toHaveProperty("administration");
-	expect(watchPermissions(true).api).not.toHaveProperty("checks", "write");
+	expect(watchPermissions(true).api).toMatchObject({ checks: "write", actions: "write" });
+	expect(watchPermissions(true).api).not.toHaveProperty("administration");
+	expect(watchPermissions().api).not.toHaveProperty("checks", "write");
 });

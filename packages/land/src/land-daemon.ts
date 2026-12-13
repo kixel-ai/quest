@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-	array,
 	type CachedResponse,
 	GitHub,
 	type GitHubDependencies,
@@ -13,8 +12,10 @@ import {
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
-import { BOT, git } from "./land";
-import { lockFile } from "./lock";
+import { git } from "../../cli/src/land";
+import { BOT } from "./land";
+
+import { lockFile } from "../../cli/src/lock";
 
 /** A request to GitHub's API as the App itself, signed with its key. */
 function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
@@ -53,27 +54,6 @@ export async function installationToken(
 				permissions,
 			}),
 		).token,
-	);
-}
-
-/** The App's installations, each as a function minting a token for all of that installation's repositories. */
-export async function installations(
-	options: { appId: string },
-	deps: Pick<GitHubDependencies, "fetch" | "now">,
-): Promise<((permissions: Record<string, "read" | "write">) => Promise<string>)[]> {
-	const ids: number[] = [];
-	for (let page = 1; ; page++) {
-		const rows = array(await appRequest(options, deps)(`/app/installations?per_page=100&page=${page}`));
-		// GitHub lists a suspended installation but refuses to mint its tokens.
-		ids.push(...rows.filter((row) => row.suspended_at == null).map((row) => Number(row.id)));
-		if (rows.length < 100) break;
-	}
-	return ids.map(
-		(id) => async (permissions) =>
-			string(
-				object(await appRequest(options, deps)(`/app/installations/${id}/access_tokens`, { permissions }))
-					.token,
-			),
 	);
 }
 

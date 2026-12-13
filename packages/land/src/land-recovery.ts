@@ -1,0 +1,346 @@
+// Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { check, DANGLING, type LandingReceipt, parse, Refusal } from "@kixel-ai/quest-core/core";
+import {
+	GitHub,
+	type GitHubDependencies,
+	GitHubGraphQLError,
+	object,
+	type ObjectValue,
+	string,
+} from "@kixel-ai/quest-core/github/client";
+import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
+import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
+import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
+import { UNREFUSED } from "../../cli/src/hold";
+import { committedSources } from "../../cli/src/tree";
+import { contains, enqueue, type RemoteRead } from "../../cli/src/land";
+import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
+import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
+import { regeneratedFrom } from "./land-regenerate";
+import { save } from "./land-daemon";
+import { carriedBy, saveCarry, post, publishHead, Handback, ReviewRefusal, quoted } from "./land-publish";
+import type { Removal } from "./land-watch";
+
+export interface Recovery {
+	root: string;
+	read: RemoteRead;
+	token: (workflows: boolean) => Promise<string>;
+	generator?: string;
+}
+
+export interface Repair {
+	head: string;
+	kind: "merge" | "generate" | "retry";
+	reason: string;
+}
+
+interface History {
+	pick: string;
+	heads: string[];
+	retried: boolean;
+	paused?: string;
+}
+const historyPath = (state: string, number: number) => join(state, `retry-${number}.json`);
+export function requeuedHeads(state: string, number: number): History | undefined {
+	const path = historyPath(state, number);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as History) : undefined;
+}
+type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod };
+async function refuseContributor(
+	github: GitHub,
+	repository: string,
+	entry: Pick<Entry, "number" | "head">,
+	base: string,
+): Promise<void> {
+	const [owner, repo] = repository.split("/") as [string, string];
+	const clearance = await contributorClearance(github, { owner, repo, number: entry.number, base }, entry.head);
+	if (clearance.trusted) return;
+	if (!(await tookOver(github, { owner, repo }, entry.number)))
+		throw new Handback(
+			`${clearance.login} cannot push to ${repository}, so the watcher runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
+				"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
+		);
+	// A takeover trusts no commit metadata, which a fork forges, so the head itself must have passed.
+	if (clearance.uncleared !== null)
+		throw new ReviewRefusal(`a maintainer took it over, but its head ${clearance.uncleared}`);
+}
+
+/** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
+export const HELD =
+	"Another session holds this pull request, so the watcher stops acting on it and leaves it to that session: the hold ends the pick, and a maintainer enqueues it again once that session is done.";
+/**
+ * Whether the PR is in the merge queue, or armed since `since` to join it once its required checks
+ * pass. An older request is not a pick of the head the queue dropped.
+ */
+const queued = (pull: ObjectValue, since = "") =>
+	pull.mergeQueueEntry != null ||
+	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
+const removalPath = (state: string, number: number) => join(state, `removal-${number}.json`);
+
+/** The latest removal the watcher recorded for PR `number`, if any. */
+export function readRemoval(state: string, number: number): Removal | undefined {
+	const path = removalPath(state, number);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Removal) : undefined;
+}
+export function endPick(state: string, number: number, pick: string): void {
+	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
+}
+/** Whether every quest link in `tree` resolves, as `quest check` reads it. */
+function resolves(root: string, tree: string): boolean {
+	let read: ReturnType<typeof committedSources>;
+	try {
+		read = committedSources(root, tree, null);
+	} catch {
+		return false;
+	}
+	const docs = read.sources.map((source) => parse(source.path, source.text));
+	return !check(docs, read.exists).some((finding) => finding.message.startsWith(`${DANGLING}:`));
+}
+
+const MERGER = "quest land watch";
+type Base = { ref: string; sha: string };
+
+async function repair(
+	github: GitHub,
+	context: Recovery,
+	state: string,
+	removal: Removal,
+	current: Base,
+	record: History,
+): Promise<Repair> {
+	const { root, read, generator } = context;
+	const { head, number, runner } = removal;
+	const {
+		repository,
+		queue: [entry],
+		base: built,
+	} = removal.failure!.plan;
+	const conflict = removal.reason === "merge_conflict";
+	const base = conflict ? current : built;
+	// An expired run can be transient. Never retry a reported test or build failure on a guess.
+	const timeout = removal.reason === "checks_timed_out" && removal.jobs.every((job) => job.conclusion !== "failure");
+	if (!conflict && (runner || timeout)) {
+		if (record.retried) throw new Handback("the unchanged retry also failed");
+		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
+	}
+	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
+	const relink = !conflict && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
+	if ((conflict || relink) && !contains(root, base.sha, head)) {
+		const merged = mergeBase(root, head, base.sha);
+		if ("head" in merged && (conflict || (merged.pruned.length > 0 && resolves(root, merged.tree))))
+			return {
+				kind: "merge",
+				head: merged.head,
+				reason: `merged ${base.ref} at ${base.sha} with the quest merge driver`,
+			};
+	}
+	if (!generatedBy(state, number, head) || !contains(root, base.sha, head)) {
+		const pass = generation(root, head, base.sha);
+		if ("merge" in pass) {
+			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
+			await refuseContributor(github, repository, entry, base.ref);
+			const next = regenerate(root, state, number, pass, generator, conflict);
+			if (next)
+				return {
+					kind: "generate",
+					head: next,
+					reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
+				};
+		}
+	}
+	throw new Handback(conflict ? "the base merge still conflicts" : "the build failed without a deterministic repair");
+}
+
+/** Process the latest pending removal of each PR. A restart resumes publication at the recorded SHA. */
+export async function advanceRemovals(
+	repository: string,
+	current: Base,
+	state: string,
+	context: Recovery,
+	deps: GitHubDependencies,
+	queue: QueueMode,
+): Promise<string[]> {
+	const github = new GitHub(deps);
+	const lines: string[] = [];
+	for (const file of readdirSync(state)) {
+		const match = /^removal-(\d+)\.json$/.exec(file);
+		if (!match) continue;
+		const number = Number(match[1]);
+		const removal = readRemoval(state, number)!;
+		if (!removal.failure || removal.taken !== undefined) continue;
+		const { plan } = removal.failure;
+		const [entry] = plan.queue;
+		const path = join(state, file);
+		const pick = entry.enabledAt;
+		const earlier = requeuedHeads(state, number);
+		const record: History = earlier?.pick === pick ? earlier : { pick, heads: [], retried: false };
+		try {
+			const pull = await readPull(github, entry.id);
+			if (
+				plan.repository !== repository ||
+				plan.base.ref !== current.ref ||
+				pull.state !== "OPEN" ||
+				pull.baseRefName !== current.ref ||
+				(pull.headRefOid !== entry.head && pull.headRefOid !== removal.repair?.head) ||
+				(!removal.repair && queued(pull, removal.at))
+			) {
+				save(path, { ...removal, taken: "ended" });
+				continue;
+			}
+			if (isHeld(pull)) throw new Handback(HELD);
+			if (!removal.repair) {
+				removal.repair = await repair(github, context, state, removal, current, record);
+				save(path, removal);
+			}
+			const { kind, head, reason } = removal.repair;
+			const live = await readPull(github, entry.id);
+			if (
+				live.state !== "OPEN" ||
+				live.baseRefName !== current.ref ||
+				(live.headRefOid !== entry.head && live.headRefOid !== head) ||
+				isHeld(live) ||
+				(!removal.requeuing && queued(live, removal.at))
+			) {
+				save(path, { ...removal, taken: "ended" });
+				continue;
+			}
+			if (!record.heads.includes(head)) record.heads.push(head);
+			if (kind === "retry") record.retried = true;
+			save(historyPath(state, number), record);
+			if (head !== entry.head) {
+				if (entry.repository !== repository && !entry.maintainerCanModify)
+					throw new Handback("fork does not allow maintainer edits");
+				if (kind === "generate" && live.headRefOid !== head)
+					await refuseContributor(github, repository, entry, current.ref);
+				saveCarry(state, number, pick, { before: entry.head, after: head });
+				await publishHead(github, context.root, plan, entry, string(live.headRefOid), head, context.token, {
+					reason,
+					attribution: kind === "generate" ? "quest land generate" : MERGER,
+				});
+			}
+			removal.requeuing = true;
+			save(path, removal);
+			const result = await requeue(github, entry, head, current.ref, removal.at, queue, state, context.root);
+			if (result !== "merged") {
+				await post(
+					github,
+					plan,
+					entry,
+					`quest-land: ${result === "armed" ? "armed auto-merge" : "re-enqueued"} at ${head}${kind === "retry" ? " unchanged" : ""}. ${quoted(reason)}`,
+					`requeued ${removal.event}`,
+					MERGER,
+				);
+				lines.push(`requeued ${number} ${head}`);
+			}
+			save(path, { ...removal, taken: result });
+		} catch (error) {
+			if (!(error instanceof Handback || error instanceof GenerateRefusal)) throw error;
+			if (error instanceof ReviewRefusal && removal.repair)
+				save(historyPath(state, number), { ...record, paused: removal.repair.head });
+			await post(
+				github,
+				plan,
+				entry,
+				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with /quest-iterate before requesting another merge.`,
+				`handback ${removal.event}`,
+				MERGER,
+			);
+			save(path, { ...removal, taken: "handback" });
+			// A failed comment resumes this removal, so it must still see the spent retry.
+			if (!(error instanceof ReviewRefusal && removal.repair)) endPick(state, number, pick);
+			lines.push(`handback ${number}`);
+		}
+	}
+	return lines;
+}
+
+async function requeue(
+	github: GitHub,
+	entry: Entry,
+	head: string,
+	base: string,
+	dropped: string,
+	queue: QueueMode,
+	state: string,
+	root: string,
+): Promise<LandingReceipt["outcome"]> {
+	const { id } = entry;
+	const carried = carriedBy(state, entry.number, head);
+	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
+	let pull = await readPull(github, id);
+	if (string(pull.baseRefName) !== base) throw new Handback(`retargeted from ${base} before it was re-enqueued`);
+	if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
+	if (pull.state === "MERGED") return "merged";
+	if (!queued(pull, dropped) && isHeld(pull)) throw new Handback(HELD);
+	// A finding or decision that arrived while the watcher worked holds the head as it would a writer's pick, even one a
+	// workflow already queued. The watcher's own commit, which read neither, answers none on the pick it replaces.
+	const [owner, repo] = string(object(pull.repository).nameWithOwner).split("/");
+	const number = Number(pull.number);
+	const held = (
+		await readSignals(github, { owner: owner!, repo: repo! }, [number], carried && new Map([[number, carried]]))
+	).get(number)!;
+	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
+	const pr = { owner: owner!, repo: repo!, number, base };
+	let unreviewed = held.signals.length > 0 ? null : await unreviewedProtected(github, pr, head);
+	if (unreviewed !== null) {
+		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, head);
+		unreviewed =
+			"not" in replayed
+				? `${unreviewed}; ${replayed.not}`
+				: await unreviewedProtected(github, pr, head, replayed);
+	}
+	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
+	const clearance =
+		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
+	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
+	if (held.signals.length > 0 || unreviewed !== null || uncleared !== null) {
+		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
+		pull = await readPull(github, id);
+		if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
+		// A pick on another base since is a maintainer's, judged by that base's rules, so leave it.
+		if (pull.state !== "OPEN" || string(pull.baseRefName) !== base)
+			throw new Handback(`retargeted from ${base}, or closed, before it was re-enqueued`);
+		if (pull.mergeQueueEntry != null) {
+			await github.graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", {
+				id,
+			});
+			// Dequeuing can disarm auto-merge too, and GitHub refuses to disable a request that is gone.
+			pull = await readPull(github, id);
+		}
+		if (string(pull.headRefOid) === head && queued(pull, dropped) && pull.autoMergeRequest != null)
+			await github.graphql(
+				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+				{ id },
+			);
+		if (unreviewed !== null) throw new ReviewRefusal(`its head ${unreviewed}`);
+		if (uncleared !== null) throw new ReviewRefusal(`its head ${uncleared}`);
+		throw new Handback(`its head is held by ${describe(held.signals)}`);
+	}
+	if (!queued(pull, dropped)) {
+		try {
+			if (queue.kind === "own") return (await enqueue(github, id, head, queue.method)).outcome;
+			return (
+				await queueHead(github, {
+					id,
+					head,
+					mergeState: string(pull.mergeStateStatus),
+					unapproved: lacksApproval(pull.reviewDecision),
+					method: "merge",
+				})
+			).outcome;
+		} catch (error) {
+			if (error instanceof Refusal) throw new Handback(error.message);
+			if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
+				throw error;
+			pull = await readPull(github, id);
+			if (string(pull.headRefOid) === head) {
+				if (pull.state === "MERGED") return "merged";
+				if (queued(pull, dropped)) return how(pull);
+			}
+			throw new Handback(`GitHub refused to re-enqueue ${head}: ${error.message}`);
+		}
+	}
+	return how(pull);
+}

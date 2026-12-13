@@ -1,17 +1,16 @@
-// The land fixer's commits are a model's edits, so a high head it makes needs a new review, unless the watcher can show
-// the commit is deterministic output it reproduces itself. Only quest's own in-process regeneration is replayed, since
-// it runs no code from the repository.
+// Only replay Quest's own repairs on the host. They run no code from the repository.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Land's runner leaves out hooks and global and system configuration, so checking out the parent runs none of its code.
 import type { Regeneration } from "@kixel-ai/quest-core/github/review-trust";
-import { git } from "./land";
-import { fixHeadings, fixLinks } from "./move";
+import { git } from "../../cli/src/land";
 
-/** The regenerations the watcher replays, as the land fixer's handback names them. */
-export const REGENERATIONS = "`quest check --fix`";
+import { fixHeadings, fixLinks } from "../../cli/src/move";
+
+/** The regeneration the watcher can prove by replay. */
+const REGENERATIONS = "`quest check --fix`";
 
 /**
  * Whether commit `head` in `root` is `quest check --fix` replayed on its only parent: the parent when the replay gives

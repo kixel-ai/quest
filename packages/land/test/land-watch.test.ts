@@ -1,0 +1,1833 @@
+import { reviewTarget } from "../../core/src/github/review-trust";
+import { carriedBy } from "../src/land-publish";
+// `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
+
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { type GitHubDependencies } from "../../core/src/github/client";
+import {
+	ACTIVE_MAX_DELAY,
+	ACTIVE_MIN_DELAY,
+	activePollDelay,
+	daemonLoop,
+	IDLE_DELAY,
+	memoryResponseCache,
+	privateRepository,
+	type RateLimit,
+	recordRateLimit,
+} from "../src/land-daemon";
+import {
+	createWatchIteration,
+	jobsSection,
+	SETTLE,
+	watchPass as runWatchPass,
+	watchPermissions,
+} from "../src/land-watch";
+import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
+
+const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
+import { runnerFailure, clip } from "../src/land-watch-flaky";
+import { readRemoval, type Recovery } from "../src/land-recovery";
+import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
+import { stubEnv } from "../../../test/stubs";
+
+const REPOSITORY = { owner: "upstream", repo: "project" };
+
+const BASE = "b".repeat(40);
+/** The base the merge group was built on, which its branch names. */
+const BUILT = "c".repeat(40);
+const HEAD = "a".repeat(40);
+/** A merge group commit, which a removal names as its `beforeCommit`. */
+const GROUP = "9".repeat(40);
+const PUSHED = "d".repeat(40);
+const APP = "moq-bot";
+
+interface Removed {
+	id: string;
+	createdAt: string;
+	reason: string;
+	actor: string;
+	enqueuer?: string;
+	before?: string | null;
+}
+interface Added {
+	createdAt: string;
+	actor: string;
+}
+interface Pull {
+	number: number;
+	/** Its head, unless the world has an upstream repository, where its branch holds it. */
+	head: string;
+	removals: Removed[];
+	enqueues: Added[];
+	state?: string;
+	/** `mergeStateStatus`, CLEAN by default. */
+	mergeState?: string;
+	/** `reviewDecision`, null by default: the base requires no review. */
+	reviewDecision?: string;
+	/** Its base branch, main by default. */
+	base?: string;
+	/** When it joined the merge queue, while it is in it. */
+	queued?: string;
+	/** When auto-merge was armed, while it is. */
+	armed?: string;
+	body?: string;
+	title?: string;
+	/** Its head branch, `branch-<number>` by default. */
+	branch?: string;
+	/** Its head branch's pushes, oldest first, in place of those its removals imply. */
+	pushes?: { sha: string; at: string }[];
+	labels?: string[];
+	/** The repository its head is in, when it is a fork of the base. */
+	fork?: string;
+	/** Its author's login and association with the base, a maintainer who owns it by default. */
+	author?: { login: string; association: string; bot?: boolean };
+	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
+	activity?: Record<string, unknown>;
+	/** The accounts that post a commit status its base requires, by commit; none by default. */
+	requiredBy?: Record<string, string[]>;
+}
+interface Job {
+	id: number;
+	name: string;
+	status: string;
+	conclusion: string | null;
+	steps?: { name: string; conclusion: string | null }[];
+	log?: string;
+}
+interface Run {
+	id: number;
+	name: string;
+	head_branch: string;
+	head_sha: string;
+	created_at: string;
+	conclusion: string | null;
+	status?: string;
+	event?: "push" | "merge_group";
+	head_repository?: { full_name: string };
+	workflow_id?: number;
+	jobs: Job[];
+}
+interface World {
+	pulls: Pull[];
+	runs: Run[];
+	comments: Record<number, { user: { login: string }; body: string }[]>;
+	/** Requests the fake answered, as `METHOD path`. */
+	requests: string[];
+	/** Each mutation, as `name number head`. */
+	mutations: string[];
+	now: number;
+	/** The upstream repository that holds each PR's branch, `branch-<number>`. */
+	origin?: string;
+	/** Texts whose comment GitHub refuses to post, each once, found in `#<number> <body>`. */
+	refuse?: string[];
+	/** A read of a PR's queue state that fails, once. */
+	unreadable?: (pull: Pull) => boolean;
+	/** PRs whose push activity GitHub has not listed yet. */
+	unlisted?: number[];
+	/** The checks each head reported from the PR's own CI, as `statusCheckRollup` contexts, with each job's log by ID. */
+	checks?: Record<string, Record<string, unknown>[]>;
+	checkLogs?: Record<number, string>;
+	/** Called on each read of a PR's push activity, as a change GitHub makes while the watcher reads it. */
+	onActivity?: (pull: Pull) => void;
+	/** GitHub's refusal of an enqueue of `pull`, if it refuses one. */
+	refuseEnqueue?: (pull: Pull) => string | undefined;
+	dropEnqueueReply?: boolean;
+	/** Called on each read of a PR's queue state, as a change GitHub makes while the watcher reads it. */
+	onPull?: (pull: Pull) => void;
+	onLandingState?: (pull: Pull) => void;
+	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
+	reviews?: Record<string, Record<string, unknown>[]>;
+}
+
+const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1, 12, minutes)).toISOString().replace(".000", "");
+
+function world(pulls: Pull[], runs: Run[] = []): World {
+	return { pulls, runs, comments: {}, requests: [], mutations: [], now: Date.parse(at(0)) };
+}
+
+/** A PR's head: its branch in the upstream repository, when the world has one. */
+function headOf(world: World, pull: Pull): string {
+	return world.origin ? git(world.origin, "rev-parse", `refs/heads/${branchOf(pull)}`) : pull.head;
+}
+
+const branchOf = (pull: Pull) => pull.branch ?? `branch-${pull.number}`;
+const labelsOf = (pull: Pull) => ({ nodes: (pull.labels ?? []).map((name) => ({ name })) });
+
+function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+function removalNode(event: Removed) {
+	return {
+		id: event.id,
+		createdAt: event.createdAt,
+		reason: event.reason,
+		actor: { login: event.actor },
+		enqueuer: event.enqueuer === undefined ? { login: "maintainer" } : { login: event.enqueuer },
+		// GitHub's `beforeCommit` is the merge group's commit on the base, never the PR's head.
+		beforeCommit: event.before === null ? null : { oid: GROUP },
+	};
+}
+
+/**
+ * The head branch's push activity, newest first, as GitHub's `/activity` lists it. Each removal's
+ * dropped head (`before`) was pushed a second before the enqueue that preceded the removal; a current
+ * head that is none of them was pushed after the last removal, as a push that ends the pick is.
+ */
+function pushes(world: World, pull: Pull) {
+	const rows: { activity_type: string; after: string; timestamp: string }[] = [];
+	const stamp = (time: number) => new Date(time).toISOString().replace(".000", "");
+	if (pull.pushes)
+		return pull.pushes.map((push) => ({ activity_type: "push", after: push.sha, timestamp: push.at })).reverse();
+	for (const event of pull.removals) {
+		const enqueued = pull.enqueues.filter((added) => added.createdAt <= event.createdAt).at(-1)?.createdAt;
+		const time = Date.parse(enqueued ?? event.createdAt) - 1000;
+		rows.push({ activity_type: "push", after: event.before ?? HEAD, timestamp: stamp(time) });
+	}
+	const current = headOf(world, pull);
+	if (!rows.some((row) => row.after === current)) {
+		const last = Math.max(Date.parse(at(-100)), ...pull.removals.map((event) => Date.parse(event.createdAt)));
+		rows.push({ activity_type: "push", after: current, timestamp: stamp(last + 1000) });
+	}
+	return rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+/** Removals since `since`, paged two at a time so a PR's further pages are read by node. */
+function removalPage(pull: Pull, since: string, after: unknown) {
+	const all = pull.removals.filter((event) => event.createdAt >= since);
+	const start = typeof after === "string" ? Number(after) : 0;
+	const end = Math.min(start + 2, all.length);
+	return {
+		nodes: all.slice(start, end).map(removalNode),
+		pageInfo: { hasNextPage: end < all.length, endCursor: String(end) },
+	};
+}
+
+function deps(world: World): GitHubDependencies {
+	return {
+		token: "fake",
+		quota: "wait",
+		now: () => world.now,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: (async (input, init) => {
+			const url = new URL(String(input));
+			const path = url.pathname;
+			world.requests.push(`${init?.method ?? "GET"} ${path}`);
+			if (path === "/graphql") {
+				const { query, variables } = JSON.parse(String(init?.body));
+				if (query.includes("viewer")) return Response.json({ data: { viewer: { login: `${APP}[bot]` } } });
+				if (query.includes("defaultBranchRef"))
+					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });
+				if (query.includes("query ReviewStatuses")) {
+					const nodes = Object.entries(world.reviews ?? {}).map(([oid, set]) => ({
+						commit: { oid, status: { context: set.at(-1) ?? null } },
+					}));
+					return Response.json({
+						data: {
+							repository: {
+								pullRequest: {
+									commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
+								},
+							},
+						},
+					});
+				}
+				const pullOf = () => world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
+				const aliases = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
+				if (aliases.length) {
+					const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+					const activity = (pull: Pull) => ({
+						headRefOid: headOf(world, pull),
+						commits: { nodes: [{ commit: { oid: headOf(world, pull), committedDate: at(-100) } }] },
+						reviews: empty,
+						reviewThreads: empty,
+						comments: empty,
+						...pull.activity,
+					});
+					return Response.json({
+						data: {
+							repository: Object.fromEntries(
+								aliases.map((n) => [`p${n}`, activity(world.pulls.find((pull) => pull.number === n)!)]),
+							),
+						},
+					});
+				}
+				if (query.includes("query RequiredPosters(")) {
+					const pull = world.pulls.find((item) => item.number === variables.number)!;
+					const nodes = (pull.requiredBy?.[String(variables.oid)] ?? []).map((login) => ({
+						__typename: "StatusContext",
+						isRequired: true,
+						creator: login.endsWith("[bot]")
+							? { __typename: "Bot", login: login.slice(0, -5) }
+							: { __typename: "User", login },
+					}));
+					const contexts = { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
+					return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
+				}
+				if (query.includes("statusCheckRollup")) {
+					expect(variables.id).toMatch(/^PR_\d+$/);
+					const contexts = world.checks?.[variables.sha];
+					// One context a page, so a second page is read by its cursor.
+					const start = variables.after === null ? 0 : Number(variables.after);
+					const rollup =
+						contexts === undefined
+							? null
+							: {
+									contexts: {
+										nodes: contexts.slice(start, start + 1),
+										pageInfo: {
+											hasNextPage: start + 1 < contexts.length,
+											endCursor: String(start + 1),
+										},
+									},
+								};
+					return Response.json({ data: { repository: { object: { statusCheckRollup: rollup } } } });
+				}
+				const mutation = /^\s*mutation[^{]*\{\s*(\w+)/.exec(query)?.[1];
+				if (mutation === "dequeuePullRequest" || mutation === "disablePullRequestAutoMerge") {
+					const pull = pullOf();
+					// Like GitHub, which refuses to disable an auto-merge request that is gone.
+					if (
+						mutation === "disablePullRequestAutoMerge" &&
+						pull.armed === undefined &&
+						pull.queued === undefined
+					)
+						return Response.json({
+							errors: [{ type: "UNPROCESSABLE", message: "auto-merge is not enabled" }],
+						});
+					world.mutations.push(`${mutation} ${pull.number}`);
+					// Like GitHub, leaving the queue also disarms auto-merge.
+					if (mutation === "dequeuePullRequest") pull.queued = undefined;
+					pull.armed = undefined;
+					return Response.json({ data: { [mutation]: { clientMutationId: null } } });
+				}
+				if (mutation === "enqueuePullRequest" || mutation === "enablePullRequestAutoMerge") {
+					const pull = pullOf();
+					world.mutations.push(`${mutation} ${pull.number} ${variables.sha}`);
+					if (variables.sha !== headOf(world, pull))
+						return Response.json({ errors: [{ type: "UNPROCESSABLE", message: "head moved" }] });
+					const refusal = mutation === "enqueuePullRequest" ? world.refuseEnqueue?.(pull) : undefined;
+					if (refusal) return Response.json({ errors: [{ type: "UNPROCESSABLE", message: refusal }] });
+					const now = new Date(world.now).toISOString().replace(".000", "");
+					if (mutation === "enablePullRequestAutoMerge") pull.armed = now;
+					else {
+						pull.queued = now;
+						pull.enqueues.push({ createdAt: now, actor: APP });
+						if (world.dropEnqueueReply) {
+							world.dropEnqueueReply = false;
+							return Response.json({}, { status: 502 });
+						}
+					}
+					const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid: headOf(world, pull) } } : null;
+					const pullRequest = {
+						headRefOid: headOf(world, pull),
+						merged: false,
+						mergeQueueEntry,
+						autoMergeRequest: pull.armed ? { commitBody: variables.body ?? null } : null,
+					};
+					return Response.json({
+						data: { [mutation]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
+					});
+				}
+				if (query.includes("mergeStateStatus") && !query.includes("pullRequests(states: OPEN")) {
+					const pull = pullOf();
+					world.onPull?.(pull);
+					if (world.unreadable?.(pull)) {
+						world.unreadable = undefined;
+						return Response.json({ errors: [{ type: "INTERNAL", message: "unavailable" }] });
+					}
+					return Response.json({
+						data: {
+							node: {
+								number: pull.number,
+								body: pull.body ?? "",
+								repository: { nameWithOwner: "upstream/project" },
+								state: pull.state ?? "OPEN",
+								baseRefName: pull.base ?? "main",
+								headRefOid: headOf(world, pull),
+								mergeStateStatus: pull.mergeState ?? "CLEAN",
+								reviewDecision: pull.reviewDecision ?? null,
+								mergeQueueEntry: pull.queued ? { enqueuedAt: pull.queued } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed } : null,
+								labels: labelsOf(pull),
+							},
+						},
+					});
+				}
+				if (query.includes("ADDED_TO_MERGE_QUEUE_EVENT")) {
+					const pull = world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
+					const nodes = pull.enqueues.map((event) => ({
+						createdAt: event.createdAt,
+						actor: { login: event.actor },
+						enqueuer: { login: event.actor === APP ? `${APP}[bot]` : event.actor },
+					}));
+					return Response.json({ data: { node: { timelineItems: { nodes } } } });
+				}
+				if (query.includes("query LandingState") || query.includes("headRefOid merged mergeQueueEntry")) {
+					const pull = pullOf();
+					if (query.includes("query LandingState")) world.onLandingState?.(pull);
+					if (world.unreadable?.(pull)) {
+						world.unreadable = undefined;
+						return Response.json({ errors: [{ type: "INTERNAL", message: "unavailable" }] });
+					}
+					return Response.json({
+						data: {
+							node: {
+								headRefOid: headOf(world, pull),
+								headRefName: branchOf(pull),
+								headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
+								merged: pull.state === "MERGED",
+								mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+							},
+						},
+					});
+				}
+				if (query.includes("node(id: $id)")) {
+					const pull = world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
+					return Response.json({
+						data: { node: { removals: removalPage(pull, variables.since, variables.after) } },
+					});
+				}
+				if (query.includes("pullRequests(states: OPEN")) {
+					expect(variables.base).toBe("main");
+					return Response.json({
+						data: {
+							repository: {
+								ref: {
+									target: {
+										oid: world.origin ? git(world.origin, "rev-parse", "refs/heads/main") : BASE,
+									},
+								},
+								pullRequests: {
+									nodes: world.pulls.map((pull) => ({
+										id: `PR_${pull.number}`,
+										number: pull.number,
+										url: `https://github.com/upstream/project/pull/${pull.number}`,
+										title: `PR ${pull.number}`,
+										headRefOid: headOf(world, pull),
+										headRefName: branchOf(pull),
+										maintainerCanModify: false,
+										headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
+										mergeStateStatus: pull.mergeState ?? "CLEAN",
+										reviewDecision: pull.reviewDecision ?? null,
+										mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
+										autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+										labels: labelsOf(pull),
+										removals: removalPage(pull, variables.since, null),
+									})),
+									pageInfo: { hasNextPage: false, endCursor: null },
+								},
+							},
+						},
+					});
+				}
+				throw new Error(`unexpected query: ${query}`);
+			}
+			if (path === "/repos/upstream/project/actions/runs") {
+				const event = url.searchParams.get("event");
+				const sha = url.searchParams.get("head_sha");
+				const branch = url.searchParams.get("branch");
+				const created = url.searchParams.get("created");
+				if (event === "push") expect(branch).toBe("main");
+				const [from, to] = created ? created.split("..") : [undefined, undefined];
+				return Response.json({
+					workflow_runs: world.runs
+						.filter(
+							(run) =>
+								(!from || (run.created_at >= from && run.created_at <= to!)) &&
+								(!event || (run.event ?? "merge_group") === event) &&
+								(!sha || run.head_sha === sha) &&
+								(!branch || run.head_branch === branch),
+						)
+						.map(({ jobs: _, ...run }) => ({ status: "completed", ...run })),
+				});
+			}
+			const jobs = /^\/repos\/upstream\/project\/actions\/runs\/(\d+)\/jobs$/.exec(path);
+			if (jobs) {
+				// Two jobs a page, so a failing job past the first page is read only by following its link.
+				const run = world.runs.find((item) => item.id === Number(jobs[1]))!;
+				const page = Number(url.searchParams.get("page") ?? 1);
+				const more = run.jobs.length > page * 2;
+				return Response.json(
+					{
+						jobs: run.jobs.slice((page - 1) * 2, page * 2).map(({ log: _, ...job }) => ({
+							...job,
+							html_url: `https://github.com/upstream/project/actions/runs/${run.id}/job/${job.id}`,
+						})),
+					},
+					more ? { headers: { Link: `<https://api.github.com${path}?page=${page + 1}>; rel="next"` } } : {},
+				);
+			}
+			const logs = /^\/repos\/upstream\/project\/actions\/jobs\/(\d+)\/logs$/.exec(path);
+			if (logs) {
+				const job = world.runs.flatMap((run) => run.jobs).find((item) => item.id === Number(logs[1]));
+				const log = job?.log ?? world.checkLogs?.[Number(logs[1])];
+				return log === undefined ? new Response("missing", { status: 404 }) : new Response(log);
+			}
+			if (path === "/repos/upstream/project/pulls") {
+				if (init?.method === "POST") {
+					const { title, head, base, body } = JSON.parse(String(init.body));
+					expect(base).toBe("main");
+					const number = Math.max(...world.pulls.map((item) => item.number)) + 1;
+					const branch = head.replace(/^upstream:/, "");
+					world.pulls.push({
+						number,
+						head: headOf(world, { number, branch } as Pull),
+						branch,
+						title,
+						body,
+						removals: [],
+						enqueues: [],
+					});
+					return Response.json({ number, node_id: `PR_${number}` }, { status: 201 });
+				}
+				const head = url.searchParams.get("head");
+				return Response.json(
+					world.pulls
+						.filter((item) => `upstream:${branchOf(item)}` === head && (item.state ?? "OPEN") === "OPEN")
+						.map((item) => ({ number: item.number, node_id: `PR_${item.number}` })),
+				);
+			}
+			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
+			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
+			// A commit's tree and parents, from the upstream repository.
+			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
+			if (commit && world.origin) {
+				const [tree, ...parents] = git(world.origin, "rev-list", "--no-walk", "--format=%T %P", commit[1]!)
+					.split("\n")[1]!
+					.split(" ")
+					.filter(Boolean);
+				return Response.json({ sha: commit[1], tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
+			}
+			// A PR's files, from the upstream repository when the world has one.
+			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
+			if (compared) {
+				const [, base, head] = compared;
+				const from = world.origin ? git(world.origin, "merge-base", `refs/heads/${base}`, head!) : GROUP;
+				const changed = world.origin
+					? git(world.origin, "diff", "--name-only", "--no-renames", from, head!)
+					: "";
+				const files = changed
+					.split("\n")
+					.filter(Boolean)
+					.map((filename) => ({ filename }));
+				return Response.json({ merge_base_commit: { sha: from }, files });
+			}
+			const pullPath = /^\/repos\/upstream\/project\/pulls\/(\d+)$/.exec(path);
+			if (pullPath) {
+				const pull = world.pulls.find((item) => item.number === Number(pullPath[1]))!;
+				if (init?.method === "PATCH") pull.body = JSON.parse(String(init.body)).body;
+				return Response.json({
+					number: pull.number,
+					base: { repo: { id: 1 } },
+					head: { sha: headOf(world, pull), repo: { id: pull.fork === undefined ? 1 : 2 } },
+					body: pull.body ?? "",
+					user: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" },
+					author_association: pull.author?.association ?? "OWNER",
+				});
+			}
+			const comments = /^\/repos\/upstream\/project\/issues\/(\d+)\/comments$/.exec(path);
+			if (comments) {
+				const list = (world.comments[Number(comments[1])] ??= []);
+				if (init?.method === "POST") {
+					const comment = { user: { login: `${APP}[bot]` }, body: JSON.parse(String(init.body)).body };
+					const refused =
+						world.refuse?.findIndex((text) => `#${comments[1]} ${comment.body}`.includes(text)) ?? -1;
+					if (refused >= 0) {
+						world.refuse!.splice(refused, 1);
+						return Response.json({ message: "refused" }, { status: 422 });
+					}
+					list.push(comment);
+					return Response.json(comment, { status: 201 });
+				}
+				return Response.json(list);
+			}
+			const activity = /^\/repos\/upstream\/project\/activity$/.exec(path);
+			if (activity) {
+				const pull = world.pulls.find((item) => branchOf(item) === url.searchParams.get("ref"))!;
+				world.onActivity?.(pull);
+				return Response.json(world.unlisted?.includes(pull.number) ? [] : pushes(world, pull));
+			}
+			throw new Error(`unexpected request: ${path}`);
+		}) as typeof fetch,
+	};
+}
+
+const failedRun = (number: number, created: string, built = BUILT): Run => ({
+	id: 7,
+	name: "Check",
+	head_branch: `gh-readonly-queue/main/pr-${number}-${built}`,
+	head_sha: "e".repeat(40),
+	created_at: created,
+	conclusion: "failure",
+	jobs: [
+		{ id: 68, name: "fmt", status: "completed", conclusion: "success", log: "fine" },
+		{ id: 69, name: "build", status: "completed", conclusion: "skipped", log: "fine" },
+		{ id: 70, name: "lint", status: "completed", conclusion: "success", log: "fine" },
+		{
+			id: 71,
+			name: "test",
+			status: "completed",
+			conclusion: "failure",
+			steps: [
+				{ name: "Set up job", conclusion: "success" },
+				{ name: "just test", conclusion: "failure" },
+			],
+			log: "﻿2026-11-01T12:03:00.1234567Z running tests\n2026-11-01T12:04:00.1234567Z FAIL queue.test.ts\n",
+		},
+	],
+});
+
+test("a failed merge_group build is commented with its failing job's log and recorded for recovery", async () => {
+	const state = tempDir();
+	// The watcher put HEAD back in the queue in an earlier round of the maintainer's pick.
+	writeFileSync(
+		join(state, "retry-5.json"),
+		JSON.stringify({
+			pick: at(1),
+			heads: [HEAD],
+			retried: true,
+		}),
+	);
+	const github = world(
+		[
+			{
+				number: 5,
+				head: HEAD,
+				enqueues: [
+					{ createdAt: at(1), actor: "maintainer" },
+					// The App re-enqueuing that head continues the maintainer's pick.
+					{ createdAt: at(2), actor: APP },
+				],
+				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+			},
+		],
+		[failedRun(5, at(3)), { ...failedRun(5, at(6)), id: 8, conclusion: "success", jobs: [] }],
+	);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 5 failed_checks fix"]);
+
+	const [comment] = github.comments[5];
+	expect(github.comments[5]).toHaveLength(1);
+	expect(comment.body).toContain(`removed this pull request at ${HEAD} because its \`merge_group\` build failed`);
+	expect(comment.body).toContain("`Check / test`");
+	expect(comment.body).toContain("at step `just test`");
+	expect(comment.body).toContain("<pre>running tests\nFAIL queue.test.ts</pre>");
+	expect(comment.body).not.toContain("lint");
+	expect(comment.body).toContain(`<!-- quest-land: ${at(1)} removed R1 -->`);
+
+	const removal = readRemoval(state, 5)!;
+	expect(removal).toMatchObject({
+		event: "R1",
+		reason: "failed_checks",
+		verdict: "fix",
+		head: HEAD,
+		pick: { by: "maintainer", at: at(1) },
+		jobs: [{ workflow: "Check", name: "test", conclusion: "failure", step: "just test" }],
+	});
+	expect(removal.failure).toMatchObject({
+		plan: { repository: "upstream/project", base: { ref: "main", sha: BUILT } },
+		reason: "failed_checks",
+	});
+	expect(removal.failure!.plan.queue[0]).toMatchObject({ number: 5, head: HEAD, enabledAt: at(1) });
+	expect(readFileSync(removal.log, "utf8")).toContain("== Check / test: failure at step just test");
+	expect(readFileSync(removal.log, "utf8")).toContain("FAIL queue.test.ts");
+});
+
+test("a restart neither repeats nor misses a removal", async () => {
+	const state = tempDir();
+	const pull: Pull = {
+		number: 3,
+		head: HEAD,
+		enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+		removals: [{ id: "R1", createdAt: at(2), reason: "merge_conflict", actor: "github-merge-queue", before: null }],
+	};
+	const github = world([pull]);
+	github.now = Date.parse(at(3));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 3 merge_conflict fix"]);
+	expect(readRemoval(state, 3)!.failure).toMatchObject({
+		reason: "merge_conflict",
+		plan: { base: { sha: BASE } },
+	});
+
+	// A second daemon, as after a restart, finds nothing new.
+	github.now = Date.parse(at(4));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+
+	// Removals while the daemon was down, more than a page of them, are each handled once.
+	pull.enqueues.push({ createdAt: at(30), actor: "maintainer" });
+	pull.removals.push(
+		{ id: "R2", createdAt: at(40), reason: "manual", actor: "maintainer" },
+		{ id: "R3", createdAt: at(40), reason: "merged", actor: "github-merge-queue" },
+		{ id: "R4", createdAt: at(50), reason: "merge_conflict", actor: "github-merge-queue", before: null },
+	);
+	github.now = Date.parse(at(55));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		"removed 3 manual removed",
+		"removed 3 merge_conflict fix",
+	]);
+	expect(github.comments[3]).toHaveLength(3);
+	expect(github.comments[3][1].body).toContain("`maintainer` removed it");
+	expect(github.comments[3][1].body).toContain("A person's removal ends the pick");
+	expect(readRemoval(state, 3)).toMatchObject({ event: "R4", pick: { at: at(30) } });
+	expect(github.requests.some((request) => request.endsWith("/actions/runs"))).toBe(false);
+
+	github.now = Date.parse(at(56));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[3]).toHaveLength(3);
+});
+
+test("a removal GitHub shows late, after a newer one, is still handled once", async () => {
+	const state = tempDir();
+	const pull: Pull = {
+		number: 11,
+		head: HEAD,
+		enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+		removals: [{ id: "R2", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: null }],
+	};
+	const github = world([pull]);
+	github.now = Date.parse(at(6));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 11 merge_conflict fix"]);
+	pull.removals.unshift({ id: "R1", createdAt: at(3), reason: "manual", actor: "maintainer" });
+	github.now = Date.parse(at(7));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 11 manual removed"]);
+	// The record keeps the newer removal.
+	expect(readRemoval(state, 11)).toMatchObject({ event: "R2" });
+	github.now = Date.parse(at(8));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[11]).toHaveLength(2);
+	// Once a removal is out of every later pass's window, it is forgotten.
+	github.now = Date.parse(at(5)) + SETTLE + 2 * 60_000;
+	await watchPass(REPOSITORY, { state }, deps(github));
+	github.now += 60_000;
+	await watchPass(REPOSITORY, { state }, deps(github));
+	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).handled).toEqual({});
+});
+
+test("a comment already posted before a crash is not posted again", async () => {
+	const state = tempDir();
+	const github = world([
+		{
+			number: 4,
+			head: HEAD,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(2), reason: "merge_conflict", actor: "github-merge-queue", before: null },
+			],
+		},
+	]);
+	await watchPass(REPOSITORY, { state }, deps(github));
+	// The daemon died after commenting, before it recorded the removal as handled.
+	writeFileSync(join(state, "watch.json"), JSON.stringify({ since: at(0), handled: {} }));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 4 merge_conflict fix"]);
+	expect(github.comments[4]).toHaveLength(1);
+});
+
+test("a push since the removal ends the pick, and merges and the App's own removals say nothing", async () => {
+	const state = tempDir();
+	const github = world(
+		[
+			{
+				number: 6,
+				head: PUSHED,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+			},
+			{
+				number: 7,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: APP }],
+				removals: [
+					{ id: "R2", createdAt: at(2), reason: "manual", actor: APP },
+					{ id: "R3", createdAt: at(3), reason: "merged", actor: "github-merge-queue" },
+				],
+			},
+			{
+				number: 8,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R4", createdAt: at(2), reason: "queue_cleared", actor: "github-merge-queue" }],
+			},
+		],
+		[failedRun(6, at(3))],
+	);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		"removed 6 failed_checks pushed",
+		"removed 8 queue_cleared unrecognized",
+	]);
+	expect(github.comments[6][0].body).toContain(`Its head has moved to ${PUSHED} since`);
+	expect(github.comments[6][0].body).toContain("FAIL queue.test.ts");
+	expect(readRemoval(state, 6)!.failure).toBeUndefined();
+	expect(github.comments[7]).toBeUndefined();
+	expect(readRemoval(state, 7)).toBeUndefined();
+	expect(github.comments[8][0].body).toContain("because of `queue_cleared`");
+	expect(github.comments[8][0].body).toContain("does not recognize this reason");
+});
+
+test("a removal whose enqueued head GitHub has not listed waits, then ends the pick unfixed", async () => {
+	const state = tempDir();
+	const github = world(
+		[
+			{
+				number: 6,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+			},
+		],
+		[failedRun(6, at(3))],
+	);
+	github.unlisted = [6];
+	github.now = Date.parse(at(6));
+	// Not handled yet: no comment, no record, and the next pass reads it again.
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[6]).toBeUndefined();
+	expect(readRemoval(state, 6)).toBeUndefined();
+	github.now = Date.parse(at(14));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 6 failed_checks unknown"]);
+	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
+	expect(readRemoval(state, 6)!.failure).toBeUndefined();
+});
+
+test("a failed build with no failing job found, or a job with no log, still comments", async () => {
+	const state = tempDir();
+	const run = failedRun(9, at(3));
+	delete run.jobs.find((job) => job.name === "test")!.log;
+	const github = world(
+		[
+			{
+				number: 9,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+			},
+			{
+				number: 10,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R2", createdAt: at(5), reason: "checks_timed_out", actor: "github-merge-queue" }],
+			},
+		],
+		[
+			run,
+			{
+				...failedRun(10, at(2)),
+				id: 9,
+				conclusion: null,
+				jobs: [{ id: 90, name: "build", status: "in_progress", conclusion: null }],
+			},
+		],
+	);
+	await watchPass(REPOSITORY, { state }, deps(github));
+	expect(github.comments[9][0].body).toContain("GitHub has no log for this job: HTTP 404");
+	expect(github.comments[10][0].body).toContain("checks timed out");
+	expect(github.comments[10][0].body).toContain("`Check / build` ([job]");
+	expect(github.comments[10][0].body).toContain("in_progress.");
+	expect(readRemoval(state, 10)).toMatchObject({ verdict: "fix", jobs: [{ conclusion: "in_progress" }] });
+	expect(github.requests.filter((request) => request.includes("/actions/jobs/90/logs"))).toEqual([]);
+});
+
+test("a build GitHub cancelled past its time limit is its failing job, unless another job failed", async () => {
+	const state = tempDir();
+	// As on kixel-ai/rind#967: the only job ran into the hour limit, so GitHub reported it cancelled, not failed.
+	const timedOut = failedRun(11, at(3));
+	timedOut.jobs = [
+		{
+			id: 80,
+			name: "Build",
+			status: "completed",
+			conclusion: "cancelled",
+			steps: [
+				{ name: "Set up job", conclusion: "success" },
+				{ name: "Check and test", conclusion: "cancelled" },
+			],
+			log: "2026-11-01T12:03:00.1234567Z cargo test\n2026-11-01T13:03:00.1234567Z Terminate orphan process: pid (1) (cargo)\n",
+		},
+	];
+	// A failing job's fail-fast sibling is cancelled in its wake, and is no cause of its own.
+	const sibling = failedRun(12, at(3));
+	sibling.jobs.push({ id: 81, name: "slow", status: "completed", conclusion: "cancelled", log: "canceled" });
+	const github = world(
+		[11, 12].map((number) => ({
+			number,
+			head: HEAD,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [{ id: `R${number}`, createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+		})),
+		[timedOut, { ...sibling, id: 8 }],
+	);
+	await watchPass(REPOSITORY, { state }, deps(github));
+	expect(readRemoval(state, 11)).toMatchObject({
+		verdict: "fix",
+		jobs: [{ name: "Build", conclusion: "cancelled", step: "Check and test" }],
+	});
+	expect(github.comments[11][0].body).not.toContain("found no failing");
+	expect(github.comments[11][0].body).toContain("Terminate orphan process");
+	expect(readRemoval(state, 12)!.jobs).toMatchObject([{ name: "test", conclusion: "failure" }]);
+	expect(github.requests.filter((request) => request.includes("/actions/jobs/81/logs"))).toEqual([]);
+});
+
+test("the first pass reads removals from SETTLE before it, and forgets closed PRs", async () => {
+	const state = tempDir();
+	const pull: Pull = {
+		number: 2,
+		head: HEAD,
+		enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+		removals: [
+			{ id: "OLD", createdAt: at(1), reason: "manual", actor: "maintainer" },
+			{ id: "R1", createdAt: at(20), reason: "manual", actor: "maintainer" },
+		],
+	};
+	const github = world([pull]);
+	// The first pass reads back to SETTLE before it: R1, but not OLD.
+	github.now = Date.parse(at(20)) + SETTLE - 60_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 2 manual removed"]);
+	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).handled).toHaveProperty("2");
+	github.pulls = [];
+	await watchPass(REPOSITORY, { state }, deps(github));
+	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).handled).toEqual({});
+});
+
+test("an armed pick GitHub never queued is enqueued once ready, only at the head it was armed on", async () => {
+	const state = tempDir();
+	const armed = (number: number, extra: Partial<Pull> = {}): Pull => ({
+		number,
+		head: HEAD,
+		enqueues: [],
+		removals: [],
+		armed: at(2),
+		...extra,
+	});
+	const github = world([
+		// Its required checks still run: auto-merge waits for them.
+		armed(20, { mergeState: "BLOCKED" }),
+		// A writer pushed since auto-merge was armed, which ends the pick.
+		armed(21, {
+			head: PUSHED,
+			pushes: [
+				{ sha: HEAD, at: at(1) },
+				{ sha: PUSHED, at: at(3) },
+			],
+		}),
+		// GitHub queued it once armed; the queue's removal of it is the removal handler's.
+		armed(22, { mergeState: "UNSTABLE", enqueues: [{ createdAt: at(2), actor: "maintainer" }] }),
+		// Its required checks failed, or it conflicts: it needs /quest-iterate and a new pick.
+		armed(23, { mergeState: "BLOCKED" }),
+		armed(24, { mergeState: "DIRTY" }),
+		// GitHub has not listed the push of its head yet.
+		armed(25),
+		// In the queue already, or never armed.
+		armed(26, { queued: at(3) }),
+		// It lacks an approval its base requires, which auto-merge waits for; an admin's enqueue would bypass it.
+		armed(28, { reviewDecision: "REVIEW_REQUIRED" }),
+		{ number: 27, head: HEAD, enqueues: [], removals: [] },
+	]);
+	github.unlisted = [25];
+	github.now = Date.parse(at(4));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toEqual([]);
+
+	github.pulls[0].mergeState = "HAS_HOOKS";
+	github.unlisted = [];
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`enqueued 20 ${HEAD}`,
+		`enqueued 25 ${HEAD}`,
+	]);
+	expect(github.mutations).toEqual([`enqueuePullRequest 20 ${HEAD}`, `enqueuePullRequest 25 ${HEAD}`]);
+	// Queued now: nothing more to do.
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toHaveLength(2);
+});
+
+test("a queued or armed pick that draws a required reviewer's finding leaves the queue, once, and is not enqueued again, unless retargeted", async () => {
+	const state = tempDir();
+	const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+	const finding = {
+		reviews: page([
+			{
+				id: "r1",
+				url: "https://github.com/upstream/project/pull/30#pullrequestreview-1",
+				author: { __typename: "Bot", login: "rabbit" },
+				body: "[P1] Drops the last frame",
+				submittedAt: at(3),
+				commit: { oid: HEAD },
+			},
+		]),
+	};
+	const github = world([
+		{
+			number: 30,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			activity: finding,
+			requiredBy: { [HEAD]: ["rabbit[bot]"] },
+		},
+		{
+			number: 31,
+			head: HEAD,
+			enqueues: [],
+			removals: [],
+			armed: at(2),
+			mergeState: "BLOCKED",
+			activity: finding,
+			requiredBy: { [HEAD]: ["rabbit[bot]"] },
+		},
+		// Retargeted after the list read: another base's watcher owns it now.
+		{
+			number: 33,
+			head: HEAD,
+			enqueues: [],
+			removals: [],
+			armed: at(2),
+			base: "release",
+			activity: finding,
+			requiredBy: { [HEAD]: ["rabbit[bot]"] },
+		},
+		// The base requires only another account's check, so the reviewer is optional and its finding a suggestion.
+		{
+			number: 34,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			activity: finding,
+			requiredBy: { [HEAD]: ["ci[bot]"] },
+		},
+		// Nothing holds it.
+		{
+			number: 32,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+		},
+	]);
+	github.now = Date.parse(at(4));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`dequeued 30 ${HEAD} 1 signals`,
+		`disarmed 31 ${HEAD} 1 signals`,
+	]);
+	// The dequeue disarmed #30 already, which still gets its comment.
+	expect(github.mutations).toEqual(["dequeuePullRequest 30", "disablePullRequestAutoMerge 31"]);
+	expect(github.comments[30]).toHaveLength(1);
+	expect(github.comments[30][0].body).toContain(
+		`taking it out of the queue and disarming its auto-merge, since its head ${HEAD} is held by finding by rabbit[bot]: drops the last frame`,
+	);
+	expect(github.comments[30][0].body).toContain("<!-- quest land: unanswered_signal -->");
+	// Out of the queue and disarmed: the next pass leaves both alone.
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toHaveLength(2);
+	expect(github.comments[31]).toHaveLength(1);
+	expect(github.comments[33]).toBeUndefined();
+	expect(github.comments[34]).toBeUndefined();
+});
+
+test("a signaled pick leaves the queue even when GitHub refuses its comment, which a later pass posts", async () => {
+	const signaled = () =>
+		world([
+			{
+				number: 30,
+				head: HEAD,
+				enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+				removals: [],
+				armed: at(2),
+				queued: at(2),
+				requiredBy: { [HEAD]: ["rabbit[bot]"] },
+				activity: {
+					reviews: {
+						pageInfo: { hasNextPage: false, endCursor: null },
+						nodes: [
+							{
+								id: "r1",
+								url: "https://github.com/upstream/project/pull/30#pullrequestreview-1",
+								author: { __typename: "Bot", login: "rabbit" },
+								body: "[P1] Drops the last frame",
+								submittedAt: at(3),
+								commit: { oid: HEAD },
+							},
+						],
+					},
+				},
+			},
+		]);
+	let state = tempDir();
+	let github = signaled();
+	github.now = Date.parse(at(4));
+	github.refuse = ["#30 quest land watch: ended"];
+	const first = await watchPass(REPOSITORY, { state }, deps(github));
+	expect(first[0]).toBe(`dequeued 30 ${HEAD} 1 signals`);
+	expect(first[1]).toMatch(new RegExp(`^unsaid 30 ${HEAD}: `));
+	expect(first).toHaveLength(2);
+	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+	// A fast active pass 5s later waits out the 60s retry cooldown before retrying the refused comment.
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+	// Out of the queue now; once 60s elapse, the kept comment still goes, once.
+	github.now += IDLE_DELAY;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30]).toHaveLength(1);
+	expect(github.comments[30][0].body).toContain("<!-- quest land: unanswered_signal -->");
+	github.now += IDLE_DELAY;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30]).toHaveLength(1);
+	expect(github.mutations).toEqual(["dequeuePullRequest 30"]);
+
+	// A comment GitHub keeps refusing is set aside after three passes spaced at least 60s apart.
+	state = tempDir();
+	github = signaled();
+	github.now = Date.parse(at(4));
+	github.refuse = Array(4).fill("#30 quest land watch: ended");
+	expect((await watchPass(REPOSITORY, { state }, deps(github)))[1]).toMatch(/^unsaid 30 /);
+	github.now += 5_000;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	github.now += IDLE_DELAY;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([expect.stringMatching(/^unsaid 30 /)]);
+	github.now += IDLE_DELAY;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		expect.stringMatching(/^set aside the signal comment on 30 after 3 refusals: /),
+	]);
+	github.now += IDLE_DELAY;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+
+	// A kept comment whose PR closed is dropped unsaid.
+	state = tempDir();
+	github = signaled();
+	github.now = Date.parse(at(4));
+	github.refuse = ["#30 quest land watch: ended"];
+	await watchPass(REPOSITORY, { state }, deps(github));
+	github.pulls[0].state = "CLOSED";
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	github.pulls[0].state = undefined;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[30] ?? []).toHaveLength(0);
+});
+
+test("a refused enqueue of an armed pick is reported once and retried, and says nothing when GitHub queued it first", async () => {
+	const state = tempDir();
+	const github = world([
+		{ number: 30, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+		{ number: 31, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+	]);
+	github.now = Date.parse(at(4));
+	let refusing = true;
+	github.refuseEnqueue = (pull) => {
+		if (pull.number === 31) {
+			// GitHub moved it first, between the pass's read and its enqueue.
+			pull.queued = at(4);
+			return "Pull request is already in the merge queue";
+		}
+		return refusing ? "Pull request is not mergeable" : undefined;
+	};
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`refused 30 ${HEAD}: GitHub GraphQL error: Pull request is not mergeable`,
+	]);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toEqual([
+		`enqueuePullRequest 30 ${HEAD}`,
+		`enqueuePullRequest 31 ${HEAD}`,
+		`enqueuePullRequest 30 ${HEAD}`,
+	]);
+	refusing = false;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([`enqueued 30 ${HEAD}`]);
+	expect(JSON.parse(readFileSync(join(state, "watch.json"), "utf8")).refused).toEqual({});
+});
+
+test("an armed pick withdrawn, retargeted, or held while the pass reads it is not enqueued", async () => {
+	const state = tempDir();
+	const github = world([
+		{ number: 32, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+		{ number: 33, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+		{ number: 34, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+		// Held when the pass reads it, or once it does.
+		{ number: 35, head: HEAD, enqueues: [], removals: [], armed: at(2), labels: ["quest:active"] },
+		{ number: 36, head: HEAD, enqueues: [], removals: [], armed: at(2) },
+	]);
+	github.now = Date.parse(at(4));
+	github.onActivity = (pull) => {
+		if (pull.number === 32) pull.armed = undefined;
+		if (pull.number === 33) pull.base = "release";
+		// Disabled and armed again: a new pick, which the next pass weighs on its own.
+		if (pull.number === 34) pull.armed = at(3);
+		if (pull.number === 36) pull.labels = ["quest:active"];
+	};
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toEqual([]);
+
+	// The holds clear with the pick still armed at its head: the next pass enqueues it, with 34's new pick.
+	github.onActivity = undefined;
+	for (const pull of github.pulls.slice(3)) pull.labels = [];
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`enqueued 34 ${HEAD}`,
+		`enqueued 35 ${HEAD}`,
+		`enqueued 36 ${HEAD}`,
+	]);
+});
+
+test("the watcher's tokens ask for writes and pushes for workflows only when they carry one", () => {
+	expect(watchPermissions()).toEqual({
+		api: {
+			contents: "write",
+			pull_requests: "write",
+			actions: "read",
+			merge_queues: "write",
+			checks: "read",
+			statuses: "read",
+		},
+		push: { contents: "write", pull_requests: "write" },
+		pushWorkflows: { contents: "write", pull_requests: "write", workflows: "write" },
+		read: { contents: "read" },
+	});
+});
+
+test("a handback's summary ends at a word, never mid-sentence", () => {
+	const long = "the site shell stalled at 'waiting for the big garbage collector lock...' and was interrupted";
+	expect(clip(long, 50, ".")).toBe("the site shell stalled at 'waiting for the big…");
+	expect(clip("short.", 50, ".")).toBe("short.");
+	expect(clip("short", 50, ".")).toBe("short.");
+	expect(clip("a".repeat(60), 20)).toBe(`${"a".repeat(19)}…`);
+});
+
+/** A job log whose self-hosted runner `runner` warned of a full disk in its job-started hook, then failed before any step. */
+const brokenRunner = (runner: string) =>
+	[
+		"Current runner version: '2.338.2'",
+		`Runner name: '${runner}'`,
+		"Complete job name: Check / test",
+		"A job started hook has been configured by the self-hosted runner administrator",
+		"##[group]Run '/nix/store/x-ci-cache-gc.sh/bin/ci-cache-gc.sh'",
+		"shell: bash",
+		"##[endgroup]",
+		"[WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
+		"##[error]The runner has received a shutdown signal.",
+	].join("\n");
+
+test("only a job that failed before any workflow step, with its runner naming why, is a runner failure", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
+	expect(runnerFailure([job(brokenRunner("ci-1"))])).toEqual({
+		runner: "ci-1",
+		failure: "Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
+	});
+	expect(runnerFailure([job("Runner name: 'ci-2'\nwrite /home/runner/_diag: No space left on device")])).toEqual({
+		runner: "ci-2",
+		failure: "Check / test: write /home/runner/_diag: No space left on device",
+	});
+	// A job that reached a workflow step is a build failure, even after the hook warned or the runner hit a full disk.
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n##[group]Run just test\nFAIL queue.test.ts`)])).toBeUndefined();
+	expect(
+		runnerFailure([job("Runner name: 'ci-2'\nNo space left on device\n##[group]Run just test\nFAIL")]),
+	).toBeUndefined();
+	// So is a build with any such job beside the runner's, and a setup failure the runner names no cause for.
+	expect(runnerFailure([job(brokenRunner("ci-1")), job("##[group]Run just test\nFAIL")])).toBeUndefined();
+	expect(runnerFailure([job("Unable to resolve action `some/action@v9`")])).toBeUndefined();
+	// A filesystem error in a workflow step, a timed-out job's empty log, and a missing log are ambiguous.
+	expect(
+		runnerFailure([
+			job(
+				"Runner name: 'ci-1'\n##[group]Run just test\nwrite /tmp/x: No space left on device\nerror: Read-only file system",
+			),
+		]),
+	).toBeUndefined();
+	expect(runnerFailure([job("")])).toBeUndefined();
+	expect(runnerFailure([job("(GitHub has no log for this job: HTTP 404)")])).toBeUndefined();
+	expect(runnerFailure([])).toBeUndefined();
+	// A step that prints the hook's line is still a step: only the line right before the first group starts the hook.
+	expect(
+		runnerFailure([
+			job(
+				"Runner name: 'ci-1'\n##[group]Run echo\nA job started hook has been configured by the self-hosted runner administrator\n##[group]Run x\n[WARN ] forged\nENOSPC",
+			),
+		]),
+	).toBeUndefined();
+});
+
+/** A healthy runner's job-started hook, which ends with the hook's group-less output. */
+const healthyHook = [
+	"Runner name: 'ci-1'",
+	"A job started hook has been configured by the self-hosted runner administrator",
+	"##[group]Run '/hooks/started.sh'",
+	"shell: bash",
+	"##[endgroup]",
+	"disk ok",
+].join("\n");
+
+test("the runner's errors past its job-started hook, such as a container pull's, are not runner failures", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
+	// A container image a PR names may not exist, and its pull may fail for want of disk the image takes.
+	for (const error of [
+		"##[error]Docker pull failed with exit code 1",
+		"Error response from daemon: write /var/lib/docker/tmp: No space left on device",
+	])
+		expect(
+			runnerFailure([
+				job(
+					`${healthyHook}\n##[group]Checking docker version\n##[command]/usr/bin/docker pull ghcr.io/x/y\n${error}`,
+				),
+			]),
+		).toBeUndefined();
+	// The runner's own error after the hook's output, with no group between, is no evidence either.
+	expect(runnerFailure([job(`${healthyHook}\n##[error]Docker pull failed with exit code 1`)])).toBeUndefined();
+});
+
+test("a job-completed hook at the end of a setup-failed job is not a workflow step", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
+	const completed = [
+		"A job completed hook has been configured by the self-hosted runner administrator",
+		"##[group]Run '/hooks/completed.sh'",
+		"shell: bash",
+		"##[endgroup]",
+		"[WARN ] cleanup skipped",
+	].join("\n");
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n${completed}`)])).toEqual({
+		runner: "ci-1",
+		failure: "Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
+	});
+	// Its own output names no cause, since it runs after the failure.
+	expect(runnerFailure([job(`${healthyHook}\n${completed}`)])).toBeUndefined();
+	// A job that reached a workflow step is still a build failure, completed hook or not.
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n##[group]Run just test\nFAIL\n${completed}`)])).toBeUndefined();
+});
+
+test("failing jobs that do not fit the comment are counted instead", () => {
+	expect(jobsSection(["a".repeat(50), "b".repeat(50)], 1000)).toBe("a".repeat(50) + "b".repeat(50));
+	const cut = jobsSection(["a".repeat(500), "b".repeat(500), "c"], 800);
+	expect(cut).toBe(`${"a".repeat(500)}\n\n2 more failing jobs do not fit in this comment.`);
+	expect(cut.length).toBeLessThanOrEqual(800);
+});
+
+const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
+const bunfig = fileURLToPath(new URL("../../../bunfig.toml", import.meta.url));
+
+/** The launch quest, which every quest the PRs plan or finish blocks: the list they all edit. */
+const LAUNCH = (entries: string[]) =>
+	`# [S] Launch\n\n## Goal\n\nLaunch.\n\n## Required\n\n${entries.map((entry) => `- [${entry}](/quest/m0/${entry}.md)`).join("\n")}\n`;
+
+/** github.com's `upstream/project` on disk: main, and each PR's branch `branch-<n>`, also at `refs/pull/<n>/head`. */
+function upstream() {
+	const dir = tempDir();
+	const hub = join(dir, "github");
+	const origin = initRepository(join(hub, "upstream", "project.git"), { bare: true });
+	const work = initRepository(join(dir, "work"));
+	const commit = (files: Record<string, string | null>, message: string) => {
+		for (const [path, content] of Object.entries(files)) {
+			if (content === null) {
+				rmSync(join(work, path));
+				continue;
+			}
+			mkdirSync(join(work, path, ".."), { recursive: true });
+			writeFileSync(join(work, path), content);
+		}
+		git(work, "add", ".");
+		git(work, "commit", "--quiet", "-m", message);
+		return git(work, "rev-parse", "HEAD");
+	};
+	commit(
+		{
+			".gitattributes": "quest/** merge=quest\n",
+			"quest/README.md": "# Quests\n\n## Goal\n\nRoot.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nA milestone.\n",
+			"quest/m0/launch.md": LAUNCH(["a"]),
+			"quest/m0/a.md": "# [S] A\n\n## Goal\n\nA.\n",
+			"code.txt": "one\ntwo\nthree\n",
+		},
+		"base",
+	);
+	git(work, "push", "--quiet", origin, "HEAD:refs/heads/main");
+	const main = () => git(origin, "rev-parse", "refs/heads/main");
+	return {
+		hub,
+		origin,
+		main,
+		/** Open PR `number` on main as it is now. Returns its head. */
+		pull(number: number, files: Record<string, string>): string {
+			// The base may have moved on in the origin alone.
+			git(work, "fetch", "--quiet", origin, "refs/heads/main");
+			git(work, "checkout", "--quiet", "-B", `branch-${number}`, main());
+			const head = commit(files, `PR ${number}`);
+			git(
+				work,
+				"push",
+				"--quiet",
+				origin,
+				`${head}:refs/heads/branch-${number}`,
+				`${head}:refs/pull/${number}/head`,
+			);
+			return head;
+		},
+		/** A writer's push to PR `number`. */
+		push(number: number, files: Record<string, string>): string {
+			git(
+				work,
+				"checkout",
+				"--quiet",
+				"-B",
+				`branch-${number}`,
+				git(origin, "rev-parse", `refs/heads/branch-${number}`),
+			);
+			const head = commit(files, `more of PR ${number}`);
+			git(work, "push", "--quiet", origin, `${head}:refs/heads/branch-${number}`);
+			return head;
+		},
+		/** Land something else on main, deleting each file given as `null`. Returns the new base. */
+		advance(files: Record<string, string | null>): string {
+			git(work, "checkout", "--quiet", "-B", "main", main());
+			const head = commit(files, "advance main");
+			git(work, "push", "--quiet", origin, "HEAD:refs/heads/main");
+			return head;
+		},
+	};
+}
+
+describe("adaptive active-build polling", () => {
+	test("watchPass reports active while a PR is in GitHub's merge queue, and idle when clear", async () => {
+		const state = tempDir();
+		const github = world([{ number: 1, head: HEAD, removals: [], enqueues: [], queued: at(0) }]);
+		const active = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(active.state).toBe("active");
+		expect(active.inQueue).toBe(true);
+
+		github.pulls = [];
+		const idle = await runWatchPass(REPOSITORY, { state }, deps(github));
+		expect(idle.state).toBe("idle");
+		expect(idle.inQueue).toBe(false);
+	});
+
+	test("own-queue daemonLoop polls active builds every 5s with conditional 304s, wakes immediately on check completion, and respects rate-limit and error backoff", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("Fast land", { "fast.txt": "ok\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const delays: number[] = [];
+		const warnings: string[] = [];
+		const limits = new Map<string, RateLimit>();
+		const requests: { method: string; path: string; status: number; ifNoneMatch: string | null }[] = [];
+		const baseDeps = await forge.deps(watchPermissions(true).api);
+		const cache = memoryResponseCache();
+		let failNext = false;
+		let simulatedQuota: { remaining: number; limit: number } = { remaining: 4800, limit: 5000 };
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache,
+			now: () => clock,
+			warn: (line) => warnings.push(line),
+			sleep: async (ms) => {
+				delays.push(ms);
+				clock += ms;
+			},
+			fetch: (async (input, init) => {
+				const req = new Request(input, init);
+				const res = await baseDeps.fetch(input, init);
+				const headers = new Headers(res.headers);
+				headers.set("x-ratelimit-resource", "core");
+				headers.set("x-ratelimit-limit", String(simulatedQuota.limit));
+				headers.set("x-ratelimit-remaining", String(simulatedQuota.remaining));
+				headers.set("x-ratelimit-reset", String(Math.floor((clock + 3600_000) / 1000)));
+				recordRateLimit(limits, headers);
+				const url = new URL(req.url);
+				requests.push({
+					method: req.method,
+					path: url.pathname,
+					status: res.status,
+					ifNoneMatch: req.headers.get("if-none-match"),
+				});
+				return new Response(res.status === 304 ? null : await res.text(), {
+					status: res.status,
+					statusText: res.statusText,
+					headers,
+				});
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			warn: (line) => warnings.push(line),
+		});
+
+		let ticks = 0;
+		let graphqlBeforePolls = 0;
+		await daemonLoop(
+			async () => {
+				ticks++;
+				if (failNext) {
+					failNext = false;
+					throw new Error("simulated pass failure");
+				}
+				const result = await iteration();
+				forge.settle();
+				if (ticks === 1) {
+					// Tick 1: started build -> active, sleeps 5s.
+					expect(result).toBe("active");
+					const sha = queued(forge)!;
+					(forge.repo.commitRuns ??= {})[sha] = [];
+					graphqlBeforePolls = requests.filter((r) => r.path === "/graphql").length;
+					// Drop remaining quota to 20% before tick 2's poll so tick 2 backs off to 10s.
+					simulatedQuota = { remaining: 1000, limit: 5000 };
+				} else if (ticks === 2) {
+					// Tick 2: lightweight REST poll (200 with ETag), zero GraphQL calls; sleeps 10s due to 20% quota.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					simulatedQuota = { remaining: 4800, limit: 5000 };
+				} else if (ticks === 3) {
+					// Tick 3: conditional If-None-Match gets 304 Not Modified, zero GraphQL calls; sleeps 5s again.
+					expect(result).toBe("active");
+					expect(requests.filter((r) => r.path === "/graphql").length).toBe(graphqlBeforePolls);
+					const lastCheckRuns = requests.filter((r) => r.path.endsWith("/check-runs")).at(-1);
+					expect(lastCheckRuns?.status).toBe(304);
+					expect(lastCheckRuns?.ifNoneMatch).toBeTruthy();
+					// Now checks pass! Next tick wakes immediately to full pass and lands.
+					report(forge, "SUCCESS");
+				} else if (ticks === 4) {
+					// Tick 4: lightweight poll sees check completion -> immediately runs full pass -> lands -> immediate (0ms sleep)!
+					expect(result).toBe("immediate");
+					expect(warnings.some((w) => w.startsWith("landed 1 "))).toBe(true);
+				} else if (ticks === 5) {
+					// Tick 5: immediate post-land refresh pass -> queue is now empty -> idle (60s sleep)!
+					expect(result).toBe("idle");
+					// Trigger consecutive pass failures on ticks 6-7 to verify exponential backoff (1s, 2s).
+					failNext = true;
+				}
+				return result;
+			},
+			trackedDeps,
+			() => ticks >= 6,
+			() => activePollDelay(limits.values(), clock),
+		);
+		// The landing waits one settling pause for GitHub to mark the moved branch's PR merged.
+		expect(delays).toEqual([ACTIVE_MIN_DELAY, ACTIVE_MAX_DELAY, ACTIVE_MIN_DELAY, 500, IDLE_DELAY, 1000]);
+	});
+
+	test("own-queue daemon runs a safety-net full pass after 60s even when check state has not changed, and never skips an immediate post-land pass", async () => {
+		const { forge, queue } = queueSetup();
+		forge.pull("First", { "first.txt": "1\n" });
+		forge.pull("Second", { "second.txt": "2\n" });
+		let clock = Date.parse("2026-04-12T12:00:00Z");
+		const baseDeps = await forge.deps(watchPermissions(true).api);
+		let graphqlCount = 0;
+		const trackedDeps: GitHubDependencies = {
+			...baseDeps,
+			cache: memoryResponseCache(),
+			now: () => clock,
+			warn: () => {},
+			sleep: async () => {},
+			fetch: (async (input, init) => {
+				const url = new URL(new Request(input, init).url);
+				if (url.pathname === "/graphql") graphqlCount++;
+				return baseDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+		queue.token = async () => trackedDeps.token;
+		const iteration = createWatchIteration({
+			repository: FORGE_REPOSITORY,
+			base: "main",
+			state: queue.state,
+			probe: trackedDeps,
+			deps: trackedDeps,
+			ownDeps: trackedDeps,
+			queue,
+			warn: () => {},
+		});
+
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		const sha1 = queued(forge)!;
+		(forge.repo.commitRuns ??= {})[sha1] = [];
+		const afterFirstFull = graphqlCount;
+
+		// At +5s: lightweight REST probe only, zero GraphQL calls.
+		clock += 5_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBe(afterFirstFull);
+
+		// At +60s: safety-net full pass runs even though checks are unchanged.
+		clock += 55_000;
+		expect(await iteration()).toBe("active");
+		expect(graphqlCount).toBeGreaterThan(afterFirstFull);
+
+		clock += 5_000;
+		report(forge, "SUCCESS");
+		expect(await iteration()).toBe("immediate");
+		forge.settle();
+
+		// Immediate follow-up pass at +0ms must run a full pass (starting PR 2).
+		expect(await iteration()).toBe("active");
+		forge.settle();
+		expect(queued(forge)).toBeTruthy();
+	});
+});
+describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
+	beforeEach(() => {
+		// The merge driver runs `quest resolve` from PATH, as on the host.
+		const tools = tempDir();
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		chmodSync(join(tools, "quest"), 0o755);
+		stubEnv("PATH", `${tools}:${process.env.PATH}`);
+	});
+
+	function setup() {
+		const repo = upstream();
+		const state = tempDir();
+		const root = privateRepository(state);
+		configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
+		const context: Recovery = { root, token: async () => "token", read: readRemote };
+		return { repo, state, context };
+	}
+	test("a quest-file conflict is merged with the quest driver, and a code conflict is handed back", async () => {
+		const { repo, state, context } = setup();
+		const quests = repo.pull(3, {
+			"quest/m0/launch.md": LAUNCH(["a", "c"]),
+			"quest/m0/c.md": "# [S] C\n\n## Goal\n\nC.\n",
+		});
+		const code = repo.pull(4, { "code.txt": "one\nII\nthree\n" });
+		const failing = repo.pull(6, { "feature.txt": "new\n" });
+		const built = repo.main();
+		const base = repo.advance({
+			"quest/m0/launch.md": LAUNCH(["a", "b"]),
+			"quest/m0/b.md": "# [S] B\n\n## Goal\n\nB.\n",
+			"code.txt": "one\n2\nthree\n",
+		});
+		const conflict = (number: number, head: string, minute: number): Pull => ({
+			number,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{
+					id: `R${number}`,
+					createdAt: at(minute),
+					reason: "merge_conflict",
+					actor: "github-merge-queue",
+					before: head,
+				},
+			],
+			// Its checks run again on the merge: auto-merge waits for them.
+			mergeState: "BLOCKED",
+		});
+		const github = {
+			...world(
+				[
+					conflict(3, quests, 4),
+					conflict(4, code, 5),
+					{
+						number: 6,
+						head: failing,
+						enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+						removals: [
+							{
+								id: "R6",
+								createdAt: at(6),
+								reason: "failed_checks",
+								actor: "github-merge-queue",
+								before: failing,
+							},
+						],
+					},
+				],
+				[failedRun(6, at(3), built)],
+			),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(7));
+
+		const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const merged = git(repo.origin, "rev-parse", "refs/heads/branch-3");
+		expect(git(repo.origin, "show", merged + ":quest/m0/launch.md")).toBe(LAUNCH(["a", "b", "c"]).trim());
+		expect(git(repo.origin, "rev-parse", merged + "^1", merged + "^2").split("\n")).toEqual([quests, base]);
+		expect(out).toContain("requeued 3 " + merged);
+		expect(out).toContain("handback 4");
+		expect(out).toContain("handback 6");
+		expect(git(repo.origin, "rev-parse", "refs/heads/branch-4")).toBe(code);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+	});
+	for (const dangling of ["finished", "mistyped", "both"] as const) {
+		test(`a failed build's dangling link to a ${dangling} quest ${dangling === "finished" ? "is dropped by merging its base, without a model" : "is handed back"}`, async () => {
+			const { repo, state, context } = setup();
+			const target = dangling === "mistyped" ? "nope" : "a";
+			const head = repo.pull(5, {
+				"quest/m0/b.md": `# [S] B\n\n## Goal\n\nB, after [A](/quest/m0/${target}.md)${dangling === "both" ? " and [N](/quest/m0/nope.md)" : ""}.\n`,
+			});
+			const built = repo.advance({
+				"quest/m0/a.md": null,
+				"quest/m0/launch.md": "# [S] Launch\n\n## Goal\n\nLaunch.\n",
+			});
+			const run = failedRun(5, at(3), built);
+			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/b.md:5: link does not resolve: /quest/m0/${target}.md\n`;
+			const github = {
+				...world(
+					[
+						{
+							number: 5,
+							head,
+							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+							removals: [
+								{
+									id: "R5",
+									createdAt: at(5),
+									reason: "failed_checks",
+									actor: "github-merge-queue",
+									before: head,
+								},
+							],
+						},
+					],
+					[run],
+				),
+				origin: repo.origin,
+			};
+			github.now = Date.parse(at(6));
+
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (dangling === "finished") {
+				expect(out).toContain("requeued 5 " + merged);
+				expect(git(repo.origin, "show", merged + ":quest/m0/b.md")).not.toContain("/quest/m0/a.md");
+			} else {
+				expect(out).toContain("handback 5");
+				expect(merged).toBe(head);
+			}
+		});
+	}
+	test("a runner that fails before a PR's code runs requeues it unfixed once, and hands back a second failure", async () => {
+		const { repo, state, context } = setup();
+		const base = repo.main();
+		const heads = [5, 6, 7].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const github = { ...world([], []), origin: repo.origin };
+		const warnings: string[] = [];
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, context);
+		const drop = (number: number, minute: number, runner: string) => {
+			const pull = github.pulls.find((item) => item.number === number);
+			const removal = {
+				id: `R${minute}`,
+				createdAt: at(minute),
+				reason: "failed_checks",
+				actor: "github-merge-queue",
+				before: heads[number - 5],
+			};
+			if (pull) {
+				pull.queued = undefined;
+				pull.removals.push(removal);
+			} else
+				github.pulls.push({
+					number,
+					head: heads[number - 5],
+					enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
+					removals: [removal],
+				});
+			const run = failedRun(number, at(minute - 2), base);
+			run.jobs[3].log = brokenRunner(runner);
+			github.runs.push({
+				...run,
+				id: minute,
+				jobs: run.jobs.map((job) => ({ ...job, id: job.id + minute * 10 })),
+			});
+			github.now = Date.parse(at(minute + 1));
+		};
+		drop(5, 10, "ci-1");
+
+		expect(await watch()).toEqual(["removed 5 failed_checks fix", "requeued 5 " + heads[0]]);
+		drop(5, 20, "ci-1");
+		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
+		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
+	});
+	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
+	const GENERATED = {
+		"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n',
+		lock: "1\n",
+		"nix/hash": "1\n",
+	};
+	/** PR 5's passing `quest review` status on `head`, as a writer sets it. */
+	function reviewed(repo: ReturnType<typeof upstream>, head: string) {
+		const target = reviewTarget(
+			{ owner: "upstream", repo: "project" },
+			git(repo.origin, "merge-base", "refs/heads/main", head),
+			head,
+		);
+		return {
+			[head]: [
+				{
+					state: "SUCCESS",
+					description: "Review: passed",
+					targetUrl: target,
+					createdAt: at(0),
+					creator: { __typename: "User", login: "maintainer" },
+				},
+			],
+		};
+	}
+
+	test("a conflict only in [land.generated] files is regenerated with no agent, and the PR's review carries", async () => {
+		const { repo, state, context } = setup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, {
+			lock: "2\n",
+			"nix/hash": "2\n",
+			// Protected, so only the carried review lands it.
+			".github/workflows/ci.yml": "new\n",
+			// The PR's own command never runs: only the base's manifest counts.
+			"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "echo pwned > nix/hash"]\n',
+		});
+		const base = repo.advance({ "nix/hash": "base\n", "other.txt": "base\n" });
+		const pull: Pull = {
+			number: 5,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [
+				{ id: "R1", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: head },
+			],
+			mergeState: "BLOCKED",
+		};
+		const github = { ...world([pull]), origin: repo.origin };
+		github.reviews = reviewed(repo, head);
+		github.now = Date.parse(at(6));
+
+		context.generator = join(state, "generator");
+		writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+		const result = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+		expect(result).toEqual(["removed 5 merge_conflict fix", "requeued 5 " + fixed()]);
+		// The watcher's own commit merges the base into the reviewed head, regenerated from the merged lockfile.
+		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([head, base]);
+		expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
+		expect(git(repo.origin, "show", `${fixed()}:other.txt`)).toBe("base");
+		expect(github.mutations).toEqual([`enablePullRequestAutoMerge 5 ${fixed()}`]);
+
+		const first = fixed();
+		// The base moves again, conflicting in the regenerated file: the watcher regenerates its own regeneration, and
+		// the reviewed head's pass still carries through both.
+		const newer = repo.advance({ "nix/hash": "newer\n" });
+		// GitHub's auto-merge enqueues the armed head as the App that armed it.
+		pull.enqueues.push({ createdAt: at(15), actor: APP });
+		pull.armed = undefined;
+		pull.removals.push({
+			id: "R2",
+			createdAt: at(20),
+			reason: "merge_conflict",
+			actor: "github-merge-queue",
+			before: first,
+		});
+		github.now = Date.parse(at(21));
+
+		const next = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(next).toContain("requeued 5 " + fixed());
+		expect(git(repo.origin, "rev-parse", fixed() + "^1", fixed() + "^2").split("\n")).toEqual([first, newer]);
+		expect(carriedBy(state, 5, fixed())).toEqual({ heads: [head, first], picked: at(1) });
+	});
+});

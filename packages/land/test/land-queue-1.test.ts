@@ -1,49 +1,28 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { authenticatedRead } from "../packages/cli/src/land-git";
-import { enqueue, MergeWorktree } from "../packages/cli/src/land";
-import { GitHub } from "../packages/core/src/github/client";
-import { gitAuthentication } from "../packages/core/src/github/git-auth";
-import {
-	carriedBy,
-	REQUEUE_LIMIT,
-	historyPath,
-	saveRound,
-	type Round,
-	stopReason,
-	stopRule,
-} from "../packages/cli/src/land-fixer";
-import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../packages/cli/src/land-queue";
-import { pin, QUEUE_CHECK } from "../packages/core/src/github/land";
-import { memoryResponseCache } from "../packages/cli/src/land-daemon";
+import { authenticatedRead } from "../src/land-git";
+import { enqueue } from "../../cli/src/land";
+import { MergeWorktree } from "../src/land";
+
+import { GitHub } from "../../core/src/github/client";
+import { gitAuthentication } from "../../core/src/github/git-auth";
+import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
+import { pin, QUEUE_CHECK } from "../../core/src/github/land";
+import { memoryResponseCache } from "../src/land-daemon";
 import { REPOSITORY } from "./land-shared";
-import { readRemoval } from "../packages/cli/src/land-watch-fix";
-import type {} from "../packages/cli/src/land-watch-fix";
+import { readRemoval } from "../src/land-recovery";
 import { createHash } from "node:crypto";
-import { tempDir } from "./fixture";
-import { stubEnv, unstubAllEnvs } from "./stubs";
-import { databaseId, type Pull } from "./github";
-import {
-	git,
-	QUEST,
-	LAUNCH,
-	Forge,
-	fixerFixture,
-	fixedScript,
-	members,
-	queued,
-	report,
-	shown,
-	queueSetup,
-	questOnPath,
-} from "./land-shared";
-import { queueReporter } from "../packages/cli/src/land-events";
+import { tempDir } from "../../../test/fixture";
+import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
+import { databaseId, type Pull } from "../../../test/github";
+import { git, QUEST, LAUNCH, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
+import { queueReporter } from "../src/land-events";
 
 questOnPath();
 
@@ -119,143 +98,6 @@ describe.skipIf(process.platform === "win32")("private repository reads", () => 
 });
 
 /** GitHub's refusal of an App push that changes a workflow, as a pre-receive hook on every local remote. */
-function refuseWorkflows(forge: Forge): void {
-	const hook = join(forge.origin, "hooks", "pre-receive");
-	writeFileSync(
-		hook,
-		`#!/bin/sh
-while read -r old new ref; do
-	if [ -n "$(git diff --name-only "$old" "$new" -- .github/workflows)" ]; then
-		echo "refusing to allow a GitHub App to create or update workflow without workflows permission" >&2
-		exit 1
-	fi
-done
-`,
-		{ mode: 0o755 },
-	);
-}
-
-test.skipIf(process.platform === "win32")("hands back a fix whose workflow push GitHub refuses", async () => {
-	const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
-	await fixture.finished;
-	refuseWorkflows(fixture.forge);
-	expect(await fixture.collect()).toEqual(["handback 1"]);
-	expect(fixture.forge.comment(1)).toContain("without workflows permission");
-	expect(fixture.pull.head).toBe(fixture.head);
-});
-
-describe("land fixer stop rules", () => {
-	const round = (outcome: Round["outcome"], failure = "test a"): Round => ({
-		job: `job-${outcome}-${failure}`,
-		outcome,
-		before: "h",
-		failure,
-	});
-	test("keeps going while each round changes something", () => {
-		expect(stopRule([], round("fixed"))).toBeUndefined();
-		// A conflict on a moved base is a new failure; so is another test failing after a fix.
-		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b2"))).toBeUndefined();
-		expect(stopRule([round("fixed", "test a")], round("fixed", "test b"))).toBeUndefined();
-		// Only right after a fix: a failure fixed two rounds back may recur.
-		expect(
-			stopRule([round("fixed", "test a"), round("fixed", "test b")], round("fixed", "test a")),
-		).toBeUndefined();
-		// A fixer's own handback needs no rule.
-		expect(stopRule([round("fixed")], round("handback"))).toBeUndefined();
-	});
-	test("hands back a round with no new commit for a failure that isn't flaky", () => {
-		expect(stopRule([], round("unchanged"))).toBe("unchanged");
-	});
-	test("hands back the failure a fix addressed recurring right after it, through flaky rounds", () => {
-		expect(stopRule([round("fixed")], round("fixed"))).toBe("repeated");
-		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b1"))).toBe("repeated");
-		expect(stopRule([round("fixed"), round("flaky", "test b")], round("fixed"))).toBe("repeated");
-		expect(stopRule([round("fixed")], round("flaky"))).toBe("repeated");
-		// A signature recorded with quoting, as before results were normalized, still matches.
-		expect(stopRule([round("fixed", "just  test: `a`")], round("fixed", "just test: a"))).toBe("repeated");
-	});
-	test("hands back the third flaky round in a row, which a fix in between resets", () => {
-		const flaky = (count: number) => Array.from({ length: count }, (_, index) => round("flaky", `test ${index}`));
-		expect(stopRule(flaky(REQUEUE_LIMIT - 2), round("flaky", "test x"))).toBeUndefined();
-		expect(stopRule(flaky(REQUEUE_LIMIT - 1), round("flaky", "test x"))).toBe("requeued");
-		expect(
-			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
-		).toBeUndefined();
-	});
-	test("exempts parked rounds while counting flaky and unparked base re-enqueues", () => {
-		const rounds = [round("base"), round("parked"), round("flaky")];
-		expect(stopRule(rounds, round("parked"))).toBeUndefined();
-		expect(stopRule(rounds, round("base"))).toBe("requeued");
-		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("parked")], round("fixed"))).toBe("repeated");
-		expect(stopReason("requeued", round("base"))).toContain(
-			"the failure still reproduces on a recently tested base commit",
-		);
-		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
-	});
-	test("exempts [land.generated] rounds, which ran no model, so the fixer still gets its round", () => {
-		expect(stopRule([round("generated")], round("fixed"))).toBeUndefined();
-		expect(stopRule([round("generated")], round("unchanged"))).toBe("unchanged");
-		expect(stopRule([round("fixed")], round("generated"))).toBeUndefined();
-		expect(stopRule([round("fixed"), round("generated")], round("fixed"))).toBe("repeated");
-		expect(stopRule([round("flaky"), round("generated"), round("flaky")], round("flaky"))).toBe("requeued");
-	});
-	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
-		expect(stopRule([], round("environment"))).toBeUndefined();
-		expect(stopRule([round("flaky")], round("environment"))).toBeUndefined();
-		// Runner rounds neither count toward nor break a flaky streak.
-		expect(stopRule([round("flaky"), round("environment")], round("flaky", "test b"))).toBeUndefined();
-		expect(stopRule([round("flaky"), round("environment"), round("flaky")], round("flaky"))).toBe("requeued");
-		// A second runner failure in the pick, even after other rounds, backs it off.
-		expect(stopRule([round("environment"), round("fixed", "test b")], round("environment"))).toBe("environment");
-		// A runner verdict on the step a fix just addressed is still the runner's, with its one retry.
-		expect(stopRule([round("fixed")], round("environment"))).toBeUndefined();
-		expect(stopReason("environment", round("environment", "Check / test: No space left on device"))).toBe(
-			"stop rule (runner environment): the runner's environment failed it again after one retry, last at Check / test: No space left on device",
-		);
-	});
-});
-
-test("a fixed head carries the heads its pick's rounds replaced", () => {
-	const state = tempDir();
-	const round = (job: string, before: string, after?: string, pin?: string): Round => ({
-		job,
-		outcome: after ? "fixed" : "handback",
-		before,
-		failure: "f",
-		...(after ? { after } : {}),
-		...(pin ? { pin } : {}),
-	});
-	const pick = "2026-11-10T17:00:00Z";
-	expect(carriedBy(state, 5, "b")).toBeUndefined();
-	let record = saveRound(state, 5, { pick, rounds: [] }, round("1", "m", "b", "a"));
-	record = saveRound(state, 5, record, round("2", "b", "c"));
-	expect(carriedBy(state, 5, "b")).toEqual({ heads: ["m", "a"], picked: pick });
-	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
-	// A head no round put back, such as a writer's push, carries nothing.
-	expect(carriedBy(state, 5, "d")).toBeUndefined();
-	// A handback that drops `after`, even re-saving the round that set it, and the history's end leave it.
-	record = saveRound(state, 5, record, round("2", "b"));
-	rmSync(historyPath(state, 5));
-	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
-	// A later pick of the carried head keeps the earlier pick's time and heads, and never rewrites the record.
-	const later = "2026-11-11T17:00:00Z";
-	record = saveRound(state, 5, { pick: later, rounds: [] }, round("3", "c", "e"));
-	expect(carriedBy(state, 5, "e")).toEqual({ heads: ["m", "a", "b", "c"], picked: pick });
-	saveRound(state, 5, { pick: later, rounds: [] }, round("4", "x", "c"));
-	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
-	// A gate merge on a carried head, whether fixed again or requeued unchanged, keeps its pin's carry.
-	saveRound(state, 5, { pick: later, rounds: [] }, round("7", "m2", "n", "e"));
-	saveRound(state, 5, { pick: later, rounds: [] }, round("8", "m3", "m3", "e"));
-	expect(carriedBy(state, 5, "n")).toEqual({ heads: ["m", "a", "b", "c", "m2", "e"], picked: pick });
-	expect(carriedBy(state, 5, "m3")).toEqual({ heads: ["m", "a", "b", "c", "e"], picked: pick });
-	// An unchanged requeue carries nothing new, and a pick that is not a time cannot bound decisions.
-	saveRound(state, 5, { pick, rounds: [] }, round("5", "f", "f"));
-	saveRound(state, 5, { pick: "f".repeat(40), rounds: [] }, round("6", "g", "h"));
-	expect(carriedBy(state, 5, "f")).toBeUndefined();
-	expect(carriedBy(state, 5, "h")).toBeUndefined();
-});
-
 describe("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("at --batch-size 1 tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
@@ -496,18 +338,19 @@ describe("the watcher's own queue", () => {
 		expect(pull.autoMerge).toEqual(pick);
 	});
 
-	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for the land fixer", async () => {
+	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for recovery", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		forge.pull("Two", { "two.txt": "2\n" });
 		const base = forge.main();
 		await pass();
 		report(forge, "FAILURE", "error: one.test failed\n");
-		expect(await pass()).toEqual(["removed 1", "building 2"]);
+		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(one.landing).toBe(false);
-		expect(forge.comment(1)).toContain("the queue removed this pull request at");
-		expect(forge.comment(1)).toContain("because its queue build failed (`failed_checks`)");
-		expect(forge.comment(1)).toContain("error: one.test failed");
+		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("the queue removed this pull request at");
+		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("because its queue build failed (`failed_checks`)");
+		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("error: one.test failed");
+		expect(forge.comment(1)).toContain("handed back to the author");
 		const removal = readRemoval(queue.state, 1)!;
 		expect(removal.verdict).toBe("fix");
 		expect(removal.jobs.map((job) => [job.name, job.step])).toEqual([["Build", "Test"]]);
@@ -523,12 +366,8 @@ describe("the watcher's own queue", () => {
 		const base = forge.main();
 		await pass();
 		report(forge, "SUCCESS");
-		const run = forge.repo.actionRuns![0]!;
-		run.status = "in_progress";
-		run.conclusion = null;
-		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued", conclusion: null });
 		intercept.push((url) => {
-			if (!url.includes("/actions/runs/1/jobs?")) return;
+			if (!url.includes("/actions/runs?head_sha=")) return;
 			one.landing = false;
 			delete one.autoMerge;
 		});
@@ -538,7 +377,7 @@ describe("the watcher's own queue", () => {
 	});
 
 	test.each([true, false])("clearing a candidate spares post only when build finished (%s)", async (finished) => {
-		const { forge, queue, pass } = setup({ timeout: 30 });
+		const { forge, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		report(forge, null);
@@ -549,8 +388,6 @@ describe("the watcher's own queue", () => {
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(run.conclusion).toBe(finished ? null : "cancelled");
-		const { lastGreen } = JSON.parse(readFileSync(join(queue.state, "base-parking.json"), "utf8"));
-		expect(lastGreen.workflows).toEqual(finished ? [42, 1] : [1]);
 	});
 
 	test("a build past its timeout is dropped, and its runs cancelled", async () => {
@@ -559,7 +396,7 @@ describe("the watcher's own queue", () => {
 		await pass();
 		report(forge, null);
 		expect(await pass(29)).toEqual([]);
-		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 	});
@@ -573,7 +410,7 @@ describe("the watcher's own queue", () => {
 		forge.repo.actionRuns![0].status = "queued";
 		expect(await pass(29)).toEqual([]);
 		expect(readBuild(queue.state).lost).toBeUndefined();
-		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
@@ -586,7 +423,7 @@ describe("the watcher's own queue", () => {
 		forge.repo.commitRuns![queued(forge)!] = [
 			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
 		];
-		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
@@ -630,7 +467,7 @@ describe("the watcher's own queue", () => {
 		expect(await pass(at)).toEqual(["stalled 1"]);
 		expect(warnings.join("\n")).toContain("GitHub Actions created no workflow run");
 		expect(shown(forge)[1]).toBe("in_progress Stalled: no workflow run");
-		// Past the timeout, with no run to blame, the pick stays and the fixer gets nothing.
+		// Past the timeout, with no run to blame, the pick stays and no repair starts.
 		expect(await pass(at + 120)).toEqual([]);
 		expect(warnings.filter((line) => line.includes("stalled"))).toHaveLength(1);
 		expect(readRemoval(queue.state, 1)).toBeUndefined();
@@ -638,7 +475,7 @@ describe("the watcher's own queue", () => {
 		report(forge, null);
 		expect(await pass(at + 121)).toEqual(["recovered 1"]);
 		expect(await pass(at + 150)).toEqual([]);
-		expect(await pass(at + 151)).toEqual(["removed 1"]);
+		expect(await pass(at + 151)).toEqual(["removed 1", "requeued 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
@@ -667,9 +504,9 @@ describe("the watcher's own queue", () => {
 		const { forge, queue, pass } = setup();
 		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
 		forge.advance({ "code.txt": "one\n2\nthree\n" });
-		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
-		expect(forge.comment(1)).toContain(`because it conflicts with`);
+		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain(`because it conflicts with`);
 		expect(queued(forge)).toBeNull();
 	});
 
@@ -704,9 +541,9 @@ describe("the watcher's own queue", () => {
 		// GitHub runs no PR workflow on a conflicting head, so its required check never reports.
 		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
 		forge.advance({ "code.txt": "one\n2\nthree\n" });
-		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
-		expect(forge.comment(1)).toContain("because it conflicts with");
+		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("because it conflicts with");
 		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue" });
 		expect(await pass()).toEqual([]);
 		expect(queued(forge)).toBeNull();
@@ -844,7 +681,7 @@ describe("the watcher's own queue", () => {
 		);
 		await expect(pass()).rejects.toThrow();
 		expect(one.landing).toBe(false);
-		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
 		expect(await pass()).toEqual([]);
 		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(
 			1,

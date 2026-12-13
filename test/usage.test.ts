@@ -1,3 +1,4 @@
+import { fixes, ranModel } from "../packages/cli/src/usage";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -5,8 +6,6 @@ import { delimiter, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { implementer } from "../packages/cli/src/models-record";
-import { ranModel } from "../packages/cli/src/land-fix";
-import { fixes } from "../packages/cli/src/land-fixer";
 import type { Round, Tally } from "../packages/cli/src/review";
 import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
 import { reviewRecord } from "./review-body";

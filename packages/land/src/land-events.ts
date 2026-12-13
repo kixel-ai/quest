@@ -5,7 +5,7 @@ import {
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-core/core";
-import { ingestTarget } from "./tokens";
+import { ingestTarget } from "../../cli/src/tokens";
 
 /**
  * Report observed transitions without making queue progress depend on the visibility server. `repositoryId` reads the

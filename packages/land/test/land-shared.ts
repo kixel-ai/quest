@@ -1,5 +1,5 @@
 // The fake GitHub and local git repositories the `quest land` test files share, standing in for github.com,
-// with real squash and merge commits behind the fake merge API. test/land.test.ts, land-fixer, and land-queue-*
+// with real squash and merge commits behind the fake merge API. test/land.test.ts, and land-queue-*
 // are one suite split so `bun test --parallel` runs its files in separate workers.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -9,22 +9,19 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, expect } from "bun:test";
 
-import { track } from "./fixers";
-import { stubEnv } from "./stubs";
-import { type Pull, type World, fakeGitHub } from "./github";
-import { type GitHubDependencies } from "../packages/core/src/github/client";
-import { type Target } from "../packages/cli/src/land";
-import { pin } from "../packages/core/src/github/land";
-import { candidateBranch, type OwnQueue, ownPass } from "../packages/cli/src/land-queue";
-import { QUEUE_CHECK } from "../packages/core/src/github/land";
-import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
+import { stubEnv } from "../../../test/stubs";
+import { type Pull, type World, fakeGitHub } from "../../../test/github";
+import { type GitHubDependencies } from "../../core/src/github/client";
+import { type Target } from "../src/land";
+import { pin } from "../../core/src/github/land";
+import { candidateBranch, type OwnQueue, ownPass } from "../src/land-queue";
+import { QUEUE_CHECK } from "../../core/src/github/land";
 
-export { eventFile } from "./fixture";
+import { GIT_SETTINGS, configure, initRepository, readRemote, template, tempDir } from "../../../test/fixture";
 
-export const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+export const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
 
-export const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
+export const bunfig = fileURLToPath(new URL("../../../bunfig.toml", import.meta.url));
 
 export const REPOSITORY = { owner: "upstream", repo: "project" };
 
@@ -459,104 +456,6 @@ export class Forge {
 	}
 }
 
-/** A fake agent reached through the real container payload, with no model or GitHub access. */
-/**
- * A pick the watcher's own queue drops for a failed build, or with `conflict` for a code conflict
- * before any build, with the fixer running `script` as its agent through `quest land fix`.
- */
-export async function fixerFixture(
-	script: string,
-	options: {
-		fork?: boolean;
-		conflict?: boolean;
-		blocked?: boolean;
-		raw?: boolean;
-		// The host's launcher: its output is a pipe that a slower reader drains.
-		pipe?: boolean;
-		// The base the fixer merges already changed a workflow.
-		workflowBase?: boolean;
-		// A line the wrapper prints before the agent starts, as the host's does when its launcher admits the job.
-		admitted?: string;
-		// The wrapper's path names nothing, as after a host rebuild removed it.
-		missing?: boolean;
-	} = {},
-) {
-	const { forge, queue, pass } = queueSetup();
-	const pull = forge.pull(
-		"Fix me",
-		{ "code.txt": "one\nII\nthree\n" },
-		options.fork ? { contributor: "outside", edits: false } : {},
-	);
-	const head = pull.head!;
-	if (options.conflict) forge.advance({ "code.txt": "one\n2\nthree\n" });
-	if (options.workflowBase) forge.advance({ ".github/workflows/alert.yml": "on: push\n" });
-	const tools = tempDir();
-	const fifo = join(tools, "release");
-	if (options.blocked) execFileSync("mkfifo", [fifo]);
-	const agent = join(tools, "agent");
-	writeFileSync(
-		agent,
-		`#!/bin/sh
-set -eu
-cat > /dev/null
-[ -z "\${GH_TOKEN-}" ]
-[ -z "\${GITHUB_TOKEN-}" ]
-[ -z "\${QUEST_LAND_KEY-}" ]
-[ -z "\${CREDENTIALS_DIRECTORY-}" ]
-${options.blocked ? `printf ready > '${tools}/ready'; read -r release < '${fifo}'` : ""}
-${script}
-`,
-		{ mode: 0o755 },
-	);
-	const wrapper = join(tools, "wrapper");
-	writeFileSync(
-		wrapper,
-		`#!/bin/sh
-set -eu
-[ "$#" = 2 ]
-[ -z "\${HOME-}" ]
-[ -z "\${GH_TOKEN-}" ]
-[ -z "\${GITHUB_TOKEN-}" ]
-[ -z "\${QUEST_LAND_KEY-}" ]
-[ -z "\${CREDENTIALS_DIRECTORY-}" ]
-${options.admitted === undefined ? "" : `printf '%s\\n' '${options.admitted}' >&2`}
-${options.raw ? `exec '${agent}' "$@"` : options.pipe ? `quest land fix --agent '${agent}' --agent-arg=- "$@" 2>&1 | { sleep 1; cat; }` : `exec quest land fix --agent '${agent}' --agent-arg=- "$@"`}
-`,
-		{ mode: 0o755 },
-	);
-	const fix: FixContext = {
-		root: queue.root,
-		fixer: track(options.missing ? join(tools, "missing") : wrapper),
-		jobs: 1,
-		effort: "medium",
-		tags: [],
-		branches: [],
-		timeout: 60,
-		token: queue.token,
-		read: readRemote,
-	};
-	const base = forge.main();
-	const finished = eventFile(queue.state, (name) => name.endsWith(".exit"));
-	const ready = options.blocked ? eventFile(tools, (name) => name === "ready") : undefined;
-	if (!options.conflict) {
-		expect(await pass(0, fix)).toEqual(["building 1"]);
-		report(forge, "FAILURE", "FAIL gate check\n");
-	}
-	expect(await pass(0, fix)).toContain("fixing 1");
-	const jobs = () => readdirSync(queue.state).filter((name) => /^watch-job-.*\.json$/.test(name));
-	/** One pass `minutes` after the fixer started, which collects it once it finished. */
-	const collect = (minutes = 0) => pass(minutes, fix);
-	return { forge, pull, head, base, queue, finished, ready, fifo, jobs, collect, wrapper };
-}
-
-export const fixedScript = (path = "code.txt") => `git checkout -q pr-1
-git merge --no-ff --no-commit base || test -n "$(git ls-files -u)"
-printf 'one\nII and 2\nthree\n' > '${path}'
-git add '${path}'
-git commit -qm 'mechanical conflict resolution'
-head=$(git rev-parse HEAD)
-printf '[{"number":1,"action":"fixed","head":"%s","reason":"preserve both conflict sides"}]' "$head" > quest-land-result.json`;
-
 /** The candidate the own queue pushed, if its branch exists. */
 export function queued(forge: Forge): string | null {
 	return readRefs(forge.origin).get(`refs/heads/${candidateBranch("main")}`) ?? null;
@@ -649,7 +548,7 @@ export function queueSetup(
 	/** Called as the queue asks for a push or merge token, before it gets one. */
 	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
-	const pass = async (minutes = 0, fix?: FixContext) => {
+	const pass = async (minutes = 0) => {
 		const forged = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
 		const deps: GitHubDependencies = {
 			...forged,
@@ -678,8 +577,8 @@ export function queueSetup(
 			latest = workflows;
 			return (await forge.deps(workflows ? { workflows: "write" } : {})).token;
 		};
-		if (fix) fix.token = queue.token;
-		const result = await ownPass(REPOSITORY, "main", queue, deps, fix);
+
+		const result = await ownPass(REPOSITORY, "main", queue, deps);
 		forge.settle();
 		// GitHub knows the pushed candidate, with no checks until the workflow reports them.
 		const sha = queued(forge);

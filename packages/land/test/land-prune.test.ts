@@ -3,9 +3,9 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOG_RETENTION, pruneLogs } from "../packages/cli/src/land-prune";
+import { LOG_RETENTION, pruneLogs } from "../src/land-prune";
 
-test("prunes expired logs of both daemons and keeps every cited or unrelated file", () => {
+test("prunes expired logs of the daemon and keeps every cited or unrelated file", () => {
 	const state = mkdtempSync(join(tmpdir(), "land-prune-"));
 	try {
 		const now = Date.now();
@@ -16,28 +16,15 @@ test("prunes expired logs of both daemons and keeps every cited or unrelated fil
 		};
 		const json = (name: string, value: unknown) => write(name, JSON.stringify(value));
 		// Expired and unreferenced: a finished watcher's logs.
-		const gone = [
-			"removal-7-20261101T000000Z.log",
-			"conflict-7-0123456789ab.log",
-			"fixer-input-7-abc123.log",
-			"watch-job-old-7.json.log",
-			"watch-job-old-7.json.error",
-		];
+		const gone = ["removal-7-20261101T000000Z.log"];
 		for (const name of gone) write(name);
 		json("removal-7.json", { failure: "x", taken: 1, log: join(state, "removal-7-20261101T000000Z.log") });
-		// A removal waiting for a fixer slot across a restart keeps its log and its conflict log.
+		// A removal awaiting recovery keeps its log across a restart.
 		write("removal-8-20261101T000000Z.log");
-		write("conflict-8-fedcba987654.log");
 		json("removal-8.json", {
 			failure: "x",
 			log: join(state, "removal-8-20261101T000000Z.log"),
-			unmerged: "fedcba9876543210",
 		});
-		// A running job keeps its own log and the one it reads.
-		write("fixer-input-9-xyz.log");
-		json("watch-job-live-9.json", { log: join(state, "fixer-input-9-xyz.log") });
-		write("watch-job-live-9.json.log");
-		write("watch-job-live-9.json.error");
 		// Recent, unrelated, or not a regular file.
 		writeFileSync(join(state, "removal-10-20261101T000000Z.log"), "");
 		write("notes.log");
@@ -56,10 +43,6 @@ test("prunes expired logs of both daemons and keeps every cited or unrelated fil
 		for (const name of gone) expect(left).not.toContain(name);
 		for (const name of [
 			"removal-8-20261101T000000Z.log",
-			"conflict-8-fedcba987654.log",
-			"fixer-input-9-xyz.log",
-			"watch-job-live-9.json.log",
-			"watch-job-live-9.json.error",
 			"removal-10-20261101T000000Z.log",
 			"notes.log",
 			"removal-7-x.log.bak",
@@ -79,7 +62,7 @@ test("an unreadable record warns and deletes nothing", () => {
 	try {
 		writeFileSync(join(state, "removal-7-20261101T000000Z.log"), "");
 		utimesSync(join(state, "removal-7-20261101T000000Z.log"), 0, 0);
-		writeFileSync(join(state, "watch-job-fix-AAAAAA.json"), "{");
+		writeFileSync(join(state, "removal-8.json"), "{");
 		const warnings: string[] = [];
 		expect(pruneLogs(state, Date.now(), (message) => warnings.push(message))).toEqual([]);
 		expect(warnings).toHaveLength(1);

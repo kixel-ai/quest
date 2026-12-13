@@ -1,0 +1,135 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { reviewSection } from "@kixel-ai/quest-core/core";
+import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-core/github/client";
+import { type Entry, type Plan } from "./land";
+import { push } from "./land-head";
+import { save } from "./land-daemon";
+import { redactTokens } from "./land-checks";
+import type { Carried } from "@kixel-ai/quest-core/github/signals";
+import type { Reason } from "@kixel-ai/quest-core/github/land";
+export class Handback extends Error {}
+export class ReviewRefusal extends Handback {}
+export const COLLECTION_ATTEMPTS = 3;
+const carryPath = (state: string, number: number, head: string) => join(state, `carry-${number}-${head}.json`);
+/**
+ * What the watcher's `head` of PR `number` carries from the pick it replaces: the heads its rounds replaced, with the
+ * pins the gate's base merges stood on, and when the pick was made. Its own record, written once when a round puts the
+ * head back, outlives handbacks, holds, and removals, since the person who picks the head again has answered nothing;
+ * a head no round put back, such as a writer's push, carries nothing.
+ */
+export function carriedBy(state: string, number: number, head: string): Carried | undefined {
+	const path = carryPath(state, number, head);
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Carried) : undefined;
+}
+/** Record what the head `round` put back carries, unless a record already holds it: a carry is never rewritten. */
+export function saveCarry(state: string, number: number, pick: string, round: { before: string; after: string }): void {
+	const after = round.after;
+	if (round.before === after || !Number.isFinite(Date.parse(pick))) return;
+	const path = carryPath(state, number, after);
+	if (existsSync(path)) return;
+	const earlier = carriedBy(state, number, round.before);
+	const heads = [...(earlier?.heads ?? []), round.before];
+	const picked = earlier && Date.parse(earlier.picked) < Date.parse(pick) ? earlier.picked : pick;
+	save(path, { heads, picked } satisfies Carried);
+}
+/** What each of `pulls`' heads carries from a pick the watcher replaced, by number. */
+export function carriedOf(state: string, pulls: ObjectValue[]): Map<number, Carried> {
+	return new Map(
+		pulls.flatMap((pull) => {
+			const carried = carriedBy(state, Number(pull.number), string(pull.headRefOid));
+			return carried ? [[Number(pull.number), carried] as const] : [];
+		}),
+	);
+}
+
+const COMMENT_LIMIT = 65_536;
+
+/** Post `content` once per pick and kind: a retry finds the bot's own marker and posts nothing. */
+export async function post(
+	github: GitHub,
+	plan: Pick<Plan, "repository">,
+	entry: Pick<Entry, "number" | "enabledAt">,
+	content: string,
+	suffix: string,
+	attribution: string,
+	reason?: Reason,
+	section?: (room: number) => string,
+): Promise<void> {
+	const path = `/repos/${plan.repository}/issues/${entry.number}/comments`;
+	const marker = `<!-- quest-land: ${entry.enabledAt} ${suffix} -->`;
+	const login = string(object((await github.graphql("query { viewer { login } }", {})).viewer).login);
+	if (
+		(await github.all(`${path}?per_page=100`)).some(
+			(item) => item.user != null && object(item.user).login === login && string(item.body).includes(marker),
+		)
+	)
+		return;
+	const tail = `\n\n${marker}${reason ? `\n<!-- quest land: ${reason} -->` : ""}\n\n(written by ${attribution})`;
+	const extra = section?.(COMMENT_LIMIT - content.length - tail.length) ?? "";
+	await github.request(path, { body: { body: `${content}${extra}${tail}` } });
+}
+
+/** How many one-second pauses to wait for GitHub to show a pushed head. */
+const SYNC_PAUSES = 60;
+/** Contributor prose, cut at `max` characters, is quoted data, never GitHub markup, mentions, or issue-closing instructions. */
+export function quoted(text: string, max = 500): string {
+	const value = redactTokens(text)
+		.replaceAll("<!--", "")
+		.slice(0, max)
+		.replaceAll("@", "[at]")
+		.replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi, (word) => `${word.slice(0, 2)}·${word.slice(2)}`)
+		.replaceAll("<", "&lt;")
+		.replaceAll("#", "&#35;")
+		.replaceAll("`", "&#96;")
+		.replace(/[\r\n\u0000-\u001f\u007f]/g, " ");
+	return `\`${value}\``;
+}
+/** The PR body with the fix recorded in its `## Review` section; the line names the operation, and the author's text stays as written. */
+function review(body: string, head: string, reason: string, attribution: string): string {
+	const line = `mechanical fix by ${attribution}: ${quoted(reason)} (head ${head})`;
+	if (body.includes(line)) return body;
+	const section = reviewSection(body);
+	if (!section) return `${body}\n\n## Review\n\n${line}`;
+	return `${body.slice(0, section.start)}\n\n${line}${body.slice(section.start)}`;
+}
+export async function publishHead(
+	github: GitHub,
+	root: string,
+	plan: Pick<Plan, "repository" | "base">,
+	entry: Pick<Entry, "number" | "head" | "repository" | "branch">,
+	current: string,
+	head: string,
+	token: (workflows: boolean) => Promise<string>,
+	record: { reason: string; attribution: string },
+): Promise<void> {
+	const pullPath = `/repos/${plan.repository}/pulls/${entry.number}`;
+	if (current !== head) {
+		const pushed = await push(github, root, {
+			remote: `https://github.com/${entry.repository}.git`,
+			from: entry.head,
+			to: head,
+			ref: `refs/heads/${entry.branch}`,
+			lease: entry.head,
+			token,
+		});
+		if (pushed.status !== 0) {
+			// GitHub refuses an App's push of a workflow change it lacks the permission for, and a fork's
+			// branch rules may refuse any. The maintainer's own push may still pass.
+			throw new Handback(`queue push refused: ${pushed.stderr.trim()}`);
+		}
+	}
+	// GitHub shows a push a moment later. Wait for our own head; only a third head is a real move.
+	let latest = object(await (await github.request(pullPath)).json());
+	for (let wait = 0; object(latest.head).sha === entry.head && wait < SYNC_PAUSES; wait++) {
+		await github.pause(1000);
+		latest = object(await (await github.request(pullPath)).json());
+	}
+	if (object(latest.head).sha !== head) throw new Handback("head moved before Review update");
+	await github.request(pullPath, {
+		method: "PATCH",
+		body: {
+			body: review(typeof latest.body === "string" ? latest.body : "", head, record.reason, record.attribution),
+		},
+	});
+}

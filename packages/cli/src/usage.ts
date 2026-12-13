@@ -42,8 +42,7 @@ import { type ClaimDependencies, upstream } from "./claims";
 import { repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { git } from "./git";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
-import { fixes } from "./land-fixer";
-import { ranModel } from "./land-fix";
+import { reviewSection } from "@kixel-ai/quest-core/core";
 import { githubRepository, requireRemote } from "./github";
 import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "@kixel-ai/quest-core/github/client";
 import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/github/online-review";
@@ -2489,4 +2488,13 @@ function remoteStates(sessions: Session[], ssh: string[]): Map<string, RemoteSta
 		else group.push({ harness, id });
 	}
 	return new Map([...byHost].map(([host, group]) => [host, readRemoteState(host, group)]));
+}
+
+/** Identify historical model edits in PRs that predate the queue split. */
+export const ranModel = (by: string) => by !== "quest land watch" && by !== "quest land generate";
+/** Who made each mechanical fix that `review` recorded in `body`'s `## Review` section, in its order there. */
+export function fixes(body: string): string[] {
+	const section = reviewSection(body);
+	if (!section) return [];
+	return [...body.slice(section.start, section.end).matchAll(/^mechanical fix by ([^:\n]+): /gm)].map((m) => m[1]!);
 }
