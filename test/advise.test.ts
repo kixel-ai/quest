@@ -515,33 +515,26 @@ function hangStatus(s: Setup) {
 	return { started, gone };
 }
 
-fakes("a status check that never answers passes the question on, stopping what it started", async () => {
+fakes("a status check that never answers counts its model unavailable, stopping what it started", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
 	const { started, gone } = hangStatus(s);
 	// The probe's deadline runs on a mocked clock, set before the check starts it.
 	vi.useFakeTimers();
-	let asking: ReturnType<typeof asked>;
+	let asking: Promise<unknown>;
 	try {
-		asking = asked(s);
+		asking = asked(s).catch((caught: unknown) => caught);
 		await started;
 		vi.advanceTimersByTime(STATUS_TIMEOUT_MS);
 	} finally {
 		vi.useRealTimers();
 	}
-	const { advised } = await asking;
-	expect(advised.entry).toEqual(LADDER.M.models[2]);
-	expect(advised.call.skipped).toEqual([
-		expect.objectContaining({ harness: "agy", reason: "not installed" }),
-		expect.objectContaining({
-			harness: "codex",
-			reason: "unavailable",
-			detail: `\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
-		}),
-	]);
-	expect(adviceLines(advised)).toContain(
-		`skipped codex ${LADDER.M.models[1]!.model} ${LADDER.M.models[1]!.effort} unavailable (\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s)`,
+	// Codex is the last advisor, so with agy missing too, no advisor remains.
+	const error = await asking;
+	expect(error).toBeInstanceOf(UnrunError);
+	expect((error as Error).message).toContain(
+		`\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
 	);
 	// The descendant holding the check's pipes went with it.
 	await gone;
