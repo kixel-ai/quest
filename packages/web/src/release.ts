@@ -1,8 +1,9 @@
-import { matches, patternError, RISK_FILE } from "@kixel-ai/quest-core/core";
+import { matches, patternError } from "@kixel-ai/quest-core/core";
 import { parse } from "yaml";
 import { fromBase64 } from "./crypto";
 import { type Api, GITHUB, GitHubError } from "./github";
 import { markdown, section } from "./review";
+import { RISK_FILE } from "./risk-file";
 import type { Db } from "./store";
 
 /** The check's name, which a repository's ruleset requires. */
