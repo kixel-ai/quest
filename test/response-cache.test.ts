@@ -249,21 +249,21 @@ describe("TTL", () => {
 		let clock = 1_000;
 		const { github, sent } = client(
 			cache,
-			[json({ owner: { login: "Example" }, name: "Project" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
+			[json({ default_branch: "main" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
 			"token",
 			() => clock,
 		);
-		const name = async () => (await (await github.request(repo, { ttl: METADATA_TTL })).json()).name;
-		expect(await name()).toBe("Project");
+		const metadata = async () => (await github.request(repo, { ttl: METADATA_TTL })).json();
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("Project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null]);
 		clock += 1;
-		expect(await name()).toBe("Project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 		// The 304 confirmed it, so the window starts again from there.
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("Project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 	});
 

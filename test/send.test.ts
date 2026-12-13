@@ -667,7 +667,7 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
 });
 
-test("flush reuses a served destination and its ID across passes", async () => {
+test.each([true, false])("flush reuses resolved destinations with disk cache %p", async (disk) => {
 	const env = home();
 	const root = checkout();
 	const served = ["acme/proj"];
@@ -678,7 +678,7 @@ test("flush reuses a served destination and its ID across passes", async () => {
 	let reads = 0;
 	deps.github = () => ({
 		...github,
-		cache,
+		...(disk ? { cache } : {}),
 		now: () => clock,
 		fetch: (async (input, init) => {
 			const response = await github.fetch(input, init);
@@ -691,12 +691,13 @@ test("flush reuses a served destination and its ID across passes", async () => {
 		await sendPass(deps);
 	}
 	expect(uploads).toHaveLength(2);
-	expect(reads).toBe(1);
+	// Without disk caching the destination is resolved once per pass, never again for session naming.
+	expect(reads).toBe(disk ? 1 : 2);
 	// Check fresh before dropping a stop, even inside the rename window.
 	served.length = 0;
 	queue(stopped(root), env);
 	expect(await sendPass(deps)).toEqual([]);
-	expect(reads).toBe(2);
+	expect(reads).toBe(disk ? 2 : 3);
 	expect(pending(env)).toEqual([]);
 });
 
