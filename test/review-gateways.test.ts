@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
-import { pipeReceipt, tempDir } from "./fixture";
+import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
 import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -363,14 +363,18 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	}
 });
 
-// flaky: /quest/m0/flaky/test-timed-out-after-300000ms.md
-test.skip("an abort stops the reviewer's turn and records no round", async () => {
+fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const s = setup();
 	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
 	const ready = join(s.bin, "..", "codex-ready");
 	stubEnv("FAKE_HANG_READY", ready);
 	const controller = new AbortController();
 	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
+	// A test that ends before its abort, as on a timeout, still stops the round, so its Codex turn never outlives it.
+	onTestEnd(async () => {
+		controller.abort();
+		await round.catch(() => {});
+	});
 	const pid = Number(await pipeReceipt(ready, round));
 	controller.abort();
 	await expect(round).rejects.toThrow(/abort/i);

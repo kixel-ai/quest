@@ -850,7 +850,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
-				"a code quest draws pre-start `quest advise --quest <path>` (75% of L/XL, 25% of M, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort with quest records route.\n\n" +
@@ -1263,7 +1263,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README). " +
+				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
+				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them. " +
 				"When Kixel Quest publishes a repository slug, a short-url line ends each PR's lines. " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
@@ -1614,8 +1615,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a PR; it fails on a PR with 3,000 files or more, which GitHub cuts. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
 				"array by number, listing a PR without files too, of {number, url, draft, base, headRef, headSha, author, " +
-				"updatedAt, mergeable, handedBack, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
-				"mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; hold is " +
+				"updatedAt, mergeable, handedBack, afkUnsure, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
+				"mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; afkUnsure counts " +
+				"the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses; hold is " +
 				"quest:active or null, and holdTakenAt when that label was last added, null if unread; reviewStatus is the " +
 				"head's raw quest review commit status, {state, description} or null, advisory only, since quest status " +
 				"decides whether a review counts.",
@@ -2503,7 +2505,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
-				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
+				"upload with skipped lines or token-max deferred bytes (a line it had not yet read when it scanned) keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
@@ -2789,7 +2791,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
-				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
+				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. " +
+				"An unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, which unlocks the same way but only once until the user's next unlock, even across --new, and never for --accept. A PR's own build is never locked. " +
 				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder (Neon, then Astra, then Fable), which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +

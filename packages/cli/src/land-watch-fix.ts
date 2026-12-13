@@ -254,7 +254,7 @@ export async function refuseContributor(
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
 export const HELD =
-	"Another session holds this pull request, so the watcher stops acting on it and leaves it to that session: the hold ends the pick, and a maintainer enqueues it again once that session is done.";
+	"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision in `## Decisions`, which /quest-back settles), so the watcher stops acting on it: the hold ends the pick, and a maintainer enqueues it again once the hold clears.";
 
 /**
  * Say once, best-effort, that the watcher left a held PR to its session. The caller has already ended

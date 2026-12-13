@@ -128,6 +128,7 @@ const session = (id: string, branch: string, extra: Partial<Session> = {}): Sess
 	cost: 2,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files: [],
 	...extra,
 });
@@ -287,9 +288,11 @@ const CULPRIT = {
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 
 test.each([
-	{ skippedLines: 1, tail: "{broken\n", problem: "a skipped line" },
-	{ skippedLines: 0, tail: '{"type":"assistant"', problem: "an unfinished last line" },
-])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, tail }) => {
+	{ skippedLines: 1, deferredBytes: 0, tail: "{broken\n", problem: "a skipped line" },
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"', problem: "an unfinished last line" },
+	// The writer finished the line between token-max's snapshot and quest's look, so the file ends whole.
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"}\n', problem: "a line finished after the scan" },
+])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, deferredBytes, tail }) => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -303,6 +306,7 @@ test.each([
 		files: [file],
 		complete: false,
 		skippedLines,
+		deferredBytes,
 	});
 	const first = sender(env, 200, [parent, child]);
 	const before = pending(env);
@@ -313,7 +317,13 @@ test.each([
 	expect(pending(env)).toEqual(before);
 
 	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
-	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
+	const full = {
+		...child,
+		complete: true,
+		skippedLines: 0,
+		deferredBytes: 0,
+		models: [{ ...child.models[0]!, input: 8 }],
+	};
 	const next = sender(env, 200, [parent, full]);
 	await sendPass(next.deps);
 	expect(
@@ -2793,7 +2803,7 @@ test("a migrated stop retried for its unfinished transcript waits, as the cutove
 	env.QUEST_INGEST_TOKEN = "static";
 	const file = transcript();
 	appendFileSync(file, '{"type":"assistant"');
-	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false });
+	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false, deferredBytes: 19 });
 	const { deps } = sender(env, 200, [s1]);
 	const tokens: (string | null)[] = [];
 	deps.fetch = (async (input, init) => {

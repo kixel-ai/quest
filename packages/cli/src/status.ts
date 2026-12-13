@@ -51,6 +51,7 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 				`thread ${t.id} ${t.outdated ? "outdated" : "current"} ${t.lastAuthor} ${t.url} ${t.path}:${dash(t.line)}`,
 		),
 		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
+		...(status.afkUnsure ? [`afk-unsure ${status.afkUnsure}`] : []),
 		...(status.holds.length
 			? status.holds.map(
 					(hold) =>
