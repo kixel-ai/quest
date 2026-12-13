@@ -3,6 +3,7 @@ import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/qu
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
+import { releaseEvent } from "./releases";
 import { issueEvent } from "./issues";
 import { identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
@@ -13,6 +14,7 @@ export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
 export interface Webhook {
 	secret: string;
 	db: Connection;
+	tagCommit: (repository: number, tag: string, installation: number) => Promise<string>;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
 	seed(): Promise<void>;
@@ -135,11 +137,16 @@ export async function handleWebhook(request: Request, config: Webhook) {
 async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<Response | null> {
 	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
-	if (["pull_request", "pull_request_review", "push", "delete"].includes(event)) {
+	if (["pull_request", "pull_request_review", "push", "delete", "release"].includes(event)) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
 		const payload = object(JSON.parse(bytes.toString("utf8")));
-		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
+		if (event === "release") {
+			const repo = identity(payload.repository);
+			await releaseEvent(config.db, repo, string(payload.action), object(payload.release), (tag) =>
+				config.tagCommit(repo.id, tag, Number(object(payload.installation).id)),
+			);
+		} else if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else {
 			await pullEvent(config.db, payload, event, delivery);
 			config.culprits();
