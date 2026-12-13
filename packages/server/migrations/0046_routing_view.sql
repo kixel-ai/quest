@@ -47,7 +47,7 @@ firsts AS (
 -- counts toward the writer's first-round findings.
 seats AS (
 	SELECT r.id AS id, r.unresolved AS unresolved, r.number AS number, uniqExact(r.session, r.round) AS rounds,
-		argMin(r.findings, (if(s.session = '', r.ingested_at, s.start), r.round)) AS first_findings
+		argMin(r.findings, (if(s.session = '', r.named_at, s.start), r.round)) AS first_findings
 	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
 		ON s.harness = r.harness AND s.session = r.session
 	WHERE r.seat != 'shadow'

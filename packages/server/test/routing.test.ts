@@ -365,7 +365,9 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	const bound = (now: number) => {
 		const since = Math.max(start, now - 14 * DAY);
 		const recent = [landed[1], landed[4]].filter((at) => at >= since).length;
-		return recent === 0 ? null : now + ((design.A! - 2) * Math.max(DAY, now - since)) / recent + 7 * DAY;
+		// ClickHouse measures the window in whole seconds.
+		const window = Math.max(DAY, Math.floor((now - since) / 1000) * 1000);
+		return recent === 0 ? null : now + ((design.A! - 2) * window) / recent + 7 * DAY;
 	};
 	if (bound(after) === null) expect(eta).toBeNull();
 	else {
