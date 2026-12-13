@@ -28,6 +28,7 @@ import {
 	floorPlanned,
 	savedReview,
 	sessionBranch,
+	skipLine,
 } from "./review";
 import type { Fork, Pins, Session, Spent } from "./usage";
 import { save } from "./state-io";
@@ -581,7 +582,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 	// An interrupt stops a stalled fetch too, before the lock or any lookup.
 	const base = await fetchBase(root, options.base, deps.signal);
 	deps.signal?.throwIfAborted();
-	const branch = sessionBranch(root, options.branch, parseBase(root, base.ref).branch);
+	const { branch: baseBranch } = parseBase(root, base.ref);
+	const branch = sessionBranch(root, options.branch, baseBranch);
 	const path = adviseFile(common, branch);
 	// One call at a time per branch, so two sessions cannot pay for the same turn. An OS lock, which the kernel drops
 	// when this process dies, however it dies.
@@ -598,7 +600,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		// review sizes it.
 		const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 		const saved = await untilAborted(
-			savedReview(root, common, branch, head, base.sha, at, deps.merged),
+			savedReview(root, common, branch, head, base.sha, at, deps.merged, baseBranch),
 			deps.signal,
 		);
 		const mergeBase = git(root, ["merge-base", base.sha, head]);
@@ -936,7 +938,7 @@ export function planAdviceLines({ call, entry }: AdvisedQuest): string[] {
 	const { advice } = call;
 	return [
 		`level ${call.level}`,
-		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
+		...call.skipped.map((skip) => `skipped ${skipLine(skip)}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}`,
 		`challenge_settled_decision ${advice.challenge_settled_decision}`,
@@ -966,7 +968,7 @@ export function adviceLines({ call, entry }: Advised): string[] {
 	const { advice } = call;
 	return [
 		`level ${call.level}`,
-		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
+		...call.skipped.map((skip) => `skipped ${skipLine(skip)}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,
 		`recommendation ${advice.recommendation}`,
