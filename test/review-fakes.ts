@@ -172,6 +172,18 @@ if (rejected) {
 const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
 const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
 const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+// FAKE_NO_RESULT_TURN limits it to the findings turn.
+if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)) {
+	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
+	endsWithoutResult();
+}
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
 if (process.env.FAKE_QUOTED && findingsTurn) {
 	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
@@ -392,6 +404,14 @@ const fail = (error) => {
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+if (fake("FAKE_NO_RESULT")) endsWithoutResult();
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
