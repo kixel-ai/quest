@@ -55,7 +55,8 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = "transcripts";
+// The dotfiles sender posts subscription quota samples once this server has deployed.
+type Unposted = "transcripts" | "subscription-quota";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -708,6 +709,7 @@ export const CANONICAL = {
 		},
 	],
 	transcripts: [],
+	"subscription-quota": [],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -828,6 +830,7 @@ const ENUMS = {
 	},
 	"task-cache": {},
 	transcripts: {},
+	"subscription-quota": {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */
