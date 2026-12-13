@@ -291,14 +291,29 @@ export function created(file: string): Promise<void> {
 	});
 }
 
-/** Read one message from a POSIX pipe, even if Bun misses directory events while starting a watcher. */
-export function pipeReceipt(path: string): Promise<string> {
+/**
+ * Read one message from a POSIX pipe, even if Bun misses directory events while starting a watcher.
+ * With `work`, the read stops once `work` settles, and the receipt rejects with its error, or with
+ * an error naming the pipe if it finished, so a writer that never comes fails at once.
+ */
+export function pipeReceipt(path: string, work?: Promise<unknown>): Promise<string> {
 	execFileSync("mkfifo", [path]);
-	const read = promisify(execFile)("cat", [path], { encoding: "utf8" });
-	const receipt = read.then(({ stdout }) => stdout);
+	const stop = new AbortController();
+	const read = promisify(execFile)("cat", [path], { encoding: "utf8", signal: stop.signal });
+	const outcome = work?.then(() => {
+		throw new Error(`finished before writing ${path}`);
+	});
+	outcome?.catch(() => stop.abort(outcome));
+	const receipt = read.then(
+		({ stdout }) => stdout,
+		async (error: unknown) => {
+			if (outcome && stop.signal.reason === outcome) await outcome;
+			throw error;
+		},
+	);
 	const settled = receipt.catch(() => {});
 	onTestEnd(async () => {
-		read.child.kill();
+		stop.abort();
 		await settled;
 	});
 	return receipt;

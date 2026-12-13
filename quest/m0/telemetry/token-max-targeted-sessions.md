@@ -29,4 +29,3 @@ Once [kixel-ai/token-max#433](https://github.com/kixel-ai/token-max/issues/433) 
 ## Related
 
 - [Deduplicate token-max runs across mixed URL buckets in quest records flush](/quest/m0/telemetry/sender-dedup-token-max.md) - independent sender-pass optimization
-- [Attribute T3-delegated Antigravity (agy) sessions to their PRs](/quest/m1/agy-delegated-spend.md) - touches the same token-max harness list

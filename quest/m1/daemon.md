@@ -14,8 +14,3 @@ Decided 2026-12-10 (maintainer, CPU-velocity audit + PR #1790 tiebreaker rulings
 - **Go/no-go bar:** run rerunnable benchmarks across `kixel-ai/quest` and one large Rust+JS downstream (`moq-dev/moq` or `moq-dev/moq.pro`) measuring 10 consecutive warm `quest test --tier gate` runs and 20 concurrent `quest gate` invocations:
   - If residual `quest` wrapper/scan/admission overhead stays material (>250 ms median warm `quest test` overhead, >5% host CPU in `quest` wrapper/scan overhead, or >50 ms median slot handoff), open a `/quest-plan` PR for a compiled-Bun `quest daemon` sharing the authoritative file ledger across pinned `quest` versions (plus optional service pools if integration-test startup dominates).
   - Otherwise, record the measurements in the PR and close this quest with no daemon follow-up.
-
-## Required
-
-- [Wake queued quest gate callers via ledger directory watch](/quest/m0/gate-ledger-watch.md) - removes the 250 ms poll handoff latency before measuring the 50 ms go/no-go bar
-

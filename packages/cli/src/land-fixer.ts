@@ -506,7 +506,7 @@ export function outputSection(output: string): string {
 		: "\n\nThe fixer printed nothing before it stopped.";
 }
 
-/** The build and CI paths a fixer never edits unread. A high head's every path waits for a review at its requeue instead. */
+/** The build and CI paths a fixer never edits unread. A head changing a protected path waits for a review at its requeue instead. */
 const BUILD = ["flake.nix", "flake.lock", "shell.nix", "default.nix", ".gitmodules", ".envrc", "nix", ".github"];
 
 /** `git <args> -z`'s NUL-separated paths in `root`, untrimmed, since a path may start with a space. */

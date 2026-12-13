@@ -23,7 +23,6 @@ const run = (extra: Partial<ReviewRun> = {}, findings = [finding]): ReviewRun =>
 	number: 1,
 	head: A,
 	base: { ref: "main", sha: "b".repeat(40) },
-	risk: { tier: "high", reason: "Auth.", classified: "high", classifier: null, riskFile: "none" },
 	outcome: "findings open",
 	rounds: [
 		{

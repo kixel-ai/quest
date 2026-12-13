@@ -20,6 +20,8 @@ const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
 /** `row` without the repository ID `0017` added, as a writer from before it sent. */
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+/** When a queue poll and a gate run from before arrival times were recorded took place. */
+const LEGACY_AT = "2026-01-02T03:04:05.678Z";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -48,8 +50,18 @@ beforeAll(async () => {
 			}),
 		),
 	]);
+	const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
+	expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
+		applied: list.slice(hostMetrics, freshness).map((m) => m.version),
+	});
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
-		applied: list.slice(hostMetrics).map((m) => m.version),
+		applied: list.slice(freshness).map((m) => m.version),
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -80,6 +92,27 @@ afterAll(async () => {
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
 
+test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
+	const arrivals = () =>
+		read<{ stream: string; legacy: number }>(`SELECT * FROM (SELECT 'queue' AS stream, ingested_at = at AS legacy
+			FROM queue_snapshots FINAL WHERE repository = 'legacy/queue'
+			UNION ALL SELECT 'gates', ingested_at = end FROM host_gate_runs FINAL WHERE host = 'legacy-gates') ORDER BY stream`);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 1 },
+		{ stream: "queue", legacy: 1 },
+	]);
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: iso(Date.parse(LEGACY_AT) + 1), entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 0 },
+		{ stream: "queue", legacy: 0 },
+	]);
+});
+
 test("a second run applies nothing and keeps the read-only password", async () => {
 	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 	expect(await read("SELECT 1 AS one")).toEqual([{ one: 1 }]);
@@ -91,13 +124,20 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+	expect(
+		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
+	).toEqual([]);
+	expect(
+		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
+			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
+});
+
+test("the host metrics migration can run twice", async () => {
 	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
 	for (const statement of statements(sql)) await exec(db, statement);
-	expect(
-		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
-			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
-	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -888,7 +928,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
 		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
 	]);
-	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY) => ({
+	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY, dialog_id: string | null = null) => ({
 		repository,
 		number: 1,
 		harness: "claude",
@@ -904,11 +944,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		prompts: 1,
 		waiting: 0,
 		answer_ms,
+		dialog_id,
 		rules_version: "quest 1.0.0",
 	});
 	await insert(db, "decisions", [
 		decision(1, 10 * 60_000),
 		decision(2, 5 * 60_000),
+		// Three questions batched into one prompt wait one minute together, not three.
+		decision(4, 60_000, 5 * DAY, "batch"),
+		decision(5, 60_000, 5 * DAY, "batch"),
+		decision(6, 60_000, 5 * DAY, "batch"),
 		// Answered after PR 1 merged: no part of its lifecycle.
 		decision(3, 20 * 60_000, DAY),
 	]);
@@ -974,7 +1019,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: DAY,
 			total_ms: 9 * DAY,
 			iterate_ms: HOUR,
-			decision_wait_ms: 15 * 60_000,
+			decision_wait_ms: 16 * 60_000,
 			person_wait_ms: 30 * 60_000,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: false,

@@ -1,6 +1,16 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -571,6 +581,34 @@ test("a run reads each Cargo home's configuration once, and a check without its 
 	});
 });
 
+test("the Cargo home config keys alike for checkouts at any depth under it or outside it", () => {
+	const home = realpathSync(tempDir());
+	mkdirSync(join(home, ".cargo"));
+	writeFileSync(join(home, ".cargo", "config.toml"), "[net]\nretry = 2\n");
+	const shallow = join(home, "repo");
+	const deep = join(home, "worktrees", "repo", "t3-x");
+	const outside = join(tempDir(), "repo");
+	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
+	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
+	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
+	expect(keys[1]).toEqual(keys[0]);
+	expect(keys[2]).toEqual(keys[0]);
+	// A home reached through a symlink still labels the ancestor it resolves to.
+	const alias = join(tempDir(), "cargo");
+	symlinkSync(join(home, ".cargo"), alias);
+	expect(cargoConfigs(deep, { CARGO_HOME: alias })).toEqual([
+		["home:config.toml", "[net]\nretry = 2\n", null],
+		["home:ancestor-link:config.toml", "[net]\nretry = 2\n", null],
+	]);
+	// An ancestor config between the checkout and the home keeps its own place ahead of the home.
+	mkdirSync(join(home, "worktrees", ".cargo"));
+	writeFileSync(join(home, "worktrees", ".cargo", "config.toml"), "[net]\nretry = 3\n");
+	expect(cargoConfigs(deep, { HOME: home })).toEqual([
+		["parent:2:config.toml", "[net]\nretry = 3\n", null],
+		["home:config.toml", "[net]\nretry = 2\n", null],
+	]);
+});
+
 test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(nixSystem("linux", "x64")).toBe("x86_64-linux");
 	expect(nixSystem("darwin", "arm64")).toBe("aarch64-darwin");
@@ -618,6 +656,55 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 	rmSync(previous);
 	await lookup(true, "collected");
 	await lookup(false, "refreshed");
+});
+
+test.if(posix)("worktrees of one clone share a verified dev shell, and other clones do not", async () => {
+	const top = initRepository(tempDir());
+	const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	const log = join(bin, "log");
+	// CHECKOUT stands in for a shell that captures its checkout, which the filtered copy cannot reproduce.
+	writeFileSync(
+		nix,
+		'#!/bin/sh\necho >> "$LOG"\nif [ -n "$CHECKOUT" ]; then echo "$PWD.drv"; else echo "$DRV"; fi\n',
+		{
+			mode: 0o755,
+		},
+	);
+	const drv = join(bin, "shell.drv");
+	writeFileSync(drv, "");
+	const patterns = ["flake.nix", "flake.lock"];
+	const evaluations = async (dir: string, extra: Record<string, string> = {}) => {
+		writeFileSync(log, "");
+		const env = { XDG_CACHE_HOME: join(bin, "cache"), DRV: drv, LOG: log, ...extra };
+		expect(await cachedDevShell({ top: dir, nix, name: "default", env, patterns, useCache: true })).toBe(drv);
+		return readFileSync(log, "utf8").length;
+	};
+	for (const path of ["flake.nix", "flake.lock"]) writeFileSync(join(top, path), "{}");
+	git(top, "add", "-A");
+	git(top, "commit", "-q", "-m", "flake");
+	const worktree = join(tempDir(), "worktree");
+	git(top, "worktree", "add", "-q", "--detach", worktree);
+	const clone = join(tempDir(), "clone");
+	execFileSync("git", ["clone", "-q", top, clone], { stdio: "ignore" });
+
+	expect(await evaluations(top)).toBe(2);
+	expect(await evaluations(worktree)).toBe(0);
+	expect(await evaluations(top)).toBe(0);
+	// NixOS sets NIX_PATH everywhere, so it keys the entry rather than turning the cache off.
+	expect(await evaluations(top, { NIX_PATH: "nixpkgs=/a" })).toBe(2);
+	expect(await evaluations(worktree, { NIX_PATH: "nixpkgs=/a" })).toBe(0);
+	// Another clone with the same bytes still verifies its own.
+	expect(await evaluations(clone)).toBe(2);
+	// A declared input edited in one worktree misses there alone.
+	writeFileSync(join(worktree, "flake.nix"), "{ }");
+	expect(await evaluations(worktree)).toBe(2);
+	expect(await evaluations(top)).toBe(0);
+
+	// A shell bound to its checkout is never cached, so none is shared.
+	writeFileSync(join(worktree, "flake.lock"), "{ }");
+	await expect(evaluations(worktree, { CHECKOUT: "1" })).rejects.toThrow("captures self directly");
 });
 
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {
