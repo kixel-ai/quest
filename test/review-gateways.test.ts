@@ -5,7 +5,7 @@ import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
 import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
-import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -136,6 +136,8 @@ fakes(
 		const s = setup();
 		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
+		stubEnv("FAKE_FAILS", "codex,agy");
+		stubEnv("FAKE_OFFLINE", "1");
 		const queued: { harness: string; session: string }[] = [];
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
@@ -200,6 +202,7 @@ fakes(
 
 fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
 	const s = setup();
+	without(s, "agy");
 	write(
 		dirname(s.repo),
 		".codex/config.toml",
@@ -316,6 +319,7 @@ test.each([
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
 	const s = setup();
+	without(s, "agy");
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_REJECTED", "turn");
@@ -359,8 +363,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	}
 });
 
-// flaky: /quest/m0/flaky/test-timed-out-after-300000ms.md
-test.skip("an abort stops the reviewer's turn and records no round", async () => {
+fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const s = setup();
 	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
 	const ready = join(s.bin, "..", "codex-ready");
