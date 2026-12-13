@@ -381,7 +381,7 @@ keywords for an issue whose quest would survive the merge, including a move.
 from other versions pass. Run `quest init` to refresh their descriptions.
 A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
-reject a PR that adds or removes a skill, and its manifest parser a `quest.toml` in a
+reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below.
