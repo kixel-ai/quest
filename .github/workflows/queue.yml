@@ -52,7 +52,7 @@ permissions:
 jobs:
   # The build, and the `Queue` context main's ruleset requires, run in
   # queue-build.yml so the `public` runner group's allowlist can admit that
-  # workflow alone; see that file. No job here needs a GitHub-hosted runner, so
+  # workflow alone; see that file. Only post needs a GitHub-hosted runner, so
   # landing never waits on one. It calls main's copy, not the merge group's or
   # candidate's, since the allowlist admits that workflow only at
   # refs/heads/main: a PR's edit to queue-build.yml runs only after it lands.
@@ -64,3 +64,48 @@ jobs:
       contents: read
       pull-requests: read
       checks: write
+
+  # Only this ephemeral job has an OIDC token. Take code from main and the
+  # outcome from Actions. The candidate artifact supplies measurements only.
+  post:
+    needs: build
+    if: always()
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - id: stages
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: queue-stages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quest-ci
+      - name: Post the build job in this attempt
+        continue-on-error: true
+        env:
+          DOWNLOAD: ${{ steps.stages.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          QUEST_INGEST_URL: https://kixel.quest
+        run: |
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "Queue build / Build")')
+          # A post-only rerun has no build in this attempt.
+          [[ -n "$job" ]] || exit 0
+          args=()
+          if [[ "$DOWNLOAD" == success ]]; then args+=(--stages "$RUNNER_TEMP/quest-ci/stages.jsonl"); fi
+          bun run --silent quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
+            --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
+            "${args[@]}"

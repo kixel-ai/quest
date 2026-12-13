@@ -27,6 +27,10 @@ beforeAll(async () => {
 		{ host: "laptop", at: ago(5 * HOUR), ended: [] },
 		{ host: "gone", at: ago(10 * 24 * HOUR), ended: [] },
 	]);
+	// A live, empty queue, so only the tests that mean to degrade the queue check do.
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 2, repository: "org/idle", base: "main", at: ago(0), entries: [] },
+	]);
 });
 
 const unconfigured = () => ({ status: "unconfigured" }) as const;
@@ -47,10 +51,7 @@ const get = async (handler: ReturnType<typeof routes>, path: string, token: stri
 	const request = new Request(`http://server${path}`, {
 		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
 	});
-	// Only proxied WebSocket upgrades use the server, and these routes are the server's own.
-	const response = await handler.fetch(request, undefined as never);
-	if (!response) throw new Error(`${path} answered nothing`);
-	return response;
+	return handler.fetch(request);
 };
 
 test("/healthz answers ok without authentication, and unavailable with no details when ClickHouse is down", async () => {

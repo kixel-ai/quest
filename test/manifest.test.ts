@@ -58,6 +58,7 @@ nix = false
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
 		shellEnvCache: true,
+		ci: true,
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
@@ -85,6 +86,7 @@ nix = false
 		releaseGate: true,
 		environment: {},
 		pass: [],
+		ci: true,
 		junit: null,
 		metrics: null,
 	});
@@ -252,6 +254,36 @@ test("a workspace test runs its selected units at once, so per-unit metrics are 
 	expect(unitMatches("moq.?", "moq-a")).toBe(false);
 });
 
+test("ci = false strips CI per task or by [repo] default, and refuses a task that also asks for it", () => {
+	const ci = (text: string) => manifest(text).tasks.map((task) => [task.name, task.ci]);
+	const tasks = '[tests.a]\ntier = "pr"\nrun = "a"\n[tests.b]\ntier = "pr"\nrun = "b"\nci = false\n';
+	expect(ci(tasks)).toEqual([
+		["a", true],
+		["b", false],
+	]);
+	expect(ci(`[repo]\nci = false\n${tasks.replace("ci = false", "ci = true")}`)).toEqual([
+		["a", false],
+		["b", true],
+	]);
+	// A task keeping CI over the repository's default may name it.
+	expect(ci('[repo]\nci = false\n[tests.a]\ntier = "pr"\nrun = "a"\nci = true\npass = ["CI"]\n')).toEqual([
+		["a", true],
+	]);
+	expect(problems('[repo]\nci = "no"\n')).toEqual(["quest.toml: [repo] ci: expected true or false"]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "a"\nci = 0\n')).toEqual([
+		"quest.toml: [tests.a] ci: expected true or false",
+	]);
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "a"\nci = false\npass = ["CI"]\nenvironment = { CI = "1" }\n'),
+	).toEqual([
+		"quest.toml: [tests.a] pass: names `CI`, which `ci = false` strips",
+		"quest.toml: [tests.a] environment: sets `CI`, which `ci = false` strips",
+	]);
+	expect(problems('[repo]\nci = false\n[setup.a]\nrun = "a"\npass = ["CI"]\n')).toEqual([
+		"quest.toml: [setup.a] pass: names `CI`, which `[repo] ci = false` strips; set `ci = true` here to keep it",
+	]);
+});
+
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
 		repo: {
@@ -262,6 +294,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			invalidateAll: [],
 			shell: [],
 			shellEnvCache: true,
+			ci: true,
 		},
 		tasks: [],
 		fmt: null,

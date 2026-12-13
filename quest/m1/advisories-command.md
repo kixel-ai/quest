@@ -40,4 +40,4 @@ Implementation guidance:
 
 ## Related
 
-- [Split /quest-import out of /quest-run into its own loop](/quest/m1/separate-quest-import-loop.md) - standalone triage boundary; advisories surface via `quest advisories` (or `/quest-import`), never `/quest-run`
+- [Turn /quest-import into its own orchestrated loop](/quest/m1/separate-quest-import-loop.md) - standalone triage boundary; advisories surface via `quest advisories` (or `/quest-import`), never `/quest-run`

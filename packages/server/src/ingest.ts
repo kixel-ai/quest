@@ -92,6 +92,8 @@ const ENDPOINTS: {
 		return open(rows.queue(upload, sender, trusted));
 	},
 	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
+	"subscription-quota": (body, sender, now) =>
+		open(rows.subscriptionQuota(PARSERS["subscription-quota"](body, now), sender)),
 	transcripts: (body, sender) => {
 		const upload = PARSERS.transcripts(body);
 		return { rows: rows.transcripts(upload, sender), admit: upload.repositoryId };
