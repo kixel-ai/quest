@@ -23,7 +23,7 @@ import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -60,6 +60,80 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+/** A branch whose round left findings open on its first head, which then merged a base that moved by `change`. */
+async function acceptedAcrossMerge(change: (dir: string) => void) {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	const reviewed = git(s.repo, "rev-parse", "HEAD");
+	moveBase(s.repo, change);
+	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+	const calls = s.calls().length;
+	const statuses = writes.statuses.length;
+	const posts = writes.posts.length;
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(accepted.stdout).toContain(
+		`accepted round 1 of ${reviewed}, for the maintainer's reason, kept for the next`,
+	);
+	expect(accepted.stdout).toContain(`record skipped: the accepted rounds reviewed ${reviewed}`);
+	expect(accepted.stdout).toContain("\nnext review: run quest review to carry the maintainer's acceptance");
+	// Nothing attests the merged head, which no reviewer read, nor posts a run of it.
+	expect(s.calls()).toHaveLength(calls);
+	expect(writes.statuses).toHaveLength(statuses);
+	expect(writes.posts).toHaveLength(posts);
+	const state = () => JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
+	expect(state().carry).toMatchObject({ reason: "Fine.", head: reviewed, findings: [{ title: FINDING.title }] });
+	return { s, writes, reviewed, calls, state };
+}
+
+fakes("an acceptance after a base merge carries into the next review when nothing it relied on changed", async () => {
+	const { s, writes, reviewed, calls, state } = await acceptedAcrossMerge((dir) => write(dir, "notes.md", "new\n"));
+	try {
+		const next = await quest("--root", s.repo, "review");
+		expect(next.code, next.stderr).toBe(0);
+		expect(next.stdout).toContain(`carried the acceptance of round 1 of ${reviewed} to this head; no reviewer ran`);
+		expect(next.stdout).toContain("\nnext done: the maintainer accepted the findings left open on this head\n");
+		expect(s.calls()).toHaveLength(calls);
+		const head = git(s.repo, "rev-parse", "HEAD");
+		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
+		expect(writes.posts.at(-1)!.runs).toMatchObject([{ number: 7, head, outcome: "findings accepted" }]);
+		// Applied once, it settles the findings like any acceptance, and is not carried again.
+		expect(state().carry).toBeUndefined();
+		expect(state().history).toMatchObject([{ title: FINDING.title, disposition: "accepted", reason: "Fine." }]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("an acceptance after a base merge that changed the review instructions is only context", async () => {
+	const { s, writes, calls, state } = await acceptedAcrossMerge((dir) =>
+		write(dir, "src/AGENTS.md", "BASE-SRC new rule\n"),
+	);
+	try {
+		write(s.repo, ".tmp/responses.md", "1. Accepted by the maintainer.\n");
+		const next = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(next.code, next.stderr).toBe(0);
+		expect(next.stdout).not.toContain("carried the acceptance");
+		const reviews = s
+			.calls()
+			.slice(calls)
+			.filter(({ stdin }) => stdin.includes("<review-rules>") && !stdin.includes("<peer-findings>"));
+		expect(reviews.length).toBeGreaterThan(0);
+		for (const { stdin } of reviews) {
+			expect(stdin).toContain("<accepted-earlier>");
+			expect(stdin).toContain(FINDING.title);
+		}
+		// The reviewers still hold the finding, so the head fails, and the acceptance is not offered again.
+		expect(writes.statuses.at(-1)).toMatchObject({ state: "failure" });
+		expect(state().carry).toBeUndefined();
+		expect(state().history ?? []).toEqual([]);
 	} finally {
 		unstubAllGlobals();
 	}
