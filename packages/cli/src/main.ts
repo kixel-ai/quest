@@ -853,7 +853,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unmerged PR's branch still does. A " +
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
-				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
+				"upstream, as is a private fork of a public repository, or one the remote pushes to. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
 				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
 				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
 				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
@@ -1086,9 +1086,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"deleted.\n\n" +
 				"The remote's upstream holds claims: on GitHub, the furthest parent up its fork chain reached through " +
 				"parents whose default branch has quest/README.md, or the remote's repository when its parent has " +
-				"none, so a fork with its own quests claims on itself. A fork of that upstream pushes the branch to " +
-				"itself and opens the PR on the upstream, and so does a remote that fetches from upstream but pushes " +
-				"to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
+				"none, so a fork with its own quests claims on itself, as does a private fork of a public repository, " +
+				"such as a security advisory's, whether the remote fetches from it or only pushes to it. A fork of " +
+				"that upstream pushes the branch to itself and opens the PR on the upstream, and so does a remote that " +
+				"fetches from upstream but pushes to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
 				"with a warning.\n\n" +
 				"--cleared claims a waiting quest anyway once you have verified every outside party's wait on it and its epics " +
 				"has cleared; it still refuses while any Maintainer item (a decision, an action, a PC step, or prose) remains, " +
@@ -1642,7 +1643,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.description(
 				"Open a PR from a branch already pushed to the remote, onto its default branch unless --base names " +
 					"another, and print its URL. The remote's upstream holds it, as quest start finds it: on GitHub, a " +
-					"fork's PR opens on the repository it came from.",
+					"fork's PR opens on the repository it came from, unless the fork is private and that repository public.",
 			)
 			.requiredOption("-t, --title <title>", "Title")
 			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")
