@@ -32,19 +32,16 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude leads XS-M (Opus/Sonnet carry a
- * ~66x subsidy on Claude Ultra) with Astra 6.3 second (~46x on ChatGPT Pro 20x), while Astra 6.3 leads L and XL with
- * Opus second; Neon sits last as the third-vendor backup on every size (~48x on Google AI Ultra 20x). A spawn or
- * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
- * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
+ * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
+ * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
  * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
  * low, which misses too much. No size writes with Fable, which costs several times as much and draws on a limit a
  * subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("high"), astra("medium"), neon("high")],
+	XS: [astra("medium"), sonnet("high"), neon("medium")],
+	S: [astra("medium"), opus("medium"), neon("medium")],
+	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
@@ -159,14 +156,7 @@ export interface WriterCohort {
  * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
  * runs.
  */
-export const COHORTS: readonly WriterCohort[] = [
-	{
-		cohort: "m-backup-writer",
-		size: "M",
-		shareB: 192,
-		arms: { A: WRITERS.M[0]!, B: WRITERS.M[1]! },
-	},
-];
+export const COHORTS: readonly WriterCohort[] = [];
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
