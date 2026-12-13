@@ -353,6 +353,7 @@ fakes(
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. See the guard.\n2. See the test.\n");
 			stubEnv("FAKE_DISPOSITION", "refuted");
+			stubEnv("FAKE_REFUTATIONS", JSON.stringify({ 1: "See the guard.", 2: "See the test." }));
 			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({

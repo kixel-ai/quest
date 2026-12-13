@@ -24,16 +24,16 @@ fakes("the review post separates notes and ties writer disputes to the original 
 		findings: [{ body: FINDING.body }, { title: "Other" }],
 		notes: [{ path: note.file, start: null, end: null, title: note.title, body: note.body, severity: "low" }],
 	});
-	write(repo, ".tmp/responses.md", "1. Fixed.\n2. Refuted.\nSee the test.\n");
+	write(repo, ".tmp/responses.md", "#1: Fixed.\n#2: Refuted.\nSee the test.\n");
 	stubEnv(
 		"FAKE_REPLY",
 		JSON.stringify({
 			score: 8,
 			rationale: "New issue.",
-			findings: [{ ...FINDING, title: "New" }],
+			findings: [FINDING],
 			earlier: [
-				{ finding: 1, disposition: "fixed", reason: "Fixed." },
-				{ finding: 2, disposition: "refuted", reason: "Confirmed." },
+				{ finding: 1, disposition: "open", refutation: null, reason: "Still broken." },
+				{ finding: 2, disposition: "refuted", refutation: "Refuted.\nSee the test.", reason: "Confirmed." },
 			],
 		}),
 	);
@@ -52,4 +52,38 @@ fakes("the review post separates notes and ties writer disputes to the original 
 			},
 		],
 	});
+});
+
+fakes("repeating the first seat keeps the second seat's dispute under the same run", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const clean = JSON.stringify({
+		reviewed: true,
+		score: 10,
+		rationale: "Clean.",
+		recommendation: null,
+		findings: [],
+	});
+	stubEnv("FAKE_CODEX_REPLY", clean);
+	const run = (...args: string[]) => quest("--root", repo, "review", "--size", "S", ...args);
+	const first = await run();
+	expect(first.code, first.stderr).toBe(0);
+	const respond = () => run("--responses", join(repo, ".tmp/responses.md"));
+	write(repo, ".tmp/responses.md", "The test covers this.");
+	stubEnv("FAKE_DISPOSITION", "open");
+	stubEnv("FAKE_REFUTATIONS", JSON.stringify({ 1: "The test covers this." }));
+	const second = await respond();
+	expect(second.code, second.stderr).toBe(0);
+	const dispute = {
+		roundId: `claude:${posts[0]!.runs[0]!.rounds[1]!.session}:1`,
+		writer: { refutation: "The test covers this." },
+	};
+	expect(posts[1]!.runs[0]).toMatchObject({ disputes: [dispute] });
+	write(repo, ".tmp/responses.md", "Fixed.");
+	stubEnv("FAKE_REPLY", clean);
+	stubEnv("FAKE_REFUTATIONS", undefined);
+	stubEnv("FAKE_DISPOSITION", "fixed");
+	const third = await respond();
+	expect(third.code, third.stderr).toBe(0);
+	expect(posts[2]!.runs[0]).toMatchObject({ outcome: "passed", disputes: [dispute] });
 });

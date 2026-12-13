@@ -58,6 +58,7 @@ const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(
 const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	finding: Number(m[1]),
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
+	refutation: JSON.parse(process.env.FAKE_REFUTATIONS ?? "{}")[m[1]] ?? null,
 	reason: "Checked against the head.",
 }));
 let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
@@ -577,6 +578,7 @@ export function setup(
 		"FAKE_HANG_CODEX",
 		"FAKE_HANG_READY",
 		"FAKE_DISPOSITION",
+		"FAKE_REFUTATIONS",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
