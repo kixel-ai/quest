@@ -149,7 +149,7 @@ for (const [sandbox, reason] of [
 windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
 	const s = setup();
 	// The fake reports both PIDs over loopback once its grandchild runs, since a wall-clock poll on process startup
-	// fails on a loaded host (see `sleeping` in agent.test.ts).
+	// fails on a loaded host.
 	const server = createServer();
 	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
 	const started = new Promise<number[]>((resolve, reject) => {

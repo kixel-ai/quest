@@ -286,7 +286,7 @@ from it right away and prints the PR's URL. A checkout on the default branch,
 such as the main clone, stays there: a second line prints the directory to
 work in, the one matching where it ran, in a worktree on the claim's branch:
 the one that already has the branch checked out, else a new one under
-`.worktrees/` that `quest worktree` owns. The default branch is the one of the
+`.worktrees/`. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
 that branch if it is already checked out; when another worktree has the branch
@@ -1728,7 +1728,7 @@ named `<hostname>-pid<inode>`, and its gates do not count the host's. The home
 directory comes from the user database, not `$HOME`; an account missing from
 it, as in arbitrary-UID containers, uses
 `/tmp/quest-<uid>/admissions-v4/<hostname>`, and refuses that directory unless
-only its UID can write it. `quest agent` keeps its admissions beside them, in
+only its UID can write it. `quest gate admit` keeps its admissions beside them, in
 `agents-v4/<hostname>`.
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
@@ -1740,8 +1740,7 @@ command's, and its command gets
 compiles ahead of lower-priority builds. Its admissions are recorded, so their
 charges count against every other caller. Set the variable where the check starts,
 such as a merge queue build's workflow, rather than relying on room in the
-host's ledger: a container's gates keep a ledger of their own. `quest agent`
-drops the variable, as it drops an admission.
+host's ledger: a container's gates keep a ledger of their own.
 
 Each admission records the gate's process ID and, except on Windows, when the
 gate started, and holds its charge until the gate releases it once its command
@@ -1798,7 +1797,7 @@ on the host:
 A nested invocation runs immediately inside the admitted command. It forwards
 signals to its own process group or Linux child cgroup. The enclosing gate can
 still kill all nested commands. Outside an admission, a gate inside another
-Quest scope, such as `quest worktree run`, runs its command in a separate
+Quest scope runs its command in a separate
 background scope, so only the gated command yields the CPU. The new scope is
 bound to the enclosing one, whose kill stops it too. Internal compiler or test
 worker parallelism remains the command's responsibility.
@@ -3369,7 +3368,7 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 Neon and Fable run at the same effort and Codex one step above them, and
 none runs at `low`.
 
-`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3755,8 +3754,8 @@ next stop.
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
-children. In Codex it queues the child. Each hook that queues a record, and
-`quest review`, `quest advise`, and agent turns, then starts `quest records flush`
+children. In Codex it queues the child. Each hook that queues a record,
+`quest review`, and `quest advise` start `quest records flush`
 in the background at low priority. Passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
 until when. Each pass scans transcripts at most once per queued destination,
@@ -3796,8 +3795,7 @@ next login), or the Windows scheduled task `Quest Records <SID>`. Left in place,
 missing `records sender` command, or, pinned to an old binary, keeps sending
 beside the new flushes.
 
-A session whose routing was saved by `quest records route`,
-`quest agent start --size`, or `quest review` is sent with its `routing`.
+A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
 Other sessions carry `null`. A flush at least 45 minutes after the last
 heartbeat posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, after its
 records pass. The heartbeat names the sessions a flush found served since the
@@ -4079,7 +4077,7 @@ stdout only; nothing is stored or posted.
 Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
-the same harness, else through `quest agent`.
+the same harness.
 
 For each new delegated or native start, iterate, or review session, the
 coordinator puts a filled-in command like this first in the brief. The child
@@ -4092,8 +4090,7 @@ quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh 
 The command records routing for the child session identified by the harness.
 Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`. A dev shell can put an older pin first. Launch the
-harness with the routing-capable Quest first on its `PATH` (see
-[Claude Code checkouts](#claude-code-checkouts)).
+harness with the routing-capable Quest first on its `PATH`.
 
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
@@ -4110,355 +4107,22 @@ Quest checkout or the path to a current installed Quest. In Antigravity
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`.
 
-`quest agent` runs one headless agent turn per `start` or `resume` on the agent
-CLI's own login, so a session can start the other vendor's agents, which its own
-sub-agents cannot run, with one command whose arguments name the whole launch:
+Before each start or resume, the coordinator runs `quest gate admit` in the
+background and waits for success. Repeat if more than five minutes pass before
+dispatch. The host needs one command's memory budget, min(4 GiB, RAM/4),
+plus one budget for each agent admitted in the last five minutes. On macOS,
+the first agent skips this check. On Linux, admission accounts for the
+user's `background.slice` limit when builds run there. A full slice can
+delay new agents even when the host has free memory. Running agents continue
+and their builds queue independently. Use `quest gate -- admit` to run an
+executable named `admit`.
 
-```sh
-quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
-quest agent wait .worktrees/foo
-quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto --size M --quest quest/m0/foo.md --quest quest/m0/bar.md
-quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
-quest agent stop .worktrees/foo
-quest agent stop --all
-quest agent admit
-```
-
-`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
-order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
-names the claim's (enforcing the free-disk floor, and pruning when short, as `quest worktree
-create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,
-at the quest root's place below the repository root. Every path must be a quest
-at `origin/HEAD` with no checkout yet, checked first; the first failure stops
-the batch, and turns already queued keep running. A batch shares one harness,
-model, effort, and routing. Wait on each checkout with `quest agent wait`.
-
-`--effort` takes any level the CLI does except `max`, which costs about as much
-as a stronger model at a lower effort without matching it; `quest review`
-refuses it too.
-
-`start --size <size>` records what the session was routed for, which its record
-carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
---json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
-arm, and each entry an earlier routed start of that size in the same worktree,
-on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
-those that fell ahead of the entry when it fell itself before. A turn in the
-worktree that finishes, a resume included, clears that list. `quest review`
-records the same for each reviewer seat it opens a session for, naming the
-review level whose ladder seated it and each model ranked above it that was
-passed over.
-
-Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on a host where `quest worktree run` can supervise it (macOS, or Linux with a
-systemd user manager).
-Ownership and host support are checked before any agent state is written. Each turn uses
-the same lifecycle as `quest worktree run`: restore the reservation before the
-turn, then release it and prune declared scratch after the agent and its
-remaining descendants exit. Source changes and the session remain available
-for resume, including after a decision pause or failed turn. Reinstall or rebuild
-pruned dependencies when the next turn needs them. Claude and Antigravity
-(`agy`) run in any checkout; when it is registered with `quest worktree`,
-worktree supervision is available, and (for Claude) no Claude Code session
-hooks own it, each turn uses the same supervised `quest worktree run` lifecycle
-(restoring before starting, holding the checkout while the turn and its
-descendants run, and releasing declared scratch while keeping `.tmp/`). Codex desktop threads use the
-desktop app's native archival instead.
-
-A queued turn first waits until the host can carry one more agent, before
-claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
-sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while
-its available memory, as `quest gate` reads it, still leaves one command's
-budget after taking one budget for every agent admitted in the last 5 minutes:
-an agent adds no gated work until its first build, and three quarters of those
-that build at all reach it by then. On macOS, with no such agent, the next one
-starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent `start` or `resume` runs stops
-counting when its turn ends. On Linux, where the gate runs commands in the
-user's `background.slice`, admission uses that slice's budget for the agent's
-builds. A full slice holds agents back even when the host has memory free.
-The coordinator's private scope cap does not constrain those builds. The gate's
-admissions and queue do not hold agents back. An agent mostly waits on its
-model, and its builds wait their turn in the gate.
-
-Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` ends a turn still waiting.
-
-Options go before the worktree, and the prompt or message follows it, so text
-starting with `-` is never read as an option. The agent runs in the worktree
-with the user's environment minus the coordinating session's harness variables
-and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
-tokens, and any `quest gate` admission, priority, or stage, so it uses the CLI's stored
-login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, Codex's sandbox mode, or Antigravity's `--mode`
-(`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent
-cannot prompt. Each
-repository's running agents are recorded in a user-only directory under
-`$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
-deletes after stopping them and letting each running `quest agent wait` report its turn.
-
-The turn runs in a detached `quest` process, so it outlives the command that
-started it: a harness ends a background command after a fixed time, such as
-Claude Code's two hours, and an agent's turn can take longer. `start` and
-`resume` check the launch, queue the turn, and return at once, printing the
-`quest agent wait` that reports it; they refuse while the worktree's last turn
-still runs, and inside a `quest gate` or `quest worktree run`, which would end
-the detached process with its command. `wait` blocks until the turn ends, then
-prints the last 64 KiB of the turn's stderr, `session <id>`,
-`outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
-agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
-whose harness ended it waits again. A `wait` after the turn ended reports it
-again, and one already following a turn still reports it once the next `start`
-or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
-3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
-logged out (printing its login command), 2 for invalid arguments, 128 plus the
-signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
-that cannot run. A Codex turn whose config routes it through a gateway or custom
-provider is stopped and reported `limited` at the first 429 Codex gives up
-retrying, rather than left to sleep through the pool's `Retry-After`. `stop`
-signals the agent, or ends a turn still queued for admission, and waits until
-its turn has reported.
-
-The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
-so a worktree can never supply its own `claude`. It also runs with only
-`PATH`'s absolute entries, so it never finds a program it starts by name, such
-as `node`, in the worktree. On native Windows
-the lookup tries `PATHEXT`'s program and batch extensions, a batch shim such as
-npm's `claude.cmd` runs through System32's `cmd.exe` with its arguments
-escaped, `NoDefaultCurrentDirectoryInExePath` stops Windows' implicit search of
-the working directory, and `stop` ends the agent's whole process tree at once,
-since Windows has no `SIGTERM`.
-
-## Prunable local checkouts
-
-The experimental `quest worktree` commands release a checkout's disk by deleting
-its declared scratch in place. They only operate on Git worktrees they create,
-except `prune --all`, which also removes other tools' finished ones. Claude Code's
-checkouts are Quest's own once you opt into its hooks (see
-[Claude Code checkouts](#claude-code-checkouts)).
-
-Give an explicit reservation in bytes, covering the checkout, the module stores
-its submodules clone, and its expected build output. Measure representative jobs
-before choosing it. Creating a checkout fails unless the
-filesystem has that much free space beyond the floor below; restoring one checks nothing. Nothing accounts for the other checkouts'
-expected growth, so builds that run at once can still fill the disk and fail
-with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
-writers.
-
-```sh
-quest worktree create example --reserve 3000000000 --scratch node_modules dist
-quest worktree run example -- sh -c 'just install && just test'
-quest worktree status
-```
-
-Creation prints JSON with the ID and the detached, locked checkout path under
-`.worktrees/`, and records the `--scratch` paths. It refuses unless the
-filesystem's free space covers the reserve plus a floor of 5% of the
-filesystem, at most 20 GiB; when it falls short, creation first runs `quest
-worktree prune` and names the bytes free and reclaimed in its refusal. Run
-`quest worktree prune` yourself for routine cleanup. Quest never runs `mise trust`: mise trusts a whole
-directory by path, which a checkout later switched to a contributor's head would
-keep, so trusting a checkout is left to you. Names are unique per
-repository; the other commands take a checkout's ID, name, or path (use the ID
-or path where several repositories share a name). `run` restores a released
-checkout, runs the command there, and once it exits kills any descendants it
-left behind. The command gets Quest's environment without Git's
-repository-location variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, which a
-Git hook would otherwise point at the repository it ran in; `-c` config is kept. When no other run, nor a Claude Code session holding the checkout (see [Claude Code checkouts](#claude-code-checkouts)), remains, it releases it: the
-declared scratch is deleted and the checkout keeps only its source. Put a whole
-job, such as an agent session or a script that installs, builds, and tests, in
-one run, since the next run starts without scratch.
-
-On Linux, `run` owns processes through a systemd user scope per run, so it needs
-Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
-run whose scope its user manager has not started within 60 seconds. On macOS,
-which has no cgroups, `run` tracks the command's processes two ways. It polls
-`ps` every 250 ms and holds every child of a process it holds and every member
-of a process group one of those leads, even once orphaned, which covers tool
-commands that Codex starts in sessions of their own. It also sets
-`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
-and when it stops the run it reads every process's environment and holds each
-one that carries the variable. A process escapes only by clearing its
-environment and then leaving its group and losing its held parent between two
-polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
-nothing new, then SIGKILLs it, so no process it holds forks its way out. The
-command keeps Quest's terminal and process group, so a terminal's Ctrl-C
-reaches it directly. Quest forwards any other signal to the processes it holds
-in that group, and kills the rest once that group has stopped. The tree is saved
-under the worktree registry's `scopes/` directory so that a crashed
-supervisor's run can still be found and stopped. Other hosts fail.
-
-
-On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
-SIGHUP reaches every process in the run's scope, the run waits until the scope
-is empty, and a second signal kills everything at once. A run inside another
-Quest scope, such as a gate's, binds its own scope to that one, so the
-enclosing owner's kill stops it too, and leaves a repeated signal's kill to
-that owner: it may be the copy of SIGTERM that Just forwards.
-Work handed to another service manager, such as `systemd-run` or a container
-daemon, escapes the scope. If the supervisor itself is killed, its command keeps
-running and its scratch is kept; the next `quest worktree` command drops the run
-once its scope is empty and then releases the checkout. `status` lists each
-run's scope, with the reason a run it cannot inspect is kept until an
-inspection succeeds. `quest worktree stop example` kills what crashed
-supervisors left in their scopes, waits until they are empty, and so releases
-the checkout; it leaves runs whose supervisor is alive to that supervisor.
-
-Release deletes only declared scratch, and refuses a path that Git does not
-ignore, that holds tracked files or another repository or worktree, or that is reached
-through a symbolic link; links at or inside scratch are removed, never followed.
-Missing paths are skipped, so release can be rerun. The checkout, its Git state,
-and untracked files stay in place. A failed
-automatic release is recorded on the checkout, which stays recorded as active. To manage a
-checkout by hand, stop its unsupervised work first:
-
-```sh
-quest worktree release example
-quest worktree restore example
-```
-
-`release` refuses while supervised runs are live. `restore` marks the
-checkout active again, with no free-space check; then reinstall or rebuild its scratch, for example with
-`just install`.
-
-Once a checkout is finished, remove it and its record:
-
-```sh
-quest worktree remove example
-```
-
-To reclaim disk from idle checkouts:
-
-```sh
-quest worktree prune
-quest worktree prune --all
-```
-
-`prune` removes every checkout released at least an hour ago, so a subagent's
-parent can still read its kept `.tmp/`, with no supervised run, no live Claude
-Code session, no process of this user working in it, and no `quest agent` turn
-queued or running there, as `remove` does, keeping each `remove` refuses, and prints
-`{removed, kept}` with each kept checkout's reason. `--all` also removes the
-repository's other linked worktrees, such as another tool's, that no tool has
-locked, no process of this user works in (Linux and macOS), whose files are
-clean with no initialized submodules or operation in progress, and whose `HEAD`
-and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
-Release deletes the declared scratch at once. An hour later a prune, by hand or
-by a creation short of space, may remove the checkout, which deletes its other ignored files too, such as `.tmp/`,
-and keeps only what `remove` refuses to lose: modified or untracked files and
-commits no ref or merged change holds. `restore` a checkout within the hour to
-keep it. `quest agent wait` still reports a finished turn whose checkout was
-pruned. Hosts other than Linux and macOS prune nothing automatically.
-
-`remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
-modified or untracked files and any commit, at `HEAD` or under the checkout's
-own refs such as `refs/bisect/`, that no branch or remote-tracking ref
-reaches. A squash-merged change leaves its commits unreached, so they count as
-preserved only when the GitHub upstream that holds origin's claims has a merged
-PR whose head is that commit or descends from it, as when `quest land` merged
-the base into the head; other commits need no forge or token. Every ignored
-path is build output that removal deletes, declared as scratch or not, except
-one holding a nested repository or worktree, which it refuses. Only then does
-`git worktree remove` delete the checkout. A checkout already
-removed with `git worktree remove` only drops its record, as with `release`.
-New checkouts initialize their submodules recursively before returning. Restoring
-one preserves its existing submodule pins and local work. Creation verifies any
-new module tips not reached by remote-tracking branches (such as SHA-fetched
-pins or cloned tags) against origin and records them under
-`refs/remotes/quest-pins/`, outside origin's branch-prune namespace. Removal also checks
-submodules' files and every module store, including deinitialized ones;
-commits at their HEAD or refs must be reachable from a remote-tracking ref,
-since module stores and their local branches are deleted with the checkout, and
-a module store must have no linked worktrees of its own.
-Scratch paths inside submodules use that submodule's ignore rules. Only after
-those checks does removal use the force Git requires for submodules.
-A failed creation stays recorded until its partial checkout is inspected and
-removed, then `release` drops its record. Unlock it before removing it; Git
-requires `--force` for submodules, so preserve their files and commits first. Records live in
-`$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default
-`~/.local/state/quest/worktrees`). The registry lock of a process that exited on
-this host is reclaimed and a live one is never stolen; one held from another
-host fails at once, naming its path to remove once that process is gone. This initial interface refuses unknown or changed checkout ownership.
-
-### Claude Code checkouts
-
-Quest's worktree hooks for Claude Code are an opt-in each user installs in their
-own settings, so they apply in every repository that user opens and no
-repository forces them on its contributors:
-
-```sh
-quest setup --worktrees
-```
-
-It adds `WorktreeCreate`, `WorktreeRemove`, `SubagentStart`, `SubagentStop`,
-`SessionStart`, and `SessionEnd` entries running `quest worktree hook` to
-[`quest setup`](#configure-your-agent)'s other changes, replacing worktree
-entries pasted from an earlier README. Rerun `quest setup` after upgrading to
-pick up new events; `--no-worktrees` or `--remove` takes them out.
-
-Only one hook can manage Claude's worktrees, so remove any other
-`WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with. Start Claude with `nix develop --command claude`
-if the dev shell provides the Quest version its hooks need. When an older pin
-comes first, prepend the directory with the current Quest after entering the
-dev shell. For example, if the current Quest is in `~/.local/bin`:
-
-```sh
-nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
-```
-
-For `claude --bg` and agent view, that is the
-environment of the shell that started the session. The hook then creates every worktree Claude makes
-in the repository: for `--worktree`, `EnterWorktree`, isolated subagents and
-workflow agents, background sessions, and `claude remote-control --spawn
-worktree`. Claude no longer copies `.worktreeinclude` files into them.
-
-Each is a `quest worktree` checkout under the main checkout's `.worktrees/`,
-named as Claude names it. Like Claude's default, it starts from the remote's
-default branch as last fetched (`origin/HEAD`), or from the session's commit
-when that is unknown; Claude's `worktree.baseRef` setting no longer applies.
-For `--worktree '#123'` or a pull request's URL, Claude names the worktree
-`pr-123`, and the hook fetches origin's `refs/pull/123/head` (or GitLab's
-`refs/merge-requests/123/head`) into `origin/pr/123` (or `origin/mr/123`) and
-starts there, refusing a number origin has both refs for at different commits.
-The hook sees only the name, so `--worktree pr-123` gets that request too, and a
-number origin has no request for starts from the default base instead of
-failing. With only a name to go on,
-it declares the main checkout's top-level ignored entries as scratch, except
-`.worktrees/`, `.claude/`, and entries holding a nested repository, and
-reserves the main checkout's disk usage without `.git` and those checkouts, plus
-its submodule stores, which the new checkout clones again.
-
-A subagent's checkout is released when the subagent finishes or stops to wait
-for an answer, and restored when it resumes, with a note telling it to
-reinstall its scratch. That release keeps `.tmp/`, the guide's workspace, so
-the parent can read the reports and logs a stopped subagent left there;
-removing the checkout deletes it. Claude names an isolated subagent's worktree for its
-agent ID, and a workflow agent's for its workflow run, so the hook binds a
-workflow agent's checkout to the first subagent that starts in it, the workflow
-agent itself. Another `SubagentStop` hook that keeps a subagent running defeats
-this: Claude continues the subagent without a `SubagentStart`, so it works on
-without its scratch until it reinstalls it. Quest's own refusal, for a gate the
-subagent left running, keeps its checkout instead.
-
-A session's checkout, from `--worktree`, `EnterWorktree`, a background session,
-or remote control, is held by the session that created it and by each session
-that starts in it, and released the same way once the last of them ends, except
-when `/clear` starts a new session in its place. A session that held it restores
-it on resuming, as does any session starting in it, with the same note. A background session that sits idle never
-ends, so its checkout stays held. Claude Code gives `SessionEnd` hooks at most a
-minute, which the entry's `timeout` asks for; a release cut short or failed
-leaves the checkout reserved with the failure in `quest worktree status`, until
-a session starts in it or `quest worktree release` finishes it.
-
-Claude never removes a subagent's or workflow agent's checkout itself, so
-remove a finished one with `quest worktree remove`, which also recovers one
-whose session crashed. When Claude removes a session's checkout, through
-`ExitWorktree`, leaving a `--worktree` session, or remote control ending a
-session whose checkout has no changes, `quest worktree remove` decides: a
-checkout holding unpreserved work is kept. `claude rm` never removes one: it
-keeps a `claude --bg --worktree` session's checkout, and refuses to remove a
-background session whose checkout it entered, saying the worktree is locked by
-something else. Don't unlock it; run `quest worktree remove` on the checkout,
-then `claude rm` again.
+`quest start` uses Git worktrees and initializes submodules recursively in a
+new checkout. At the expected path, it reuses a detached checkout of the
+same repository only at a commit in the new claim's history or an empty claim
+on that history. An unrelated directory or another branch blocks checkout.
+Use `git worktree remove <path>` for cleanup. Quest does not prune checkouts
+or their build artifacts.
 
 ## Work with your agents
 
@@ -4566,8 +4230,7 @@ turn ends on in the hook's checkout, and
 (only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
 `CLAUDE_CODE_SESSION_ID`); `quest usage` and its records match those branches to
 PRs too.
-`quest setup --worktrees` also installs Claude Code's
-[worktree hooks](#claude-code-checkouts).
+Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
 hook on shell commands and question dialogs denies, with the rule as the reason:
@@ -4595,7 +4258,7 @@ reached, and queue its record, which `token-max` prices from the
 conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
+while a gated command or `quest wait`
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
 the result. Claude Code stops a subagent's background commands when it ends,
@@ -4607,7 +4270,7 @@ while the user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
-short, never by another agent's long turn or wait. Claude Code lists a command
+short, never by another agent's long wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.
@@ -4628,8 +4291,7 @@ a confirmation.
 `quest context` still prints these rules, under a last `Checked` section that
 the hook leaves out, for agents without it.
 
-`quest` must be on the `PATH` the agent starts with, as for the worktree
-hooks. Codex asks you to trust the hooks once, and after each upgrade that
+`quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest
 setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
 also checks they run in a fresh turn. `quest review` runs Codex without your

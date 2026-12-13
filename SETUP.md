@@ -16,9 +16,7 @@ A day's merges that change what Quest ships become one release, cut daily, so a
 release tag is at most about a day behind `main`; prefer it to pinning a commit.
 Releases ship binaries for Apple Silicon macOS and for Linux and native Windows
 on arm64 and x64. Intel Macs are unsupported.
-Never pin v0.1.0: it has no Windows archives and no `quest worktree hook`
-command, which `quest init`'s Claude Code hooks call. Every later release has
-both.
+Never pin v0.1.0, which lacks Windows archives.
 
 Use the tool manager the repository already has:
 
@@ -109,17 +107,6 @@ after a final yes.
 `quest usage`, `quest implementer`, and `quest records flush` also need `token-max` on the `PATH`;
 `cargo install --locked token-max` installs it, globally, so ask first.
 
-## Opt into worktree hooks
-
-Quest can create and reclaim Claude Code's worktrees through hooks in the user's own Claude Code
-settings rather than the repository's, since repository settings apply to
-every contributor. Offer them, explaining that they then apply in every
-repository the user opens in Claude Code and need `quest` on the `PATH`
-Claude Code runs hooks with. If `~/.claude/settings.json` already has a
-`WorktreeCreate` or `WorktreeRemove` hook, ask the user which to keep. With
-consent, run `quest setup --worktrees`, which keeps the file's other settings;
-see [Claude Code checkouts](README.md#claude-code-checkouts).
-
 ## Adapt the instructions
 
 Read the root instructions with the new line in place:
@@ -178,7 +165,6 @@ Windows scheduled task `Quest Records <SID>` by hand.
    installer placed (`~/.local/bin/quest` by default, or `quest.exe` in the
    chosen Windows install directory). Remove any PATH entry you added. If the
    user uses Quest in no other repository, run `quest setup --remove` before
-   removing the binary, since Quest's worktree hooks stop Claude Code making
-   worktrees once it cannot find `quest`.
+   removing the binary so agent hooks can still find `quest` during removal.
 3. Ask the user whether to delete `quest/`. Git history keeps the plans either
    way.

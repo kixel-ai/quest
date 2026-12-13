@@ -1,9 +1,11 @@
 // `quest start`: claim a ready quest by pushing an empty claim commit to its
 // branch and opening a draft PR from it right away, and release that claim
 // while nothing but the claim commit is on the branch.
-import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 
 import { type Claim, type OpenPull, Refusal, questBranch } from "@kixel-ai/quest-core/core";
 import {
@@ -13,17 +15,14 @@ import {
 	type Upstream,
 	defaultBranch,
 	ensure,
-	forgeMerged,
 	held,
 	remoteBranches,
 	upstream,
 	upstreamRefs,
 } from "./claims";
-import { agentHeld } from "./agent";
-import { GitError, git } from "./git";
+import { discoveryEnv, GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "@kixel-ai/quest-core/github/hold";
-import { Worktrees, branchCheckout, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
 import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-core/github/claims";
 
 export interface Started {
@@ -242,7 +241,7 @@ async function obstructed(
 /**
  * Put work on the claim's branch without moving a checkout off the default branch: a checkout on it,
  * such as the main clone, is left alone, and the branch's worktree is returned, the one that already
- * has it checked out or else one `quest worktree` owns under `.worktrees/`. Any other checkout is put
+ * has it checked out or else one under `.worktrees/`. Any other checkout is put
  * on the claim, and `null` is returned.
  */
 async function place(
@@ -256,45 +255,49 @@ async function place(
 	if (head(root) !== `refs/heads/${trunk}`) {
 		return checkout(root, branch, sha, warn);
 	}
-	const worktrees = new Worktrees(undefined, undefined, {
-		merged: forgeMerged(deps),
-		inUse: (path) => agentHeld(path),
-	});
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
 	if (held !== undefined) {
-		// A quest worktree an earlier release left is marked active again.
-		const owned = await waiting(() => worktrees.registered(canonical(held)));
-		if (owned) await waiting(() => worktrees.restore(owned.id));
 		checkout(held, branch, sha, warn);
 		return held;
 	}
 	const main = mainCheckout(root);
-	const name = branchCheckout(branch);
-	const earlier = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
-	let path: string;
-	if (earlier) {
-		path = (await waiting(() => worktrees.restore(earlier.id))).path;
-	} else {
-		const { reserve, scratch } = derivedDefaults(main);
-		path = (await worktrees.create(main, name, reserve, sha, scratch)).path;
-	}
+	const path = join(main, ".worktrees", branchCheckout(branch));
 	const ref = `refs/heads/${branch}`;
-	if (succeeds(path, ["rev-parse", "--verify", "--quiet", ref])) {
-		// The branch is checked out nowhere, so this worktree can take it; its tip is not moved.
-		const switched = succeeds(path, ["switch", "--quiet", branch]);
-		const restarted = git(path, ["rev-parse", ref]) === sha;
-		// A worktree left off the claim's branch is no place to work.
-		if (!switched && restarted) throw new Error(`could not switch ${path} to ${branch}`);
-		// A stale branch the claim already restarted holds nothing to resume.
-		if (!restarted)
-			warn(
-				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
-					`merge the claim commit ${sha} into it, and resume that work before pushing`,
-			);
-	} else if (!succeeds(path, ["switch", "--quiet", "-c", branch, sha])) {
-		throw new Error(`could not switch ${path} to a new ${branch}`);
+	const resume = succeeds(main, ["rev-parse", "--verify", "--quiet", ref]);
+	const existing = lstatSync(path, { throwIfNoEntry: false });
+	if (existing) {
+		// A released claim may have been detached. Never switch an unrelated checkout or adopt a stale directory.
+		if (
+			!existing.isDirectory() ||
+			!existsSync(join(path, ".git")) ||
+			head(path) !== null ||
+			canonical(git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !==
+				canonical(git(main, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ||
+			canonical(git(path, ["rev-parse", "--show-toplevel"])) !== canonical(path) ||
+			(!succeeds(path, ["merge-base", "--is-ancestor", "HEAD", sha]) && !emptyClaim(path, "HEAD", sha))
+		)
+			throw new Error(`refusing to adopt an existing checkout: ${path}`);
+		git(path, ["switch", "--quiet", "--no-overwrite-ignore", ...(resume ? [branch] : ["-c", branch, sha])]);
+	} else {
+		exclude(main);
+		git(main, ["worktree", "add", ...(resume ? [path, branch] : ["-b", branch, path, sha])]);
+		if (
+			git(path, ["ls-files", "--stage", "-z"])
+				.split("\0")
+				.some((record) => record.startsWith("160000 "))
+		) {
+			const [args, env] = SUBMODULE_UPDATE;
+			await promisify(execFile)("git", ["-C", path, ...args], {
+				env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0", ...env },
+				maxBuffer: 64 * 1024 * 1024,
+			});
+		}
 	}
+	if (resume && git(path, ["rev-parse", ref]) !== sha)
+		warn(
+			`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
+				`it is checked out in ${path}; merge the claim commit ${sha} into it, and resume that work before pushing`,
+		);
 	return path;
 }
 
@@ -420,6 +423,16 @@ async function openDraft(
 	return created.url;
 }
 
+/** An empty claim directly on the base holds no work to resume. */
+function emptyClaim(root: string, tip: string, base: string): boolean {
+	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
+	return (
+		parents.length === 1 &&
+		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
+		succeeds(root, ["merge-base", "--is-ancestor", parents[0], base])
+	);
+}
+
 export interface Released {
 	branch: string;
 	/** The PRs closed with it. */
@@ -442,13 +455,7 @@ export async function releaseQuest(
 	if (!tip) throw new Error(`${remote} has no branch ${branch} to release`);
 	ensure(root, up.push, tip);
 	const { base } = upstreamRefs(root, up.git);
-	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
-	// Only the claim itself: one empty commit straight on the default branch, not one following pushed work.
-	const claim =
-		parents.length === 1 &&
-		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
-		succeeds(root, ["merge-base", "--is-ancestor", parents[0], base]);
-	if (!claim) {
+	if (!emptyClaim(root, tip, base)) {
 		throw new Refusal(
 			`${branch} on ${remote} has work beyond its empty claim commit; close its PR yourself to abandon that work`,
 		);
@@ -543,4 +550,55 @@ function succeeds(root: string, args: string[]): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Arguments that initialize every submodule recursively. On Git for Windows `git submodule` is a shell script
+ * whose MSYS forks each cost as much as a whole Git command, so a nested update took over 30 s; there it runs the
+ * builtin the script ends in (Git 2.38 and later), marking .gitmodules URLs as not from the user as the script
+ * does, so `protocol.<name>.allow=user` still refuses them. Elsewhere the public command is fast and works on
+ * older Git.
+ */
+const SUBMODULE_UPDATE: [string[], NodeJS.ProcessEnv] =
+	process.platform === "win32"
+		? [["submodule--helper", "update", "--init", "--recursive", "--"], { GIT_PROTOCOL_FROM_USER: "0" }]
+		: [["submodule", "update", "--init", "--recursive"], {}];
+
+/** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
+const canonical = realpathSync.native;
+
+/** Keep `.worktrees/` out of the main checkout's status via the clone-local exclude, unless something already ignores it. */
+function exclude(repository: string): void {
+	try {
+		git(repository, ["check-ignore", "-q", ".worktrees/"]);
+		return;
+	} catch (error) {
+		if (!(error instanceof GitError && error.status === 1)) throw error;
+	}
+	const file =
+		canonical(git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) + "/info/exclude";
+	mkdirSync(dirname(file), { recursive: true });
+	const old = existsSync(file) ? readFileSync(file, "utf8") : "";
+	appendFileSync(file, `${old && !old.endsWith("\n") ? "\n" : ""}/.worktrees/\n`);
+}
+
+/** The repository's main checkout, which every linked worktree of it shares, from any path inside one. */
+function mainCheckout(path: string): string {
+	const [main] = git(path, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
+	const lines = main?.split("\0") ?? [];
+	const found = lines.find((line) => line.startsWith("worktree "))?.slice(9);
+	if (!found || lines.includes("bare")) throw new Error(`repository has no main checkout: ${path}`);
+	// Git lists an absorbed submodule's store as its main worktree; core.worktree
+	// still names the actual checkout relative to that store.
+	if (canonical(found) === canonical(git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])))
+		return canonical(git(path, ["--git-dir", found, "rev-parse", "--show-toplevel"]));
+	return canonical(found);
+}
+
+/** The `.worktrees/` name of the checkout for a branch, such as a quest's claim. */
+function branchCheckout(branch: string): string {
+	// The hash tells apart branches that differ only where the name keeps nothing, such as `a/b-c` and `a-b/c`,
+	// or past its cut: a filename holds 255 bytes, which a long branch would overflow.
+	const readable = branch.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 100);
+	return `${readable}-${createHash("sha256").update(branch).digest("hex").slice(0, 8)}`;
 }

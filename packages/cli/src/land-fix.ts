@@ -293,7 +293,7 @@ export function parseFixResult(text: string, numbers: number[], known: KnownFlak
 	return value as FixResult[];
 }
 
-/** The efforts the fixer may run Claude Code at: every one but `max`, which no quest agent runs. */
+/** The efforts the fixer may run Claude Code at: every one but `max`. */
 export const EFFORTS = ["low", "medium", "high", "xhigh"];
 /**
  * The variable a daemon sets for its fixer wrapper to pass on as `quest land fix --effort`, since the

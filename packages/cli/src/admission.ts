@@ -50,7 +50,7 @@ export interface AdmissionDependencies {
  * one, still runs. With none pending, the agent starts at once where `gate.idleFloor` is false, as on macOS. The
  * gate's queue does not count, so agents keep thinking and editing while builds wait their turn.
  *
- * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
+ * `held` is the process that runs the agent; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
  */
 export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
@@ -101,7 +101,7 @@ export function pendingAgents(agents: Host<Entry>, ledger = agents.ledger(), now
 const agentsDirectory = (gate: string) => join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
- * The admission `quest agent` runs with: the host's own memory and ledgers. `env` is the agent's environment, which
+ * The admission `quest gate admit` runs with: the host's own memory and ledgers. `env` is the agent's environment, which
  * decides whether its builds run in the gate's scope, whose `background.slice` cap (see `sliceUser`) agents then read
  * with that uid, as the gate does.
  */
@@ -133,5 +133,5 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 	};
 }
 
-/** The admission every `quest agent` command runs, held in an object so a test can replace it. */
+/** Coordinator admission, held in an object so a test can replace it. */
 export const admission = { admit };

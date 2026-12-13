@@ -23,8 +23,7 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { keptSessions, savedAdvice, unlisted, untrackedSession } from "./advise";
-import { savedAgySessions } from "./agent";
+import { keptSessions, savedAdvice, unlisted } from "./advise";
 import { type RemoteState, type Started, readRemoteState, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
@@ -1144,7 +1143,7 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered
  * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
  * command, its role.
  */
@@ -2026,27 +2025,12 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
-		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
-		// pin their branch, and each brings its untracked agy session where token-max lists none.
+		// Include saved advice and tiebreak sessions that token-max has not listed yet.
 		const origin = key(up.github.head);
 		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
-		const agentAgy = savedAgySessions(top, since);
 		const pins: Pins = new Map([...postedPins(all, posted, origin), ...advised.pins]);
-		const agyAgentSessions: Session[] = [];
-		for (const each of agentAgy) {
-			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
-			agyAgentSessions.push(
-				untrackedSession({
-					harness: "agy",
-					session: each.session,
-					cwd: each.cwd,
-					start: each.start,
-					untracked: each.untracked,
-				}),
-			);
-		}
-		const sessions = [...kept, ...unlisted([...advised.sessions, ...agyAgentSessions], kept)];
+		const sessions = [...kept, ...unlisted(advised.sessions, kept)];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),

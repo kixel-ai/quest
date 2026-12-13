@@ -1,5 +1,5 @@
-// Quest keeps separate files for each session's routing and where it started. The delegated session itself,
-// `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
+// Quest keeps separate files for each session's routing and where it started. The delegated session itself
+// or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {

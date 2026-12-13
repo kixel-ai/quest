@@ -54,7 +54,7 @@ import {
 	boundedLines,
 	privateDirectory,
 	strippedEnvironment,
-} from "./agent";
+} from "./harness";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
@@ -79,7 +79,7 @@ import { directProgram, programEnvironment, requireProgram, signalProcess, spawn
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
-import { save, saveText } from "./worktree";
+import { save, saveText } from "./state-io";
 import type { KeptSession, Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,

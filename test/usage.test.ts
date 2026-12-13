@@ -2821,37 +2821,10 @@ exec sh -c "$*"
 		]);
 		expect(usageLines(missingWriter).join("\n")).toContain("~$2.00 or more per merged PR incl. fixes over 1/1");
 
-		// Once an agy writing session is recorded for that branch, the merged cost is complete.
-		const dir = join(root, ".git", "quest", "agent-agy");
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, "conv-1.json"),
-			JSON.stringify({
-				session: "conv-1",
-				cwd: root,
-				start: Date.parse("2026-11-06T10:00:00Z"),
-				branch: "quest/m0/neon-arm",
-				untracked: {
-					model: "gemini-4-neon",
-					effort: "high",
-					input: 1_000_000,
-					cached: 0,
-					output: 100_000,
-					end: Date.parse("2026-11-06T11:00:00Z"),
-				},
-			}),
-		);
-		const withWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
-		expect(withWriter.arms[0]!.mergedSpend.complete).toBe(true);
-		expect(withWriter.arms[0]!.mergedSpend.cost).toBeCloseTo(6.5, 5);
-		expect(usageLines(withWriter).join("\n")).toContain("~$6.50 per merged PR incl. fixes over 1/1");
-
-		// Once token-max lists the conversation, its record, priced from the whole transcript, replaces the reported
-		// tokens rather than adding to them, and a model it cannot price leaves the spend a lower bound.
+		// A writer listed by token-max completes the cost only if its model was priced.
 		const listed = (complete: boolean) => ({
 			...exported("conv-1", "gemini-4-neon", "high", 9, {
-				repositories: null,
-				branches: [],
+				branches: [{ name: "quest/m0/neon-arm", first: "2026-11-06T10:00:00Z", last: "2026-11-06T11:00:00Z" }],
 				start: "2026-11-06T10:00:00Z",
 				end: "2026-11-06T11:00:00Z",
 				complete,
