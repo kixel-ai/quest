@@ -717,8 +717,7 @@ only once its files, the sign-in, or the record's repository change; one over 10
 refuses for good, is skipped and said, and a server error retries it with the
 records. The same consent sends the decision records
 read from those transcripts; without it, or after `quest setup --no-transcripts`,
-a flush posts none and reads no PR body history for them, though `quest usage`
-still reads them locally.
+a flush posts none and reads no PR body history for them.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
 Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
@@ -1337,8 +1336,8 @@ handback of that round repeats either. A wrapper that fails on its own, or a
 daemon restart or host-side error during the pass, runs it again rather than
 spending it, for up to three runs in all. A head the watcher regenerated that
 drops again on a base it already holds gets no second pass, so a generator that
-is not deterministic cannot loop. A pass runs no model, so it neither counts
-toward the fixer's stop rules nor as a land fix in `quest usage`.
+is not deterministic cannot loop. A pass runs no model, so it does not count
+toward the fixer's stop rules.
 
 A protected head the watcher wrote from a validated pass needs no new review: its
 own record of the pass, never the commit, lets the dropped head's passing
@@ -1899,8 +1898,8 @@ A run cache that cannot be read only warns, and the command is charged as
 cold and waits in the queue. One that cannot be written after the command
 exits only warns, and leaves the command's charge as it was.
 
-An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
-`quest usage`) also records `waited`: the milliseconds its admission waited in
+An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`)
+also records `waited`: the milliseconds its admission waited in
 the queue for room in the CPU budget (`queue`) and, once there was room, for
 `memory`. The gate counts from the first blocking reason until admission or
 interruption, excluding setup and cleanup. An uncontended run has all zeros.
@@ -3045,8 +3044,7 @@ sessions recorded under a former name count.
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
 as after a resize. A PR Kixel Quest records no writer for, or whose
 writers ran no running arm, is an error, and the coordinator then runs
-`quest models <size>`. `quest usage` keeps the PR in that arm when a later
-writer continues it off the arm, counting it as `continued off the arm`.
+`quest models <size>`.
 Plain output prints harness, model, effort, arm, and cohort, tab-separated,
 and `--json` prints one `{harness, model, effort, arm, cohort}` object.
 `quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
@@ -3199,7 +3197,7 @@ the level's seats, at the model and effort of its first entry whose model is not
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
-`--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
+`--harness`'s first entry. `--exclude-model` and records match
 a listed model by any spelling too. A `--harness` run cannot certify a multi-seat level or clear its security pass. A clean lone run stays local and leaves any existing status intact.
 Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
@@ -3679,188 +3677,14 @@ on, and Codex reads the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
-`advising`, which `quest usage` reports too. An `agy` session's spend is
+`advising`. An `agy` session's spend is
 token-max's price for its transcript, else, where token-max lists none, the
 tokens it reported, priced at the model's API list rate, or marked incomplete
 where quest knows none. It exits 3 when no advisor could run.
 
 ## Audit cost and accuracy
 
-`quest usage` reports `origin`'s PRs updated since `--since` (a local
-`YYYY-MM-DD`, by default 7 days ago) and the agent sessions this host, and
-each host `--ssh` names, ran since then: which harness, model, and effort
-worked on each PR, in which role, at what token cost, and how the work went.
-This report is of a PR merged before Sol 6.2, so it names the models that ran.
-
-```console
-$ quest usage --pr 569
-kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) estimate API list prices
-
-#569 S merged: quest: finish model routing (quest/m0/model-routing/README)
-  implementer: Claude Code, claude-opus-5-5, unknown effort
-  review: Codex, gpt-6.1-sol, medium effort; round 1, score 10/10; rounds 1, findings 0: fixed 0, refuted 0, open 0
-  online review: review (OpenAI), not at the final head; 0 findings: 0 accepted, 0 declined, 0 unclassified, 0 unanswered
-  land fixes: codex, gpt-6.1-sol, medium effort
-  sessions:
-     implementing  local  claude  claude-opus-5-5   low     in 50, cache 36.2k written 1.1M read, out 6.1k, ~$0.63
-     reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
-  total: in 23.9k, cache 36.2k written 1.1M read, out 6.6k, ~$0.67, observed CPU 8m
-  time: active 19m, timed waits 16m, unknown remainder 5m
-  waits by kind (may overlap): gate-run 4m, pull 12m
-```
-
-[token-max](https://github.com/kixel-ai/token-max)'s `sessions` reads and
-prices the sessions, at each model's API list price, which subscriptions do
-not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
-spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. A reviewer session
-that the window's posted review runs name on exactly one PR belongs to that PR in
-that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
-Code, Codex, or Antigravity (token-max's `antigravity`, quest's `agy`) session to the PR whose head branch it last names, from the
-branches, directory, repositories, and start token-max exports for it, never a
-prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as a Codex log recorded at its start,
-else as its checkout's origin named when it started, which the start hook keeps
-on its host, else the repositories
-token-max resolved for it on its own host, or, once its checkout is deleted,
-those either gave another session in that exact directory, as a Codex log records
-(never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A Codex session whose log recorded the upstream its origin fetched
-from also counts toward a PR headed from the fork its origin pushed to, when no
-PR from the upstream heads its branch. A session's branches are those its transcript names with those
-Quest's Codex and Antigravity hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
-branches head no PR is tied by the branch it started on. A session on no such branch, such as a sub-agent in a detached
-checkout, belongs to its parent's PRs unless its own repository is known to be
-another, and a coordinator whose sub-agents worked on several PRs belongs to all
-of them, its cost counting equally toward each, so a PR's sessions add up to its
-whole cost. Each session gets the record
-[`quest records flush`](#session-records) would send, and its role comes from
-it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
-seat, with its latest round and score and its tally of
-findings across every round, marked `shadow`, `second`, or `third` for those seats. The seats and the
-reviewer sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
-read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
-them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
-the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
-only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch. A PR reviewed before
-runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
-findings open counts them settled, as `/quest-review` once had those fixed or
-refuted before merge without another round; the land fixer's fixes; the later merged PRs
-whose `## Caused by` names it at the start of a bullet, as
-`- [owner/repo#N](url) - why` or `* owner/repo#N - why`; and each
-online reviewer's record, read from GitHub.
-
-An online reviewer is any bot account whose review has a body or opens a
-thread, as a reply-only review does not, or a review whose body opens with
-`Automated review by <name>`, as a reviewer posting under a person's account
-does. It reviewed the final head when one of its reviews with
-a body or a new thread is at the PR's last head. Its findings are the review
-threads it opens and the `[P<n>]` (or `P<n> —`) lines in its review bodies,
-one finding per title across its reviews (a repeated title in one review is
-another finding). A finding is accepted, declined, or
-unclassified by the first word of its first answer: a reply in its thread, or
-for a body finding, a PR comment that links its review or opens with an
-accepting word (`Fixed`, `Agreed`, `Applied`, `Right`, `Confirmed`,
-`Covered`, `Taken`) or a declining one (`Declined`, `Declining`, `Refuted`,
-`Not`). One with no answer counts as accepted when the reviewer settled it, by
-a bot resolving its own thread or a later review leaving it out, and as
-unanswered otherwise.
-
-Rollups follow: spend by size, role, harness, model, and effort; accuracy
-by size and implementer, which sums the tallies but the shadow's, and their
-first rounds over the PRs whose every such tally records one, so it counts
-every finding the routed reviewers caught before merge, while the shadow's
-findings measure an effort step rather than the writer. Since a branch's tallies span every PR from it, only the
-PR whose record holds its latest tally, by the most rounds and then the newest,
-counts them, and a record written before tallies
-counts as unreviewed. An `Implementer:` line's own size, as
-`(iterate, XS)`, counts over the PR's, and a line naming an advisor, as
-`(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
-with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
-arm, cohort, writer, effort, and advisor its first `Implementer:` line or, after those, writing session's
-routing on this host or an `--ssh` host names, and how many of them a later
-writer continued off the arm, as when the arm's model hit its usage limit (on a PR with no `Implementer:` line, an unrouted top writing session counts as one); lines that name no cohort, written before cohorts, report under `-`.
-Each arm shows its 7-day escapes over the merged PRs old enough to judge.
-Mean cost per merged PR covers those with attributed sessions, across all
-roles, and adds observed spend on their merged fixes. A fix's spend is divided
-evenly among the existing PRs it names as culprits. A fix enrolled in an arm
-also contributes to that arm's own merged PR cost, so the arm costs can overlap.
-The row shows session coverage and marks the mean as a lower bound when a counted
-PR's transcript is incomplete or a merged fix has missing or incomplete spend.
-Coverage reflects the hosts included in the report.
-Each implementer also carries its
-writing sessions' cost on the merged PRs they were found on, so cost per merged
-PR divides by those PRs, not the ones no host reported: a PR's spend on a
-model goes to its line of that model or the line it advises, whose tokens
-token-max reports under the advisor's own model, of the same effort where both name one,
-and spend on a model no line names, such as a sub-agent on a smaller model,
-to the line that took the most. Spend that fits several lines goes to the
-first line when an implementing session spent it and to the later ones when an
-iterating one did. Local reviewers roll up the same way, by the
-review level each posted run names and the harness, model, effort, and seat
-that ran each round, whatever seated it (a fallthrough, an override, or an
-older release): PRs reviewed, tallies, first rounds, fixes per PR, unique
-findings, 7-day escapes, and reviewing cost per PR, where a session the
-record names, or its sub-agent, goes to that reviewer. A unique finding is
-one a later round fixed, raised on a head another seat also reviewed, where
-no other seat on the PR raised one on the same file within 3 lines. Runs
-posted before runs named their level, and `## Review` records, count at no
-level. Spend still left
-fitting several, such as a routed and a shadow reviewer at one effort whose
-sessions no record names, is split evenly among them and reported as `split`.
-A local reviewer
-row marked `second` shows what the second review catches. Each breakage a merged PR in the
-window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the breakage's severity, the
-culprit's size, writers, and local reviewers, who found it and the incident it closes when
-the bullet ends with
-`(found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)` as the
-rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
-Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
-When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
-and the reported writer-arm spend is a lower bound. Each
-PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
-the default week to judge any, gets an `escaped:` line saying whether a fix
-naming it opened within that many days of its merge. The escape count uses
-the opening time of a merged fix or an open fix whose author can push to the
-base. A merged fix's attribution comes from its body at merge. A `replaces`
-link adopts a closed fix's opening date. Following a closed fix's claims or
-matching its incident requires its author to have write access. When a merge-time
-body is unavailable, usage lists that fix under `unreadFixes` in JSON and
-omits its claims from escape, breakage, and fix-spend attribution. Over the merged
-PRs come each online
-reviewer's coverage, final heads reviewed, findings per PR reviewed, and
-answers. A hand-back counts only while its draft is open, so a merged PR
-never shows one.
-Sessions on no PR here, from any
-repository or agent token-max reads, total on an `Unattributed` line. `--pr` and
-`--quest` narrow the report to one PR or one quest's branch, and `--json`
-prints it as one object. Without `token-max` on `PATH`, it says how to install
-it and reports the PRs' records alone. Each PR with sessions reports tokens,
-observed CPU, active turn time, timed waits, and the unknown remainder. It
-apportions each shared session across its PRs and flags sessions without
-turn or wait measurements. Wait totals by kind can overlap.
-A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
-person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
-many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
-the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
-
-`--ssh HOST`, repeatable, also reads that SSH destination's sessions through
-token-max and reads the corresponding start records on that host. Those records
-can identify a session's repository and branch after its checkout is deleted.
-The SSH command uses `sh` and `base64` on the destination and reads
-`$XDG_STATE_HOME/quest/started` (`~/.local/state/quest/started` by default).
-If the hooks use a custom `XDG_STATE_HOME`, supply it to non-interactive SSH too.
-A host that fails fails the report, naming it; drop it from
-`--ssh` to report without it. A session found on several hosts, such as a
-history copied between them, counts once at its costliest copy, and the report
-says how many copies it folded from which hosts. If that copy has no saved
-start, it uses the start its other copies agree on. A session with a request
-token-max could not price, or a transcript line it could not read or that was
-unfinished, is listed under `Lower bounds` with its unreadable lines, and every
-cost it reaches reads `or more`. The land fixer's container keeps no session log, so
-its fixes show without tokens.
+Use [`quest query`](#querying-telemetry) for warehouse analytics and `token-max sessions` for local spend.
 
 ### Session records
 
@@ -3875,8 +3699,8 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
 {"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
-- `pulls` are the PRs it worked on, attributed as `quest usage` attributes
-  them; a session with none yet, such as planning before its PR opens, keeps
+- `pulls` are the PRs the session worked on, matched by repository and branch.
+  A session with none yet, such as planning before its PR opens, keeps
   its `branch`, and the next record names the PR. A flush remembers a sent
   session while its latest branch or the one it started on, or a sub-agent's,
   heads no PR, and resends
@@ -3905,15 +3729,13 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   days, whenever `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` names the
   session; a Claude sub-agent's commands carry its parent's ID, so a wait goes
   to the one sub-agent of it running then in the wait's directory. Waits may
-  overlap, as parallel gates do. `null` means they could not be read, as for a
-  session on another host in `quest usage --ssh`, or one whose transcript has
-  lines token-max could not read either. Like token costs, waits count only
+  overlap, as parallel gates do. `null` means they could not be read, as when
+  token-max could not read every transcript line. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
   start counts from that instant.
 - `turns` lists intervals with a recorded start and end, from Codex task
-  events or Claude Code prompts and completed stop hooks. `quest usage`
-  and ClickHouse measure active time within those intervals, excluding
-  timed waits. Both count overlapping waits once in the total and report
+  events or Claude Code prompts and completed stop hooks. ClickHouse measures active time
+  within those intervals, excluding timed waits. It counts overlapping waits once in the total and reports
   time outside measured turns and waits as unknown. The legacy `/records`
   endpoint still receives records without the `turns` field.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
@@ -4329,51 +4151,6 @@ decision file to retry it verbatim. Read `v_breakages`, `v_pr_cost`,
 The flake's `server` package is what a host runs: `kixel-quest-server`, configured by the environment
 [`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import
 of the legacy Worker's R2 store.
-
-### Typed messages
-
-`quest messages` prints the messages a person typed to agents on this host
-since `--since` (a local `YYYY-MM-DD`, by default 7 days ago), oldest first,
-for a periodic audit of what agents keep getting wrong. It reads every
-repository's sessions and prints only the entries of the checkout it runs in;
-`--all` prints every repository's. Outside a checkout whose origin is on GitHub
-or Kixel Quest it exits 2 and asks for `--all`. It notes on stderr how many
-other repositories it dropped entries of, and how many of those are directories
-no origin names, since they may hold this repository's sessions:
-
-```console
-$ quest messages --since 2026-11-10
-2026-11-10T17:39:10.552Z claude kixel-ai/quest 5f0c2a7e-9d3b-4c1a-8e6f-2b7d4a9c1e03
-  quest-run
-```
-
-Each message shows its time, harness, repository (the checkout's `origin` on
-GitHub as `owner/name`, compared without case, else its
-directory; a removed worktree under a checkout's `.worktrees/` or
-`.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
-project's; a Codex session in a directory no GitHub origin names takes the
-GitHub repository of the origin Codex recorded, if any), and session, then
-its text. It also prints each
-answer a person gave an agent's blocking question, such as Claude Code's
-`AskUserQuestion` or Codex's `request_user_input`, marked `answer` with the
-skill the session last ran, then the question, the options the agent marked
-`(Recommended)`, and what was picked or typed instead. These come from each
-harness's own log, T3 Code's sessions included, since only it keeps the
-options. `--json` prints an array of `{kind: "message", time, harness,
-repository, session, text}` and `{kind: "answer", time, harness, repository,
-session, skill, header, question, options, recommended, picked}`. Besides the
-questions answers reply to, it prints no agent reply, tool call or output,
-harness reminder, or prompt an agent or scheduler wrote, and tells them apart by the sender each source records, not by
-wording. T3 Code records whether a person or an agent created each message, so
-the sessions it drives are read from its state (`$T3CODE_HOME`, or `~/.t3`)
-and nowhere else. Other Claude Code sessions count the turns Claude Code marks
-as a human's, with its reminders dropped and a slash command spelled as typed;
-other Codex sessions count the content Codex marks as the user's (before 0.162,
-which marks none, the parts but its environment, shell commands, and AGENTS.md instructions),
-outside headless (`codex exec`) and sub-agent sessions. A log or record in a
-shape it does not know, in any repository, fails the command rather than being
-skipped. Output goes to
-stdout only; nothing is stored or posted.
 
 ## Headless agents
 
@@ -4874,8 +4651,7 @@ token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
 turn ends on in the hook's checkout, and
 `quest start` notes the branch it claims for a lone Codex or Antigravity session
 (only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
-`CLAUDE_CODE_SESSION_ID`); `quest usage` and its records match those branches to
-PRs too.
+`CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 

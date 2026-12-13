@@ -1,4 +1,4 @@
-// A PR body's `## Review` record, which `quest review` once wrote and `quest usage` still reads for older PRs.
+// A PR body's `## Review` record, which `quest review` once wrote and the sender still reads for older PRs.
 
 import { SIZES, type Size, markdown } from "./doc";
 

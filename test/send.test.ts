@@ -42,7 +42,7 @@ import {
 } from "../packages/cli/src/send";
 import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
-import type { Session } from "../packages/cli/src/usage";
+import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";

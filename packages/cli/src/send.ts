@@ -40,7 +40,7 @@ import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { eachLine } from "./messages";
+import { eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
@@ -64,7 +64,7 @@ import {
 	sessionRecords,
 	unheaded,
 	updatedPulls,
-} from "./usage";
+} from "./sessions";
 import { decisionsEnabled } from "./telemetry-config";
 import {
 	ingestTarget,

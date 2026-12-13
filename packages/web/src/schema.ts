@@ -100,8 +100,8 @@ export interface SessionRecord {
 	/** `claude` or `codex`. */
 	harness: string;
 	/**
-	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none, which
-	 * `quest usage` still reports but no upload carries, since the store replaces a record by its ID.
+	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none.
+	 * Uploads require an ID since the store replaces a record by its ID.
 	 */
 	session: string | null;
 	/** The session that spawned it, or null. */
