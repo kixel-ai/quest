@@ -4,7 +4,7 @@
 
 Accept and store the structured incomplete-pricing reason(s) emitted by `token-max sessions` (from [kixel-ai/token-max#467](https://github.com/kixel-ai/token-max/issues/467)) in `packages/core` and `packages/server` ClickHouse `sessions` (listed under `Unsent` in `packages/server/test/wire.ts` until CLI emits them), and surface incomplete-reason counts in `packages/server/dashboards/` so operators can distinguish rate-table gaps from truncated or unreadable transcripts.
 
-Non-goals: implementing the reason classifier inside `quest` (owned upstream by `kixel-ai/token-max`), emitting the field from `packages/cli` (split into [incomplete-pricing-reason-cli.md](/quest/m0/telemetry/incomplete-pricing-reason-cli.md) after rollout verification to satisfy `server-skew`), or backfilling historical `$0` Codex sessions (owned by [reprice-incomplete-sessions.md](/quest/m0/telemetry/reprice-incomplete-sessions.md)).
+Non-goals: implementing the reason classifier inside `quest` (owned upstream by `kixel-ai/token-max`), emitting the field from `packages/cli` (split into [incomplete-pricing-reason-cli.md](/quest/m0/telemetry/incomplete-pricing-reason-cli.md) after rollout verification to satisfy `server-skew`), or backfilling historical `$0` Codex sessions (`quest records flush --reprice-incomplete` does).
 
 ## Plan
 
@@ -23,6 +23,5 @@ Tests: wire parser, ClickHouse migration, and dashboard query tests covering eve
 
 ## Related
 
-- [Reprice incomplete sessions and auto-requeue on token-max upgrade](/quest/m0/telemetry/reprice-incomplete-sessions.md) - immediate backfill and auto-reprice path
 - [Verify server accepts incomplete pricing reasons before CLI emits them](/quest/m0/telemetry/incomplete-pricing-reason-rollout.md) - deploy gate before CLI emission
 - [Emit token-max incomplete pricing reasons from CLI](/quest/m0/telemetry/incomplete-pricing-reason-cli.md) - CLI sender side

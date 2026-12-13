@@ -3585,6 +3585,16 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
+- `models`, `cost`, and `complete` are token-max's price at API list rates;
+  `complete` is false when a request went unpriced, as when token-max lacked a
+  model's rates. A flush also remembers a session whose record, or a
+  sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
+  the first pass after a different token-max version is installed.
+  `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
+  older records: it asks the ingest server's `/api/query` (with the query token
+  `quest query` reads) for the incomplete records it stores, queues the
+  remembered ones again, and resends each other one whose transcript is on this
+  host as stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning

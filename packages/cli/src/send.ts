@@ -54,6 +54,7 @@ import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
 import type { Posted } from "./posted";
+import { priced } from "./records";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
@@ -315,6 +316,8 @@ export interface SendDependencies {
 	github(): GitHubDependencies;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
 	sessions(since: Date): Session[] | null;
+	/** The version of the token-max that `sessions` runs, or null when it is not installed. */
+	tokenMaxVersion(): string | null;
 	waits(since: number): LoggedWait[];
 	fetch: typeof globalThis.fetch;
 	now(): number;
@@ -525,6 +528,7 @@ const routeFor = (queuedFor: string, current: string) =>
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
+	requeueRepriced(deps);
 	const queued = queuedByUrl(dir);
 	// Each upload group's stops from every queue posting there, since a session's copies queued before and after
 	// cutover upload in separate passes, and each must name the PR either recorded.
@@ -730,13 +734,16 @@ async function sendTo(
 	const { url, queuedFor, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
 	let sessions: Session[] | null;
+	let version: string | null;
 	try {
+		// Read first, so a token-max upgraded during the run only retries its incomplete sessions once more.
+		version = deps.tokenMaxVersion();
 		sessions = deps.sessions(new Date(since));
 	} catch (error) {
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
 	}
-	if (sessions === null)
+	if (sessions === null || version === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
@@ -954,6 +961,8 @@ async function sendTo(
 				byId,
 				from,
 				waiting: unheaded([...emit], exported, pulls, pins, started),
+				records,
+				version,
 			});
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
@@ -1432,16 +1441,19 @@ function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 }
 
 /**
- * A sent session whose tree's record could not name a PR one of its branches may yet head: the latest branch of it or
- * a sub-agent sent with it headed no PR. It is queued again once one does, so that PR's cost and time count it.
+ * A sent session whose tree's records may yet change: the latest branch of it or a sub-agent sent with it headed no
+ * PR, so it is queued again once one does, so that PR's cost and time count it; or a record in its tree was priced
+ * incompletely, so it is queued again once a different token-max, whose rates may price it, is installed.
  */
-interface Remembered {
+export interface Remembered {
 	/** Its stop as last queued, with where that upload read PRs from, queued again under a new ID to resend it. */
 	pending: Pending;
 	/** Its transcript's files: once none is left, token-max lists it no more, so it is forgotten. */
 	files: string[];
 	/** Each latest branch in its tree that headed no PR when it was last sent. */
 	waiting: Reached[];
+	/** The token-max version that last priced a record in its tree incompletely; absent once every one was exact. */
+	incomplete?: string;
 }
 
 /** Group `id`'s remembered sessions, a file each, so a pass reads only its own group's. */
@@ -1449,12 +1461,7 @@ const rememberedDir = (env: NodeJS.ProcessEnv, id: string) => join(stateDirector
 const rememberedPath = (env: NodeJS.ProcessEnv, id: string, pending: Pending) =>
 	join(rememberedDir(env, id), `${digest(`${pending.harness}\0${pending.session}`)}.json`);
 
-/**
- * Decide afresh, for each session of `group` the upload sent, whether to remember it: when the latest branch of any
- * session in the tree it was sent with, it and its sub-agents, headed no PR. The whole tree counts, since
- * `buildRecords` passes PRs between parent and sub-agent, so a PR opening on a sub-agent's branch changes its parent's
- * record too.
- */
+/** Whether `pending` is a review stop that recorded the PR it reviewed on. */
 const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? null) !== null;
 
 /** Whether `a` carries a later untracked snapshot of the same session than `b`, regardless of queue file order. */
@@ -1511,6 +1518,12 @@ function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	return sessions;
 }
 
+/**
+ * Decide afresh, for each session of `group` the upload sent, whether to remember it: when the latest branch of any
+ * session in the tree it was sent with, it and its sub-agents, headed no PR, or any of their records was priced
+ * incompletely. The whole tree counts, since `buildRecords` passes PRs between parent and sub-agent, so a PR opening
+ * on a sub-agent's branch changes its parent's record too, and a sub-agent queues no stop of its own to resend.
+ */
 function remember(
 	env: NodeJS.ProcessEnv,
 	id: string,
@@ -1521,6 +1534,9 @@ function remember(
 		/** Where the upload's PR read began. */
 		from: number;
 		waiting: Map<Session, Reached[]>;
+		records: Map<Session, SessionRecord>;
+		/** The token-max version that priced `records`. */
+		version: string;
 	},
 ): void {
 	const children = new Map<string, Session[]>();
@@ -1542,8 +1558,12 @@ function remember(
 				}),
 			).values(),
 		];
+		const incomplete = [...tree].some((s) => {
+			const record = sent.records.get(s);
+			return record !== undefined && !priced(record);
+		});
 		const path = rememberedPath(env, id, pending);
-		if (waiting.length === 0) {
+		if (waiting.length === 0 && !incomplete) {
 			rmSync(path, { force: true });
 			continue;
 		}
@@ -1551,6 +1571,7 @@ function remember(
 			pending: { ...pending, read: sent.from },
 			files: root.files,
 			waiting,
+			...(incomplete && { incomplete: sent.version }),
 		} satisfies Remembered);
 	}
 }
@@ -1601,6 +1622,52 @@ async function resendsDue(
 	return due;
 }
 
+/** Each session remembered in any group, with the file it is kept in. */
+export function rememberedSessions(env: NodeJS.ProcessEnv): { path: string; kept: Remembered }[] {
+	const dir = join(stateDirectory(env), "remembered");
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir).flatMap((group) =>
+		readdirSync(join(dir, group)).flatMap((name) =>
+			name.endsWith(".json")
+				? [{ path: join(dir, group, name), kept: readRemembered(join(dir, group, name)) }]
+				: [],
+		),
+	);
+}
+
+/**
+ * Queue remembered `kept` again under a new ID, for this pass to send if it has not read the queue yet, else the next,
+ * marked priced by `version` so a later pass under the same token-max leaves it be. One whose transcript is gone, so
+ * token-max cannot price it again, is forgotten instead. Returns whether it was queued.
+ */
+export function requeue(
+	env: NodeJS.ProcessEnv,
+	{ path, kept }: { path: string; kept: Remembered },
+	version: string,
+): boolean {
+	if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) {
+		rmSync(path, { force: true });
+		return false;
+	}
+	writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
+	// No flush is requested: the pass calling this, or the flush its caller starts, reads the queue next.
+	const queued = randomUUID();
+	writeObject(join(stateDirectory(env), "pending", `${queued}.json`), { ...kept.pending, queued } satisfies Pending);
+	return true;
+}
+
+/**
+ * Queue again, once, each remembered session a token-max other than the one installed priced incompletely, so a
+ * release with a model's rates prices it. Asks token-max nothing when none is remembered so.
+ */
+function requeueRepriced(deps: SendDependencies): void {
+	const incomplete = rememberedSessions(deps.env).filter(({ kept }) => kept.incomplete !== undefined);
+	if (incomplete.length === 0) return;
+	const version = deps.tokenMaxVersion();
+	if (version === null) return;
+	for (const each of incomplete) if (each.kept.incomplete !== version) requeue(deps.env, each, version);
+}
+
 function readRemembered(path: string): Remembered {
 	const value = readObject(path) as Partial<Remembered>;
 	if (
@@ -1615,7 +1682,8 @@ function readRemembered(path: string): Remembered {
 				typeof each.first === "number" &&
 				Array.isArray(each.repositories) &&
 				each.repositories.every((r) => typeof r === "string"),
-		)
+		) &&
+		(value.incomplete === undefined || typeof value.incomplete === "string")
 	)
 		return value as Remembered;
 	throw new Error(`${path} holds no remembered session`);

@@ -434,6 +434,20 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 }
 
 /**
+ * The version `token-max --version` prints, whose release fixes the rates it prices with, or null when it is not
+ * installed.
+ */
+export function tokenMaxVersion(): string | null {
+	const result = spawnSync("token-max", ["--version"], { encoding: "utf8" });
+	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`token-max --version exited ${result.status}: ${result.stderr.trim()}`);
+	const version = result.stdout.trim();
+	if (version === "") throw new Error("token-max --version printed no version");
+	return version;
+}
+
+/**
  * The harnesses quest reads from `token-max sessions`, by token-max's name, as quest names them. Any harness filter
  * passed to token-max must take its names from here, so it never drops one quest counts.
  */

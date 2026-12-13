@@ -173,7 +173,17 @@ import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
-import { type Fork, TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
+import {
+	type Fork,
+	TOKEN_MAX_MISSING,
+	daysBefore,
+	runTokenMax,
+	tokenMaxVersion,
+	usage,
+	usageDependencies,
+	usageLines,
+} from "./usage";
+import { repriceIncomplete } from "./reprice";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { version } from "./version";
 import { Worktrees } from "./worktree";
@@ -2501,27 +2511,58 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
 				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
-				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"a host's own exporters do.\n\n" +
+				"A sent session whose record, or a sub-agent's, token-max priced incompletely, as when it lacked a model's rates, is sent again, " +
+				"rebuilt from its stop, once by the first pass after a different token-max version is installed, until its transcript is gone. " +
+				"--reprice-incomplete first asks the ingest server's /api/query, with QUEST_QUERY_TOKEN or query.json as quest query reads them, for every " +
+				"incomplete session record it stores, since --since's local date if given, then queues again each this host remembers sending, and " +
+				"sends each other whose transcript token-max lists on this host again as stored, with only its models, cost, and completeness priced " +
+				"afresh, when they changed. It needs the query and ingest servers to be one.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
-		.action(() => {
+		.option(
+			"--reprice-incomplete",
+			"First price again the incomplete records the ingest server stores for this host's transcripts",
+		)
+		.option(
+			"--since <date>",
+			"With --reprice-incomplete, the first local date to price again, as YYYY-MM-DD (default: all)",
+			date,
+		)
+		.action((options: { repriceIncomplete?: boolean; since?: string }) => {
+			if (options.since !== undefined && !options.repriceIncomplete)
+				throw new UsageError("--since only applies with --reprice-incomplete");
 			background();
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
+			const deps = {
+				env: process.env,
+				github: () => gitHubDependencies(warn),
+				sessions: (since: Date) => runTokenMax(since, []),
+				tokenMaxVersion,
+				waits: (since: number) => readWaits(since),
+				fetch: globalThis.fetch,
+				now: Date.now,
+				interval: BACKOFF_START,
+				host: hostname(),
+				lock: lockFile,
+				sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+			};
 			settle(
-				flush(
-					{
-						env: process.env,
-						github: () => gitHubDependencies(warn),
-						sessions: (since) => runTokenMax(since, []),
-						waits: (since) => readWaits(since),
-						fetch: globalThis.fetch,
-						now: Date.now,
-						interval: BACKOFF_START,
-						host: hostname(),
-						lock: lockFile,
-						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-					},
-					log,
-				),
+				(async () => {
+					let ok = true;
+					if (options.repriceIncomplete) {
+						const since =
+							options.since === undefined ? null : new Date(`${options.since}T00:00:00`).getTime();
+						const done = await repriceIncomplete(deps, since);
+						log(
+							`${done.stored} incomplete session records are stored: queued ${done.queued} this host remembers sending, ` +
+								`and of ${done.local} others whose transcripts are here, sent ${done.sent} priced afresh, ${done.exact} now exact`,
+						);
+						for (const line of done.unread) log(`left as stored: ${line}`);
+						ok = done.unread.length === 0;
+					}
+					return (await flush(deps, log)) && ok;
+				})(),
 				(ok) => (ok ? 0 : 1),
 			);
 		});
