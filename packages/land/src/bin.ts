@@ -31,7 +31,6 @@ const program = new Command("quest-land")
 		"Private daemon state directory (default: <owner>-<repo>@<base> under $STATE_DIRECTORY or the XDG state home)",
 	)
 	.requiredOption("--app-id <id>", "GitHub App id")
-
 	.option("--generator <path>", "Credential-free sandbox executable for the base’s [land.generated] command")
 	.option("--refuse-forks", "Eject forks before sending builds to a private runner")
 	.action(async (given: Omit<WatchOptions, "batchSize"> & { root: string; batchSize?: number }) => {

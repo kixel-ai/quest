@@ -1661,7 +1661,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			const { repo, state, context } = setup();
 			const target = dangling === "mistyped" ? "nope" : "a";
 			const head = repo.pull(5, {
-				"quest/m0/b.md": `# [S] B\n\n## Goal\n\nB, after [A](/quest/m0/${target}.md)${dangling === "both" ? " and [N](/quest/m0/nope.md)" : ""}.\n`,
+				"quest/m0/b.md": `# [S] B\n\n### Goal\n\nB, after [A](/quest/m0/${target}.md)${dangling === "both" ? " and [N](/quest/m0/nope.md)" : ""}.\n`,
 			});
 			const built = repo.advance({
 				"quest/m0/a.md": null,
@@ -1697,7 +1697,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 			if (dangling === "finished") {
 				expect(out).toContain("requeued 5 " + merged);
-				expect(git(repo.origin, "show", merged + ":quest/m0/b.md")).not.toContain("/quest/m0/a.md");
+				expect(git(repo.origin, "show", merged + ":quest/m0/b.md")).toBe("# [S] B\n\n## Goal\n\nB, after A.");
 			} else {
 				expect(out).toContain("handback 5");
 				expect(merged).toBe(head);

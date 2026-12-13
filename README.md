@@ -952,7 +952,7 @@ and the App's own removals, get no comment.
 The watcher records each drop and the build log in its state directory.
 A writer's push, a hold or a manual removal ends the pick. For a conflict
 or a dangling quest link, the watcher tries a base merge with `quest resolve`
-and the link cleanup from `quest check --fix`. It retries an unchanged head
+and `quest check --fix`. It retries an unchanged head
 once per pick for runner setup failures or expired checks without a reported
 build failure. Other failures and unresolved conflicts go back to the author
 for `/quest-iterate`. Repairs use a leased push and must pass the review and

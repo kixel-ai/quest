@@ -23,6 +23,7 @@ import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 
 import { committedSources } from "../../cli/src/tree";
+import { fixEdits } from "../../cli/src/move";
 import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
 import { isolated } from "../../cli/src/resolve";
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -484,9 +485,32 @@ function checks(
  * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
  * changed.
  */
-function prune(dir: string, head: string): string[] {
+function prune(dir: string, head: string, recovery: boolean): string[] {
+	// Batches need only the base's deletions. For a dropped pick, apply the complete
+	// check --fix to the staged blobs, never following a link in the PR checkout.
+	const finished = recovery ? null : finishedQuests(dir, head);
+	if (finished?.size === 0) return [];
+	let tree: ReturnType<typeof committedSources>;
+	try {
+		tree = committedSources(dir, git(dir, ["write-tree"]), null);
+	} catch {
+		// A tree `quest check` cannot read is its finding to report, not this edit's.
+		return [];
+	}
+	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	const texts = finished
+		? remove(tree.sources, (path) => finished.has(path) && !tree.exists(path))
+		: fixEdits(dir, tree.sources, tree.exists);
+	for (const [path, text] of texts) {
+		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
+	}
+	return [...texts.keys()];
+}
+
+function finishedQuests(dir: string, head: string): Set<string> {
 	// `head...HEAD` diffs from their merge base.
-	const finished = new Set(
+	return new Set(
 		git(dir, [
 			"diff",
 			"--no-ext-diff",
@@ -501,21 +525,6 @@ function prune(dir: string, head: string): string[] {
 			.split("\0")
 			.filter(isQuest),
 	);
-	if (finished.size === 0) return [];
-	let tree: ReturnType<typeof committedSources>;
-	try {
-		tree = committedSources(dir, git(dir, ["write-tree"]), null);
-	} catch {
-		// A tree `quest check` cannot read is its finding to report, not this edit's.
-		return [];
-	}
-	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
-	const texts = remove(tree.sources, (path) => finished.has(path) && !tree.exists(path));
-	for (const [path, text] of texts) {
-		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
-		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
-	}
-	return [...texts.keys()];
 }
 
 /**
@@ -559,7 +568,7 @@ export class MergeWorktree {
 	merge(
 		head: string,
 		onto: string,
-		settle?: (dir: string) => boolean,
+		recovery?: { settle?: (dir: string) => boolean },
 	): { tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
@@ -577,9 +586,9 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
-		if (result.status !== 0 && !settle?.(this.dir))
+		if (result.status !== 0 && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(this.dir, head);
+		const pruned = prune(this.dir, head, recovery !== undefined);
 		return { tree: git(this.dir, ["write-tree"]), pruned };
 	}
 
@@ -606,10 +615,10 @@ export function mergeBase(
 ): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	const worktree = new MergeWorktree(root, base);
 	try {
-		const merged = worktree.merge(head, base, settle);
+		const merged = worktree.merge(head, base, { settle });
 		if ("reason" in merged) return merged;
 		const message = merged.pruned.length
-			? `quest land: merge tested base\n\nDrop links to quests the base finished from ${merged.pruned.join(", ")}.\n`
+			? `quest land: merge tested base\n\nApply quest check --fix to ${merged.pruned.join(", ")}.\n`
 			: "quest land: merge tested base\n";
 		const commit = git(root, ["commit-tree", merged.tree, "-p", head, "-p", base], { input: message, env: BOT });
 		return { head: commit, ...merged };

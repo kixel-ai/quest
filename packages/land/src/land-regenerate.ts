@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Regeneration } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "../../cli/src/land";
 
-import { fixHeadings, fixLinks } from "../../cli/src/move";
+import { fixQuests } from "../../cli/src/move";
 
 /** The regeneration the watcher can prove by replay. */
 const REGENERATIONS = "`quest check --fix`";
@@ -43,10 +43,7 @@ function replay(root: string, head: string): Regeneration | { not: string } {
 	try {
 		git(root, ["worktree", "add", "--detach", "--quiet", tree, parent]);
 		try {
-			// In the order `quest check --fix` runs them.
-			fixLinks(tree);
-			fixHeadings(tree);
-			fixLinks(tree);
+			fixQuests(tree);
 			git(tree, ["add", "--all"]);
 			return git(tree, ["write-tree"]) === git(root, ["rev-parse", `${head}^{tree}`])
 				? { kind: "check-fix", parent }

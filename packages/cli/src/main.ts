@@ -92,7 +92,7 @@ import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/cli
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuests, removeQuest } from "./move";
+import { type Report, fixQuests, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
@@ -708,10 +708,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError("--branch requires --base");
 			}
 			if (options.fix) {
-				// fixLinks checks the repair preconditions before anything is written; it runs again
-				// after promotion, since a promoted `Required` can hold links it then drops.
-				const edited = new Set([...fixLinks(root()), ...fixHeadings(root()), ...fixLinks(root())]);
-				for (const line of [...edited].sort()) print(line);
+				for (const line of fixQuests(root())) print(line);
 			}
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists);
