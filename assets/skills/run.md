@@ -4,7 +4,7 @@ guide: Deletion, Coordination, Merge picks, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
-Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg filters/orders only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
+Orchestrate the repo in a loop until only user decisions remain: start ready quests, advance PRs, and settle waits. Optional arg `afk` / `afk soon` runs under `/quest-afk` from the start; remaining args filter/order only which quests start (e.g. `m0`, or `prs` for none); PRs, picks, and waits cover all open PRs.
 
 Check `permissions.push` once on the base repo `quest pr list` targets (following forks while upstream has `quest/README.md`). Without write access, skip takeovers, quest waits, `Maintainer` PR waits, merge picks, and `/quest-merge`; still run `/quest-start`, `/quest-iterate`, and local `/quest-review` on your fork PRs.
 
@@ -36,4 +36,4 @@ Never triage or list GitHub issues; that is `/quest-import`'s job.
 
 - Each round, fast-forward default-branch checkout to fetched upstream (leave other/dirty/diverged checkouts; report once); if rules/tooling/skills changed, re-read rules and reload this skill from updated tooling. Refresh `quest unblocked --unclaimed --json` and open PRs. When idle and all questions asked, `quest wait` only on queued PRs unblocking quests or adding quests eligible for this run, and ready PRs with running checks. Wait out rate limits, and usage limits per Quests.
 - Stop when idle with all open PRs and waits settled, skipped, or externally waiting. Summarize own `quest-run/*` PRs and settled/remaining waits with options/recommendations.
-- Controls: `"decisions"` (batch-ask pending questions, continue) and `"finish up"` (run `/quest-finish`).
+- Controls: `"decisions"` (batch-ask pending questions, continue), `"finish up"` (run `/quest-finish`), `"afk"` / `"afk soon"` (run `/quest-afk`), and `"back"` (run `/quest-back`).

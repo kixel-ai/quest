@@ -1,6 +1,6 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
-import { type PullFiles, type PullTriage, type Repository, handedBack, isHoldLabel } from "../core";
+import { type PullFiles, type PullTriage, type Repository, afkUnsure, handedBack, isHoldLabel } from "../core";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { login } from "./online-review";
 import { REVIEW_CONTEXT } from "./review-trust";
@@ -54,6 +54,7 @@ function triage(node: ObjectValue): PullTriage {
 			? object(commit.status).context
 			: null;
 	const status = context == null ? null : object(context);
+	const body = typeof node.body === "string" ? node.body : "";
 	return {
 		draft: node.isDraft === true,
 		base: string(node.baseRefName),
@@ -62,7 +63,8 @@ function triage(node: ObjectValue): PullTriage {
 		author: login(node.author),
 		updatedAt: string(node.updatedAt),
 		mergeable: string(node.mergeable).toLowerCase(),
-		handedBack: handedBack(typeof node.body === "string" ? node.body : ""),
+		handedBack: handedBack(body),
+		afkUnsure: afkUnsure(body),
 		hold,
 		holdTakenAt: hold !== null && added !== undefined ? string(added.createdAt) : null,
 		autoMerge: node.autoMergeRequest != null,

@@ -912,12 +912,15 @@ interface State {
  * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
  * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
  * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
- * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds.
+ * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds. An unattended
+ * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
  */
 export interface Checkpoint {
 	round: number;
 	lockedAtRound: number | null;
 	unlockedUntilRound: number;
+	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
+	afkUnlocked?: true;
 }
 
 /** The checkpoint a branch starts with, and `--new` starts over at. */
@@ -3601,7 +3604,8 @@ export function parseState(value: unknown): State {
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
-				Number.isInteger(state.checkpoint.unlockedUntilRound)));
+				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -3833,10 +3837,12 @@ function unanswered(
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself.
+	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself, though
+	// an unattended /quest-afk session may unlock a checkpoint once for a round or --new, for the user to relitigate later.
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
-			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
+			`--accept needs the user's explicit pick to accept these findings; ${afk ? "QUEST_AFK_UNLOCK=1 never attests it, so leave it for the user" : "if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1"}`,
 		);
 
 	if (!options.selected && git(root, ["status", "--porcelain"]) !== "") {
@@ -3869,6 +3875,7 @@ async function reviewHead(
 	{ ref: baseRef, sha: baseSha }: { ref: string; sha: string },
 ): Promise<Reviewed> {
 	const asked = deps.env.QUEST_USER_ASKED === "1";
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
 	const checked: PostingCheck | undefined =
@@ -3935,14 +3942,16 @@ async function reviewHead(
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it. A PR's own
-	// build judges itself unattended and records nothing, so no checkpoint holds it.
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it or, once
+	// until then, an AFK unlock answers it. A PR's own build judges itself unattended and records nothing, so no
+	// checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
 	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
-	if (held !== null && !asked)
+	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
+	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
-			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept`,
+			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
 		);
 	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
@@ -3957,11 +3966,13 @@ async function reviewHead(
 		(prior === undefined
 			? CHECKPOINT
 			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
-	const checkpoint: Checkpoint = options.fresh
+	const { afkUnlocked: _, ...reached }: Checkpoint = options.fresh
 		? CHECKPOINT
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
+	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
+	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
 	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -5260,7 +5271,7 @@ export function nextStep(
 	tiebreak?: Tiebreak,
 ): string {
 	const locked = enforced
-		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds"
+		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
 		: "";
 	if (tiebreak?.decide === true) {
 		const why = [
