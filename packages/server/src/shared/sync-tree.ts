@@ -1,21 +1,37 @@
 import { mergedPull } from "@kixel-ai/quest-core/github/claims";
 import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client";
-import { type Connection, exec, insert } from "./clickhouse";
+import { type Connection, exec, rows, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
 import { type Identity, identity, observation } from "./repositories";
 import { seedIssues } from "./issues";
+import { releaseEvent, writePins } from "./releases";
 import { pullRow } from "./webhook";
 
 /** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
-export async function snapshot(db: Connection, repository: Identity, sha: string, at: string, credential: string) {
-	const exists = await exec(
-		db,
-		"SELECT 1 FROM quest_trees WHERE repository_id={id:UInt64} AND commit={sha:String} AND pushed_at=parseDateTime64BestEffort({at:String},3) LIMIT 1",
-		{ param_id: String(repository.id), param_sha: sha, param_at: at },
-	);
-	if (exists.trim()) return;
-	const files = await fetchTree(repository.name, sha, credential);
+export async function snapshot(
+	db: Connection,
+	repository: Identity,
+	sha: string,
+	at: string,
+	credential: string,
+	read = fetchTree,
+) {
+	const stored = (
+		await rows<{ tree: number; pins: number }>(
+			db,
+			`WITH parseDateTime64BestEffort({at:String},3) AS pushed
+		SELECT EXISTS(SELECT 1 FROM quest_trees
+			WHERE repository_id={id:UInt64} AND commit={sha:String} AND pushed_at>=pushed) AS tree,
+			EXISTS(SELECT 1 FROM repo_pin_snapshots
+			WHERE repository_id={id:UInt64} AND commit_sha={sha:String} AND pushed_at>=pushed) AS pins`,
+			{ param_id: String(repository.id), param_sha: sha, param_at: at },
+		)
+	)[0]!;
+	if (stored.tree && stored.pins) return;
+	const files = await read(repository.name, sha, credential);
+	if (!stored.pins) await writePins(db, repository, sha, at, files.get("flake.lock"));
+	if (stored.tree) return;
 	const result = await exec(
 		db,
 		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",
@@ -29,7 +45,7 @@ export async function snapshot(db: Connection, repository: Identity, sha: string
 	await writeTree(db, repository, sha, at, files, claims);
 }
 
-/** Seed the default branch, open issues and PRs and upstream quest refs before switching webhook traffic. */
+/** Seed the default branch, latest release, open issues and PRs and upstream quest refs before switching webhook traffic. */
 export async function syncTree(repository: string) {
 	repository = repository.toLowerCase();
 	if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/.test(repository)) throw new Error("expected owner/repo");
@@ -54,6 +70,8 @@ export async function syncTree(repository: string) {
 	await seedIssues(db, self.id, new Date().toISOString(), await gh.openIssues(self.id, installationId));
 	// An empty repository can have issues. GitHub reports size in KiB, so confirm there are no branches.
 	if (meta.size === 0 && !(await gh.list(`${path}/branches?per_page=100`, token)).length) return;
+	const latest = await gh.latestRelease(self.id, token);
+	if (latest) await releaseEvent(db, self, "published", latest, (tag) => gh.tagCommit(self.id, tag, installationId));
 	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);

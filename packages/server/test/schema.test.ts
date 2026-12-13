@@ -888,7 +888,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
 		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
 	]);
-	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY) => ({
+	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY, dialog_id: string | null = null) => ({
 		repository,
 		number: 1,
 		harness: "claude",
@@ -904,11 +904,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		prompts: 1,
 		waiting: 0,
 		answer_ms,
+		dialog_id,
 		rules_version: "quest 1.0.0",
 	});
 	await insert(db, "decisions", [
 		decision(1, 10 * 60_000),
 		decision(2, 5 * 60_000),
+		// Three questions batched into one prompt wait one minute together, not three.
+		decision(4, 60_000, 5 * DAY, "batch"),
+		decision(5, 60_000, 5 * DAY, "batch"),
+		decision(6, 60_000, 5 * DAY, "batch"),
 		// Answered after PR 1 merged: no part of its lifecycle.
 		decision(3, 20 * 60_000, DAY),
 	]);
@@ -974,7 +979,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: DAY,
 			total_ms: 9 * DAY,
 			iterate_ms: HOUR,
-			decision_wait_ms: 15 * 60_000,
+			decision_wait_ms: 16 * 60_000,
 			person_wait_ms: 30 * 60_000,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: false,
