@@ -157,6 +157,7 @@ async function staleLocal(
 	if (
 		parents.length === 1 &&
 		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
+		/^Quest-Claim: /m.test(git(root, ["log", "-1", "--format=%B", tip])) &&
 		!succeeds(root, ["merge-base", "--is-ancestor", parents[0], base])
 	)
 		return tip;
