@@ -1,5 +1,5 @@
 // `POST /api/query`: runs one read-only SQL statement as ClickHouse's `quest_ro` user for a holder of a query token.
-// The user's CONST settings profile (migrations/0007_readonly.sql) is what makes it read-only and bounded; this
+// The user's CONST settings profile (`readerStatements` in migrate.ts) is what makes it read-only and bounded; this
 // handler only authenticates, bounds the request, and picks the output format.
 
 import { QUERY_FORMATS, QUERY_LIMIT, type QueryFormat } from "@kixel-ai/quest-core/core";

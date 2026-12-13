@@ -1723,6 +1723,10 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#880](https://github.com/kixel-ai/dotfiles/pull/880) - slow path (found by measurement; severity low)\n";
 	const unnamedReviewer =
 		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#881](https://github.com/kixel-ai/dotfiles/pull/881) - missed guard (found by reviewer; severity high)\n";
+	const unrated =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#882](https://github.com/kixel-ai/dotfiles/pull/882) - broke hook (found by check)\n";
+	const badSeverity =
+		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#883](https://github.com/kixel-ai/dotfiles/pull/883) - broke hook (found by check; severity critical)\n";
 	const validBody =
 		"Summary.\n\n## Caused by\n\n- [kixel-ai/dotfiles#900](https://github.com/kixel-ai/dotfiles/pull/900) - broke hook (found by check; severity medium)\n";
 	const noCulprit =
@@ -1732,6 +1736,8 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		["trailing prose after finder group", trailingProse, "line 5", "no finder from"],
 		["unknown finder", unknownFinder, "line 5", "no finder from"],
 		["unnamed reviewer", unnamedReviewer, "line 5", "without giving a name"],
+		["missing severity", unrated, "line 5", "no severity"],
+		["unknown severity", badSeverity, "line 5", "no severity"],
 	])("ready refuses %s with and without a hold token", async (_label, body, line, detail) => {
 		const held = new FakePull();
 		held.draft = true;
@@ -1757,6 +1763,8 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		["trailing prose after finder group", trailingProse, "line 5", "no finder from"],
 		["unknown finder", unknownFinder, "line 5", "no finder from"],
 		["unnamed reviewer", unnamedReviewer, "line 5", "without giving a name"],
+		["missing severity", unrated, "line 5", "no severity"],
+		["unknown severity", badSeverity, "line 5", "no severity"],
 	])(
 		"merge --land refuses %s before running quest check, and lands after body fix on the same head",
 		async (_label, body, line, detail) => {
