@@ -18,6 +18,8 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	type FSWatcher,
+	watch,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, constants, cpus, hostname, tmpdir, totalmem, userInfo } from "node:os";
@@ -102,7 +104,8 @@ export interface Host<T extends Entry = Admission> {
 	 * published since `base` was read, so the caller reads the ledger again and decides afresh.
 	 */
 	publish(base: Ledger<T>, admissions: T[]): boolean;
-	sleep(ms: number, signal: AbortSignal): Promise<void>;
+	/** Resolves after `ms`, or, given the `version` a waiting caller decided against, as soon as a newer one is published. */
+	sleep(ms: number, signal: AbortSignal, version?: number): Promise<void>;
 }
 
 /**
@@ -123,7 +126,10 @@ export type Waiting = Exclude<WaitReason, "load">;
 /** Milliseconds a caller waited in the queue, and for available memory once the CPU budget had room for it. */
 export type Waited = Record<Waiting, number>;
 
-/** How often a waiting caller reads the ledger again, which bounds how long freed room stays unused. */
+/**
+ * How often a waiting caller reads the ledger again when nothing publishes, which bounds how long freed memory, or room
+ * a dead caller held, stays unused. A publish, such as a release, wakes waiting callers at once (see `fileHost`).
+ */
 export const POLL_MS = 250;
 
 /**
@@ -703,8 +709,61 @@ function ledgerHost<T extends Entry>(
 			}
 			return true;
 		},
-		sleep: (ms, signal) => sleep(ms, undefined, { signal }),
+		sleep: (ms, signal, version) =>
+			version === undefined ? sleep(ms, undefined, { signal }) : wake(directory, latest, version, ms, signal),
 	};
+}
+
+/**
+ * Resolve after `ms`, or once `latest()` passes `version`. Watches the ledger's directory, registered before reading
+ * `latest()` so a publish during setup still wakes. An event only prompts the caller to decide again on the ledger;
+ * it never admits. Where the directory cannot be watched, as before any publish created it or past the host's watch
+ * limits, the timeout alone wakes, as a plain poll.
+ */
+function wake(
+	directory: string,
+	latest: () => number,
+	version: number,
+	ms: number,
+	signal: AbortSignal,
+): Promise<void> {
+	signal.throwIfAborted();
+	return new Promise((resolve, reject) => {
+		let watcher: FSWatcher | undefined;
+		const done = (error?: unknown) => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", abort);
+			watcher?.close();
+			watcher = undefined;
+			if (error === undefined) resolve();
+			else reject(error);
+		};
+		const abort = () => done(signal.reason);
+		const check = () => {
+			try {
+				if (latest() !== version) done();
+			} catch {
+				// The caller's next ledger read reports it.
+				done();
+			}
+		};
+		const timer = setTimeout(done, ms);
+		signal.addEventListener("abort", abort, { once: true });
+		try {
+			// A publish writes a draft, links it as the new version, removes the draft, and prunes older versions:
+			// only the link can move `latest()`, so draft events are skipped.
+			watcher = watch(directory, { persistent: false }, (_, name) => {
+				if (!name?.endsWith(".tmp")) check();
+			});
+			watcher.on("error", () => {
+				watcher?.close();
+				watcher = undefined;
+			});
+		} catch {
+			watcher = undefined;
+		}
+		check();
+	});
 }
 
 /**
@@ -812,7 +871,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 
 /**
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
- * until `release` or until its gate ends; either frees it for the next caller within POLL_MS.
+ * until `release` or until its gate ends; a release frees it for the next caller at once, a gate's end within POLL_MS.
  *
  * A queued or light caller records its place, with its charge, when it starts waiting. Waiting callers start in rank
  * order: every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its
@@ -919,7 +978,7 @@ export async function admit(
 			return true;
 		}
 		waiting?.(reason);
-		await host.sleep(POLL_MS, signal);
+		await host.sleep(POLL_MS, signal, ledger.version);
 		// A clock stepped backward measures no wait.
 		waited[reason] += Math.max(0, host.now() - now);
 		return false;

@@ -592,6 +592,36 @@ test("a stalled caller cannot publish into a version already pruned", () => {
 	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["a", "b", "c"]);
 });
 
+test("a waiting caller wakes as soon as another publishes, rather than after its poll", async () => {
+	const directory = tempDir();
+	const host = fileHost(directory, () => 0);
+	const other = fileHost(directory, () => 0);
+	expect(host.publish(host.ledger(), [{ id: "a", at: 0, ...unit }])).toBe(true);
+	const { version } = host.ledger();
+	// An hour-long poll, which the test's timeout would fail, so only a publish can end these.
+	const hour = 60 * 60_000;
+	const waiters = Array.from({ length: 5 }, () => host.sleep(hour, signal, version));
+	expect(other.publish(other.ledger(), [])).toBe(true);
+	await Promise.all(waiters);
+	// A publish before the wait began, as between a caller's read and its sleep, wakes it at once.
+	await host.sleep(hour, signal, version);
+});
+
+test("a waiting caller polls where it cannot watch the ledger, and cancels at once", async () => {
+	// No caller has published, so the directory does not exist yet.
+	const host = fileHost(join(tempDir(), "ledger"), () => 0);
+	await host.sleep(1, signal, 0);
+	const controller = new AbortController();
+	const waiting = host.sleep(60 * 60_000, controller.signal, 0);
+	controller.abort(new Error("cancelled"));
+	await expect(waiting).rejects.toThrow("cancelled");
+	const watched = fileHost(tempDir(), () => 0);
+	const cancelled = new AbortController();
+	const pending = watched.sleep(60 * 60_000, cancelled.signal, 0);
+	cancelled.abort(new Error("cancelled"));
+	await expect(pending).rejects.toThrow("cancelled");
+});
+
 test("a caller that dies mid-admission blocks no one", async () => {
 	const directory = tempDir();
 	// Drafts age by file time, so this clock is the real one.
